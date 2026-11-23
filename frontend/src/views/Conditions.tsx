@@ -5,14 +5,14 @@ import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, PageHeader } f
 type Condition = { id: string; name: string; aliases: string[]; is_active: boolean };
 type Archive = {
   condition: Condition;
-  encounters: { id: string; encounter_date: string | null; hospital: string | null; department: string | null; diagnosis_text: string | null }[];
+  encounters: { id: string; encounter_date: string | null; hospital: string | null; department: string | null; diagnosis_text: string | null; member_id: string }[];
   documents: { id: string; title: string | null; document_type: string | null }[];
   observation_count: number;
   action_items: { id: string; title: string; status: string; due_at: string | null }[];
   expense_summary: { count: number; total_cents: number; self_pay_cents: number };
 };
 
-export default function Conditions() {
+export default function Conditions({ members }: { members: { id: string; display_name: string }[] }) {
   const [conditions, setConditions] = useState<Condition[]>([]);
   const [archive, setArchive] = useState<Archive | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
@@ -82,6 +82,9 @@ export default function Conditions() {
               {archive.encounters.map((e) => (
                 <li key={e.id} className="py-1">
                   <span className="tnum">{e.encounter_date ?? "未定日期"}</span> · {e.hospital} · {e.department}
+                  <span className="ml-1 text-xs text-ink-secondary">
+                    ({members.find((m) => m.id === e.member_id)?.display_name ?? "未知成员"})
+                  </span>
                   {e.diagnosis_text && <span className="text-ink-secondary"> — {e.diagnosis_text}</span>}
                 </li>
               ))}

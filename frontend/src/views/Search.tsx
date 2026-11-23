@@ -16,9 +16,9 @@ type Unified = {
   fulltext: { available: boolean; items: { archive_document_id: string; title: string | null }[]; message?: string };
 };
 
-export default function Search({ members }: { members: Member[] }) {
+export default function Search({ members, defaultMemberId }: { members: Member[]; defaultMemberId?: string }) {
   const [q, setQ] = useState("");
-  const [memberId, setMemberId] = useState("");
+  const [memberId, setMemberId] = useState(defaultMemberId ?? "");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [hospital, setHospital] = useState("");
@@ -59,7 +59,7 @@ export default function Search({ members }: { members: Member[] }) {
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
           <select className={inputCls + " !w-auto"} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
-            <option value="">全部成员</option>
+            <option value="">全部成员(跨成员查找)</option>
             {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
           </select>
           <input type="date" className={inputCls + " !w-auto"} value={dateFrom}

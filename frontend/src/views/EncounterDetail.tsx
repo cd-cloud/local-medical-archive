@@ -63,6 +63,7 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
           <span className="ml-2">{encounter.hospital ?? "未知医院"}</span>
         </h1>
         <Badge tone="teal">{ENCOUNTER_TYPE_LABELS[encounter.encounter_type] ?? encounter.encounter_type}</Badge>
+        <Badge tone="blue">{members.find((m) => m.id === encounter.member_id)?.display_name ?? "未知成员"}</Badge>
         {encounter.department && <span className="text-sm text-ink-secondary">{encounter.department}</span>}
         <span className="flex-1" />
         <Button variant="ghost" onClick={() => setEditing(true)}>编辑</Button>

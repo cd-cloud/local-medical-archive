@@ -29,6 +29,9 @@ const NAV = [
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
+  const [memberId, setMemberId] = useState<string>(
+    () => localStorage.getItem("lma_member") ?? ""
+  );
   const [backendOk, setBackendOk] = useState<boolean | null>(null);
   const route = useRoute();
 
@@ -44,14 +47,28 @@ export default function App() {
 
   useEffect(() => {
     if (!authed) return;
-    api.get<Member[]>("/api/members").then(setMembers).catch(() => {});
+    api.get<Member[]>("/api/members").then((list) => {
+      setMembers(list);
+      // 当前成员失效(被删除)或未选择时,回退到第一个成员
+      if (!list.find((m) => m.id === memberId)) {
+        const next = list[0]?.id ?? "";
+        setMemberId(next);
+        localStorage.setItem("lma_member", next);
+      }
+    }).catch(() => {});
     api.get("/api/health").then(() => setBackendOk(true)).catch(() => setBackendOk(false));
   }, [authed, route.name]);
+
+  function switchMember(id: string) {
+    setMemberId(id);
+    localStorage.setItem("lma_member", id);
+  }
 
   if (authed === null) return <div className="p-10 text-center text-sm text-ink-secondary">加载中…</div>;
   if (!authed) return <Login onLogin={() => setAuthed(true)} />;
 
   const active = route.name === "encounter" ? "encounters" : route.name;
+  const currentMember = members.find((m) => m.id === memberId) ?? null;
 
   return (
     <div className="flex min-h-screen">
@@ -60,6 +77,19 @@ export default function App() {
         <div className="flex h-14 items-center gap-2 border-b border-line px-4">
           <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-sm font-bold text-white">档</span>
           <span className="hidden text-sm font-semibold sm:block">本地就诊档案</span>
+        </div>
+        {/* 当前档案主体:所有页面围绕该成员工作 */}
+        <div className="border-b border-line p-2">
+          <select
+            className="w-full rounded-lg border border-line bg-surface px-2 py-1.5 text-sm"
+            value={memberId}
+            onChange={(e) => switchMember(e.target.value)}
+          >
+            {members.length === 0 && <option value="">请先添加成员</option>}
+            {members.map((m) => (
+              <option key={m.id} value={m.id}>{m.display_name}</option>
+            ))}
+          </select>
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto p-2">
           {NAV.map((n) => (
@@ -101,17 +131,17 @@ export default function App() {
       {/* 内容区 */}
       <main className="ml-16 flex-1 px-4 py-6 sm:ml-52 sm:px-8">
         <div className="mx-auto max-w-5xl">
-          {route.name === "home" && <Home members={members} />}
-          {route.name === "inbox" && <Inbox members={members} />}
-          {route.name === "encounters" && <Encounters members={members} />}
+          {route.name === "home" && <Home member={currentMember} members={members} />}
+          {route.name === "inbox" && <Inbox member={currentMember} />}
+          {route.name === "encounters" && <Encounters member={currentMember} members={members} />}
           {route.name === "encounter" && route.param && (
             <EncounterDetail id={route.param} members={members} />
           )}
-          {route.name === "conditions" && <Conditions />}
-          {route.name === "indicators" && <Indicators members={members} />}
-          {route.name === "todos" && <Todos members={members} />}
-          {route.name === "expenses" && <Expenses members={members} />}
-          {route.name === "search" && <Search members={members} />}
+          {route.name === "conditions" && <Conditions members={members} />}
+          {route.name === "indicators" && <Indicators member={currentMember} />}
+          {route.name === "todos" && <Todos member={currentMember} members={members} />}
+          {route.name === "expenses" && <Expenses member={currentMember} />}
+          {route.name === "search" && <Search members={members} defaultMemberId={memberId} />}
           {route.name === "settings" && <Settings members={members} onMembersChange={setMembers} />}
           <footer className="mt-10 border-t border-line pt-4 text-xs text-gray-400">
             数据仅保存在本机 · 本系统不提供医疗建议 · 演示数据均为虚构

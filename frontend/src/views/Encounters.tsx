@@ -8,16 +8,15 @@ export const ENCOUNTER_TYPE_LABELS: Record<string, string> = {
 };
 
 /** 就诊时间线:按年份分组的卡片流。 */
-export default function Encounters({ members }: { members: Member[] }) {
+export default function Encounters({ member, members }: { member: Member | null; members: Member[] }) {
   const [encounters, setEncounters] = useState<Encounter[]>([]);
-  const [memberFilter, setMemberFilter] = useState("");
   const [showNew, setShowNew] = useState(false);
 
   async function refresh() {
-    const q = memberFilter ? `?member_id=${memberFilter}` : "";
-    setEncounters(await api.get<Encounter[]>(`/api/timeline${q}`));
+    if (!member) return;
+    setEncounters(await api.get<Encounter[]>(`/api/timeline?member_id=${member.id}`));
   }
-  useEffect(() => { refresh(); }, [memberFilter]);
+  useEffect(() => { refresh(); }, [member?.id]);
 
   // 按年份分组
   const byYear = new Map<string, Encounter[]>();
@@ -30,18 +29,9 @@ export default function Encounters({ members }: { members: Member[] }) {
   return (
     <div>
       <PageHeader
-        title="就诊时间线"
-        desc="按时间组织的全部就诊记录"
-        actions={
-          <>
-            <select className="rounded-lg border border-line bg-surface px-3 py-2 text-sm"
-              value={memberFilter} onChange={(e) => setMemberFilter(e.target.value)}>
-              <option value="">全部成员</option>
-              {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-            </select>
-            <Button onClick={() => setShowNew(true)}>新建就诊</Button>
-          </>
-        }
+        title={member ? `${member.display_name} 的就诊时间线` : "就诊时间线"}
+        desc="按时间组织的就诊记录"
+        actions={<Button onClick={() => setShowNew(true)}>新建就诊</Button>}
       />
 
       {encounters.length === 0 && (
@@ -75,18 +65,18 @@ export default function Encounters({ members }: { members: Member[] }) {
       ))}
 
       {showNew && (
-        <EncounterForm members={members} onClose={() => setShowNew(false)}
+        <EncounterForm members={members} defaultMemberId={member?.id} onClose={() => setShowNew(false)}
           onSaved={() => { setShowNew(false); refresh(); }} />
       )}
     </div>
   );
 }
 
-export function EncounterForm({ members, encounter, onClose, onSaved }: {
-  members: Member[]; encounter?: Encounter; onClose: () => void; onSaved: () => void;
+export function EncounterForm({ members, defaultMemberId, encounter, onClose, onSaved }: {
+  members: Member[]; defaultMemberId?: string; encounter?: Encounter; onClose: () => void; onSaved: () => void;
 }) {
   const [form, setForm] = useState({
-    member_id: encounter?.member_id ?? members[0]?.id ?? "",
+    member_id: encounter?.member_id ?? defaultMemberId ?? members[0]?.id ?? "",
     encounter_date: encounter?.encounter_date ?? "",
     hospital: encounter?.hospital ?? "",
     department: encounter?.department ?? "",

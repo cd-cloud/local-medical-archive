@@ -139,7 +139,7 @@ def condition_archive(condition_id: str, db: Session = Depends(get_db),
         "encounters": [
             {"id": e.id, "encounter_date": e.encounter_date.date().isoformat() if e.encounter_date else None,
              "hospital": e.hospital, "department": e.department,
-             "diagnosis_text": e.diagnosis_text}
+             "diagnosis_text": e.diagnosis_text, "member_id": e.member_id}
             for e in encounters
         ],
         "documents": [

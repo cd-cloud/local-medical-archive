@@ -18,8 +18,8 @@ const STATUS_TONE: Record<string, "gray" | "blue" | "green" | "red" | "amber"> =
 };
 
 /** 收件箱:上传 → 识别 → 整理 三步工作流。 */
-export default function Inbox({ members }: { members: Member[] }) {
-  const [memberId, setMemberId] = useState("");
+export default function Inbox({ member }: { member: Member | null }) {
+  const memberId = member?.id ?? "";
   const [docDate, setDocDate] = useState("");
   const [hospital, setHospital] = useState("");
   const [results, setResults] = useState<UploadResult[]>([]);
@@ -33,7 +33,7 @@ export default function Inbox({ members }: { members: Member[] }) {
 
   async function refresh() {
     try {
-      setInbox(await api.get<DocumentRef[]>("/api/documents?inbox=true"));
+      setInbox(await api.get<DocumentRef[]>(`/api/documents?inbox=true&member_id=${memberId}`));
       const encs = await api.get<{ id: string; encounter_date: string | null; hospital: string | null }[]>("/api/encounters");
       setEncounters(encs.map((e) => ({
         id: e.id, label: `${e.encounter_date ?? "未定日期"} ${e.hospital ?? ""}`.trim(),
@@ -48,7 +48,7 @@ export default function Inbox({ members }: { members: Member[] }) {
     refresh();
     const t = setInterval(refresh, 10000);
     return () => clearInterval(t);
-  }, []);
+  }, [memberId]);
 
   async function doUpload(files: FileList | File[]) {
     if (!files.length) return;
@@ -97,11 +97,9 @@ export default function Inbox({ members }: { members: Member[] }) {
 
       <Card className="p-5">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <Field label="家庭成员">
-            <select className={inputCls} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
-              <option value="">选择成员…</option>
-              {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-            </select>
+          <Field label="家庭成员(跟随左上角当前成员)">
+            <input className={inputCls + " bg-gray-50"} value={member?.display_name ?? "未选择"}
+              readOnly disabled />
           </Field>
           <Field label="单据日期">
             <input type="date" className={inputCls} value={docDate} onChange={(e) => setDocDate(e.target.value)} />

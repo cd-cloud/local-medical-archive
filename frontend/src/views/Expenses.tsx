@@ -29,11 +29,11 @@ function yuan(cents: number | null): string {
   return cents == null ? "—" : `¥${(cents / 100).toFixed(2)}`;
 }
 
-export default function Expenses({ members }: { members: Member[] }) {
+export default function Expenses({ member }: { member: Member | null }) {
   const [items, setItems] = useState<Expense[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [groupBy, setGroupBy] = useState("month");
-  const [memberId, setMemberId] = useState("");
+  const memberId = member?.id ?? "";
   const [reimbStatus, setReimbStatus] = useState("");
   const [showNew, setShowNew] = useState(false);
 
@@ -51,16 +51,13 @@ export default function Expenses({ members }: { members: Member[] }) {
   return (
     <div>
       <PageHeader
-        title="费用与报销"
+        title={member ? `${member.display_name} 的费用与报销` : "费用与报销"}
         desc="汇总仅含已确认金额;明细与汇总可相互对照"
         actions={<Button onClick={() => setShowNew(true)}>录入费用</Button>}
       />
 
       <Card className="mb-4 flex flex-wrap items-center gap-3 p-4">
-        <select className={inputCls + " !w-auto"} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
-          <option value="">全部成员</option>
-          {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-        </select>
+
         <select className={inputCls + " !w-auto"} value={reimbStatus} onChange={(e) => setReimbStatus(e.target.value)}>
           <option value="">全部报销状态</option>
           {Object.entries(REIMBURSE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}

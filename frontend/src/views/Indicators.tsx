@@ -12,12 +12,12 @@ type Trend = {
   note: string | null;
 };
 
-export default function Indicators({ members }: { members: Member[] }) {
+export default function Indicators({ member }: { member: Member | null }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [indicators, setIndicators] = useState<Indicator[]>([]);
   const [selected, setSelected] = useState("");
   const [trend, setTrend] = useState<Trend | null>(null);
-  const [memberId, setMemberId] = useState("");
+  const memberId = member?.id ?? "";
   const [showEntry, setShowEntry] = useState(false);
   const [showDict, setShowDict] = useState(false);
   const chartRef = useRef<HTMLDivElement>(null);
@@ -54,7 +54,7 @@ export default function Indicators({ members }: { members: Member[] }) {
   return (
     <div>
       <PageHeader
-        title="指标档案"
+        title={member ? `${member.display_name} 的指标档案` : "指标档案"}
         desc="长期趋势仅含已确认记录;不同单位分组展示,不做静默换算"
         actions={
           <>
@@ -65,10 +65,7 @@ export default function Indicators({ members }: { members: Member[] }) {
       />
 
       <Card className="mb-4 flex flex-wrap items-center gap-3 p-4">
-        <select className={inputCls + " !w-auto"} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
-          <option value="">全部成员</option>
-          {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-        </select>
+
         <select className={inputCls + " !w-auto min-w-48"} value={selected} onChange={(e) => setSelected(e.target.value)}>
           <option value="">选择指标查看趋势…</option>
           {categories.map((c) => (
@@ -144,7 +141,7 @@ export default function Indicators({ members }: { members: Member[] }) {
       )}
 
       {showEntry && (
-        <EntryModal members={members} indicators={indicators}
+        <EntryModal member={member} indicators={indicators}
           onClose={() => setShowEntry(false)}
           onSaved={() => { setShowEntry(false); if (selected) setSelected(selected); }} />
       )}
@@ -156,11 +153,11 @@ export default function Indicators({ members }: { members: Member[] }) {
   );
 }
 
-function EntryModal({ members, indicators, onClose, onSaved }: {
-  members: Member[]; indicators: Indicator[]; onClose: () => void; onSaved: () => void;
+function EntryModal({ member, indicators, onClose, onSaved }: {
+  member: Member | null; indicators: Indicator[]; onClose: () => void; onSaved: () => void;
 }) {
   const [form, setForm] = useState({
-    member_id: members[0]?.id ?? "", indicator_id: "", observed_at: "",
+    member_id: member?.id ?? "", indicator_id: "", observed_at: "",
     value: "", unit: "", ref_low: "", ref_high: "", hospital: "",
   });
   const [msg, setMsg] = useState<string | null>(null);
@@ -187,10 +184,8 @@ function EntryModal({ members, indicators, onClose, onSaved }: {
       <div className="space-y-3">
         <div className="grid grid-cols-2 gap-3">
           <Field label="成员">
-            <select className={inputCls} value={form.member_id}
-              onChange={(e) => setForm({ ...form, member_id: e.target.value })}>
-              {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-            </select>
+            <input className={inputCls + " bg-gray-50"} value={member?.display_name ?? "未选择"}
+              readOnly disabled />
           </Field>
           <Field label="指标">
             <select className={inputCls} value={form.indicator_id}

@@ -14,10 +14,10 @@ const TYPE_LABELS: Record<string, string> = {
   reimbursement: "报销", other: "其他",
 };
 
-export default function Todos({ members }: { members: Member[] }) {
+export default function Todos({ member, members }: { member: Member | null; members: Member[] }) {
   const [items, setItems] = useState<Todo[]>([]);
   const [status, setStatus] = useState("pending");
-  const [memberId, setMemberId] = useState("");
+  const memberId = member?.id ?? "";
   const [type, setType] = useState("");
   const [showNew, setShowNew] = useState(false);
 
@@ -33,7 +33,7 @@ export default function Todos({ members }: { members: Member[] }) {
   return (
     <div>
       <PageHeader
-        title="待办中心"
+        title={member ? `${member.display_name} 的待办` : "待办中心"}
         desc="复诊、检查、报销等事项;逾期会标红"
         actions={<Button onClick={() => setShowNew(true)}>新建待办</Button>}
       />
@@ -49,10 +49,7 @@ export default function Todos({ members }: { members: Member[] }) {
           <option value="">全部类型</option>
           {Object.entries(TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
-        <select className={inputCls + " !w-auto"} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
-          <option value="">全部成员</option>
-          {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-        </select>
+
       </Card>
 
       {items.length === 0 ? (
@@ -105,7 +102,7 @@ export default function Todos({ members }: { members: Member[] }) {
 
       {showNew && (
         <Modal title="新建待办" onClose={() => setShowNew(false)}>
-          <NewTodoForm members={members} onSaved={() => { setShowNew(false); refresh(); }}
+          <NewTodoForm members={members} defaultMemberId={member?.id} onSaved={() => { setShowNew(false); refresh(); }}
             onCancel={() => setShowNew(false)} />
         </Modal>
       )}
@@ -113,11 +110,11 @@ export default function Todos({ members }: { members: Member[] }) {
   );
 }
 
-function NewTodoForm({ members, onSaved, onCancel }: {
-  members: Member[]; onSaved: () => void; onCancel: () => void;
+function NewTodoForm({ members, defaultMemberId, onSaved, onCancel }: {
+  members: Member[]; defaultMemberId?: string; onSaved: () => void; onCancel: () => void;
 }) {
   const [form, setForm] = useState({
-    member_id: members[0]?.id ?? "", title: "", action_type: "followup",
+    member_id: defaultMemberId ?? members[0]?.id ?? "", title: "", action_type: "followup",
     due_at: "", instructions_text: "",
   });
   const [error, setError] = useState<string | null>(null);

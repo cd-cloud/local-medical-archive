@@ -108,10 +108,15 @@ def list_documents(
     q = db.query(DocumentRef)
     if inbox:
         q = q.filter(DocumentRef.encounter_id.is_(None))
+        if member_id:
+            # 收件箱按当前成员过滤;未指定成员的单据对所有成员可见(待认领)
+            q = q.filter(
+                (DocumentRef.member_id == member_id) | (DocumentRef.member_id.is_(None))
+            )
+    elif member_id:
+        q = q.filter(DocumentRef.member_id == member_id)
     if encounter_id:
         q = q.filter(DocumentRef.encounter_id == encounter_id)
-    if member_id:
-        q = q.filter(DocumentRef.member_id == member_id)
     return [to_dict(d) for d in q.order_by(DocumentRef.created_at.desc())]
 
 

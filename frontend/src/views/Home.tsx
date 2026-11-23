@@ -22,15 +22,21 @@ const TODO_TYPE: Record<string, string> = {
   reimbursement: "报销", other: "其他",
 };
 
-export default function Home({ members }: { members: Member[] }) {
-  const [memberId, setMemberId] = useState("");
+export default function Home({ member, members }: { member: Member | null; members: Member[] }) {
   const [data, setData] = useState<HomeData | null>(null);
 
   useEffect(() => {
-    const q = memberId ? `?member_id=${memberId}` : "";
-    api.get<HomeData>(`/api/home${q}`).then(setData).catch(() => {});
-  }, [memberId]);
+    if (!member) return;
+    api.get<HomeData>(`/api/home?member_id=${member.id}`).then(setData).catch(() => {});
+  }, [member?.id]);
 
+  if (!member) {
+    return (
+      <EmptyState title="先添加一位家庭成员"
+        hint="所有就诊资料都挂在成员名下。到「设置」添加后即可开始。"
+        action={<Button onClick={() => navigate("settings")}>去添加成员</Button>} />
+    );
+  }
   if (!data) return <Spinner />;
 
   const empty = data.recent_encounters.length === 0 && data.inbox_count === 0;
@@ -38,18 +44,9 @@ export default function Home({ members }: { members: Member[] }) {
   return (
     <div>
       <PageHeader
-        title="首页"
+        title={`${member.display_name} 的档案`}
         desc="就诊资料的总览与今日事项"
-        actions={
-          <>
-            <select className="rounded-lg border border-line bg-surface px-3 py-2 text-sm"
-              value={memberId} onChange={(e) => setMemberId(e.target.value)}>
-              <option value="">全部成员</option>
-              {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-            </select>
-            <Button onClick={() => navigate("inbox")}>上传单据</Button>
-          </>
-        }
+        actions={<Button onClick={() => navigate("inbox")}>上传单据</Button>}
       />
 
       {empty && (
