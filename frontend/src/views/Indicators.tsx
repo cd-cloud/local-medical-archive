@@ -34,22 +34,7 @@ export default function Indicators({ member }: { member: Member | null }) {
     api.get<Trend>(`/api/indicators/${selected}/trend${q}`).then(setTrend);
   }, [selected, memberId]);
 
-  useEffect(() => {
-    if (!trend || !chartRef.current) return;
-    const chart = echarts.init(chartRef.current);
-    chart.setOption({
-      grid: { left: 48, right: 16, top: 32, bottom: 28 },
-      tooltip: { trigger: "axis" },
-      xAxis: { type: "time", axisLabel: { fontSize: 11 } },
-      yAxis: { type: "value", scale: true },
-      series: trend.unit_groups.map((g) => ({
-        name: g.unit, type: "line", smooth: true, symbolSize: 7,
-        data: g.points.map((p) => [p.observed_at, p.value]),
-      })),
-      legend: { data: trend.unit_groups.map((g) => g.unit), top: 0 },
-    });
-    return () => chart.dispose();
-  }, [trend]);
+
 
   return (
     <div>
@@ -99,7 +84,9 @@ export default function Indicators({ member }: { member: Member | null }) {
           {trend.unit_groups.every((g) => g.points.length === 0) ? (
             <p className="py-6 text-center text-sm text-ink-secondary">暂无已确认的数值记录。</p>
           ) : (
-            <div ref={chartRef} className="h-72 w-full" />
+            trend.unit_groups.map((g) => (
+              <UnitChart key={g.unit} group={g} />
+            ))
           )}
           {trend.unit_groups.map((g) => (
             <div key={g.unit} className="mt-4">
@@ -299,4 +286,56 @@ function DictModal({ categories, indicators, onClose, onChange }: {
       </div>
     </Modal>
   );
+}
+
+function UnitChart({ group }: { group: Trend["unit_groups"][number] }) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!ref.current || group.points.length === 0) return;
+    const chart = echarts.init(ref.current);
+    // 参考区间:该单位组内所有记录一致时画背景带;不一致时以表格为准
+    const lows = group.points.map((p) => p.reference_low).filter((v) => v != null);
+    const highs = group.points.map((p) => p.reference_high).filter((v) => v != null);
+    const sameRef =
+      lows.length === group.points.length &&
+      highs.length === group.points.length &&
+      new Set(lows).size === 1 &&
+      new Set(highs).size === 1;
+    // 点少/跨度小时给时间轴两侧留白,避免出现"小时级"刻度
+    const times = group.points.map((p) => new Date(p.observed_at).getTime());
+    const span = Math.max(...times) - Math.min(...times);
+    const pad = Math.max(span * 0.3, 30 * 24 * 3600 * 1000);
+    chart.setOption({
+      grid: { left: 56, right: 16, top: 36, bottom: 28 },
+      title: { text: group.unit, left: 0, top: 0, textStyle: { fontSize: 12, color: "#6b7280" } },
+      tooltip: { trigger: "axis" },
+      xAxis: {
+        type: "time",
+        min: Math.min(...times) - pad,
+        max: Math.max(...times) + pad,
+        axisLabel: { fontSize: 11, hideOverlap: true },
+      },
+      yAxis: { type: "value", scale: true },
+      series: [{
+        type: "line", smooth: true, symbolSize: 7,
+        data: group.points.map((p) => [p.observed_at, p.value]),
+        lineStyle: { color: "#0f766e" },
+        itemStyle: { color: "#0f766e" },
+        markArea: sameRef
+          ? {
+              silent: true,
+              itemStyle: { color: "rgba(15, 118, 110, 0.07)" },
+              data: [[{ yAxis: lows[0] }, { yAxis: highs[0] }]],
+              label: { show: true, position: "insideTop", fontSize: 10, color: "#6b7280",
+                formatter: `参考 ${lows[0]}–${highs[0]}` },
+            }
+          : undefined,
+      }],
+    });
+    return () => chart.dispose();
+  }, [group]);
+
+  if (group.points.length === 0) return null;
+  return <div ref={ref} className="mt-2 h-56 w-full" />;
 }

@@ -30,11 +30,13 @@ export default function Inbox({ member }: { member: Member | null }) {
   const [analyzingDoc, setAnalyzingDoc] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const cameraInput = useRef<HTMLInputElement>(null);
 
   async function refresh() {
     try {
       setInbox(await api.get<DocumentRef[]>(`/api/documents?inbox=true&member_id=${memberId}`));
-      const encs = await api.get<{ id: string; encounter_date: string | null; hospital: string | null }[]>("/api/encounters");
+      const encs = await api.get<{ id: string; encounter_date: string | null; hospital: string | null }[]>(
+        `/api/encounters?member_id=${memberId}`);
       setEncounters(encs.map((e) => ({
         id: e.id, label: `${e.encounter_date ?? "未定日期"} ${e.hospital ?? ""}`.trim(),
       })));
@@ -127,7 +129,19 @@ export default function Inbox({ member }: { member: Member | null }) {
             </button>
           </p>
           <p className="mt-1 text-xs text-gray-400">支持批量;单文件大小限制见设置</p>
+          <button
+            className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-primary px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary-soft sm:hidden"
+            onClick={() => cameraInput.current?.click()}
+          >
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+              strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 8h3l2-3h6l2 3h3v11H4V8zm8 8a3.5 3.5 0 100-7 3.5 3.5 0 000 7z" />
+            </svg>
+            拍照上传
+          </button>
           <input ref={fileInput} type="file" multiple accept=".pdf,.jpg,.jpeg,.png" className="hidden"
+            onChange={(e) => e.target.files && doUpload(e.target.files)} />
+          <input ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden"
             onChange={(e) => e.target.files && doUpload(e.target.files)} />
         </div>
         {busy && <p className="mt-2 text-sm text-ink-secondary">上传中…</p>}
@@ -179,6 +193,22 @@ export default function Inbox({ member }: { member: Member | null }) {
                   重试
                 </Button>
               )}
+              <select
+                className="rounded-lg border border-line px-2 py-1 text-xs"
+                value={d.document_type ?? ""}
+                onChange={async (e) => {
+                  await api.patch(`/api/documents/${d.id}`, {
+                    encounter_id: d.encounter_id,
+                    document_type: e.target.value || null,
+                  });
+                  refresh();
+                }}
+              >
+                <option value="">类型…</option>
+                {Object.entries(DOC_TYPE_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
               <Button variant="ghost" className="!px-2.5 !py-1 text-xs" onClick={() => setAnalyzingDoc(d.id)}>
                 分析
               </Button>

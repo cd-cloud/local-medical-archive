@@ -25,15 +25,18 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
   const [encounter, setEncounter] = useState<Encounter | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [allEncounters, setAllEncounters] = useState<Encounter[]>([]);
+  const [inboxDocs, setInboxDocs] = useState<DocumentRef[]>([]);
   const [conditions, setConditions] = useState<{ id: string; name: string }[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function refresh() {
-    setEncounter(await api.get<Encounter>(`/api/encounters/${id}`));
+    const enc = await api.get<Encounter>(`/api/encounters/${id}`);
+    setEncounter(enc);
     setSummary(await api.get<Summary>(`/api/encounters/${id}/summary`));
     setAllEncounters(await api.get<Encounter[]>("/api/encounters"));
+    setInboxDocs(await api.get<DocumentRef[]>(`/api/documents?inbox=true&member_id=${enc.member_id}`));
     setConditions(await api.get<{ id: string; name: string }[]>("/api/conditions"));
   }
   useEffect(() => { refresh().catch(() => setError("就诊不存在或已删除")); }, [id]);
@@ -146,6 +149,19 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
           ))}
         </ul>
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+          {inboxDocs.length > 0 && (
+            <select className="rounded-lg border border-line px-2 py-1 text-xs" value=""
+              onChange={async (e) => {
+                if (!e.target.value) return;
+                await api.patch(`/api/documents/${e.target.value}`, { encounter_id: id });
+                refresh();
+              }}>
+              <option value="">从收件箱移入…</option>
+              {inboxDocs.map((d) => (
+                <option key={d.id} value={d.id}>{d.title ?? d.original_filename}</option>
+              ))}
+            </select>
+          )}
           <Button variant="ghost" className="!px-2.5 !py-1 text-xs" disabled={!checked.size}
             onClick={async () => {
               await api.post(`/api/encounters/${id}/split`, { document_ids: [...checked] });
