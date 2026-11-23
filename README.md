@@ -61,7 +61,11 @@ scripts/setup_docker_env.sh   # 安装 Lima/Docker 客户端并启动虚拟机(�
 source scripts/env.sh         # 之后 docker / docker compose 可直接使用
 cp .env.example .env          # 修改所有 change-me
 docker compose up -d
+backend/.venv/bin/python scripts/setup_paperless_token.py   # 引导 API Token 写入 .env
+docker compose up -d assistant   # 重建助手容器使 Token 生效(注意:restart 不会重载 .env)
 ```
+
+然后访问 http://localhost:8088 ,首次打开会引导创建本地管理员密码。
 
 如使用自己的 Docker Desktop / OrbStack,跳过 setup,直接 `docker compose up -d` 即可。
 

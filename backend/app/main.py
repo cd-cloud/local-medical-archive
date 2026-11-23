@@ -1,16 +1,58 @@
-"""FastAPI 入口(M0 骨架)。
+"""FastAPI 入口。
 
-M0 只提供健康检查与元信息;业务路由在 M1 起逐步实现。
-健康检查不泄露配置细节;所有业务 API 将要求登录(M1 实现)。
+M1:认证、家庭成员、批量上传、收件箱、就诊事件、受保护预览、时间线。
+业务 API 全部要求登录;健康检查不泄露配置。
 """
+import asyncio
+import contextlib
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from .adapters.ai import NullAIProvider
 from .adapters.analysis.rules import RuleBasedMedicalAnalysisAdapter
+from .adapters.archive.base import ArchiveUnavailableError
 from .config import get_settings
+from .db import SessionLocal
+from .deps import get_archive_adapter
 from .fhir import MAPPING_VERSION
+from .routers import auth, documents, encounters, members
+from .services import ingest
 
-app = FastAPI(title="本地就诊档案 · 就诊助手", version="0.0.0+m0")
+SYNC_INTERVAL_SECONDS = 15
+
+
+async def _sync_loop():
+    """后台轮询归档后端的异步消费任务;重启后自动恢复未完成任务。"""
+    while True:
+        await asyncio.sleep(SYNC_INTERVAL_SECONDS)
+        db = SessionLocal()
+        try:
+            ingest.sync_pending(db, get_archive_adapter())
+        except ArchiveUnavailableError:
+            pass  # 降级:保持本地状态,下个周期再试
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+
+
+@contextlib.asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(_sync_loop())
+    yield
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+app = FastAPI(title="本地就诊档案 · 就诊助手", version="0.1.0+m1", lifespan=lifespan)
+
+app.include_router(auth.router)
+app.include_router(members.router)
+app.include_router(documents.router)
+app.include_router(encounters.router)
 
 
 @app.get("/api/health")
@@ -34,3 +76,9 @@ def meta() -> dict:
         },
         "rules_analyzer_version": RuleBasedMedicalAnalysisAdapter.provider_name,
     }
+
+
+# 生产形态:单容器同时提供构建后的前端静态文件与 API。
+_static_dir = Path(__file__).resolve().parent.parent / "static"
+if _static_dir.is_dir():
+    app.mount("/", StaticFiles(directory=_static_dir, html=True), name="static")

@@ -38,6 +38,32 @@ def adapter(request):
     return make_adapter(request.param)
 
 
+def _wait_doc_id(adapter, receipt, timeout: float = 120.0) -> str | None:
+    """上传后等待异步消费完成,返回文档 ID(Fake 立即完成,Paperless 需轮询)。"""
+    if receipt.archive_document_id:
+        return receipt.archive_document_id
+    if not receipt.task_id:
+        return None
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        status = adapter.get_task_status(receipt.task_id)
+        if status.state == "success" and status.archive_document_id:
+            return status.archive_document_id
+        if status.state == "failure":
+            return None
+        time.sleep(3)
+    return None
+
+
+def _unique(content: bytes) -> bytes:
+    """每次运行使用唯一内容,避免归档后端的重复检测干扰契约测试。"""
+    import uuid
+
+    return content + b"|run:" + uuid.uuid4().hex.encode()
+
+
 def _upload(adapter, content: bytes, filename: str = "虚构演示-化验单.pdf"):
     meta = ArchiveDocumentMeta(
         title="虚构演示-化验单",
@@ -61,42 +87,39 @@ class TestArchiveAdapterContract:
         assert isinstance(health.ok, bool)
 
     def test_upload_returns_async_receipt(self, adapter):
-        receipt = _upload(adapter, b"synthetic demo bytes - not real medical data")
+        receipt = _upload(adapter, _unique(b"synthetic demo bytes - not real medical data"))
         assert receipt.archive_backend == adapter.backend_name
         assert receipt.accepted
         assert receipt.task_id or receipt.archive_document_id
 
     def test_task_status_progresses(self, adapter):
-        receipt = _upload(adapter, b"synthetic bytes for task status")
+        receipt = _upload(adapter, _unique(b"synthetic bytes for task status"))
         if not receipt.task_id:
             pytest.skip("该后端上传即返回文档,无任务阶段")
         status = adapter.get_task_status(receipt.task_id)
         assert status.state in {"pending", "running", "success", "failure", "unknown"}
 
     def test_metadata_roundtrip(self, adapter):
-        receipt = _upload(adapter, b"synthetic bytes for metadata")
-        doc_id = receipt.archive_document_id
+        receipt = _upload(adapter, _unique(b"synthetic bytes for metadata"))
+        doc_id = _wait_doc_id(adapter, receipt)
         if doc_id is None:
-            status = adapter.get_task_status(receipt.task_id)
-            doc_id = status.archive_document_id
-        if doc_id is None:
-            pytest.skip("任务尚未完成,契约的元数据读取在集成层轮询后验证")
+            pytest.skip("任务在超时内未完成")
         doc = adapter.get_document_metadata(doc_id)
         assert doc.archive_backend == adapter.backend_name
         assert doc.archive_document_id == doc_id
 
     def test_search(self, adapter):
-        _upload(adapter, b"synthetic bytes for search")
+        _upload(adapter, _unique(b"synthetic bytes for search"))
         result = adapter.search_documents("虚构")
         assert result.backend == adapter.backend_name
         assert result.total >= 0  # 数量取决于后端消费进度;结构必须合法
 
     def test_stream_original(self, adapter):
-        content = b"synthetic bytes for streaming"
+        content = _unique(b"synthetic bytes for streaming")
         receipt = _upload(adapter, content)
-        doc_id = receipt.archive_document_id
+        doc_id = _wait_doc_id(adapter, receipt)
         if doc_id is None:
-            pytest.skip("任务尚未完成")
+            pytest.skip("任务在超时内未完成")
         stream, mime = adapter.stream_original_or_archive(doc_id)
         try:
             assert stream.read() == content
@@ -105,7 +128,7 @@ class TestArchiveAdapterContract:
             stream.close()
 
     def test_duplicate_upload_does_not_corrupt(self, adapter):
-        content = b"identical synthetic bytes"
+        content = _unique(b"identical synthetic bytes")
         r1 = _upload(adapter, content)
         r2 = _upload(adapter, content)
         assert r1.accepted and r2.accepted  # 重复检测语义由集成层提示用户决定
@@ -116,10 +139,10 @@ class TestArchiveAdapterContract:
             fake.get_document("1")
 
     def test_export_for_migration(self, adapter):
-        receipt = _upload(adapter, b"synthetic bytes for export")
-        doc_id = receipt.archive_document_id
+        receipt = _upload(adapter, _unique(b"synthetic bytes for export"))
+        doc_id = _wait_doc_id(adapter, receipt)
         if doc_id is None:
-            pytest.skip("任务尚未完成")
+            pytest.skip("任务在超时内未完成")
         exported = adapter.export_for_migration(doc_id)
         assert exported["archive_backend"] == adapter.backend_name
         assert exported["archive_document_id"] == doc_id

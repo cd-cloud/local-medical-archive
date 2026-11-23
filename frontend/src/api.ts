@@ -1,0 +1,114 @@
+/** API 客户端:同源请求,CSRF Token 存内存(sessionStorage 备份)。 */
+
+let csrfToken: string | null = sessionStorage.getItem("lma_csrf");
+
+export function setCsrf(token: string | null) {
+  csrfToken = token;
+  if (token) sessionStorage.setItem("lma_csrf", token);
+  else sessionStorage.removeItem("lma_csrf");
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string>),
+  };
+  if (options.method && options.method !== "GET") {
+    if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+  }
+  if (options.body && typeof options.body === "string") {
+    headers["Content-Type"] = "application/json";
+  }
+  const resp = await fetch(path, { ...options, headers, credentials: "same-origin" });
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const data = await resp.json();
+      if (data.detail) detail = data.detail;
+    } catch {
+      /* ignore */
+    }
+    throw new ApiError(resp.status, detail);
+  }
+  return resp.json();
+}
+
+export const api = {
+  get: <T>(path: string) => request<T>(path),
+  post: <T>(path: string, body?: unknown) =>
+    request<T>(path, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
+  patch: <T>(path: string, body: unknown) =>
+    request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
+  delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
+  upload: <T>(path: string, form: FormData) =>
+    request<T>(path, { method: "POST", body: form }),
+};
+
+export type Member = {
+  id: string;
+  display_name: string;
+  birth_year: number | null;
+  notes: string | null;
+};
+
+export type DocumentRef = {
+  id: string;
+  archive_backend: string;
+  archive_document_id: string | null;
+  member_id: string | null;
+  encounter_id: string | null;
+  title: string | null;
+  document_type: string | null;
+  document_date: string | null;
+  hospital: string | null;
+  original_filename: string | null;
+  mime_type: string | null;
+  sha256: string | null;
+  ingest_status: string;
+  ocr_status: string;
+  analysis_status: string;
+  created_at: string | null;
+};
+
+export type Encounter = {
+  id: string;
+  member_id: string;
+  encounter_date: string | null;
+  hospital: string | null;
+  department: string | null;
+  encounter_type: string;
+  diagnosis_text: string | null;
+  summary_text: string | null;
+  source_type: string;
+  document_count: number | null;
+  documents?: DocumentRef[];
+};
+
+export const DOC_TYPE_LABELS: Record<string, string> = {
+  outpatient_record: "门诊病历",
+  emergency_record: "急诊病历",
+  discharge_summary: "住院/出院资料",
+  prescription: "医嘱/处方",
+  lab_report: "检验报告",
+  imaging_report: "检查/影像报告",
+  pathology_report: "病理报告",
+  invoice: "发票/费用清单",
+  reimbursement: "报销材料",
+  other: "其他",
+};
+
+export const STATUS_LABELS: Record<string, string> = {
+  pending: "待处理",
+  uploaded: "已上传,等待归档",
+  consumed: "已归档",
+  failed: "失败",
+  failed_needs_reupload: "失败,需重新上传",
+  done: "完成",
+};

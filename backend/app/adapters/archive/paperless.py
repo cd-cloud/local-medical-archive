@@ -63,6 +63,10 @@ class PaperlessAdapter:
             resp = self._client.request(method, url, **kwargs)
         except httpx.HTTPError as exc:
             raise ArchiveUnavailableError(f"paperless 请求失败: {type(exc).__name__}") from exc
+        if resp.status_code in (401, 403):
+            raise ArchiveUnavailableError(
+                "paperless 认证失败:请检查 PAPERLESS_API_TOKEN(可用 scripts/setup_paperless_token.py 生成)"
+            )
         if resp.status_code >= 500:
             raise ArchiveUnavailableError(f"paperless 服务端错误: {resp.status_code}")
         return resp

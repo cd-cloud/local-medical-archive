@@ -2,8 +2,10 @@
 # 首版只有一个活动原件归档后端(Paperless-ngx)。
 services:
   assistant:
-    build: ./backend
-    image: local-medical-archive/assistant:m0
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: local-medical-archive/assistant:m1
     ports:
       # ALLOW_LAN=false 时仅绑定本机
       - "127.0.0.1:${APP_PORT:-8088}:8088"

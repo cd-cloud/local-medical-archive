@@ -1,0 +1,109 @@
+"""本地管理员认证:Argon2 密码哈希、服务端会话、CSRF 防护。
+
+- 首次启动无管理员时开放 /api/auth/setup,创建后关闭;
+- 会话 ID 为 256bit 随机值,存 HttpOnly + SameSite=Strict Cookie;
+- 所有状态修改请求必须携带与会话绑定的 X-CSRF-Token 头;
+- 登录成功/失败写入审计日志(不记录密码)。
+"""
+from __future__ import annotations
+
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+from fastapi import Depends, HTTPException, Request, Response
+from sqlalchemy.orm import Session
+
+from .db import get_db
+from .models import AdminUser, AuditEvent, AuthSession
+
+SESSION_COOKIE = "lma_session"
+SESSION_TTL = timedelta(days=7)
+
+_hasher = PasswordHasher()
+
+
+def hash_password(password: str) -> str:
+    return _hasher.hash(password)
+
+
+def verify_password(password_hash: str, password: str) -> bool:
+    try:
+        return _hasher.verify(password_hash, password)
+    except VerifyMismatchError:
+        return False
+
+
+def admin_exists(db: Session) -> bool:
+    return db.query(AdminUser).count() > 0
+
+
+def create_admin(db: Session, password: str) -> AdminUser:
+    admin = AdminUser(password_hash=hash_password(password))
+    db.add(admin)
+    db.commit()
+    return admin
+
+
+def create_session(db: Session) -> AuthSession:
+    session = AuthSession(
+        id=secrets.token_hex(32),
+        csrf_token=secrets.token_hex(32),
+        expires_at=datetime.now(timezone.utc) + SESSION_TTL,
+    )
+    db.add(session)
+    db.commit()
+    return session
+
+
+def revoke_session(db: Session, session_id: str) -> None:
+    s = db.get(AuthSession, session_id)
+    if s:
+        s.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+
+
+def audit(db: Session, event_type: str, target_type: str | None = None,
+          target_id: str | None = None, detail: dict | None = None) -> None:
+    db.add(AuditEvent(event_type=event_type, target_type=target_type,
+                      target_id=target_id, detail_json=detail))
+    db.commit()
+
+
+def set_session_cookie(response: Response, session_id: str, secure: bool = False) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        session_id,
+        httponly=True,
+        samesite="strict",
+        secure=secure,
+        max_age=int(SESSION_TTL.total_seconds()),
+        path="/",
+    )
+
+
+def get_current_session(request: Request, db: Session) -> AuthSession | None:
+    sid = request.cookies.get(SESSION_COOKIE)
+    if not sid:
+        return None
+    s = db.get(AuthSession, sid)
+    if s is None or s.revoked_at is not None:
+        return None
+    expires = s.expires_at
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    if expires < datetime.now(timezone.utc):
+        return None
+    return s
+
+
+def require_auth(request: Request, db: Session = Depends(get_db)) -> AuthSession:
+    """API 依赖:要求已登录;状态修改请求还要求 CSRF 头匹配。"""
+    session = get_current_session(request, db)
+    if session is None:
+        raise HTTPException(status_code=401, detail="未登录或会话已过期")
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        if request.headers.get("X-CSRF-Token") != session.csrf_token:
+            raise HTTPException(status_code=403, detail="CSRF 校验失败")
+    return session

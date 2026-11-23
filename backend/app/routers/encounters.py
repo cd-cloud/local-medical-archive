@@ -1,0 +1,226 @@
+"""就诊事件路由:创建、编辑、删除(含影响提示)、拆分、合并、时间线。"""
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from ..auth import audit, require_auth
+from ..db import get_db
+from ..models import ActionItem, DocumentRef, Encounter, Expense, Observation
+from .documents import to_dict as doc_to_dict
+
+router = APIRouter(prefix="/api", tags=["encounters"])
+
+ENCOUNTER_TYPES = {"outpatient", "emergency", "inpatient", "checkup", "other"}
+
+
+class EncounterBody(BaseModel):
+    member_id: str
+    encounter_date: str | None = None
+    hospital: str | None = None
+    department: str | None = None
+    encounter_type: str = "outpatient"
+    diagnosis_text: str | None = None
+    summary_text: str | None = None
+
+
+def to_dict(e: Encounter, doc_count: int | None = None) -> dict:
+    return {
+        "id": e.id,
+        "member_id": e.member_id,
+        "encounter_date": e.encounter_date.date().isoformat() if e.encounter_date else None,
+        "hospital": e.hospital,
+        "department": e.department,
+        "encounter_type": e.encounter_type,
+        "diagnosis_text": e.diagnosis_text,
+        "summary_text": e.summary_text,
+        "source_type": e.source_type,
+        "document_count": doc_count,
+        "created_at": e.created_at.isoformat() if e.created_at else None,
+    }
+
+
+def _parse_date(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def _list_encounters(db: Session, member_id: str | None = None) -> list[dict]:
+    from sqlalchemy import func
+
+    q = db.query(Encounter)
+    if member_id:
+        q = q.filter(Encounter.member_id == member_id)
+    encounters = q.order_by(Encounter.encounter_date.desc().nullslast(),
+                            Encounter.created_at.desc()).all()
+    counts = dict(
+        db.query(DocumentRef.encounter_id, func.count())
+        .filter(DocumentRef.encounter_id.isnot(None))
+        .group_by(DocumentRef.encounter_id)
+        .all()
+    )
+    return [to_dict(e, counts.get(e.id, 0)) for e in encounters]
+
+
+@router.get("/encounters")
+def list_encounters(member_id: str | None = None, db: Session = Depends(get_db),
+                    _=Depends(require_auth)):
+    return _list_encounters(db, member_id)
+
+
+@router.post("/encounters", status_code=201)
+def create_encounter(body: EncounterBody, db: Session = Depends(get_db),
+                     _=Depends(require_auth)):
+    if body.encounter_type not in ENCOUNTER_TYPES:
+        raise HTTPException(status_code=400, detail="非法就诊类型")
+    e = Encounter(
+        member_id=body.member_id,
+        encounter_date=_parse_date(body.encounter_date),
+        hospital=body.hospital,
+        department=body.department,
+        encounter_type=body.encounter_type,
+        diagnosis_text=body.diagnosis_text,
+        summary_text=body.summary_text,
+        source_type="manual",
+    )
+    db.add(e)
+    db.commit()
+    audit(db, "encounter_create", "encounter", e.id)
+    return to_dict(e, 0)
+
+
+@router.get("/encounters/{encounter_id}")
+def get_encounter(encounter_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    e = db.get(Encounter, encounter_id)
+    if e is None:
+        raise HTTPException(status_code=404, detail="就诊不存在")
+    docs = db.query(DocumentRef).filter(DocumentRef.encounter_id == encounter_id).all()
+    return {**to_dict(e, len(docs)), "documents": [doc_to_dict(d) for d in docs]}
+
+
+@router.patch("/encounters/{encounter_id}")
+def update_encounter(encounter_id: str, body: EncounterBody, db: Session = Depends(get_db),
+                     _=Depends(require_auth)):
+    e = db.get(Encounter, encounter_id)
+    if e is None:
+        raise HTTPException(status_code=404, detail="就诊不存在")
+    e.member_id = body.member_id
+    e.encounter_date = _parse_date(body.encounter_date)
+    e.hospital = body.hospital
+    e.department = body.department
+    e.encounter_type = body.encounter_type
+    e.diagnosis_text = body.diagnosis_text
+    e.summary_text = body.summary_text
+    db.commit()
+    audit(db, "encounter_update", "encounter", e.id)
+    return to_dict(e)
+
+
+@router.get("/encounters/{encounter_id}/delete-impact")
+def delete_impact(encounter_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    """删除前的影响预览:关联单据回到收件箱,不级联删除原件。"""
+    docs = db.query(DocumentRef).filter(DocumentRef.encounter_id == encounter_id).count()
+    obs = db.query(Observation).filter(Observation.encounter_id == encounter_id).count()
+    todos = db.query(ActionItem).filter(ActionItem.encounter_id == encounter_id).count()
+    expenses = db.query(Expense).filter(Expense.encounter_id == encounter_id).count()
+    return {
+        "documents_to_inbox": docs,
+        "observations_detached": obs,
+        "action_items_detached": todos,
+        "expenses_detached": expenses,
+        "note": "删除就诊不会删除原件;关联单据将回到待整理收件箱。",
+    }
+
+
+@router.delete("/encounters/{encounter_id}")
+def delete_encounter(encounter_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    e = db.get(Encounter, encounter_id)
+    if e is None:
+        raise HTTPException(status_code=404, detail="就诊不存在")
+    # 单据回到收件箱,不删除原件
+    db.query(DocumentRef).filter(DocumentRef.encounter_id == encounter_id).update(
+        {"encounter_id": None}
+    )
+    db.query(Observation).filter(Observation.encounter_id == encounter_id).update(
+        {"encounter_id": None}
+    )
+    db.query(ActionItem).filter(ActionItem.encounter_id == encounter_id).update(
+        {"encounter_id": None}
+    )
+    db.query(Expense).filter(Expense.encounter_id == encounter_id).update(
+        {"encounter_id": None}
+    )
+    db.delete(e)
+    db.commit()
+    audit(db, "encounter_delete", "encounter", encounter_id)
+    return {"ok": True}
+
+
+class SplitBody(BaseModel):
+    document_ids: list[str] = Field(min_length=1)
+
+
+@router.post("/encounters/{encounter_id}/split", status_code=201)
+def split_encounter(encounter_id: str, body: SplitBody, db: Session = Depends(get_db),
+                    _=Depends(require_auth)):
+    """把选定单据拆分为新就诊(复制原就诊基本信息)。"""
+    src = db.get(Encounter, encounter_id)
+    if src is None:
+        raise HTTPException(status_code=404, detail="就诊不存在")
+    new = Encounter(
+        member_id=src.member_id,
+        encounter_date=src.encounter_date,
+        hospital=src.hospital,
+        department=src.department,
+        encounter_type=src.encounter_type,
+        source_type=src.source_type,
+    )
+    db.add(new)
+    db.flush()
+    moved = 0
+    for doc_id in body.document_ids:
+        doc = db.get(DocumentRef, doc_id)
+        if doc and doc.encounter_id == encounter_id:
+            doc.encounter_id = new.id
+            moved += 1
+    if moved == 0:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="没有属于该就诊的单据被移动")
+    db.commit()
+    audit(db, "encounter_split", "encounter", encounter_id, {"new_id": new.id, "moved": moved})
+    return {"new_encounter": to_dict(new, moved), "moved": moved}
+
+
+class MergeBody(BaseModel):
+    source_encounter_id: str
+
+
+@router.post("/encounters/{encounter_id}/merge")
+def merge_encounter(encounter_id: str, body: MergeBody, db: Session = Depends(get_db),
+                    _=Depends(require_auth)):
+    """把 source 就诊合并进目标就诊,source 删除。原件不动,只改关联。"""
+    target = db.get(Encounter, encounter_id)
+    source = db.get(Encounter, body.source_encounter_id)
+    if target is None or source is None:
+        raise HTTPException(status_code=404, detail="就诊不存在")
+    if target.id == source.id:
+        raise HTTPException(status_code=400, detail="不能与自身合并")
+    moved = db.query(DocumentRef).filter(DocumentRef.encounter_id == source.id).update(
+        {"encounter_id": target.id}
+    )
+    for model in (Observation, ActionItem, Expense):
+        db.query(model).filter(model.encounter_id == source.id).update(
+            {"encounter_id": target.id}
+        )
+    db.delete(source)
+    db.commit()
+    audit(db, "encounter_merge", "encounter", target.id,
+          {"source_id": body.source_encounter_id, "moved": moved})
+    return {"merged_into": target.id, "documents_moved": moved}
+
+
+@router.get("/timeline")
+def timeline(member_id: str | None = None, db: Session = Depends(get_db),
+             _=Depends(require_auth)):
+    """基础时间线:按就诊日期倒序的就诊卡片。"""
+    return _list_encounters(db, member_id)

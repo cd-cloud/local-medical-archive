@@ -1,0 +1,70 @@
+{
+  "checks": [
+    {
+      "check": "管理员登录",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "check": "API 默认需要登录",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "创建家庭成员",
+      "ok": true,
+      "detail": "01bd6930"
+    },
+    {
+      "check": "助手上传样本",
+      "ok": true,
+      "detail": "sha256=413eced84e0a…"
+    },
+    {
+      "check": "归档后端消费完成",
+      "ok": true,
+      "detail": "archive_document_id=1"
+    },
+    {
+      "check": "Paperless 中存在原件",
+      "ok": true,
+      "detail": "title=检验报告-虚构演示"
+    },
+    {
+      "check": "助手只保存通用引用",
+      "ok": true,
+      "detail": "backend=paperless"
+    },
+    {
+      "check": "就诊关联多份单据",
+      "ok": true,
+      "detail": "2 份"
+    },
+    {
+      "check": "拆分就诊",
+      "ok": true,
+      "detail": "新就诊 8d1c19bd"
+    },
+    {
+      "check": "合并就诊",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "受保护预览(已登录)",
+      "ok": true,
+      "detail": "122139 字节"
+    },
+    {
+      "check": "预览未登录被拒绝",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "时间线可见",
+      "ok": true,
+      "detail": "1 次就诊"
+    }
+  ],
+  "passed": true
+}
