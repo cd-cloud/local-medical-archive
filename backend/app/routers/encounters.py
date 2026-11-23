@@ -123,8 +123,14 @@ def update_encounter(encounter_id: str, body: EncounterBody, db: Session = Depen
     e.diagnosis_text = body.diagnosis_text
     e.summary_text = body.summary_text
     if member_changed:
-        # 跨成员移动就诊时,其下单据的成员归属同步更新
+        # 跨成员移动就诊时,其下单据/指标/待办的成员归属同步更新
         db.query(DocumentRef).filter(DocumentRef.encounter_id == e.id).update(
+            {"member_id": e.member_id}
+        )
+        db.query(Observation).filter(Observation.encounter_id == e.id).update(
+            {"member_id": e.member_id}
+        )
+        db.query(ActionItem).filter(ActionItem.encounter_id == e.id).update(
             {"member_id": e.member_id}
         )
     db.commit()
@@ -233,6 +239,8 @@ def merge_encounter(encounter_id: str, body: MergeBody, db: Session = Depends(ge
         raise HTTPException(status_code=404, detail="就诊不存在")
     if target.id == source.id:
         raise HTTPException(status_code=400, detail="不能与自身合并")
+    if target.member_id != source.member_id:
+        raise HTTPException(status_code=400, detail="不能合并不同成员的就诊")
     moved = db.query(DocumentRef).filter(DocumentRef.encounter_id == source.id).update(
         {"encounter_id": target.id}
     )

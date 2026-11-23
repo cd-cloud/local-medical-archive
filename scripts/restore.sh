@@ -24,8 +24,8 @@ echo "校验备份完整性…"
 ( cd "$SRC" && shasum -a 256 -c checksums.txt --quiet ) || {
   echo "校验和不匹配,备份可能已损坏" >&2; exit 1; }
 
-# 检测现有数据:paperless media 卷非空即视为"非全新环境"
-EXISTING=$($COMPOSE exec -T paperless sh -c \
+# 检测现有数据:用一次性容器挂卷检测(容器停止时 exec 会失败并误判为全新)
+EXISTING=$($COMPOSE run --rm --no-deps paperless sh -c \
   'ls /usr/src/paperless/media/documents/originals/ 2>/dev/null | head -1' 2>/dev/null || true)
 if [ -n "$EXISTING" ] && [ "$WIPE" != "--wipe" ]; then
   echo "检测到目标环境已有数据。为避免半恢复状态,已中止。" >&2

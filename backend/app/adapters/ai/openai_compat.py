@@ -24,9 +24,18 @@ _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "ollama", "host.docker.internal
 
 
 def is_local_endpoint(base_url: str) -> bool:
+    """仅本机/内网端点视为本地;解析失败一律按远程处理( fail-safe )。"""
+    import ipaddress
+
     host = urlparse(base_url).hostname or ""
-    return host in _LOCAL_HOSTS or host.endswith(".internal") or host.startswith("192.168.") \
-        or host.startswith("10.") or host.startswith("172.")
+    if host in _LOCAL_HOSTS or host.endswith(".internal"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # 域名(非 .internal)按远程处理
+    # is_private 正确覆盖 10/8、172.16/12、192.168/16、loopback、link-local
+    return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
 class OpenAICompatProvider:
@@ -84,6 +93,8 @@ class OpenAICompatProvider:
             payload = json.loads(content)
         except (KeyError, IndexError, json.JSONDecodeError) as exc:
             raise AIUnavailableError("AI 返回格式异常,未产生建议") from exc
+        if not isinstance(payload, dict):
+            raise AIUnavailableError("AI 返回格式异常(非 JSON 对象),未产生建议")
         return AIProposalDraft(
             task_type=task_type,
             payload=payload,

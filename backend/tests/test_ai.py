@@ -114,7 +114,7 @@ class TestProposalFlow:
         from app.models import Encounter
         e = db.get(Encounter, enc["id"])
         assert e.summary_text == "患者因高血压复诊,血压控制平稳。"
-        assert e.source_type == "ai_confirmed"  # 来源标记
+        assert e.source_type == "mixed"  # 手工就诊 + AI 摘要 → mixed(见二轮审阅 #7)
         assert p.status == "accepted" and p.reviewed_at
 
         # 重复处理被拒

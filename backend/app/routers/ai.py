@@ -9,9 +9,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..adapters.ai import AIUnavailableError, get_ai_provider
+from ..adapters.archive.base import DocumentArchiveAdapter
 from ..auth import audit, require_auth
 from ..config import get_settings
 from ..db import get_db
+from ..deps import get_archive_adapter
 from ..models import AIProposal, DocumentRef, Encounter
 from ..services import ai as ai_svc
 
@@ -21,13 +23,13 @@ router = APIRouter(prefix="/api/ai", tags=["ai"])
 @router.get("/status")
 def status(db: Session = Depends(get_db), _=Depends(require_auth)):
     settings = get_settings()
-    enabled = False
-    error = None
-    provider = get_ai_provider(settings)
     try:
-        # 构造即完成护栏校验;不实际调用
+        provider = get_ai_provider(settings)
         enabled = provider.provider_name != "none"
+        error = None
     except AIUnavailableError as exc:
+        # 配置被护栏拒绝(如忘开 AI_ALLOW_REMOTE):明确展示指引而非 500
+        enabled = False
         error = str(exc)
     return {
         "enabled": enabled,
@@ -47,13 +49,27 @@ class ProposalBody(BaseModel):
     target_id: str
 
 
+# 任务类型与目标的合法组合
+_ALLOWED_COMBOS = {
+    ("document_classification", "document"),
+    ("encounter_summary", "encounter"),
+    ("action_item_candidates", "encounter"),
+}
+
+
 @router.post("/proposals", status_code=201)
 def create_proposal(body: ProposalBody, db: Session = Depends(get_db),
+                    archive: DocumentArchiveAdapter = Depends(get_archive_adapter),
                     _=Depends(require_auth)):
     settings = get_settings()
-    provider = get_ai_provider(settings)
+    try:
+        provider = get_ai_provider(settings)
+    except AIUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
     if provider.provider_name == "none":
         raise HTTPException(status_code=503, detail="AI 未启用(AI_ENABLED=false)")
+    if (body.task_type, body.target_type) not in _ALLOWED_COMBOS:
+        raise HTTPException(status_code=400, detail="该任务类型不支持此目标")
 
     # 组装上下文(在后端取 OCR 文本,不经前端)
     source_document_id = None
@@ -63,10 +79,8 @@ def create_proposal(body: ProposalBody, db: Session = Depends(get_db),
             raise HTTPException(status_code=404, detail="单据不存在")
         ocr_text = None
         if target.archive_document_id:
-            from ..deps import get_archive_adapter
-
             try:
-                ocr_text = get_archive_adapter().get_ocr_text(target.archive_document_id)
+                ocr_text = archive.get_ocr_text(target.archive_document_id)
             except Exception:
                 ocr_text = None
         context = {"ocr_text": ocr_text or target.title or ""}
@@ -77,9 +91,6 @@ def create_proposal(body: ProposalBody, db: Session = Depends(get_db),
             raise HTTPException(status_code=404, detail="就诊不存在")
         docs = db.query(DocumentRef).filter(DocumentRef.encounter_id == target.id).all()
         # 上下文包含各单据的 OCR 文本(截断),否则模型只能看到标题
-        from ..deps import get_archive_adapter
-
-        archive = get_archive_adapter()
         parts = []
         budget = 6000
         for d in docs:

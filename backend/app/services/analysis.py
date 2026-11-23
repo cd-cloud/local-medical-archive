@@ -27,6 +27,13 @@ from ..models import (
     Observation,
 )
 
+# 单据类型白名单(FR-04 预置类型)
+DOC_TYPES_VALID = {
+    "outpatient_record", "emergency_record", "discharge_summary", "prescription",
+    "lab_report", "imaging_report", "pathology_report", "invoice",
+    "reimbursement", "other",
+}
+
 
 def _serialize(result: AnalysisResult) -> dict:
     return {

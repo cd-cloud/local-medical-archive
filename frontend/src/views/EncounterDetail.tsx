@@ -46,7 +46,8 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
   if (!encounter || !summary) return <Spinner />;
 
   const docs = encounter.documents ?? [];
-  const others = allEncounters.filter((e) => e.id !== id);
+  const others = allEncounters.filter(
+    (e) => e.id !== id && e.member_id === encounter.member_id);
 
   function toggle(docId: string) {
     const next = new Set(checked);

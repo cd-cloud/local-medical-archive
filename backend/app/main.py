@@ -87,16 +87,19 @@ def health() -> dict:
 def meta() -> dict:
     """设置页所需的公开元信息;不包含任何密钥。"""
     settings = get_settings()
-    from .adapters.ai import get_ai_provider
+    from .adapters.ai import AIUnavailableError, get_ai_provider
 
-    provider = get_ai_provider(settings)
+    try:
+        provider_name = get_ai_provider(settings).provider_name
+    except AIUnavailableError:
+        provider_name = "none"  # 配置被护栏拒绝时按未启用展示,详情见 /api/ai/status
     return {
         "archive_backend": settings.archive_backend,
         "medical_analysis_provider": settings.medical_analysis_provider,
         "fhir_mapping_version": MAPPING_VERSION,
         "ai": {
-            "enabled": provider.provider_name != "none",
-            "provider": provider.provider_name,
+            "enabled": provider_name != "none",
+            "provider": provider_name,
             "remote_allowed": settings.ai_allow_remote,
         },
         "rules_analyzer_version": RuleBasedMedicalAnalysisAdapter.provider_name,

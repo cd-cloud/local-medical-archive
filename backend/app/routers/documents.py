@@ -168,9 +168,18 @@ class AssignBody(BaseModel):
 @router.patch("/{doc_id}")
 def update_document(doc_id: str, body: AssignBody, db: Session = Depends(get_db),
                     _=Depends(require_auth)):
+    from ..models import Encounter
+
     ref = db.get(DocumentRef, doc_id)
     if ref is None:
         raise HTTPException(status_code=404, detail="单据不存在")
+    if body.encounter_id is not None:
+        enc = db.get(Encounter, body.encounter_id)
+        if enc is None:
+            raise HTTPException(status_code=400, detail="就诊不存在")
+        # 待认领单据(无成员)移入就诊时回填成员归属
+        if ref.member_id is None:
+            ref.member_id = enc.member_id
     ref.encounter_id = body.encounter_id
     if body.document_type is not None:
         ref.document_type = body.document_type

@@ -119,7 +119,12 @@ def accept_proposal(db: Session, proposal: AIProposal,
         doc = db.get(DocumentRef, proposal.target_id)
         if doc is None:
             raise ValueError("目标单据不存在")
-        doc.document_type = payload.get("document_type")
+        doc_type = payload.get("document_type")
+        from ..services.analysis import DOC_TYPES_VALID
+
+        if doc_type not in DOC_TYPES_VALID:
+            raise ValueError(f"非法单据类型: {doc_type}")
+        doc.document_type = doc_type
         result = {"updated": "document", "field": "document_type",
                   "value": doc.document_type}
 
@@ -131,11 +136,18 @@ def accept_proposal(db: Session, proposal: AIProposal,
         if not summary:
             raise ValueError("摘要不能为空")
         enc.summary_text = summary
-        enc.source_type = "ai_confirmed"
+        # 来源标记:全手工的就诊被 AI 摘要确认后标 mixed,避免手工诊断被误标为 AI
+        enc.source_type = "ai_confirmed" if enc.source_type == "ai_confirmed" else (
+            "mixed" if enc.source_type == "manual" else enc.source_type
+        )
         result = {"updated": "encounter", "field": "summary_text"}
 
     elif proposal.task_type == "action_item_candidates":
-        enc = db.get(Encounter, proposal.target_id) if proposal.target_type == "encounter" else None
+        if proposal.target_type != "encounter":
+            raise ValueError("待办候选只能关联就诊")
+        enc = db.get(Encounter, proposal.target_id)
+        if enc is None:
+            raise ValueError("目标就诊不存在")
         created = []
         for item in payload.get("items", []):
             title = (item.get("title") or "").strip()
@@ -148,8 +160,8 @@ def accept_proposal(db: Session, proposal: AIProposal,
                 except ValueError:
                     due = None
             t = ActionItem(
-                member_id=enc.member_id if enc else payload.get("member_id"),
-                encounter_id=enc.id if enc else None,
+                member_id=enc.member_id,  # 归属字段只能来自就诊,不取 AI 输出
+                encounter_id=enc.id,
                 source_document_id=proposal.source_document_id,
                 action_type=item.get("action_type") or "other",
                 title=title,
