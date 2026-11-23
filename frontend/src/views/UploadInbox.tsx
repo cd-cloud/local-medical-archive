@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, DOC_TYPE_LABELS, STATUS_LABELS, type DocumentRef, type Member } from "../api";
+import AnalysisPanel from "../components/AnalysisPanel";
 
 type UploadResult = {
   filename: string;
@@ -20,6 +21,7 @@ export default function UploadInbox({ members }: { members: Member[] }) {
   const [encounters, setEncounters] = useState<{ id: string; label: string }[]>([]);
   const [backendDown, setBackendDown] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [analyzingDoc, setAnalyzingDoc] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   async function refresh() {
@@ -200,6 +202,10 @@ export default function UploadInbox({ members }: { members: Member[] }) {
                 </button>
               )}
               <span className="flex-1" />
+              <button className="text-xs text-blue-600 underline"
+                onClick={() => setAnalyzingDoc(d.id)}>
+                分析
+              </button>
               <a
                 className="text-xs text-blue-600 underline"
                 href={`/api/documents/${d.id}/preview`}
@@ -222,6 +228,10 @@ export default function UploadInbox({ members }: { members: Member[] }) {
           ))}
         </ul>
       </section>
+
+      {analyzingDoc && (
+        <AnalysisPanel docId={analyzingDoc} onClose={() => { setAnalyzingDoc(null); refresh(); }} />
+      )}
     </div>
   );
 }

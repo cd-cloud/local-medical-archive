@@ -163,6 +163,12 @@ class PaperlessAdapter:
     def reconcile_document(self, document_id: str) -> ArchiveDocument:
         return self.get_document(document_id)
 
+    def get_ocr_text(self, document_id: str) -> str | None:
+        resp = self._request("GET", f"/api/documents/{document_id}/")
+        resp.raise_for_status()
+        content = resp.json().get("content")
+        return content or None
+
     def export_for_migration(self, document_id: str) -> dict:
         doc = self.get_document(document_id)
         return {

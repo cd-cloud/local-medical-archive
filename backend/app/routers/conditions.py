@@ -1,0 +1,182 @@
+"""疾病分类与疾病档案路由。"""
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from ..auth import audit, require_auth
+from ..db import get_db
+from ..models import (
+    ActionItem,
+    Condition,
+    DocumentCondition,
+    DocumentRef,
+    Encounter,
+    EncounterCondition,
+    Expense,
+    Observation,
+)
+
+router = APIRouter(prefix="/api/conditions", tags=["conditions"])
+
+
+class ConditionBody(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    parent_id: str | None = None
+    aliases: list[str] = []
+    is_active: bool = True
+
+
+def to_dict(c: Condition) -> dict:
+    return {
+        "id": c.id,
+        "name": c.name,
+        "parent_id": c.parent_id,
+        "aliases": c.aliases or [],
+        "is_active": c.is_active,
+    }
+
+
+@router.get("")
+def list_conditions(include_inactive: bool = False, db: Session = Depends(get_db),
+                    _=Depends(require_auth)):
+    q = db.query(Condition)
+    if not include_inactive:
+        q = q.filter(Condition.is_active.is_(True))
+    return [to_dict(c) for c in q.order_by(Condition.name)]
+
+
+@router.post("", status_code=201)
+def create_condition(body: ConditionBody, db: Session = Depends(get_db),
+                     _=Depends(require_auth)):
+    c = Condition(**body.model_dump())
+    db.add(c)
+    db.commit()
+    audit(db, "condition_create", "condition", c.id)
+    return to_dict(c)
+
+
+@router.patch("/{condition_id}")
+def update_condition(condition_id: str, body: ConditionBody, db: Session = Depends(get_db),
+                     _=Depends(require_auth)):
+    c = db.get(Condition, condition_id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="疾病不存在")
+    for k, v in body.model_dump().items():
+        setattr(c, k, v)
+    db.commit()
+    return to_dict(c)
+
+
+class LinkBody(BaseModel):
+    target: str = Field(pattern="^(encounter|document)$")
+    target_id: str
+    source_type: str = "manual"
+    source_document_id: str | None = None
+    source_snippet: str | None = None
+
+
+@router.post("/{condition_id}/link", status_code=201)
+def link_condition(condition_id: str, body: LinkBody, db: Session = Depends(get_db),
+                   _=Depends(require_auth)):
+    """人工关联疾病到就诊或单据(人工关联即已确认)。"""
+    c = db.get(Condition, condition_id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="疾病不存在")
+    from datetime import datetime, timezone
+
+    now = datetime.now(timezone.utc)
+    if body.target == "encounter":
+        if db.get(Encounter, body.target_id) is None:
+            raise HTTPException(status_code=404, detail="就诊不存在")
+        link = EncounterCondition(
+            encounter_id=body.target_id, condition_id=condition_id,
+            source_type=body.source_type, source_document_id=body.source_document_id,
+            source_snippet=body.source_snippet, is_confirmed=True, confirmed_at=now,
+        )
+    else:
+        if db.get(DocumentRef, body.target_id) is None:
+            raise HTTPException(status_code=404, detail="单据不存在")
+        link = DocumentCondition(
+            document_id=body.target_id, condition_id=condition_id,
+            source_type=body.source_type, source_document_id=body.source_document_id,
+            source_snippet=body.source_snippet, is_confirmed=True, confirmed_at=now,
+        )
+    db.add(link)
+    db.commit()
+    audit(db, "condition_link", "condition", condition_id,
+          {"target": body.target, "target_id": body.target_id})
+    return {"id": link.id}
+
+
+@router.get("/{condition_id}/archive")
+def condition_archive(condition_id: str, db: Session = Depends(get_db),
+                      _=Depends(require_auth)):
+    """疾病档案:相关就诊、单据、指标、待办、费用汇总。"""
+    c = db.get(Condition, condition_id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="疾病不存在")
+
+    enc_ids = [r[0] for r in db.query(EncounterCondition.encounter_id)
+               .filter(EncounterCondition.condition_id == condition_id)]
+    doc_ids = [r[0] for r in db.query(DocumentCondition.document_id)
+               .filter(DocumentCondition.condition_id == condition_id)]
+    encounters = db.query(Encounter).filter(Encounter.id.in_(enc_ids)).all() if enc_ids else []
+    documents = db.query(DocumentRef).filter(DocumentRef.id.in_(doc_ids)).all() if doc_ids else []
+    observations = (
+        db.query(Observation).filter(Observation.encounter_id.in_(enc_ids)).all()
+        if enc_ids else []
+    )
+    todos = (
+        db.query(ActionItem).filter(ActionItem.encounter_id.in_(enc_ids)).all()
+        if enc_ids else []
+    )
+    expenses = (
+        db.query(Expense).filter(Expense.encounter_id.in_(enc_ids)).all() if enc_ids else []
+    )
+    confirmed_expenses = [e for e in expenses if e.is_confirmed]
+    return {
+        "condition": to_dict(c),
+        "encounters": [
+            {"id": e.id, "encounter_date": e.encounter_date.date().isoformat() if e.encounter_date else None,
+             "hospital": e.hospital, "department": e.department,
+             "diagnosis_text": e.diagnosis_text}
+            for e in encounters
+        ],
+        "documents": [
+            {"id": d.id, "title": d.title, "document_type": d.document_type,
+             "document_date": d.document_date.date().isoformat() if d.document_date else None}
+            for d in documents
+        ],
+        "observation_count": len(observations),
+        "action_items": [
+            {"id": t.id, "title": t.title, "status": t.status,
+             "due_at": t.due_at.date().isoformat() if t.due_at else None}
+            for t in todos
+        ],
+        "expense_summary": {
+            "count": len(confirmed_expenses),
+            "total_cents": sum(e.total_amount_cents or 0 for e in confirmed_expenses),
+            "self_pay_cents": sum(e.self_pay_amount_cents or 0 for e in confirmed_expenses),
+        },
+    }
+
+
+@router.get("/filters/unconfirmed")
+def unconfirmed_links(db: Session = Depends(get_db), _=Depends(require_auth)):
+    """待确认疾病关联 + 未分类入口。"""
+    pending_enc = db.query(EncounterCondition).filter(
+        EncounterCondition.is_confirmed.is_(False)).all()
+    pending_doc = db.query(DocumentCondition).filter(
+        DocumentCondition.is_confirmed.is_(False)).all()
+    return {
+        "pending_encounter_links": [
+            {"id": l.id, "encounter_id": l.encounter_id, "condition_id": l.condition_id,
+             "source_type": l.source_type, "source_snippet": l.source_snippet}
+            for l in pending_enc
+        ],
+        "pending_document_links": [
+            {"id": l.id, "document_id": l.document_id, "condition_id": l.condition_id,
+             "source_type": l.source_type, "source_snippet": l.source_snippet}
+            for l in pending_doc
+        ],
+    }

@@ -1,0 +1,221 @@
+"""医疗分析业务:执行分析、持久化运行记录、候选确认。
+
+铁律(PRD FR-14 / §10.3):
+- 分析输出只是候选,存 analysis_runs.output_json;
+- 确认后才写入正式记录(Observation/Condition 关联/费用/单据字段),
+  正式记录带来源与 is_confirmed=True;
+- 重新分析只产生新的 AnalysisRun,绝不覆盖已确认数据。
+"""
+from __future__ import annotations
+
+import uuid
+from dataclasses import asdict
+from datetime import datetime, timezone
+
+from sqlalchemy.orm import Session
+
+from ..adapters.analysis.base import AnalysisResult, MedicalAnalysisAdapter
+from ..adapters.archive.base import DocumentArchiveAdapter
+from ..adapters.analysis.base import DocumentReference
+from ..models import (
+    AnalysisRun,
+    Condition,
+    DocumentCondition,
+    DocumentRef,
+    Expense,
+    Indicator,
+    Observation,
+)
+
+
+def _serialize(result: AnalysisResult) -> dict:
+    return {
+        "status": result.status,
+        "candidates": [
+            {
+                "kind": c.kind,
+                "value": c.value,
+                "provider": c.provider,
+                "provider_version": c.provider_version,
+                "confidence": c.confidence,
+                "source": {"page": c.source.page, "snippet": c.source.snippet},
+            }
+            for c in result.candidates
+        ],
+        "warnings": result.warnings,
+        "error_code": result.error_code,
+    }
+
+
+def run_analysis(
+    db: Session,
+    archive: DocumentArchiveAdapter,
+    analyzer: MedicalAnalysisAdapter,
+    doc: DocumentRef,
+    profile: str = "default",
+) -> AnalysisRun:
+    """对单据执行一次分析,持久化 AnalysisRun。失败也记录,不阻塞归档。"""
+    run = AnalysisRun(
+        id=str(uuid.uuid4()),
+        document_id=doc.id,
+        provider=analyzer.provider_name,
+        analysis_profile=profile,
+        status="running",
+        started_at=datetime.now(timezone.utc),
+    )
+    db.add(run)
+    db.commit()
+
+    ocr_text = None
+    if doc.archive_document_id:
+        try:
+            ocr_text = archive.get_ocr_text(doc.archive_document_id)
+        except Exception:
+            ocr_text = None  # 归档不可用不阻塞: analyzer 会得到 no_input
+
+    result = analyzer.analyze_document(
+        DocumentReference(document_id=doc.id, ocr_text=ocr_text, mime_type=doc.mime_type),
+        analysis_profile=profile,
+    )
+    run.provider_version = result.provider_version
+    run.status = result.status
+    run.output_json = _serialize(result)
+    run.warnings_json = result.warnings
+    run.error_code = result.error_code
+    run.completed_at = datetime.now(timezone.utc)
+    doc.analysis_status = "done" if result.status == "success" else "failed"
+    db.commit()
+    return run
+
+
+def confirm_candidate(
+    db: Session,
+    run: AnalysisRun,
+    candidate_index: int,
+    overrides: dict | None = None,
+) -> dict:
+    """确认一条候选,写入正式记录。返回创建/更新的记录描述。
+
+    overrides 允许用户在确认前修正候选值(如指标名、数值)。
+    """
+    output = run.output_json or {}
+    candidates = output.get("candidates", [])
+    if candidate_index < 0 or candidate_index >= len(candidates):
+        raise IndexError("候选序号越界")
+    cand = candidates[candidate_index]
+    value = {**cand.get("value", {}), **(overrides or {})}
+    doc = db.get(DocumentRef, run.document_id)
+    now = datetime.now(timezone.utc)
+    source = cand.get("source") or {}
+
+    if cand["kind"] == "document_type":
+        doc.document_type = value.get("document_type")
+        db.commit()
+        return {"updated": "document", "field": "document_type", "value": doc.document_type}
+
+    if cand["kind"] == "date":
+        doc.document_date = datetime.fromisoformat(value["date"])
+        db.commit()
+        return {"updated": "document", "field": "document_date", "value": value["date"]}
+
+    if cand["kind"] == "hospital":
+        doc.hospital = value.get("hospital")
+        db.commit()
+        return {"updated": "document", "field": "hospital", "value": doc.hospital}
+
+    if cand["kind"] == "observation":
+        name = (value.get("name") or "").strip()
+        if not name:
+            raise ValueError("指标名不能为空")
+        indicator = _match_indicator(db, name)
+        if indicator is None:
+            indicator = Indicator(canonical_name=name, aliases=[], common_units=[])
+            db.add(indicator)
+            db.flush()
+        obs = Observation(
+            member_id=doc.member_id,
+            encounter_id=doc.encounter_id,
+            indicator_id=indicator.id,
+            document_id=doc.id,
+            observed_at=doc.document_date or doc.created_at,
+            value_numeric=value.get("value_numeric"),
+            value_text=value.get("value_text"),
+            unit=value.get("unit"),
+            reference_low=value.get("reference_low"),
+            reference_high=value.get("reference_high"),
+            reference_text=value.get("reference_text"),
+            hospital_or_lab=doc.hospital,
+            source_page=source.get("page"),
+            source_snippet=source.get("snippet"),
+            source_type=cand.get("provider", "rule"),
+            is_confirmed=True,
+            confirmed_at=now,
+        )
+        if obs.value_numeric is None and not obs.value_text:
+            raise ValueError("数值与文本结果至少需要一个")
+        db.add(obs)
+        db.commit()
+        return {"created": "observation", "id": obs.id}
+
+    if cand["kind"] == "condition_link":
+        name = (value.get("name") or "").strip()
+        if not name:
+            raise ValueError("疾病名不能为空")
+        condition = _match_condition(db, name)
+        if condition is None:
+            condition = Condition(name=name, aliases=[])
+            db.add(condition)
+            db.flush()
+        link = DocumentCondition(
+            document_id=doc.id,
+            condition_id=condition.id,
+            source_type=cand.get("provider", "rule"),
+            source_document_id=doc.id,
+            source_snippet=source.get("snippet"),
+            is_confirmed=True,
+            confirmed_at=now,
+        )
+        db.add(link)
+        db.commit()
+        return {"created": "document_condition", "id": link.id, "condition_id": condition.id}
+
+    if cand["kind"] == "expense":
+        amount = value.get("amount_yuan")
+        expense = Expense(
+            encounter_id=doc.encounter_id,
+            document_id=doc.id,
+            expense_date=doc.document_date,
+            total_amount_cents=int(round(float(amount) * 100)) if amount is not None else None,
+            source_page=source.get("page"),
+            source_snippet=source.get("snippet"),
+            source_type=cand.get("provider", "rule"),
+            is_confirmed=True,
+        )
+        db.add(expense)
+        db.commit()
+        return {"created": "expense", "id": expense.id}
+
+    raise ValueError(f"不支持确认的候选类型: {cand['kind']}")
+
+
+def _match_indicator(db: Session, name: str) -> Indicator | None:
+    """按标准名或别名匹配指标(别名归一,不修改原始报告文本)。
+
+    候选名可能带缩写(如"肌酐 Cr"),按整名与空格分词逐一匹配。
+    """
+    tokens = [t for t in name.replace("(", " ").replace(")", " ").split() if t]
+    candidates = [name.strip(), *tokens]
+    for ind in db.query(Indicator).filter(Indicator.is_active.is_(True)):
+        names = [ind.canonical_name, *(ind.aliases or [])]
+        for cand in candidates:
+            for n in names:
+                if cand == n or cand.lower() == n.lower():
+                    return ind
+    return None
+
+
+def _match_condition(db: Session, name: str) -> Condition | None:
+    for cond in db.query(Condition).filter(Condition.is_active.is_(True)):
+        if cond.name == name or name in (cond.aliases or []):
+            return cond
+    return None

@@ -1,0 +1,55 @@
+{
+  "checks": [
+    {
+      "check": "AC-03 照片归档消费",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-03 统一搜索找到原件",
+      "ok": true,
+      "detail": "全文命中 3;结构化分组正常"
+    },
+    {
+      "check": "AC-15 规则分析产生候选",
+      "ok": true,
+      "detail": "provider=rule 候选 6 条"
+    },
+    {
+      "check": "AC-15 候选确认写入正式记录",
+      "ok": true,
+      "detail": "49c3c01d"
+    },
+    {
+      "check": "AC-15 重新分析不覆盖已确认",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-05 两个疾病档案均查到该就诊",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-06 趋势三条已确认记录",
+      "ok": true,
+      "detail": "单位分组 {'mg/dL': 1, 'umol/L': 3}"
+    },
+    {
+      "check": "AC-06 不同单位不静默混合",
+      "ok": true,
+      "detail": "不同单位的数据已分组,未做换算;如需合并请先确认换算规则。"
+    },
+    {
+      "check": "AC-06 趋势含参考区间/医院",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "组合筛选(成员+疾病+日期)",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "passed": true
+}

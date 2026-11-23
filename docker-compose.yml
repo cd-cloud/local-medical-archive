@@ -9,7 +9,7 @@ services:
     ports:
       # ALLOW_LAN=false 时仅绑定本机
       - "127.0.0.1:${APP_PORT:-8088}:8088"
-    env_file: .env
+    env_file: ${APP_ENV_FILE:-.env}
     volumes:
       - assistant-data:/data
     depends_on:
@@ -20,10 +20,10 @@ services:
   paperless:
     build: ./deploy/paperless
     image: local-medical-archive/paperless:2.18-chi
-    env_file: .env
+    env_file: ${APP_ENV_FILE:-.env}
     ports:
       # 管理界面与 API;默认仅本机
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${PAPERLESS_HOST_PORT:-8000}:8000"
     environment:
       PAPERLESS_REDIS: redis://broker:6379
       PAPERLESS_DBHOST: db

@@ -109,6 +109,10 @@ class DocumentArchiveAdapter(Protocol):
         """返回 (文件流, mime_type)。调用方负责关闭流。"""
         ...
 
+    def get_ocr_text(self, document_id: str) -> str | None:
+        """返回归档后端的 OCR 全文;没有则返回 None。医疗分析的唯一文本来源。"""
+        ...
+
     def reconcile_document(self, document_id: str) -> ArchiveDocument:
         """重新拉取后端状态,用于手动重新同步。"""
         ...

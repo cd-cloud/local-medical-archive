@@ -20,13 +20,14 @@
 - 医疗分析:规则兜底必备,MedMe parser 经 M0 验证后可选接入(ADR-0002);
 - FHIR:版本化映射 `r4-local-v1`(docs/fhir-mapping.md),不等同完整 FHIR 合规。
 
-## 开发(M0)
+## 开发(M2)
 
 ```bash
 # 后端(Python 3.12)
 cd backend
 uv venv --python 3.12 .venv && uv pip install -e ".[dev]"
 .venv/bin/python -m pytest            # 单元 + 契约(Fake)测试
+.venv/bin/python -m pytest -m medme   # MedMe 适配器回归(需先 scripts/setup_medme.sh)
 .venv/bin/python -m alembic upgrade head
 .venv/bin/uvicorn app.main:app --reload --port 8088
 
@@ -44,6 +45,22 @@ backend/.venv/bin/python scripts/seed_demo.py load|clear
 
 # MedMe 桥接(可选,需 Rust;自动使用 .tools/medme-src 固定提交)
 scripts/setup_medme.sh                # 克隆固定提交并构建桥接
+```
+
+## 端到端验证(不污染你的数据)
+
+验证脚本使用**独立 Compose 项目**(独立端口 8089/8001、独立数据卷):
+
+```bash
+source scripts/env.sh
+export COMPOSE_PROJECT_NAME=lma-verify APP_ENV_FILE=.env.verify
+docker compose --env-file .env.verify up -d
+backend/.venv/bin/python scripts/setup_paperless_token.py \
+    --base-url http://localhost:8001 --env-file .env.verify
+docker compose --env-file .env.verify up -d assistant
+backend/.venv/bin/python scripts/verify_m1.py --port 8089 --password m1-verify-password
+backend/.venv/bin/python scripts/verify_m2.py --port 8089 --password m1-verify-password
+# 清理:docker compose --env-file .env.verify down -v
 ```
 
 ## Docker Compose(默认部署)

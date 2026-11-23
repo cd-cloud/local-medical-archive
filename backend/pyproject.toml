@@ -34,8 +34,9 @@ testpaths = ["tests"]
 markers = [
     "contract: 归档适配器契约测试(同一套用例运行于 Fake 与 Paperless)",
     "live: 需要真实外部服务(Docker/Paperless)的测试,默认跳过",
+    "medme: 需要 MedMe 桥接二进制的回归测试(scripts/setup_medme.sh 构建),默认跳过",
 ]
-addopts = "-m 'not live'"
+addopts = "-m 'not live and not medme'"
 
 [tool.ruff]
 target-version = "py312"

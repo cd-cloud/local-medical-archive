@@ -31,6 +31,7 @@ class FakeAdapter:
         self._task_completes_after = task_completes_after
         self.available = available
         self._checksums: dict[str, str] = {}
+        self._ocr_texts: dict[str, str] = {}
 
     def _check(self):
         if not self.available:
@@ -127,6 +128,18 @@ class FakeAdapter:
 
     def reconcile_document(self, document_id: str) -> ArchiveDocument:
         return self.get_document(document_id)
+
+    def get_ocr_text(self, document_id: str) -> str | None:
+        # Fake 不真正 OCR;测试可通过 upload 时的文本内容模拟
+        doc = self.get_document(document_id)
+        text = self._ocr_texts.get(doc.archive_document_id)
+        return text
+
+    _ocr_texts: dict[str, str]
+
+    def set_ocr_text(self, document_id: str, text: str) -> None:
+        """测试辅助:为已上传文档设置 OCR 文本。"""
+        self._ocr_texts[document_id] = text
 
     def export_for_migration(self, document_id: str) -> dict:
         doc = self.get_document(document_id)

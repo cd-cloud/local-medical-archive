@@ -3,8 +3,11 @@ import { api, setCsrf, type Member } from "./api";
 import Login from "./views/Login";
 import UploadInbox from "./views/UploadInbox";
 import Timeline from "./views/Timeline";
+import Conditions from "./views/Conditions";
+import Indicators from "./views/Indicators";
+import Search from "./views/Search";
 
-type View = "timeline" | "upload" | "members" | "settings";
+type View = "timeline" | "upload" | "conditions" | "indicators" | "search" | "members" | "settings";
 
 type Meta = {
   archive_backend: string;
@@ -41,6 +44,9 @@ export default function App() {
   const tabs: { key: View; label: string }[] = [
     { key: "timeline", label: "就诊时间线" },
     { key: "upload", label: "上传 / 收件箱" },
+    { key: "conditions", label: "疾病档案" },
+    { key: "indicators", label: "指标档案" },
+    { key: "search", label: "搜索" },
     { key: "members", label: "家庭成员" },
     { key: "settings", label: "设置" },
   ];
@@ -77,6 +83,9 @@ export default function App() {
 
       {view === "timeline" && <Timeline members={members} />}
       {view === "upload" && <UploadInbox members={members} />}
+      {view === "conditions" && <Conditions />}
+      {view === "indicators" && <Indicators members={members} />}
+      {view === "search" && <Search members={members} />}
       {view === "members" && <Members members={members} onChange={setMembers} />}
       {view === "settings" && meta && <Settings meta={meta} />}
 
