@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Member } from "../api";
+import { navigate } from "../router";
+import { Badge, Button, Card, EmptyState, PageHeader, Spinner } from "../ui";
 
 type Todo = {
   id: string; title: string; action_type: string; status: string;
@@ -20,11 +22,7 @@ const TODO_TYPE: Record<string, string> = {
   reimbursement: "报销", other: "其他",
 };
 
-/** 首页:近期就诊、待办、待整理、待确认、本年费用、快捷上传。 */
-export default function Home({ members, onNavigate }: {
-  members: Member[];
-  onNavigate: (view: string) => void;
-}) {
+export default function Home({ members }: { members: Member[] }) {
   const [memberId, setMemberId] = useState("");
   const [data, setData] = useState<HomeData | null>(null);
 
@@ -33,101 +31,122 @@ export default function Home({ members, onNavigate }: {
     api.get<HomeData>(`/api/home${q}`).then(setData).catch(() => {});
   }, [memberId]);
 
-  if (!data) return <p className="text-sm text-gray-500">加载中…</p>;
+  if (!data) return <Spinner />;
+
+  const empty = data.recent_encounters.length === 0 && data.inbox_count === 0;
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2">
-        <h2 className="text-lg font-semibold">首页</h2>
-        <span className="flex-1" />
-        <select className="rounded border p-1 text-sm" value={memberId}
-          onChange={(e) => setMemberId(e.target.value)}>
-          <option value="">全部成员</option>
-          {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-        </select>
-        <button className="rounded bg-blue-600 px-3 py-1 text-sm text-white"
-          onClick={() => onNavigate("upload")}>
-          上传单据
-        </button>
-      </div>
+    <div>
+      <PageHeader
+        title="首页"
+        desc="就诊资料的总览与今日事项"
+        actions={
+          <>
+            <select className="rounded-lg border border-line bg-surface px-3 py-2 text-sm"
+              value={memberId} onChange={(e) => setMemberId(e.target.value)}>
+              <option value="">全部成员</option>
+              {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
+            </select>
+            <Button onClick={() => navigate("inbox")}>上传单据</Button>
+          </>
+        }
+      />
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <StatCard label="待整理单据" value={data.inbox_count} warn={data.inbox_count > 0}
-          onClick={() => onNavigate("upload")} />
-        <StatCard label="待确认记录" value={data.pending_confirmations.total}
-          warn={data.pending_confirmations.total > 0} onClick={() => onNavigate("upload")} />
-        <StatCard label="逾期待办" value={data.overdue_todos.length}
-          warn={data.overdue_todos.length > 0} onClick={() => onNavigate("todos")} />
-        <StatCard label={`${data.year_expense.year} 年费用`}
-          value={`¥${(data.year_expense.total_cents / 100).toFixed(2)}`}
-          onClick={() => onNavigate("expenses")} />
-      </div>
-
-      {data.overdue_todos.length > 0 && (
-        <section className="rounded border border-red-200 bg-red-50 p-4">
-          <h3 className="font-semibold text-red-800">逾期待办</h3>
-          <ul className="mt-1 text-sm">
-            {data.overdue_todos.map((t) => (
-              <li key={t.id} className="py-0.5">
-                <span className="mr-1 rounded bg-red-100 px-1 text-xs text-red-700">
-                  {TODO_TYPE[t.action_type] ?? t.action_type}
-                </span>
-                {t.title} <span className="text-xs text-red-600">截止 {t.due_at}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
+      {empty && (
+        <EmptyState
+          title="还没有任何资料"
+          hint="第一步:到「设置」添加家庭成员;第二步:上传就诊单据;第三步:在收件箱整理成就诊记录。"
+          action={<Button onClick={() => navigate("settings")}>先添加家庭成员</Button>}
+        />
       )}
 
-      <section className="rounded border bg-white p-4">
-        <h3 className="font-semibold">近期就诊</h3>
-        {data.recent_encounters.length === 0 ? (
-          <p className="mt-1 text-sm text-gray-500">还没有就诊记录。</p>
-        ) : (
-          <ul className="mt-1 text-sm">
-            {data.recent_encounters.map((e) => (
-              <li key={e.id} className="py-1">
-                {e.encounter_date ?? "未定日期"} · {e.hospital} · {e.department}
-                {e.diagnosis_text && <span className="text-gray-500"> — {e.diagnosis_text}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatCard label="待整理单据" value={data.inbox_count} tone={data.inbox_count > 0 ? "amber" : "gray"}
+          onClick={() => navigate("inbox")} />
+        <StatCard label="待确认记录" value={data.pending_confirmations.total}
+          tone={data.pending_confirmations.total > 0 ? "amber" : "gray"}
+          onClick={() => navigate("inbox")} />
+        <StatCard label="逾期待办" value={data.overdue_todos.length}
+          tone={data.overdue_todos.length > 0 ? "red" : "gray"} onClick={() => navigate("todos")} />
+        <StatCard label={`${data.year_expense.year} 年费用`}
+          value={`¥${(data.year_expense.total_cents / 100).toFixed(2)}`} tone="teal"
+          onClick={() => navigate("expenses")} />
+      </div>
 
-      <section className="rounded border bg-white p-4">
-        <h3 className="font-semibold">近期事项</h3>
-        {data.upcoming_todos.length === 0 ? (
-          <p className="mt-1 text-sm text-gray-500">暂无待办。</p>
-        ) : (
-          <ul className="mt-1 text-sm">
-            {data.upcoming_todos.map((t) => (
-              <li key={t.id} className="py-1">
-                <span className="mr-1 rounded bg-gray-100 px-1 text-xs">
-                  {TODO_TYPE[t.action_type] ?? t.action_type}
-                </span>
-                {t.title} {t.due_at && <span className="text-xs text-gray-500">截止 {t.due_at}</span>}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <Card className="p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold">待办事项</h2>
+            <Button variant="subtle" className="!px-2 !py-1 text-xs" onClick={() => navigate("todos")}>
+              全部待办 →
+            </Button>
+          </div>
+          {data.overdue_todos.length === 0 && data.upcoming_todos.length === 0 ? (
+            <p className="py-4 text-center text-sm text-ink-secondary">暂无待办</p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {[...data.overdue_todos, ...data.upcoming_todos].slice(0, 6).map((t) => (
+                <li key={t.id} className="flex items-center gap-2 py-2.5 text-sm">
+                  <Badge tone={t.overdue ? "red" : "gray"}>{TODO_TYPE[t.action_type] ?? t.action_type}</Badge>
+                  <span className="flex-1">{t.title}</span>
+                  {t.due_at && (
+                    <span className={`tnum text-xs ${t.overdue ? "font-medium text-red-600" : "text-ink-secondary"}`}>
+                      {t.overdue ? "已逾期 " : ""}{t.due_at}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
+        <Card className="p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="text-sm font-semibold">近期就诊</h2>
+            <Button variant="subtle" className="!px-2 !py-1 text-xs" onClick={() => navigate("encounters")}>
+              全部就诊 →
+            </Button>
+          </div>
+          {data.recent_encounters.length === 0 ? (
+            <p className="py-4 text-center text-sm text-ink-secondary">暂无就诊记录</p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {data.recent_encounters.map((e) => (
+                <li key={e.id}>
+                  <button className="flex w-full items-center gap-3 py-2.5 text-left text-sm hover:bg-gray-50"
+                    onClick={() => navigate("encounter", e.id)}>
+                    <span className="tnum w-20 shrink-0 text-ink-secondary">{e.encounter_date ?? "未定"}</span>
+                    <span className="flex-1 truncate">{e.hospital ?? "未知医院"} · {e.department ?? ""}</span>
+                    {e.diagnosis_text && (
+                      <span className="hidden max-w-40 truncate text-xs text-ink-secondary md:block">
+                        {e.diagnosis_text}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
     </div>
   );
 }
 
-function StatCard({ label, value, warn, onClick }: {
-  label: string; value: number | string; warn?: boolean; onClick?: () => void;
+function StatCard({ label, value, tone, onClick }: {
+  label: string; value: number | string; tone: "gray" | "amber" | "red" | "teal"; onClick: () => void;
 }) {
+  const tones = {
+    gray: "text-ink",
+    amber: "text-amber-600",
+    red: "text-red-600",
+    teal: "text-primary",
+  };
   return (
-    <button
-      className={`rounded border p-3 text-left hover:border-blue-400 ${
-        warn ? "border-amber-300 bg-amber-50" : "bg-white"
-      }`}
-      onClick={onClick}
-    >
-      <div className="text-xs text-gray-500">{label}</div>
-      <div className="mt-1 text-xl font-semibold">{value}</div>
+    <button onClick={onClick}
+      className="rounded-xl border border-line bg-surface p-4 text-left shadow-sm transition-colors hover:border-primary">
+      <div className="text-xs text-ink-secondary">{label}</div>
+      <div className={`tnum mt-1.5 text-2xl font-semibold ${tones[tone]}`}>{value}</div>
     </button>
   );
 }

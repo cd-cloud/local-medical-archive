@@ -1,1 +1,30 @@
 @import "tailwindcss";
+
+@theme {
+  --color-primary: #0f766e;
+  --color-primary-hover: #115e59;
+  --color-primary-soft: #f0fdfa;
+  --color-surface: #ffffff;
+  --color-bg: #f6f7f8;
+  --color-ink: #1f2937;
+  --color-ink-secondary: #6b7280;
+  --color-line: #e5e7eb;
+  --font-sans: -apple-system, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+
+html {
+  font-size: 15px;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 数字等宽,便于指标/金额对齐 */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}

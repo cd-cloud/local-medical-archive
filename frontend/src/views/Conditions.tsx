@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, PageHeader } from "../ui";
 
 type Condition = { id: string; name: string; aliases: string[]; is_active: boolean };
 type Archive = {
@@ -11,119 +12,116 @@ type Archive = {
   expense_summary: { count: number; total_cents: number; self_pay_cents: number };
 };
 
-/** 疾病档案:列表、新建、档案视图、待确认入口。 */
 export default function Conditions() {
   const [conditions, setConditions] = useState<Condition[]>([]);
   const [archive, setArchive] = useState<Archive | null>(null);
-  const [pending, setPending] = useState<{ pending_document_links: unknown[]; pending_encounter_links: unknown[] } | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
   const [name, setName] = useState("");
+  const [showAdd, setShowAdd] = useState(false);
 
   async function refresh() {
     setConditions(await api.get<Condition[]>("/api/conditions"));
-    setPending(await api.get("/api/conditions/filters/unconfirmed"));
+    const p = await api.get<{ pending_document_links: unknown[]; pending_encounter_links: unknown[] }>(
+      "/api/conditions/filters/unconfirmed");
+    setPendingCount(p.pending_document_links.length + p.pending_encounter_links.length);
   }
   useEffect(() => { refresh(); }, []);
 
-  async function add() {
-    if (!name.trim()) return;
-    await api.post("/api/conditions", { name: name.trim() });
-    setName("");
-    refresh();
-  }
-
-  async function open(id: string) {
-    setArchive(await api.get<Archive>(`/api/conditions/${id}/archive`));
-  }
-
-  const pendingCount =
-    (pending?.pending_document_links.length ?? 0) + (pending?.pending_encounter_links.length ?? 0);
-
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2">
-        <h2 className="text-lg font-semibold">疾病档案</h2>
-        {pendingCount > 0 && (
-          <span className="rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
-            {pendingCount} 条关联待确认
-          </span>
-        )}
-      </div>
-      <div className="flex gap-2">
-        <input className="rounded border p-2 text-sm" placeholder="新增疾病(演示分类,非医学编码)"
-          value={name} onChange={(e) => setName(e.target.value)} />
-        <button className="rounded bg-blue-600 px-3 py-1 text-sm text-white" onClick={add}>添加</button>
-      </div>
-      <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+    <div>
+      <PageHeader
+        title="疾病档案"
+        desc="按疾病串联就诊、单据、指标、待办与费用"
+        actions={
+          <>
+            {pendingCount > 0 && <Badge tone="amber">{pendingCount} 条关联待确认</Badge>}
+            <Button onClick={() => setShowAdd(true)}>添加疾病</Button>
+          </>
+        }
+      />
+
+      {conditions.length === 0 && (
+        <EmptyState title="还没有疾病分类"
+          hint="疾病分类是本地自定义目录(非医学编码),用于把就诊和单据串联起来。"
+          action={<Button onClick={() => setShowAdd(true)}>添加疾病</Button>} />
+      )}
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {conditions.map((c) => (
-          <li key={c.id}>
-            <button className="w-full rounded border bg-white p-3 text-left hover:border-blue-400"
-              onClick={() => open(c.id)}>
-              <span className="font-medium">{c.name}</span>
-              {c.aliases.length > 0 && (
-                <span className="ml-2 text-xs text-gray-500">别名:{c.aliases.join("、")}</span>
-              )}
-            </button>
-          </li>
+          <button key={c.id} onClick={async () =>
+            setArchive(await api.get<Archive>(`/api/conditions/${c.id}/archive`))}
+            className="rounded-xl border border-line bg-surface p-4 text-left shadow-sm transition-colors hover:border-primary">
+            <p className="font-medium">{c.name}</p>
+            {c.aliases.length > 0 && (
+              <p className="mt-1 text-xs text-ink-secondary">别名:{c.aliases.join("、")}</p>
+            )}
+          </button>
         ))}
-      </ul>
+      </div>
+
+      {showAdd && (
+        <Modal title="添加疾病" onClose={() => setShowAdd(false)}>
+          <Field label="名称(演示分类,非医学编码)">
+            <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          </Field>
+          <div className="mt-4 flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setShowAdd(false)}>取消</Button>
+            <Button onClick={async () => {
+              if (!name.trim()) return;
+              await api.post("/api/conditions", { name: name.trim() });
+              setName(""); setShowAdd(false); refresh();
+            }}>保存</Button>
+          </div>
+        </Modal>
+      )}
 
       {archive && (
-        <div className="fixed inset-0 z-10 flex items-center justify-center bg-black/30 p-4">
-          <div className="max-h-[85vh] w-full max-w-2xl space-y-3 overflow-y-auto rounded bg-white p-5">
-            <div className="flex items-center">
-              <h3 className="font-semibold">{archive.condition.name}</h3>
-              <span className="flex-1" />
-              <button className="text-sm underline" onClick={() => setArchive(null)}>关闭</button>
+        <Modal title={archive.condition.name} onClose={() => setArchive(null)} wide>
+          <div className="space-y-4 text-sm">
+            <Section title={`相关就诊(${archive.encounters.length})`}>
+              {archive.encounters.map((e) => (
+                <li key={e.id} className="py-1">
+                  <span className="tnum">{e.encounter_date ?? "未定日期"}</span> · {e.hospital} · {e.department}
+                  {e.diagnosis_text && <span className="text-ink-secondary"> — {e.diagnosis_text}</span>}
+                </li>
+              ))}
+            </Section>
+            <Section title={`相关单据(${archive.documents.length})`}>
+              {archive.documents.map((d) => (
+                <li key={d.id} className="py-1">
+                  {d.title}
+                  <a className="ml-2 text-xs text-primary underline" target="_blank" rel="noreferrer"
+                    href={`/api/documents/${d.id}/preview`}>原件</a>
+                </li>
+              ))}
+            </Section>
+            <Section title={`相关待办(${archive.action_items.length})`}>
+              {archive.action_items.map((t) => (
+                <li key={t.id} className="py-1">
+                  {t.title} <span className="text-xs text-ink-secondary">{t.status}{t.due_at ? ` · ${t.due_at}` : ""}</span>
+                </li>
+              ))}
+            </Section>
+            <div className="grid grid-cols-3 gap-3 border-t border-line pt-3 text-center">
+              <div><div className="tnum font-semibold">{archive.observation_count}</div>
+                <div className="text-xs text-ink-secondary">指标记录</div></div>
+              <div><div className="tnum font-semibold">¥{(archive.expense_summary.total_cents / 100).toFixed(2)}</div>
+                <div className="text-xs text-ink-secondary">总费用(已确认)</div></div>
+              <div><div className="tnum font-semibold">¥{(archive.expense_summary.self_pay_cents / 100).toFixed(2)}</div>
+                <div className="text-xs text-ink-secondary">自付</div></div>
             </div>
-            <section>
-              <h4 className="text-sm font-semibold">相关就诊({archive.encounters.length})</h4>
-              <ul className="text-sm">
-                {archive.encounters.map((e) => (
-                  <li key={e.id} className="py-1">
-                    {e.encounter_date ?? "未定日期"} · {e.hospital} · {e.department}
-                    {e.diagnosis_text && <span className="text-gray-500"> — {e.diagnosis_text}</span>}
-                  </li>
-                ))}
-              </ul>
-            </section>
-            <section>
-              <h4 className="text-sm font-semibold">相关单据({archive.documents.length})</h4>
-              <ul className="text-sm">
-                {archive.documents.map((d) => (
-                  <li key={d.id} className="py-1">
-                    {d.title}
-                    <a className="ml-2 text-xs text-blue-600 underline"
-                      href={`/api/documents/${d.id}/preview`} target="_blank" rel="noreferrer">
-                      原件
-                    </a>
-                  </li>
-                ))}
-              </ul>
-            </section>
-            <section className="text-sm">
-              <h4 className="font-semibold">指标记录:{archive.observation_count} 条</h4>
-            </section>
-            <section>
-              <h4 className="text-sm font-semibold">相关待办({archive.action_items.length})</h4>
-              <ul className="text-sm">
-                {archive.action_items.map((t) => (
-                  <li key={t.id} className="py-1">
-                    {t.title} <span className="text-xs text-gray-500">{t.status}{t.due_at ? ` · ${t.due_at}` : ""}</span>
-                  </li>
-                ))}
-              </ul>
-            </section>
-            <section className="text-sm">
-              <h4 className="font-semibold">费用汇总(已确认)</h4>
-              <p>
-                {archive.expense_summary.count} 笔 · 总费用{" "}
-                {(archive.expense_summary.total_cents / 100).toFixed(2)} 元 · 自付{" "}
-                {(archive.expense_summary.self_pay_cents / 100).toFixed(2)} 元
-              </p>
-            </section>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section>
+      <h4 className="mb-1 text-xs font-semibold text-ink-secondary">{title}</h4>
+      <ul className="divide-y divide-line">{children}</ul>
+    </section>
   );
 }

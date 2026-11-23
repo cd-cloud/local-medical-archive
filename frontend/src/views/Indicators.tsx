@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as echarts from "echarts";
 import { api, type Member } from "../api";
+import { Badge, Button, Card, Field, inputCls, Modal, PageHeader } from "../ui";
 
 type Category = { id: string; name: string };
 type Indicator = { id: string; category_id: string | null; canonical_name: string; aliases: string[]; common_units: string[] };
@@ -11,13 +12,14 @@ type Trend = {
   note: string | null;
 };
 
-/** 指标档案:字典管理、手工录入、确认、趋势(单位分组,不静默换算)。 */
 export default function Indicators({ members }: { members: Member[] }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [indicators, setIndicators] = useState<Indicator[]>([]);
-  const [selected, setSelected] = useState<string>("");
+  const [selected, setSelected] = useState("");
   const [trend, setTrend] = useState<Trend | null>(null);
   const [memberId, setMemberId] = useState("");
+  const [showEntry, setShowEntry] = useState(false);
+  const [showDict, setShowDict] = useState(false);
   const chartRef = useRef<HTMLDivElement>(null);
 
   async function refresh() {
@@ -36,32 +38,39 @@ export default function Indicators({ members }: { members: Member[] }) {
     if (!trend || !chartRef.current) return;
     const chart = echarts.init(chartRef.current);
     chart.setOption({
+      grid: { left: 48, right: 16, top: 32, bottom: 28 },
       tooltip: { trigger: "axis" },
-      xAxis: { type: "time" },
+      xAxis: { type: "time", axisLabel: { fontSize: 11 } },
       yAxis: { type: "value", scale: true },
       series: trend.unit_groups.map((g) => ({
-        name: g.unit,
-        type: "line",
+        name: g.unit, type: "line", smooth: true, symbolSize: 7,
         data: g.points.map((p) => [p.observed_at, p.value]),
-        // 参考区间用 markArea 只画第一组,避免多单位混淆
       })),
-      legend: { data: trend.unit_groups.map((g) => g.unit) },
+      legend: { data: trend.unit_groups.map((g) => g.unit), top: 0 },
     });
     return () => chart.dispose();
   }, [trend]);
 
   return (
-    <div className="space-y-4">
-      <h2 className="text-lg font-semibold">指标档案</h2>
-      <div className="flex flex-wrap gap-2">
-        <select className="rounded border p-2 text-sm" value={memberId}
-          onChange={(e) => setMemberId(e.target.value)}>
+    <div>
+      <PageHeader
+        title="指标档案"
+        desc="长期趋势仅含已确认记录;不同单位分组展示,不做静默换算"
+        actions={
+          <>
+            <Button variant="ghost" onClick={() => setShowDict(true)}>指标字典</Button>
+            <Button onClick={() => setShowEntry(true)}>录入指标</Button>
+          </>
+        }
+      />
+
+      <Card className="mb-4 flex flex-wrap items-center gap-3 p-4">
+        <select className={inputCls + " !w-auto"} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
           <option value="">全部成员</option>
           {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
         </select>
-        <select className="rounded border p-2 text-sm" value={selected}
-          onChange={(e) => setSelected(e.target.value)}>
-          <option value="">选择指标…</option>
+        <select className={inputCls + " !w-auto min-w-48"} value={selected} onChange={(e) => setSelected(e.target.value)}>
+          <option value="">选择指标查看趋势…</option>
           {categories.map((c) => (
             <optgroup key={c.id} label={c.name}>
               {indicators.filter((i) => i.category_id === c.id).map((i) => (
@@ -73,38 +82,55 @@ export default function Indicators({ members }: { members: Member[] }) {
             <option key={i.id} value={i.id}>{i.canonical_name}</option>
           ))}
         </select>
-      </div>
+      </Card>
+
+      {!selected && (
+        <div className="rounded-xl border border-dashed border-line bg-surface px-6 py-12 text-center text-sm text-ink-secondary">
+          选择一个指标查看趋势;或先「录入指标」/ 从单据分析确认候选。
+        </div>
+      )}
 
       {trend && (
-        <section className="rounded border bg-white p-4">
-          <h3 className="font-semibold">{trend.indicator.canonical_name} 趋势(仅已确认)</h3>
+        <Card className="p-5">
+          <div className="mb-2 flex items-center gap-2">
+            <h2 className="text-sm font-semibold">{trend.indicator.canonical_name} 趋势</h2>
+            {trend.unit_mixed && <Badge tone="amber">多单位,已分组</Badge>}
+          </div>
           {trend.unit_mixed && (
-            <p className="mt-1 rounded bg-amber-50 p-2 text-xs text-amber-800">{trend.note}</p>
+            <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{trend.note}</p>
           )}
           {trend.unit_groups.every((g) => g.points.length === 0) ? (
-            <p className="mt-2 text-sm text-gray-500">暂无已确认的数值记录。</p>
+            <p className="py-6 text-center text-sm text-ink-secondary">暂无已确认的数值记录。</p>
           ) : (
-            <div ref={chartRef} className="mt-2 h-72 w-full" />
+            <div ref={chartRef} className="h-72 w-full" />
           )}
           {trend.unit_groups.map((g) => (
-            <div key={g.unit} className="mt-3">
-              <h4 className="text-sm font-medium">单位:{g.unit}({g.points.length} 条)</h4>
-              <table className="mt-1 w-full text-sm">
+            <div key={g.unit} className="mt-4">
+              <h3 className="mb-1 text-xs font-semibold text-ink-secondary">
+                单位:{g.unit}({g.points.length} 条)
+              </h3>
+              <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs text-gray-500">
-                    <th>时间</th><th>数值</th><th>参考区间</th><th>医院/实验室</th><th>来源</th>
+                  <tr className="border-b border-line text-left text-xs text-ink-secondary">
+                    <th className="py-1.5 font-medium">时间</th>
+                    <th className="font-medium">数值</th>
+                    <th className="font-medium">参考区间</th>
+                    <th className="font-medium">医院/实验室</th>
+                    <th className="font-medium">来源</th>
                   </tr>
                 </thead>
                 <tbody>
                   {g.points.map((p) => (
-                    <tr key={p.id} className="border-t">
-                      <td>{p.observed_at.slice(0, 10)}</td>
-                      <td>{p.value} {g.unit}</td>
-                      <td>{p.reference_low ?? "?"}–{p.reference_high ?? "?"}</td>
-                      <td>{p.hospital_or_lab ?? "—"}</td>
+                    <tr key={p.id} className="border-b border-line last:border-0">
+                      <td className="tnum py-2">{p.observed_at.slice(0, 10)}</td>
+                      <td className="tnum font-medium">{p.value} {g.unit}</td>
+                      <td className="tnum text-ink-secondary">
+                        {p.reference_low ?? "?"}–{p.reference_high ?? "?"}
+                      </td>
+                      <td className="text-ink-secondary">{p.hospital_or_lab ?? "—"}</td>
                       <td>
                         {p.document_id && (
-                          <a className="text-blue-600 underline" target="_blank" rel="noreferrer"
+                          <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
                             href={`/api/documents/${p.document_id}/preview`}>原件</a>
                         )}
                       </td>
@@ -114,30 +140,35 @@ export default function Indicators({ members }: { members: Member[] }) {
               </table>
             </div>
           ))}
-        </section>
+        </Card>
       )}
 
-      <ManualEntry members={members} indicators={indicators} onSaved={refresh} />
-      <DictManager categories={categories} indicators={indicators} onChange={refresh} />
+      {showEntry && (
+        <EntryModal members={members} indicators={indicators}
+          onClose={() => setShowEntry(false)}
+          onSaved={() => { setShowEntry(false); if (selected) setSelected(selected); }} />
+      )}
+      {showDict && (
+        <DictModal categories={categories} indicators={indicators}
+          onClose={() => setShowDict(false)} onChange={refresh} />
+      )}
     </div>
   );
 }
 
-function ManualEntry({ members, indicators, onSaved }: {
-  members: Member[]; indicators: Indicator[]; onSaved: () => void;
+function EntryModal({ members, indicators, onClose, onSaved }: {
+  members: Member[]; indicators: Indicator[]; onClose: () => void; onSaved: () => void;
 }) {
   const [form, setForm] = useState({
-    member_id: "", indicator_id: "", observed_at: "", value: "", unit: "",
-    ref_low: "", ref_high: "", hospital: "",
+    member_id: members[0]?.id ?? "", indicator_id: "", observed_at: "",
+    value: "", unit: "", ref_low: "", ref_high: "", hospital: "",
   });
   const [msg, setMsg] = useState<string | null>(null);
 
   async function save() {
-    setMsg(null);
     try {
       await api.post("/api/observations", {
-        member_id: form.member_id,
-        indicator_id: form.indicator_id,
+        member_id: form.member_id, indicator_id: form.indicator_id,
         observed_at: form.observed_at,
         value_numeric: form.value ? Number(form.value) : null,
         unit: form.unit || null,
@@ -145,7 +176,6 @@ function ManualEntry({ members, indicators, onSaved }: {
         reference_high: form.ref_high ? Number(form.ref_high) : null,
         hospital_or_lab: form.hospital || null,
       });
-      setMsg("已保存(手工录入,已确认)");
       onSaved();
     } catch (e) {
       setMsg(e instanceof Error ? e.message : "保存失败");
@@ -153,42 +183,59 @@ function ManualEntry({ members, indicators, onSaved }: {
   }
 
   return (
-    <section className="rounded border bg-white p-4">
-      <h3 className="font-semibold">手工录入指标</h3>
-      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <select className="rounded border p-2 text-sm" value={form.member_id}
-          onChange={(e) => setForm({ ...form, member_id: e.target.value })}>
-          <option value="">成员…</option>
-          {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
-        </select>
-        <select className="rounded border p-2 text-sm" value={form.indicator_id}
-          onChange={(e) => setForm({ ...form, indicator_id: e.target.value })}>
-          <option value="">指标…</option>
-          {indicators.map((i) => <option key={i.id} value={i.id}>{i.canonical_name}</option>)}
-        </select>
-        <input type="date" className="rounded border p-2 text-sm" value={form.observed_at}
-          onChange={(e) => setForm({ ...form, observed_at: e.target.value })} />
-        <input className="rounded border p-2 text-sm" placeholder="数值" value={form.value}
-          onChange={(e) => setForm({ ...form, value: e.target.value })} />
-        <input className="rounded border p-2 text-sm" placeholder="单位(如 umol/L)" value={form.unit}
-          onChange={(e) => setForm({ ...form, unit: e.target.value })} />
-        <input className="rounded border p-2 text-sm" placeholder="参考下限" value={form.ref_low}
-          onChange={(e) => setForm({ ...form, ref_low: e.target.value })} />
-        <input className="rounded border p-2 text-sm" placeholder="参考上限" value={form.ref_high}
-          onChange={(e) => setForm({ ...form, ref_high: e.target.value })} />
-        <input className="rounded border p-2 text-sm" placeholder="医院/实验室" value={form.hospital}
-          onChange={(e) => setForm({ ...form, hospital: e.target.value })} />
+    <Modal title="录入指标(手工录入即确认)" onClose={onClose}>
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="成员">
+            <select className={inputCls} value={form.member_id}
+              onChange={(e) => setForm({ ...form, member_id: e.target.value })}>
+              {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
+            </select>
+          </Field>
+          <Field label="指标">
+            <select className={inputCls} value={form.indicator_id}
+              onChange={(e) => setForm({ ...form, indicator_id: e.target.value })}>
+              <option value="">选择…</option>
+              {indicators.map((i) => <option key={i.id} value={i.id}>{i.canonical_name}</option>)}
+            </select>
+          </Field>
+          <Field label="检测日期">
+            <input type="date" className={inputCls} value={form.observed_at}
+              onChange={(e) => setForm({ ...form, observed_at: e.target.value })} />
+          </Field>
+          <Field label="数值">
+            <input className={inputCls} value={form.value}
+              onChange={(e) => setForm({ ...form, value: e.target.value })} />
+          </Field>
+          <Field label="单位">
+            <input className={inputCls} placeholder="如 umol/L" value={form.unit}
+              onChange={(e) => setForm({ ...form, unit: e.target.value })} />
+          </Field>
+          <Field label="医院/实验室">
+            <input className={inputCls} value={form.hospital}
+              onChange={(e) => setForm({ ...form, hospital: e.target.value })} />
+          </Field>
+          <Field label="参考下限">
+            <input className={inputCls} value={form.ref_low}
+              onChange={(e) => setForm({ ...form, ref_low: e.target.value })} />
+          </Field>
+          <Field label="参考上限">
+            <input className={inputCls} value={form.ref_high}
+              onChange={(e) => setForm({ ...form, ref_high: e.target.value })} />
+          </Field>
+        </div>
+        {msg && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{msg}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button onClick={save}>保存</Button>
+        </div>
       </div>
-      <div className="mt-2 flex items-center gap-2">
-        <button className="rounded bg-blue-600 px-3 py-1 text-sm text-white" onClick={save}>保存</button>
-        {msg && <span className="text-sm text-gray-600">{msg}</span>}
-      </div>
-    </section>
+    </Modal>
   );
 }
 
-function DictManager({ categories, indicators, onChange }: {
-  categories: Category[]; indicators: Indicator[]; onChange: () => void;
+function DictModal({ categories, indicators, onClose, onChange }: {
+  categories: Category[]; indicators: Indicator[]; onClose: () => void; onChange: () => void;
 }) {
   const [catName, setCatName] = useState("");
   const [indName, setIndName] = useState("");
@@ -196,39 +243,65 @@ function DictManager({ categories, indicators, onChange }: {
   const [indCat, setIndCat] = useState("");
 
   return (
-    <section className="rounded border bg-white p-4">
-      <h3 className="font-semibold">指标字典</h3>
-      <div className="mt-2 flex flex-wrap gap-2 text-sm">
-        <input className="rounded border p-2" placeholder="新类别(如 肾功能)" value={catName}
-          onChange={(e) => setCatName(e.target.value)} />
-        <button className="rounded border px-3" onClick={async () => {
-          if (!catName.trim()) return;
-          await api.post("/api/indicator-categories", { name: catName.trim() });
-          setCatName(""); onChange();
-        }}>加类别</button>
+    <Modal title="指标字典" onClose={onClose} wide>
+      <div className="space-y-4">
+        <div>
+          <h4 className="mb-2 text-xs font-semibold text-ink-secondary">新增类别</h4>
+          <div className="flex gap-2">
+            <input className={inputCls} placeholder="如:肾功能" value={catName}
+              onChange={(e) => setCatName(e.target.value)} />
+            <Button variant="ghost" onClick={async () => {
+              if (!catName.trim()) return;
+              await api.post("/api/indicator-categories", { name: catName.trim() });
+              setCatName(""); onChange();
+            }}>添加</Button>
+          </div>
+        </div>
+        <div>
+          <h4 className="mb-2 text-xs font-semibold text-ink-secondary">新增指标</h4>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+            <select className={inputCls} value={indCat} onChange={(e) => setIndCat(e.target.value)}>
+              <option value="">所属类别…</option>
+              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <input className={inputCls} placeholder="标准名" value={indName}
+              onChange={(e) => setIndName(e.target.value)} />
+            <input className={inputCls} placeholder="别名,逗号分隔" value={indAliases}
+              onChange={(e) => setIndAliases(e.target.value)} />
+            <Button variant="ghost" onClick={async () => {
+              if (!indName.trim()) return;
+              await api.post("/api/indicators", {
+                canonical_name: indName.trim(), category_id: indCat || null,
+                aliases: indAliases.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+              });
+              setIndName(""); setIndAliases(""); onChange();
+            }}>添加</Button>
+          </div>
+          <p className="mt-2 text-xs text-gray-400">别名只用于归一匹配,不会修改原始报告文本。</p>
+        </div>
+        <div className="max-h-60 overflow-y-auto rounded-lg border border-line">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-line bg-gray-50 text-left text-xs text-ink-secondary">
+                <th className="px-3 py-2 font-medium">标准名</th>
+                <th className="font-medium">类别</th>
+                <th className="font-medium">别名</th>
+              </tr>
+            </thead>
+            <tbody>
+              {indicators.map((i) => (
+                <tr key={i.id} className="border-b border-line last:border-0">
+                  <td className="px-3 py-2 font-medium">{i.canonical_name}</td>
+                  <td className="text-ink-secondary">
+                    {categories.find((c) => c.id === i.category_id)?.name ?? "—"}
+                  </td>
+                  <td className="text-ink-secondary">{i.aliases.join("、") || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
-      <div className="mt-2 flex flex-wrap gap-2 text-sm">
-        <select className="rounded border p-2" value={indCat} onChange={(e) => setIndCat(e.target.value)}>
-          <option value="">所属类别…</option>
-          {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-        <input className="rounded border p-2" placeholder="指标标准名" value={indName}
-          onChange={(e) => setIndName(e.target.value)} />
-        <input className="rounded border p-2" placeholder="别名,逗号分隔(如 Cr,血肌酐)" value={indAliases}
-          onChange={(e) => setIndAliases(e.target.value)} />
-        <button className="rounded border px-3" onClick={async () => {
-          if (!indName.trim()) return;
-          await api.post("/api/indicators", {
-            canonical_name: indName.trim(),
-            category_id: indCat || null,
-            aliases: indAliases.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
-          });
-          setIndName(""); setIndAliases(""); onChange();
-        }}>加指标</button>
-      </div>
-      <p className="mt-2 text-xs text-gray-500">
-        别名只用于归一匹配,不会修改原始报告文本。
-      </p>
-    </section>
+    </Modal>
   );
 }
