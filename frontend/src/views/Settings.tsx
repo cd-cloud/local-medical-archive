@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type Member } from "../api";
+import { useAIStatus } from "../components/AIPanel";
 import { Badge, Button, Card, Field, inputCls, PageHeader } from "../ui";
 
 type Meta = {
@@ -22,6 +23,7 @@ export default function Settings({ members, onMembersChange }: {
         <MembersCard members={members} onChange={onMembersChange} />
         <PasswordCard />
         {meta && <SystemCard meta={meta} />}
+        <AICard />
         <Card className="p-5 text-sm">
           <h2 className="mb-2 text-sm font-semibold">备份与安全</h2>
           <ul className="list-inside list-disc space-y-1 text-ink-secondary">
@@ -121,12 +123,10 @@ function SystemCard({ meta }: { meta: Meta }) {
         <Row label="FHIR 映射版本" value={meta.fhir_mapping_version} />
         <div className="flex items-center justify-between">
           <dt className="text-ink-secondary">AI</dt>
-          <dd>{meta.ai.enabled ? <Badge tone="green">已启用</Badge> : <Badge tone="gray">未启用(首版不启用)</Badge>}</dd>
+          <dd>{meta.ai.enabled ? <Badge tone="green">已启用</Badge> : <Badge tone="gray">未启用</Badge>}</dd>
         </div>
       </dl>
-      <p className="mt-3 text-xs text-gray-400">
-        AI 扩展接口已预留(默认关闭);未来本地 AI 的建议也需人工确认后生效。
-      </p>
+
     </Card>
   );
 }
@@ -137,5 +137,40 @@ function Row({ label, value }: { label: string; value: string }) {
       <dt className="text-ink-secondary">{label}</dt>
       <dd className="font-medium">{value}</dd>
     </div>
+  );
+}
+
+function AICard() {
+  const status = useAIStatus();
+  if (!status) return null;
+  return (
+    <Card className="p-5">
+      <h2 className="mb-3 text-sm font-semibold">AI 接入</h2>
+      <dl className="space-y-2.5 text-sm">
+        <div className="flex items-center justify-between">
+          <dt className="text-ink-secondary">状态</dt>
+          <dd>{status.enabled ? <Badge tone="green">已启用</Badge> : <Badge tone="gray">未启用</Badge>}</dd>
+        </div>
+        {status.enabled && (
+          <>
+            <div className="flex items-center justify-between">
+              <dt className="text-ink-secondary">提供方 / 模型</dt>
+              <dd className="font-medium">{status.provider}{status.model ? ` · ${status.model}` : ""}</dd>
+            </div>
+            <div className="flex items-center justify-between">
+              <dt className="text-ink-secondary">远程调用授权</dt>
+              <dd>{status.remote_allowed ? <Badge tone="amber">已授权(内容出机)</Badge> : <Badge tone="gray">仅本机/内网</Badge>}</dd>
+            </div>
+          </>
+        )}
+      </dl>
+      {status.error && (
+        <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{status.error}</p>
+      )}
+      <p className="mt-3 text-xs text-gray-400">
+        {status.note} 支持 Kimi / OpenAI 及自定义 OpenAI 兼容端点;API Key 只存后端 .env,
+        不进入前端与日志。AI 建议一律经人工确认才写入正式记录。
+      </p>
+    </Card>
   );
 }

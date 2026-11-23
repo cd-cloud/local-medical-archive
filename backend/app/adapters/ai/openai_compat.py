@@ -1,0 +1,90 @@
+"""OpenAI 兼容提供方:支持 OpenAI、Kimi(Moonshot)及自定义兼容端点。
+
+护栏(PRD §10.3 / ADR-0004):
+- 远程调用必须 AI_ALLOW_REMOTE=true;base_url 指向本机/内网时不受此限;
+- API Key 只存在于后端环境变量,不进入前端、日志与错误信息;
+- 输出仅为建议草稿,必须经 ai_proposals + 人工确认才生效。
+"""
+from __future__ import annotations
+
+import json
+from urllib.parse import urlparse
+
+import httpx
+
+from . import AIProposalDraft, AIUnavailableError
+
+PROVIDER_PRESETS: dict[str, dict] = {
+    "openai": {"base_url": "https://api.openai.com/v1", "default_model": "gpt-4o-mini"},
+    "kimi": {"base_url": "https://api.moonshot.cn/v1", "default_model": "kimi-k2-0905-preview"},
+    "custom": {"base_url": "", "default_model": ""},
+}
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "ollama", "host.docker.internal"}
+
+
+def is_local_endpoint(base_url: str) -> bool:
+    host = urlparse(base_url).hostname or ""
+    return host in _LOCAL_HOSTS or host.endswith(".internal") or host.startswith("192.168.") \
+        or host.startswith("10.") or host.startswith("172.")
+
+
+class OpenAICompatProvider:
+    def __init__(self, *, provider: str, base_url: str, api_key: str, model: str,
+                 allow_remote: bool, prompt_version: str = "v1", timeout: float = 60.0):
+        preset = PROVIDER_PRESETS.get(provider, PROVIDER_PRESETS["custom"])
+        self.provider_name = provider
+        self._base_url = (base_url or preset["base_url"]).rstrip("/")
+        self._api_key = api_key
+        self._model = model or preset["default_model"]
+        self._prompt_version = prompt_version
+        self._timeout = timeout
+        if not self._base_url:
+            raise AIUnavailableError(f"提供方 {provider} 需要 AI_BASE_URL")
+        if not self._model:
+            raise AIUnavailableError(f"提供方 {provider} 需要 AI_MODEL")
+        # 远程护栏:非本机/内网端点必须显式授权
+        if not is_local_endpoint(self._base_url) and not allow_remote:
+            raise AIUnavailableError(
+                f"端点 {urlparse(self._base_url).hostname} 为远程服务,"
+                "病历内容将离开本机;确认授权请设 AI_ALLOW_REMOTE=true"
+            )
+        if not self._api_key and not is_local_endpoint(self._base_url):
+            raise AIUnavailableError("远程提供方需要 AI_API_KEY")
+
+    def propose(self, task_type: str, context: dict, output_schema: dict) -> AIProposalDraft:
+        prompt = context.get("prompt")
+        if not prompt:
+            raise AIUnavailableError("缺少提示词")
+        try:
+            resp = httpx.post(
+                f"{self._base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                json={
+                    "model": self._model,
+                    "messages": [
+                        {"role": "system", "content": context.get("system", "")},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.2,
+                },
+                timeout=self._timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise AIUnavailableError(f"AI 服务请求失败: {type(exc).__name__}") from exc
+        if resp.status_code != 200:
+            # 不附带响应体(可能含内容),只给状态码
+            raise AIUnavailableError(f"AI 服务返回 HTTP {resp.status_code}")
+        try:
+            content = resp.json()["choices"][0]["message"]["content"]
+            payload = json.loads(content)
+        except (KeyError, IndexError, json.JSONDecodeError) as exc:
+            raise AIUnavailableError("AI 返回格式异常,未产生建议") from exc
+        return AIProposalDraft(
+            task_type=task_type,
+            payload=payload,
+            provider=self.provider_name,
+            model=self._model,
+            prompt_version=self._prompt_version,
+        )

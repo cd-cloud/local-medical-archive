@@ -44,6 +44,21 @@ class NullAIProvider:
 
 
 def get_ai_provider(settings) -> AIProvider:
-    """按配置返回提供方。首版无论配置如何都只返回 NullAIProvider,
-    避免任何意外远程调用;未来提供方在此显式注册。"""
-    return NullAIProvider()
+    """按配置返回提供方。
+
+    - AI_ENABLED=false 或 AI_PROVIDER=none → NullAIProvider(任何调用显式失败);
+    - 启用时返回 OpenAICompatProvider(OpenAI/Kimi/自定义兼容端点),
+      远程端点必须 AI_ALLOW_REMOTE=true,否则构造即失败。
+    """
+    if not settings.ai_enabled or settings.ai_provider in ("", "none"):
+        return NullAIProvider()
+    from .openai_compat import OpenAICompatProvider
+
+    return OpenAICompatProvider(
+        provider=settings.ai_provider,
+        base_url=settings.ai_base_url,
+        api_key=settings.ai_api_key,
+        model=settings.ai_model,
+        allow_remote=settings.ai_allow_remote,
+        prompt_version=settings.ai_prompt_version,
+    )

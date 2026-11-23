@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     ai_provider: str = "none"
     ai_allow_remote: bool = False
     ai_base_url: str = ""
+    ai_api_key: str = ""
     ai_model: str = ""
     ai_prompt_version: str = "v1"
 

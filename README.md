@@ -119,11 +119,25 @@ BIND_ADDR=0.0.0.0
 未来替换(如 Papra)须实现同一适配器并通过同一契约测试,采用显式
 导出-迁移-校验-切换流程,禁止双库长期同步。见 `docs/adr/0001-archive-backend.md`。
 
-## AI 现状与未来接入
+## AI 接入(可选,默认关闭)
 
-首版 AI 完全关闭(`AI_ENABLED=false`),设置页显示"未启用"。未来接入本地模型
-(Ollama 等)将实现同一 `AIProvider` 接口,产出仅进入 `ai_proposals`,
-经人工确认后生效;远程 AI 需单独授权(`AI_ALLOW_REMOTE` 默认 false)。
+首版预留的 AI 接口已实装(ADR-0004):支持 **Kimi / OpenAI 及自定义
+OpenAI 兼容端点**。启用方式(`.env`):
+
+```dotenv
+AI_ENABLED=true
+AI_PROVIDER=kimi            # 或 openai / custom
+AI_API_KEY=sk-...           # 只存后端,不进前端与日志
+AI_MODEL=                   # 留空用预设默认模型
+AI_ALLOW_REMOTE=true        # 远程必须显式授权(病历内容将离开本机)
+```
+
+- 能力:单据分类建议、就诊摘要草稿、待办候选(指标数值不交给 AI);
+- 所有 AI 输出进入 `ai_proposals`,**人工确认后才写入正式记录**,
+  记录提供方/模型/提示词版本/确认时间;驳回不留痕于正式数据;
+- 未启用或 AI 服务故障时,全部核心功能不受影响;
+- 未来接本地 Ollama:`AI_BASE_URL=http://localhost:11434/v1`,
+  去掉 `AI_ALLOW_REMOTE` 即可,代码不变。
 
 ## 故障排查
 

@@ -19,6 +19,7 @@ from .deps import get_archive_adapter
 from .fhir import MAPPING_VERSION
 from .routers import (
     action_items,
+    ai,
     analysis,
     auth,
     conditions,
@@ -73,6 +74,7 @@ app.include_router(search.router)
 app.include_router(action_items.router)
 app.include_router(expenses.router)
 app.include_router(home.router)
+app.include_router(ai.router)
 
 
 @app.get("/api/health")
@@ -85,14 +87,17 @@ def health() -> dict:
 def meta() -> dict:
     """设置页所需的公开元信息;不包含任何密钥。"""
     settings = get_settings()
+    from .adapters.ai import get_ai_provider
+
+    provider = get_ai_provider(settings)
     return {
         "archive_backend": settings.archive_backend,
         "medical_analysis_provider": settings.medical_analysis_provider,
         "fhir_mapping_version": MAPPING_VERSION,
         "ai": {
-            "enabled": False,
-            "provider": NullAIProvider.provider_name,
-            "remote_allowed": False,
+            "enabled": provider.provider_name != "none",
+            "provider": provider.provider_name,
+            "remote_allowed": settings.ai_allow_remote,
         },
         "rules_analyzer_version": RuleBasedMedicalAnalysisAdapter.provider_name,
     }

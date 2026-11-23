@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, DOC_TYPE_LABELS, STATUS_LABELS, type DocumentRef, type Encounter, type Member } from "../api";
 import { navigate } from "../router";
+import AIPanel from "../components/AIPanel";
 import { Badge, Button, Card, Field, inputCls, Modal, Spinner } from "../ui";
 import { ENCOUNTER_TYPE_LABELS, EncounterForm } from "./Encounters";
 
@@ -79,6 +80,10 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
           }
         }}>删除</Button>
       </div>
+
+      <AIPanel targetType="encounter" targetId={id}
+        taskTypes={["encounter_summary", "action_item_candidates"]}
+        onChanged={refresh} />
 
       {/* 摘要 */}
       <Card className="mb-5 p-5">

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, DOC_TYPE_LABELS, STATUS_LABELS, type DocumentRef, type Member } from "../api";
 import { navigate } from "../router";
+import AIPanel from "../components/AIPanel";
 import AnalysisPanel from "../components/AnalysisPanel";
 import { Badge, Button, Card, EmptyState, Field, inputCls, PageHeader } from "../ui";
 
@@ -28,6 +29,7 @@ export default function Inbox({ member }: { member: Member | null }) {
   const [backendDown, setBackendDown] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [analyzingDoc, setAnalyzingDoc] = useState<string | null>(null);
+  const [aiDoc, setAiDoc] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -212,6 +214,10 @@ export default function Inbox({ member }: { member: Member | null }) {
               <Button variant="ghost" className="!px-2.5 !py-1 text-xs" onClick={() => setAnalyzingDoc(d.id)}>
                 分析
               </Button>
+              <Button variant="ghost" className="!px-2.5 !py-1 text-xs"
+                onClick={() => setAiDoc(aiDoc === d.id ? null : d.id)}>
+                AI
+              </Button>
               <a className="rounded-lg px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary-soft"
                 href={`/api/documents/${d.id}/preview`} target="_blank" rel="noreferrer">
                 预览
@@ -224,6 +230,12 @@ export default function Inbox({ member }: { member: Member | null }) {
             </Card>
           ))}
         </div>
+      )}
+
+      {aiDoc && (
+        <AIPanel targetType="document" targetId={aiDoc}
+          taskTypes={["document_classification"]}
+          onChanged={() => { setAiDoc(null); refresh(); }} />
       )}
 
       {analyzingDoc && (
