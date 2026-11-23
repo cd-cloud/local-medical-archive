@@ -1,0 +1,148 @@
+"""首页聚合与就诊摘要(FR-03 / §11.2-A)。"""
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from ..auth import require_auth
+from ..db import get_db
+from ..models import (
+    ActionItem,
+    Condition,
+    DocumentCondition,
+    DocumentRef,
+    Encounter,
+    EncounterCondition,
+    Expense,
+    FamilyMember,
+    Observation,
+)
+from .action_items import to_dict as todo_to_dict
+from .documents import to_dict as doc_to_dict
+from .encounters import to_dict as enc_to_dict
+from .expenses import to_dict as expense_to_dict
+
+router = APIRouter(prefix="/api", tags=["home"])
+
+
+@router.get("/home")
+def home(member_id: str | None = None, db: Session = Depends(get_db), _=Depends(require_auth)):
+    """首页:近期就诊、近期与逾期待办、待整理单据、待确认记录、本年费用概览。"""
+    now = datetime.now(timezone.utc)
+    year_start = datetime(now.year, 1, 1)
+
+    enc_q = db.query(Encounter)
+    if member_id:
+        enc_q = enc_q.filter(Encounter.member_id == member_id)
+    recent_encounters = enc_q.order_by(
+        Encounter.encounter_date.desc().nullslast()).limit(5).all()
+
+    todo_q = db.query(ActionItem).filter(ActionItem.status == "pending")
+    if member_id:
+        todo_q = todo_q.filter(ActionItem.member_id == member_id)
+    pending_todos = [todo_to_dict(t) for t in todo_q.all()]
+    overdue = [t for t in pending_todos if t["overdue"]]
+    upcoming = [t for t in pending_todos if not t["overdue"]][:10]
+
+    inbox_count = db.query(DocumentRef).filter(DocumentRef.encounter_id.is_(None)).count()
+
+    pending_obs = db.query(Observation).filter(Observation.is_confirmed.is_(False)).count()
+    pending_cond = (
+        db.query(EncounterCondition).filter(EncounterCondition.is_confirmed.is_(False)).count()
+        + db.query(DocumentCondition).filter(DocumentCondition.is_confirmed.is_(False)).count()
+    )
+    pending_expenses = db.query(Expense).filter(Expense.is_confirmed.is_(False)).count()
+
+    year_expenses = db.query(Expense).filter(
+        Expense.is_confirmed.is_(True), Expense.expense_date >= year_start).all()
+    year_total = sum(x.total_amount_cents or 0 for x in year_expenses)
+    year_self_pay = sum(x.self_pay_amount_cents or 0 for x in year_expenses)
+
+    return {
+        "recent_encounters": [enc_to_dict(e) for e in recent_encounters],
+        "overdue_todos": overdue,
+        "upcoming_todos": upcoming,
+        "inbox_count": inbox_count,
+        "pending_confirmations": {
+            "observations": pending_obs,
+            "condition_links": pending_cond,
+            "expenses": pending_expenses,
+            "total": pending_obs + pending_cond + pending_expenses,
+        },
+        "year_expense": {
+            "year": now.year,
+            "total_cents": year_total,
+            "self_pay_cents": year_self_pay,
+            "count": len(year_expenses),
+        },
+    }
+
+
+@router.get("/encounters/{encounter_id}/summary")
+def encounter_summary(encounter_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    """就诊摘要(FR-03 固定结构)。
+
+    每个部分携带来源标记:manual(用户整理)/ rule / medme / ai_confirmed / mixed,
+    以及来源单据链接;正式摘要只能由用户录入或确认。
+    """
+    e = db.get(Encounter, encounter_id)
+    if e is None:
+        raise HTTPException(status_code=404, detail="就诊不存在")
+    member = db.get(FamilyMember, e.member_id)
+    docs = db.query(DocumentRef).filter(DocumentRef.encounter_id == encounter_id).all()
+    todos = db.query(ActionItem).filter(ActionItem.encounter_id == encounter_id).all()
+    expenses = db.query(Expense).filter(Expense.encounter_id == encounter_id).all()
+    confirmed_expenses = [x for x in expenses if x.is_confirmed]
+    observations = db.query(Observation).filter(Observation.encounter_id == encounter_id).all()
+    cond_links = db.query(EncounterCondition).filter(
+        EncounterCondition.encounter_id == encounter_id).all()
+    conditions = []
+    for link in cond_links:
+        c = db.get(Condition, link.condition_id)
+        if c:
+            conditions.append({
+                "id": c.id, "name": c.name,
+                "source_type": link.source_type,
+                "is_confirmed": link.is_confirmed,
+                "source_document_id": link.source_document_id,
+                "source_snippet": link.source_snippet,
+            })
+
+    return {
+        "basic": {
+            "member": member.display_name if member else None,
+            "encounter_date": e.encounter_date.date().isoformat() if e.encounter_date else None,
+            "hospital": e.hospital,
+            "department": e.department,
+            "encounter_type": e.encounter_type,
+            "source_type": "manual",
+        },
+        "diagnosis": {
+            "text": e.diagnosis_text,
+            "source_type": e.source_type,
+        },
+        "summary": {
+            "text": e.summary_text,
+            "source_type": e.source_type,
+            "note": "正式摘要只能由用户录入或确认;规则/MedMe/AI 内容仅为建议。",
+        },
+        "conditions": conditions,
+        "action_items": [todo_to_dict(t) for t in todos],
+        "observations": [
+            {
+                "id": o.id, "indicator_id": o.indicator_id,
+                "value_numeric": float(o.value_numeric) if o.value_numeric is not None else None,
+                "value_text": o.value_text, "unit": o.unit,
+                "is_confirmed": o.is_confirmed, "source_type": o.source_type,
+                "source_document_id": o.document_id, "source_snippet": o.source_snippet,
+            }
+            for o in observations
+        ],
+        "expense_overview": {
+            "confirmed_count": len(confirmed_expenses),
+            "total_cents": sum(x.total_amount_cents or 0 for x in confirmed_expenses),
+            "self_pay_cents": sum(x.self_pay_amount_cents or 0 for x in confirmed_expenses),
+            "pending_count": len(expenses) - len(confirmed_expenses),
+        },
+        "documents": [doc_to_dict(d) for d in docs],
+    }

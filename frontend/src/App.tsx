@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import { api, setCsrf, type Member } from "./api";
 import Login from "./views/Login";
+import Home from "./views/Home";
 import UploadInbox from "./views/UploadInbox";
 import Timeline from "./views/Timeline";
 import Conditions from "./views/Conditions";
 import Indicators from "./views/Indicators";
 import Search from "./views/Search";
+import Todos from "./views/Todos";
+import Expenses from "./views/Expenses";
 
-type View = "timeline" | "upload" | "conditions" | "indicators" | "search" | "members" | "settings";
+type View = "home" | "timeline" | "upload" | "conditions" | "indicators" | "search" | "todos" | "expenses" | "members" | "settings";
 
 type Meta = {
   archive_backend: string;
@@ -18,7 +21,7 @@ type Meta = {
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
-  const [view, setView] = useState<View>("timeline");
+  const [view, setView] = useState<View>("home");
   const [members, setMembers] = useState<Member[]>([]);
   const [meta, setMeta] = useState<Meta | null>(null);
 
@@ -42,8 +45,11 @@ export default function App() {
   if (!authed) return <Login onLogin={() => setAuthed(true)} />;
 
   const tabs: { key: View; label: string }[] = [
+    { key: "home", label: "首页" },
     { key: "timeline", label: "就诊时间线" },
     { key: "upload", label: "上传 / 收件箱" },
+    { key: "todos", label: "待办" },
+    { key: "expenses", label: "费用" },
     { key: "conditions", label: "疾病档案" },
     { key: "indicators", label: "指标档案" },
     { key: "search", label: "搜索" },
@@ -81,8 +87,11 @@ export default function App() {
         </button>
       </header>
 
+      {view === "home" && <Home members={members} onNavigate={(v) => setView(v as View)} />}
       {view === "timeline" && <Timeline members={members} />}
       {view === "upload" && <UploadInbox members={members} />}
+      {view === "todos" && <Todos members={members} />}
+      {view === "expenses" && <Expenses members={members} />}
       {view === "conditions" && <Conditions />}
       {view === "indicators" && <Indicators members={members} />}
       {view === "search" && <Search members={members} />}

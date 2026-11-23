@@ -9,6 +9,25 @@ const ENCOUNTER_TYPE_LABELS: Record<string, string> = {
   other: "其他",
 };
 
+const SOURCE_LABELS: Record<string, string> = {
+  manual: "用户整理",
+  rule: "规则建议",
+  medme: "MedMe 建议",
+  ai_confirmed: "AI 建议(已确认)",
+  mixed: "混合来源",
+};
+
+type Summary = {
+  basic: { member: string | null; encounter_date: string | null; hospital: string | null; department: string | null; encounter_type: string };
+  diagnosis: { text: string | null; source_type: string };
+  summary: { text: string | null; source_type: string; note: string };
+  conditions: { id: string; name: string; source_type: string; is_confirmed: boolean }[];
+  action_items: { id: string; title: string; status: string; due_at: string | null }[];
+  observations: { id: string; value_numeric: number | null; value_text: string | null; unit: string | null; is_confirmed: boolean; source_type: string }[];
+  expense_overview: { confirmed_count: number; total_cents: number; self_pay_cents: number; pending_count: number };
+  documents: DocumentRef[];
+};
+
 /** 时间线 + 就诊详情(单据、分组调整、拆分、合并、删除)。 */
 export default function Timeline({ members }: { members: Member[] }) {
   const [encounters, setEncounters] = useState<Encounter[]>([]);
@@ -208,8 +227,13 @@ function EncounterDetail({
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState(false);
   const [impact, setImpact] = useState<string | null>(null);
+  const [summary, setSummary] = useState<Summary | null>(null);
   const docs = encounter.documents ?? [];
   const others = allEncounters.filter((e) => e.id !== encounter.id);
+
+  useEffect(() => {
+    api.get<Summary>(`/api/encounters/${encounter.id}/summary`).then(setSummary).catch(() => {});
+  }, [encounter.id]);
 
   function toggle(id: string) {
     const next = new Set(checked);
@@ -277,6 +301,56 @@ function EncounterDetail({
         )}
         {encounter.summary_text && (
           <p className="text-sm"><span className="text-gray-500">摘要:</span>{encounter.summary_text}</p>
+        )}
+
+        {summary && (
+          <section className="space-y-2 rounded border bg-gray-50 p-3 text-sm">
+            <h4 className="font-semibold">就诊摘要
+              <span className="ml-2 rounded bg-gray-200 px-1 text-xs">
+                {SOURCE_LABELS[summary.diagnosis.source_type] ?? summary.diagnosis.source_type}
+              </span>
+            </h4>
+            {summary.conditions.length > 0 && (
+              <p>
+                <span className="text-gray-500">疾病:</span>
+                {summary.conditions.map((c) => (
+                  <span key={c.id} className="mr-1 rounded bg-white px-1">
+                    {c.name}{!c.is_confirmed && <span className="text-amber-600">(待确认)</span>}
+                  </span>
+                ))}
+              </p>
+            )}
+            {summary.observations.length > 0 && (
+              <p>
+                <span className="text-gray-500">指标:</span>
+                {summary.observations.map((o) => (
+                  <span key={o.id} className="mr-1 rounded bg-white px-1">
+                    {o.value_numeric ?? o.value_text}{o.unit ?? ""}
+                    {!o.is_confirmed && <span className="text-amber-600">(待确认)</span>}
+                  </span>
+                ))}
+              </p>
+            )}
+            {summary.action_items.length > 0 && (
+              <p>
+                <span className="text-gray-500">事项:</span>
+                {summary.action_items.map((t) => (
+                  <span key={t.id} className="mr-1 rounded bg-white px-1">
+                    {t.title}{t.due_at ? `(${t.due_at})` : ""}
+                  </span>
+                ))}
+              </p>
+            )}
+            <p>
+              <span className="text-gray-500">费用:</span>
+              {summary.expense_overview.confirmed_count} 笔已确认 · 总{" "}
+              {(summary.expense_overview.total_cents / 100).toFixed(2)} 元 · 自付{" "}
+              {(summary.expense_overview.self_pay_cents / 100).toFixed(2)} 元
+              {summary.expense_overview.pending_count > 0 &&
+                ` · ${summary.expense_overview.pending_count} 笔待确认`}
+            </p>
+            <p className="text-xs text-gray-400">{summary.summary.note}</p>
+          </section>
         )}
 
         <h4 className="text-sm font-semibold">单据({docs.length})</h4>

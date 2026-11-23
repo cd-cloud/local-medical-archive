@@ -1,0 +1,60 @@
+{
+  "checks": [
+    {
+      "check": "AC-07 首页显示逾期待办",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-07 首页显示近期事项",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-07 待办中心逾期判断",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-07 完成待办",
+      "ok": "2026-11-23T08:48:22.587233+00:00",
+      "detail": ""
+    },
+    {
+      "check": "AC-07 按类型筛选",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-08 按就诊汇总一致",
+      "ok": true,
+      "detail": "{'key': 'b0277d23-b445-4e98-a0b5-0a70422ef814', 'count': 2, 'total_cents': 31560, 'self_pay_cents': 13560, 'reimbursed_cents': 0}"
+    },
+    {
+      "check": "AC-08 按月汇总一致",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-08 明细与汇总互跳(明细可查)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-09 摘要含来源标记",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-09 摘要含费用概况与待办",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-09 疾病关联带来源",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "passed": true
+}

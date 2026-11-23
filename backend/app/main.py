@@ -17,7 +17,19 @@ from .config import get_settings
 from .db import SessionLocal
 from .deps import get_archive_adapter
 from .fhir import MAPPING_VERSION
-from .routers import analysis, auth, conditions, documents, encounters, indicators, members, search
+from .routers import (
+    action_items,
+    analysis,
+    auth,
+    conditions,
+    documents,
+    encounters,
+    expenses,
+    home,
+    indicators,
+    members,
+    search,
+)
 from .services import ingest
 
 SYNC_INTERVAL_SECONDS = 15
@@ -57,6 +69,9 @@ app.include_router(analysis.router)
 app.include_router(conditions.router)
 app.include_router(indicators.router)
 app.include_router(search.router)
+app.include_router(action_items.router)
+app.include_router(expenses.router)
+app.include_router(home.router)
 
 
 @app.get("/api/health")
