@@ -73,6 +73,10 @@ def create_encounter(body: EncounterBody, db: Session = Depends(get_db),
                      _=Depends(require_auth)):
     if body.encounter_type not in ENCOUNTER_TYPES:
         raise HTTPException(status_code=400, detail="非法就诊类型")
+    from ..models import FamilyMember
+
+    if not body.member_id or db.get(FamilyMember, body.member_id) is None:
+        raise HTTPException(status_code=400, detail="请先选择家庭成员(可在“家庭成员”页添加)")
     e = Encounter(
         member_id=body.member_id,
         encounter_date=_parse_date(body.encounter_date),

@@ -228,6 +228,18 @@ class TestEncounters:
         inbox = client.get("/api/documents", params={"inbox": True}).json()
         assert len(inbox) == 3
 
+    def test_create_encounter_requires_valid_member(self, client):
+        headers = setup_and_login(client)
+        r = client.post("/api/encounters", headers=headers, json={
+            "member_id": "", "encounter_date": "2026-11-01",
+        })
+        assert r.status_code == 400
+        assert "家庭成员" in r.json()["detail"]
+        r = client.post("/api/encounters", headers=headers, json={
+            "member_id": "no-such-member", "encounter_date": "2026-11-01",
+        })
+        assert r.status_code == 400
+
     def test_timeline(self, client):
         headers = setup_and_login(client)
         member_id = make_member(client, headers)

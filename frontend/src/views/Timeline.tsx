@@ -118,8 +118,13 @@ function EncounterForm({
     summary_text: encounter?.summary_text ?? "",
   });
   const [error, setError] = useState<string | null>(null);
+  const noMembers = members.length === 0;
 
   async function save() {
+    if (!form.member_id) {
+      setError("请选择家庭成员");
+      return;
+    }
     try {
       if (encounter) await api.patch(`/api/encounters/${encounter.id}`, form);
       else await api.post("/api/encounters", form);
@@ -127,6 +132,22 @@ function EncounterForm({
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存失败");
     }
+  }
+
+  if (noMembers) {
+    return (
+      <div className="fixed inset-0 z-10 flex items-center justify-center bg-black/30 p-4">
+        <div className="w-full max-w-md space-y-3 rounded bg-white p-5">
+          <h3 className="font-semibold">新建就诊</h3>
+          <p className="text-sm text-gray-600">
+            还没有家庭成员。就诊记录需要挂在一位成员名下,请先到「家庭成员」页添加。
+          </p>
+          <div className="flex justify-end">
+            <button className="rounded border px-3 py-1 text-sm" onClick={onClose}>知道了</button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
