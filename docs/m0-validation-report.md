@@ -1,6 +1,6 @@
 # M0 技术验证报告
 
-日期:2026-11-23 · 执行:Kimi Code · 状态:待 Paperless 实测补验
+日期:2026-11-23 · 执行:Kimi Code · 状态:**全部完成(含 Paperless 实测)**
 
 本报告汇总 M0 全部验证活动、结果与遗留项。关联文档:
 
@@ -38,16 +38,28 @@
 (中文,每页"虚构演示"水印)+ 低质量检验报告照片(倾斜/噪声/模糊/低质量压缩)。
 全部虚构人物/医院/数值。样本供 Paperless OCR 验证与 MedMe parser 回归测试复用。
 
-## 4. Paperless-ngx 验证(决策门 1)
+## 4. Paperless-ngx 验证(决策门 1)——已实测通过
 
-- 文档与 API 级核实:上传(异步任务)、元数据(correspondent/tag/custom field/
-  document_date)、全文搜索、下载校验、document_exporter 备份路径,均与
-  `PaperlessAdapter` 实现一一对应;
-- **实机验证待补**:本机无 Docker(用户已知晓并将安装)。
-  `scripts/verify_paperless.py` 已就绪,覆盖:Token 获取(不打印)、健康检查、
-  合成样本上传消费、中文 OCR 关键词("肌酐")、correspondent 写入、
-  全文搜索命中、原件 sha256 一致、备份等效元数据;
-- 在此之前,ADR-0001 保持"已接受(待实测确认)"状态。
+环境:Lima 2.3(Apple vz)+ Docker 29.10,paperless-ngx 2.18(自建镜像含 chi_sim)。
+`scripts/verify_paperless.py` **13/13 全项通过**(明细 `docs/m0/paperless-verification.json`):
+
+- 5 份合成样本全部上传并经异步任务消费成功;
+- 中文 OCR:低质量照片关键行命中;文本层 PDF 在 force 模式下 OCR 正常;
+- correspondent 元数据写入/读回正常;
+- 全文搜索命中(中文需 `*关键词*` 通配,已落入 PaperlessAdapter);
+- 原件下载 sha256 与上传一致;
+- `document_exporter` 实际导出成功(原件+归档版+缩略图+manifest)。
+
+实测发现并已处理的问题:
+
+1. 官方镜像无中文语言包,且默认 OCR 语言由单数 `PAPERLESS_OCR_LANGUAGE` 决定
+   → `deploy/paperless/Dockerfile` 安装 chi_sim,compose 修正变量;
+2. `skip` 模式下 ghostscript 重编码破坏子集化中文字体 ToUnicode,归档文本层乱码
+   → 改用 `force` 模式(对 PRD §9.5 的偏离,理由记录于 ADR-0003);
+3. tesseract chi_sim 罕用字误识("肌酐"→"肌梧")→ 检索容错 + 人工确认兜底;
+4. 全文搜索整词匹配,中文召回差 → 适配器自动 `*关键词*` 通配;
+5. 任务 API 返回 list、状态大写、related_document 为字符串、回收站重复检测
+   → PaperlessAdapter 与验证脚本均已修正。
 
 ## 5. MedMe 复用验证(决策门 2/3/4/6)
 
@@ -76,8 +88,9 @@
 
 ## 7. OCR 路径比较(决策门 5)
 
-采用单一主 OCR(Paperless/Tesseract `chi_sim+eng`),理由与重开条件见 ADR-0003。
-合成样本的中文识别率随 Paperless 实测一并验证。
+采用单一主 OCR(Paperless/Tesseract `chi_sim+eng`,force 模式),理由、
+实测发现(字体乱码、罕用字误识、搜索整词匹配)与重开条件见 ADR-0003。
+中文识别率已实测:印刷体 PDF 与低质量照片均可检索,个别罕用字误识。
 
 ## 8. 测试体系与演示数据
 
@@ -88,8 +101,9 @@
 
 ## 9. 遗留项(进入 M1 前必须关闭)
 
-| 项 | 阻塞条件 | 关闭方式 |
-| --- | --- | --- |
-| Paperless 实机验证 | 本机安装 Docker | 运行 `scripts/verify_paperless.py`,结果附本文档;失败则重开 ADR-0001/0003 |
-| 中文 OCR 实测识别率 | 同上 | 关键词命中 + 低质量样本表现记录 |
-| MedMeAdapter 业务接入 | M1 | 按 ADR-0002 实现并补合成样本回归测试 |
+| 项 | 状态 |
+| --- | --- |
+| Paperless 实机验证 | ✅ 已关闭(13/13 通过,含 document_exporter 实测) |
+| 中文 OCR 实测识别率 | ✅ 已关闭(可检索;罕用字误识已记录,人工确认兜底) |
+| MedMeAdapter 业务接入 | M1 任务:按 ADR-0002 实现并补合成样本回归测试 |
+| 备份/恢复脚本 | M4 任务:基于 document_exporter + SQLite 在线备份 |

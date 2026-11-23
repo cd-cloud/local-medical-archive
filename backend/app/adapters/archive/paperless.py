@@ -112,20 +112,28 @@ class PaperlessAdapter:
     def get_task_status(self, task_id: str) -> TaskStatus:
         resp = self._request("GET", "/api/tasks/", params={"task_id": task_id})
         resp.raise_for_status()
-        results = resp.json().get("results", [])
+        payload = resp.json()
+        results = payload.get("results", []) if isinstance(payload, dict) else payload
         if not results:
             return TaskStatus(task_id=task_id, state="unknown")
         task = results[0]
-        related = task.get("related_document") or []
-        doc_id = str(related[0]) if related else None
+        related = task.get("related_document")
+        if isinstance(related, list):
+            doc_id = str(related[0]) if related else None
+        else:
+            doc_id = str(related) if related else None
         return TaskStatus(
             task_id=task_id,
-            state=_TASK_STATE.get(task.get("status", ""), "unknown"),
+            state=_TASK_STATE.get(str(task.get("status", "")).lower(), "unknown"),
             archive_document_id=doc_id,
-            message=task.get("message"),
+            message=task.get("result") or task.get("message"),
         )
 
     def search_documents(self, query: str, filters: dict | None = None) -> SearchResult:
+        # M0 实测:Paperless(whoosh)默认按整词匹配,中文连续文本无空格时召回差;
+        # 用 *关键词* 通配获得子串匹配(个人档案量级下性能可接受)。
+        if query and any("一" <= ch <= "鿿" for ch in query):
+            query = f"*{query}*"
         params: dict = {"query": query} if query else {}
         params.update(filters or {})
         resp = self._request("GET", "/api/documents/", params=params)

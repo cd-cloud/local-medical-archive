@@ -48,27 +48,40 @@ scripts/setup_medme.sh                # 克隆固定提交并构建桥接
 
 ## Docker Compose(默认部署)
 
+本仓库自带**免 Docker Desktop、免 sudo** 的容器环境(Lima + Docker 静态客户端,
+全部在项目 `.tools` 内)。首次安装:
+
 ```bash
-cp .env.example .env   # 修改所有 change-me
+scripts/setup_docker_env.sh   # 安装 Lima/Docker 客户端并启动虚拟机(约 5-10 分钟)
+```
+
+日常使用:
+
+```bash
+source scripts/env.sh         # 之后 docker / docker compose 可直接使用
+cp .env.example .env          # 修改所有 change-me
 docker compose up -d
 ```
+
+如使用自己的 Docker Desktop / OrbStack,跳过 setup,直接 `docker compose up -d` 即可。
 
 包含:assistant(8088,默认仅 127.0.0.1)、paperless、postgres、redis。
 资源占用:Paperless 全栈(Python + PG + Redis + Tesseract)空载约 1GB 内存;
 OCR 批量与文档数量会显著增加 CPU/磁盘需求;MedMe 桥接为按需子进程,非常驻。
 
-## Paperless 实测验证(M0)
-
-需要 Docker:
+## Paperless 实测验证(M0,已通过 13/13)
 
 ```bash
-docker compose up -d paperless db broker
-# 在 Paperless 管理界面创建 API Token 后:
+source scripts/env.sh
+docker compose up -d db broker paperless
 backend/.venv/bin/python scripts/verify_paperless.py \
-    --base-url http://localhost:8000 --token <API_TOKEN>
+    --base-url http://localhost:8000 --user admin --password <.env 中的密码> --clean
 ```
 
 结果写入 `docs/m0/paperless-verification.json`。
+注意:中文 OCR 语言包由 `deploy/paperless/Dockerfile` 安装;
+OCR 模式为 `force`(原因见 `docs/adr/0003-ocr-path.md`);
+中文全文搜索由适配器自动加 `*通配*` 获得子串匹配。
 
 ## 安全与隐私
 

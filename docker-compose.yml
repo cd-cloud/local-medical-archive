@@ -16,8 +16,12 @@ services:
     restart: unless-stopped
 
   paperless:
-    image: ghcr.io/paperless-ngx/paperless-ngx:2.18
+    build: ./deploy/paperless
+    image: local-medical-archive/paperless:2.18-chi
     env_file: .env
+    ports:
+      # 管理界面与 API;默认仅本机
+      - "127.0.0.1:8000:8000"
     environment:
       PAPERLESS_REDIS: redis://broker:6379
       PAPERLESS_DBHOST: db
@@ -25,9 +29,13 @@ services:
       PAPERLESS_DBUSER: paperless
       PAPERLESS_DBPASS: paperless
       PAPERLESS_TIME_ZONE: ${APP_TIMEZONE:-Asia/Shanghai}
-      PAPERLESS_OCR_LANGUAGES: chi_sim+eng
-      # 已有文本层的 PDF 跳过重复 OCR
-      PAPERLESS_OCR_MODE: skip
+      # 默认 OCR 语言(单数变量才是默认语言;复数变量只是可选列表)
+      PAPERLESS_OCR_LANGUAGE: chi_sim+eng
+      PAPERLESS_OCR_LANGUAGES: chi_sim eng
+      # M0 实测:skip 模式下 ghostscript 重编码可能破坏子集化中文字体的
+      # ToUnicode 映射,导致归档文本层乱码;force 对所有页做 OCR,保证可检索。
+      # 个人医疗文档量级下 CPU 开销可接受。详见 docs/adr/0003-ocr-path.md。
+      PAPERLESS_OCR_MODE: force
       PAPERLESS_CONSUMER_POLLING: "30"
       PAPERLESS_URL: http://localhost:${APP_PORT:-8088}
     volumes:

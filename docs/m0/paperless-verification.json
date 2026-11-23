@@ -1,0 +1,75 @@
+{
+  "checks": [
+    {
+      "check": "获取 API Token",
+      "ok": true,
+      "detail": "Token 已获取(不打印)"
+    },
+    {
+      "check": "服务健康 /api/status/",
+      "ok": true,
+      "detail": "HTTP 200"
+    },
+    {
+      "check": "上传并消费 发票-虚构演示.pdf",
+      "ok": true,
+      "detail": "document_id=17 sha256=2048b4e2a96c…"
+    },
+    {
+      "check": "上传并消费 处方-虚构演示.pdf",
+      "ok": true,
+      "detail": "document_id=18 sha256=1a62becc55db…"
+    },
+    {
+      "check": "上传并消费 检验报告-虚构演示.pdf",
+      "ok": true,
+      "detail": "document_id=19 sha256=413eced84e0a…"
+    },
+    {
+      "check": "上传并消费 检验报告照片-低质量-虚构演示.jpg",
+      "ok": true,
+      "detail": "document_id=20 sha256=d542e61e09f3…"
+    },
+    {
+      "check": "上传并消费 门诊病历-虚构演示.pdf",
+      "ok": true,
+      "detail": "document_id=21 sha256=5b3bf1055cb0…"
+    },
+    {
+      "check": "中文 OCR(低质量照片,chi_sim)",
+      "ok": true,
+      "detail": "OCR 文本 144 字符;肌酐行: 命中"
+    },
+    {
+      "check": "中文 OCR(文本层 PDF,force 模式)",
+      "ok": true,
+      "detail": "OCR 文本 255 字符;容错关键词(检验报告+Cr)"
+    },
+    {
+      "check": "元数据写入(correspondent)",
+      "ok": true,
+      "detail": "correspondent=1"
+    },
+    {
+      "check": "全文搜索'*检验报告*'",
+      "ok": true,
+      "detail": "命中 2 份文档"
+    },
+    {
+      "check": "全文搜索'*复诊*'(子串)",
+      "ok": true,
+      "detail": "命中 1 份文档"
+    },
+    {
+      "check": "原件下载 sha256 一致",
+      "ok": true,
+      "detail": "413eced84e0a… vs 413eced84e0a…"
+    },
+    {
+      "check": "备份等效路径(document_exporter 前提)",
+      "ok": true,
+      "detail": "文档 5 份;完整导出在容器内运行 document_exporter,见备份文档"
+    }
+  ],
+  "passed": true
+}

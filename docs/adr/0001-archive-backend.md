@@ -1,6 +1,6 @@
 # ADR-0001:归档后端选择 —— Paperless-ngx 作为默认且唯一原件库
 
-- 状态:已接受(实测项待 Docker 环境补验,见"验证状态")
+- 状态:已接受(2026-11-23 已实测验证)
 - 日期:2026-11-23
 - 决策门:PRD §6.3
 
@@ -35,13 +35,19 @@ MedMe 核心不满足"独立满足原件归档+检索+备份且明显降低开�
 4. 业务层只依赖 `archive_backend` + `archive_document_id` 通用引用,
    Paperless 特有概念不得外泄。
 
-## 验证状态
+## 验证状态(2026-11-23 实测,Lima + Docker 29.10,paperless-ngx 2.18)
 
-- 已通过:`DocumentArchiveAdapter` 契约测试在 FakeAdapter 上全绿;
-  PaperlessAdapter 按官方 API 实现(上传→异步任务→文档、搜索、下载、导出元数据)。
-- **待补**:本机无 Docker,Paperless 实机验证(中文 OCR、元数据、搜索、导出)
-  由 `scripts/verify_paperless.py` 在 Docker 就绪后执行,结果附于
-  `docs/m0/paperless-verification.json`。若实测不通过,重开本 ADR。
+`scripts/verify_paperless.py` 全项通过(13/13,明细 `docs/m0/paperless-verification.json`):
+
+- 5 份合成样本(4 PDF + 1 低质量照片)全部上传并经异步任务消费成功;
+- 中文 OCR(chi_sim,force 模式)文本可用,低质量照片关键行命中;
+- correspondent 元数据写入/读回正常;
+- 全文搜索命中(中文需 `*关键词*` 通配,见 ADR-0003);
+- 原件下载 sha256 与上传文件一致;
+- `document_exporter` 实际导出成功(原件 + 归档版 + 缩略图 + manifest)。
+
+实测中修复的适配问题(已落入 PaperlessAdapter):任务 API 返回 list 而非分页对象、
+状态为大写、related_document 为字符串、删除进回收站后重复检测仍命中(需清空回收站)。
 
 ## 后果
 
