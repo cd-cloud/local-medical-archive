@@ -156,7 +156,7 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
         </ul>
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
           {inboxDocs.length > 0 && (
-            <select className="rounded-lg border border-line px-2 py-1 text-xs" value=""
+            <select aria-label="从收件箱移入" className="rounded-lg border border-line px-2 py-1 text-xs" value=""
               onChange={async (e) => {
                 if (!e.target.value) return;
                 await api.patch(`/api/documents/${e.target.value}`, { encounter_id: id });
@@ -177,7 +177,7 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
             拆分选中({checked.size})为新就诊
           </Button>
           {others.length > 0 && (
-            <select className="rounded-lg border border-line px-2 py-1 text-xs" value=""
+            <select aria-label="合并其他就诊进来" className="rounded-lg border border-line px-2 py-1 text-xs" value=""
               onChange={async (e) => {
                 if (!e.target.value) return;
                 await api.post(`/api/encounters/${id}/merge`, { source_encounter_id: e.target.value });

@@ -52,7 +52,7 @@ export default function Indicators({ member }: { member: Member | null }) {
 
       <Card className="mb-4 flex flex-wrap items-center gap-3 p-4">
 
-        <select className={inputCls + " !w-auto min-w-48"} value={selected} onChange={(e) => setSelected(e.target.value)}>
+        <select aria-label="选择指标查看趋势" className={inputCls + " !w-auto min-w-48"} value={selected} onChange={(e) => setSelected(e.target.value)}>
           <option value="">选择指标查看趋势…</option>
           {categories.map((c) => (
             <optgroup key={c.id} label={c.name}>

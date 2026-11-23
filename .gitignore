@@ -28,3 +28,7 @@ target/
 
 # 验证实例环境
 .env.verify
+
+# Playwright
+test-results/
+playwright-report/

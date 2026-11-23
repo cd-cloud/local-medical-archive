@@ -157,7 +157,11 @@ AI_ALLOW_REMOTE=true        # 远程必须显式授权(病历内容将离开本�
 backend/.venv/bin/python -m pytest            # 单元 + 集成 + 契约(Fake)
 backend/.venv/bin/python -m pytest -m medme   # MedMe 适配器回归
 backend/.venv/bin/python -m pytest -m live    # Paperless 实机契约(需容器环境)
-cd frontend && npm test && npm run build
+cd frontend && npm test && npm run build      # 组件测试(vitest + testing-library)
+
+# 端到端(Playwright,跑在独立验证实例 8089,不触碰你的数据)
+cd frontend && npm run test:e2e
+# 首次需安装浏览器:PLAYWRIGHT_BROWSERS_PATH=../.tools/ms-playwright npx playwright install chromium
 ```
 
 端到端验证使用独立 Compose 项目(端口 8089/8001,不污染你的数据),步骤见

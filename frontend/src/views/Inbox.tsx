@@ -222,7 +222,7 @@ export default function Inbox({ member }: { member: Member | null }) {
                 href={`/api/documents/${d.id}/preview`} target="_blank" rel="noreferrer">
                 预览
               </a>
-              <select className="rounded-lg border border-line px-2 py-1 text-xs" value=""
+              <select aria-label="移入就诊" className="rounded-lg border border-line px-2 py-1 text-xs" value=""
                 onChange={(e) => e.target.value && assign(d.id, e.target.value)}>
                 <option value="">移入就诊…</option>
                 {encounters.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}

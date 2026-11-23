@@ -168,9 +168,29 @@ function NewExpenseForm({ onSaved, onCancel }: { onSaved: () => void; onCancel: 
       }))));
   }, []);
 
+  async function save() {
+    if (!form.encounter_id) {
+      setError("请选择关联就诊(费用需归属到就诊才能按成员汇总)");
+      return;
+    }
+    try {
+      await api.post("/api/expenses", {
+        encounter_id: form.encounter_id,
+        expense_date: form.expense_date || null,
+        total_amount_cents: form.total ? Math.round(Number(form.total) * 100) : null,
+        self_pay_amount_cents: form.self_pay ? Math.round(Number(form.self_pay) * 100) : null,
+        reimbursement_status: form.reimbursement_status,
+        notes: form.notes || null,
+      });
+      onSaved();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "保存失败");
+    }
+  }
+
   return (
     <div className="space-y-3">
-      <Field label="关联就诊">
+      <Field label="关联就诊(必选)">
         <select className={inputCls} value={form.encounter_id}
           onChange={(e) => setForm({ ...form, encounter_id: e.target.value })}>
           <option value="">选择就诊…</option>
@@ -204,21 +224,7 @@ function NewExpenseForm({ onSaved, onCancel }: { onSaved: () => void; onCancel: 
       {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onCancel}>取消</Button>
-        <Button onClick={async () => {
-          try {
-            await api.post("/api/expenses", {
-              encounter_id: form.encounter_id || null,
-              expense_date: form.expense_date || null,
-              total_amount_cents: form.total ? Math.round(Number(form.total) * 100) : null,
-              self_pay_amount_cents: form.self_pay ? Math.round(Number(form.self_pay) * 100) : null,
-              reimbursement_status: form.reimbursement_status,
-              notes: form.notes || null,
-            });
-            onSaved();
-          } catch (e) {
-            setError(e instanceof Error ? e.message : "保存失败");
-          }
-        }}>保存</Button>
+        <Button onClick={save}>保存</Button>
       </div>
     </div>
   );
