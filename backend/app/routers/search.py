@@ -117,15 +117,24 @@ def structured_search(
         oq = oq.filter(Observation.observed_at <= dt)
     observations = oq.order_by(Observation.observed_at.desc()).limit(100).all()
 
+    # 就诊维度有筛选条件但零命中时,待办/费用应为空而非全表
+    encounter_filter_active = bool(
+        condition_id or keyword or hospital or department or encounter_type or df or dt
+    )
+    encounter_empty = encounter_filter_active and not enc_ids
+
     # 待办
     tq = db.query(ActionItem)
     if member_id:
         tq = tq.filter(ActionItem.member_id == member_id)
     if todo_status:
         tq = tq.filter(ActionItem.status == todo_status)
-    if enc_ids:
-        tq = tq.filter(ActionItem.encounter_id.in_(enc_ids))
-    todos = tq.order_by(ActionItem.due_at.asc().nullslast()).limit(100).all()
+    if encounter_empty:
+        todos = []
+    else:
+        if enc_ids:
+            tq = tq.filter(ActionItem.encounter_id.in_(enc_ids))
+        todos = tq.order_by(ActionItem.due_at.asc().nullslast()).limit(100).all()
 
     # 费用
     xq = db.query(Expense)
@@ -133,9 +142,12 @@ def structured_search(
         xq = xq.filter(Expense.reimbursement_status == reimbursement_status)
     if unconfirmed_only:
         xq = xq.filter(Expense.is_confirmed.is_(False))
-    if enc_ids:
-        xq = xq.filter(Expense.encounter_id.in_(enc_ids))
-    expenses = xq.order_by(Expense.expense_date.desc().nullslast()).limit(100).all()
+    if encounter_empty:
+        expenses = []
+    else:
+        if enc_ids:
+            xq = xq.filter(Expense.encounter_id.in_(enc_ids))
+        expenses = xq.order_by(Expense.expense_date.desc().nullslast()).limit(100).all()
 
     return {
         "encounters": [

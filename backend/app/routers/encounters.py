@@ -105,9 +105,16 @@ def get_encounter(encounter_id: str, db: Session = Depends(get_db), _=Depends(re
 @router.patch("/encounters/{encounter_id}")
 def update_encounter(encounter_id: str, body: EncounterBody, db: Session = Depends(get_db),
                      _=Depends(require_auth)):
+    from ..models import FamilyMember
+
     e = db.get(Encounter, encounter_id)
     if e is None:
         raise HTTPException(status_code=404, detail="就诊不存在")
+    if body.encounter_type not in ENCOUNTER_TYPES:
+        raise HTTPException(status_code=400, detail="非法就诊类型")
+    if not body.member_id or db.get(FamilyMember, body.member_id) is None:
+        raise HTTPException(status_code=400, detail="成员不存在")
+    member_changed = e.member_id != body.member_id
     e.member_id = body.member_id
     e.encounter_date = _parse_date(body.encounter_date)
     e.hospital = body.hospital
@@ -115,6 +122,11 @@ def update_encounter(encounter_id: str, body: EncounterBody, db: Session = Depen
     e.encounter_type = body.encounter_type
     e.diagnosis_text = body.diagnosis_text
     e.summary_text = body.summary_text
+    if member_changed:
+        # 跨成员移动就诊时,其下单据的成员归属同步更新
+        db.query(DocumentRef).filter(DocumentRef.encounter_id == e.id).update(
+            {"member_id": e.member_id}
+        )
     db.commit()
     audit(db, "encounter_update", "encounter", e.id)
     return to_dict(e)
@@ -123,21 +135,28 @@ def update_encounter(encounter_id: str, body: EncounterBody, db: Session = Depen
 @router.get("/encounters/{encounter_id}/delete-impact")
 def delete_impact(encounter_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
     """删除前的影响预览:关联单据回到收件箱,不级联删除原件。"""
+    from ..models import EncounterCondition
+
     docs = db.query(DocumentRef).filter(DocumentRef.encounter_id == encounter_id).count()
     obs = db.query(Observation).filter(Observation.encounter_id == encounter_id).count()
     todos = db.query(ActionItem).filter(ActionItem.encounter_id == encounter_id).count()
     expenses = db.query(Expense).filter(Expense.encounter_id == encounter_id).count()
+    condition_links = db.query(EncounterCondition).filter(
+        EncounterCondition.encounter_id == encounter_id).count()
     return {
         "documents_to_inbox": docs,
         "observations_detached": obs,
         "action_items_detached": todos,
         "expenses_detached": expenses,
-        "note": "删除就诊不会删除原件;关联单据将回到待整理收件箱。",
+        "condition_links_removed": condition_links,
+        "note": "删除就诊不会删除原件;关联单据将回到待整理收件箱;疾病关联将一并移除。",
     }
 
 
 @router.delete("/encounters/{encounter_id}")
 def delete_encounter(encounter_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    from ..models import EncounterCondition
+
     e = db.get(Encounter, encounter_id)
     if e is None:
         raise HTTPException(status_code=404, detail="就诊不存在")
@@ -154,6 +173,9 @@ def delete_encounter(encounter_id: str, db: Session = Depends(get_db), _=Depends
     db.query(Expense).filter(Expense.encounter_id == encounter_id).update(
         {"encounter_id": None}
     )
+    # 疾病关联随就诊删除(FK 约束;疾病本体保留)
+    db.query(EncounterCondition).filter(
+        EncounterCondition.encounter_id == encounter_id).delete()
     db.delete(e)
     db.commit()
     audit(db, "encounter_delete", "encounter", encounter_id)
@@ -203,6 +225,8 @@ class MergeBody(BaseModel):
 def merge_encounter(encounter_id: str, body: MergeBody, db: Session = Depends(get_db),
                     _=Depends(require_auth)):
     """把 source 就诊合并进目标就诊,source 删除。原件不动,只改关联。"""
+    from ..models import EncounterCondition
+
     target = db.get(Encounter, encounter_id)
     source = db.get(Encounter, body.source_encounter_id)
     if target is None or source is None:
@@ -216,6 +240,17 @@ def merge_encounter(encounter_id: str, body: MergeBody, db: Session = Depends(ge
         db.query(model).filter(model.encounter_id == source.id).update(
             {"encounter_id": target.id}
         )
+    # 疾病关联转移到目标就诊(去重:目标已有的关联不重复)
+    existing = {
+        r[0] for r in db.query(EncounterCondition.condition_id).filter(
+            EncounterCondition.encounter_id == target.id)
+    }
+    for link in db.query(EncounterCondition).filter(
+            EncounterCondition.encounter_id == source.id):
+        if link.condition_id in existing:
+            db.delete(link)
+        else:
+            link.encounter_id = target.id
     db.delete(source)
     db.commit()
     audit(db, "encounter_merge", "encounter", target.id,

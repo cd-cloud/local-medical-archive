@@ -20,6 +20,7 @@ export default function Indicators({ member }: { member: Member | null }) {
   const memberId = member?.id ?? "";
   const [showEntry, setShowEntry] = useState(false);
   const [showDict, setShowDict] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const chartRef = useRef<HTMLDivElement>(null);
 
   async function refresh() {
@@ -32,7 +33,7 @@ export default function Indicators({ member }: { member: Member | null }) {
     if (!selected) { setTrend(null); return; }
     const q = memberId ? `?member_id=${memberId}` : "";
     api.get<Trend>(`/api/indicators/${selected}/trend${q}`).then(setTrend);
-  }, [selected, memberId]);
+  }, [selected, memberId, refreshKey]);
 
 
 
@@ -130,7 +131,7 @@ export default function Indicators({ member }: { member: Member | null }) {
       {showEntry && (
         <EntryModal member={member} indicators={indicators}
           onClose={() => setShowEntry(false)}
-          onSaved={() => { setShowEntry(false); if (selected) setSelected(selected); }} />
+          onSaved={() => { setShowEntry(false); setRefreshKey((k) => k + 1); }} />
       )}
       {showDict && (
         <DictModal categories={categories} indicators={indicators}

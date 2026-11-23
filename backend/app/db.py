@@ -9,17 +9,24 @@ class Base(DeclarativeBase):
     pass
 
 
-def make_engine(url: str | None = None):
+def enable_sqlite_pragmas(engine):
+    """开启 WAL 与外键约束。生产与测试引擎都必须经过此函数,
+    保证测试行为与生产一致。"""
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_conn, _):
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
+def make_engine(url: str | None = None, **kwargs):
     url = url or get_settings().app_database_url
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
-    engine = create_engine(url, connect_args=connect_args)
+    engine = create_engine(url, connect_args=connect_args, **kwargs)
     if url.startswith("sqlite"):
-        @event.listens_for(engine, "connect")
-        def _set_sqlite_pragma(dbapi_conn, _):
-            cursor = dbapi_conn.cursor()
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.close()
+        enable_sqlite_pragmas(engine)
     return engine
 
 

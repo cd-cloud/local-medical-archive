@@ -40,7 +40,8 @@ def home(member_id: str | None = None, db: Session = Depends(get_db), _=Depends(
     todo_q = db.query(ActionItem).filter(ActionItem.status == "pending")
     if member_id:
         todo_q = todo_q.filter(ActionItem.member_id == member_id)
-    pending_todos = [todo_to_dict(t) for t in todo_q.all()]
+    pending_todos = [todo_to_dict(t) for t in todo_q.order_by(
+        ActionItem.due_at.asc().nullslast()).all()]
     overdue = [t for t in pending_todos if t["overdue"]]
     upcoming = [t for t in pending_todos if not t["overdue"]][:10]
 

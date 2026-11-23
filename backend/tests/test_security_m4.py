@@ -1,7 +1,7 @@
 """M4 安全测试:登录限流、修改密码、候选驳回、AI 隔离。"""
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from app.db import make_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -15,11 +15,7 @@ PASSWORD = "test-password-123"
 
 @pytest.fixture()
 def client():
-    engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+    engine = make_engine("sqlite:///:memory:", poolclass=StaticPool)
     Base.metadata.create_all(engine)
     TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
@@ -31,8 +27,10 @@ def client():
             db.close()
 
     app.dependency_overrides[get_db] = override_db
-    app.dependency_overrides[get_archive_adapter] = lambda: FakeAdapter()
+    fake = FakeAdapter()
+    app.dependency_overrides[get_archive_adapter] = lambda: fake
     with TestClient(app) as c:
+        c.fake_adapter = fake  # type: ignore[attr-defined]
         yield c
     app.dependency_overrides.clear()
 
@@ -80,15 +78,51 @@ class TestCandidateRejection:
                         headers=headers)
         doc = r.json()["results"][0]["document"]
         client.post("/api/documents/sync", headers=headers)
+        # 提供 OCR 文本,确保产生真实候选
+        doc = client.get("/api/documents", params={"member_id": member["id"]}).json()[0]
+        client.fake_adapter.set_ocr_text(
+            doc["archive_document_id"],
+            "虚构市第一人民医院 检验报告单\n报告日期:2026年11月1日\n肌酐 Cr 87 umol/L (57-97)\n",
+        )
         run = client.post(f"/api/documents/{doc['id']}/analyze", headers=headers).json()
-        if not run["output"]["candidates"]:
-            pytest.skip("空 OCR 无候选")
+        assert run["output"]["candidates"], "应有候选"
         r = client.post(f"/api/analysis-runs/{run['id']}/reject",
                         json={"candidate_index": 0}, headers=headers)
         assert r.status_code == 200
         assert r.json()["rejected_indices"] == [0]
         # 驳回不产生任何正式记录
         assert client.get("/api/observations").json() == []
+        # 已驳回的候选不能再确认
+        r = client.post(f"/api/analysis-runs/{run['id']}/confirm",
+                        json={"candidate_index": 0}, headers=headers)
+        assert r.status_code == 400
+
+    def test_confirm_is_idempotent(self, client):
+        headers = login(client)
+        member = client.post("/api/members", json={"display_name": "测试甲"},
+                             headers=headers).json()
+        import io
+
+        r = client.post("/api/documents/upload", params={"member_id": member["id"]},
+                        files=[("files", ("虚构.pdf", io.BytesIO(b"x"), "application/pdf"))],
+                        headers=headers)
+        doc = r.json()["results"][0]["document"]
+        client.post("/api/documents/sync", headers=headers)
+        doc = client.get("/api/documents", params={"member_id": member["id"]}).json()[0]
+        client.fake_adapter.set_ocr_text(
+            doc["archive_document_id"],
+            "虚构市第一人民医院 检验报告单\n报告日期:2026年11月1日\n肌酐 Cr 87 umol/L (57-97)\n",
+        )
+        run = client.post(f"/api/documents/{doc['id']}/analyze", headers=headers).json()
+        idx = next(i for i, c in enumerate(run["output"]["candidates"])
+                   if c["kind"] == "observation")
+        r1 = client.post(f"/api/analysis-runs/{run['id']}/confirm",
+                         json={"candidate_index": idx}, headers=headers)
+        assert r1.status_code == 201
+        r2 = client.post(f"/api/analysis-runs/{run['id']}/confirm",
+                         json={"candidate_index": idx}, headers=headers)
+        assert r2.status_code == 400  # 重复确认被拒绝
+        assert len(client.get("/api/observations").json()) == 1
 
 
 class TestAIIsolation:

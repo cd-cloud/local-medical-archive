@@ -34,10 +34,9 @@ class ActionItemBody(BaseModel):
 
 
 def to_dict(t: ActionItem) -> dict:
-    now = datetime.now(timezone.utc)
-    due = t.due_at
-    if due is not None and due.tzinfo is None:
-        due = due.replace(tzinfo=timezone.utc)
+    # 逾期按本地日期判断:到期日当天不算逾期,次日零点和状态仍为待处理才算
+    today = datetime.now().date()
+    due_date = t.due_at.date() if t.due_at else None
     return {
         "id": t.id,
         "member_id": t.member_id,
@@ -49,7 +48,7 @@ def to_dict(t: ActionItem) -> dict:
         "due_at": t.due_at.date().isoformat() if t.due_at else None,
         "due_end": t.due_end.date().isoformat() if t.due_end else None,
         "status": t.status,
-        "overdue": bool(t.status == "pending" and due is not None and due < now),
+        "overdue": bool(t.status == "pending" and due_date is not None and due_date < today),
         "source_page": t.source_page,
         "source_snippet": t.source_snippet,
         "source_type": t.source_type,

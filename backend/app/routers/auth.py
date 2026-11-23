@@ -1,4 +1,6 @@
 """认证路由:首次设置、登录、登出、会话状态。"""
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -70,14 +72,22 @@ class ChangePasswordBody(BaseModel):
 
 
 @router.post("/change-password")
-def change_password(body: ChangePasswordBody, db: Session = Depends(get_db),
-                    _=Depends(require_auth)):
+def change_password(body: ChangePasswordBody, request: Request,
+                    db: Session = Depends(get_db), _=Depends(require_auth)):
     from ..auth import hash_password
 
     admin = db.query(AdminUser).first()
     if admin is None or not verify_password(admin.password_hash, body.old_password):
         raise HTTPException(status_code=400, detail="原密码错误")
     admin.password_hash = hash_password(body.new_password)
+    # 吊销除当前会话外的所有会话
+    from ..auth import SESSION_COOKIE
+    from ..models import AuthSession
+
+    current_id = request.cookies.get(SESSION_COOKIE)
+    db.query(AuthSession).filter(
+        AuthSession.id != current_id, AuthSession.revoked_at.is_(None)
+    ).update({"revoked_at": datetime.now(timezone.utc)})
     db.commit()
     audit(db, "password_change", "admin", admin.id)
     return {"ok": True}

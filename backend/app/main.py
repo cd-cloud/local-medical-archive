@@ -41,7 +41,8 @@ async def _sync_loop():
         await asyncio.sleep(SYNC_INTERVAL_SECONDS)
         db = SessionLocal()
         try:
-            ingest.sync_pending(db, get_archive_adapter())
+            # 同步 HTTP 调用放到线程,避免后端卡顿时冻结事件循环
+            await asyncio.to_thread(ingest.sync_pending, db, get_archive_adapter())
         except ArchiveUnavailableError:
             pass  # 降级:保持本地状态,下个周期再试
         except Exception:

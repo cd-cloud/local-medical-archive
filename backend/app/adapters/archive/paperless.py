@@ -67,6 +67,12 @@ class PaperlessAdapter:
             raise ArchiveUnavailableError(
                 "paperless 认证失败:请检查 PAPERLESS_API_TOKEN(可用 scripts/setup_paperless_token.py 生成)"
             )
+        if resp.status_code == 404:
+            raise KeyError(f"paperless 文档不存在: {url}")
+        if resp.status_code == 409:
+            from .base import DuplicateDocumentError
+
+            raise DuplicateDocumentError("paperless 报告重复文件")
         if resp.status_code >= 500:
             raise ArchiveUnavailableError(f"paperless 服务端错误: {resp.status_code}")
         return resp

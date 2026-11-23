@@ -5,7 +5,11 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from ..adapters.archive.base import ArchiveUnavailableError, DocumentArchiveAdapter
+from ..adapters.archive.base import (
+    ArchiveUnavailableError,
+    DocumentArchiveAdapter,
+    DuplicateDocumentError,
+)
 from ..auth import audit, require_auth
 from ..config import get_settings
 from ..db import get_db
@@ -59,8 +63,14 @@ async def upload(
     results = []
     for f in files:
         assert isinstance(f, (UploadFile, StarletteUploadFile))
+        # 前置检查 Content-Length,避免大文件先读进内存
+        declared = int(request.headers.get("content-length") or 0)
+        limit = settings.max_upload_mb * 1024 * 1024
+        if declared > limit * (len(files) or 1):
+            results.append({"filename": f.filename, "error": f"超过大小限制 {settings.max_upload_mb}MB"})
+            continue
         data = await f.read()
-        if len(data) > settings.max_upload_mb * 1024 * 1024:
+        if len(data) > limit:
             results.append({"filename": f.filename, "error": f"超过大小限制 {settings.max_upload_mb}MB"})
             continue
         if f.content_type not in ALLOWED_MIME:
@@ -80,6 +90,10 @@ async def upload(
                 encounter_id=qp.get("encounter_id") or None,
                 allow_duplicate=qp.get("allow_duplicate") == "true",
             )
+        except DuplicateDocumentError:
+            results.append({"filename": f.filename, "duplicate": True,
+                            "message": "归档后端判定重复;可选择跳过或保留副本"})
+            continue
         except ArchiveUnavailableError:
             results.append({"filename": f.filename, "error": "归档后端暂不可用,请稍后重试"})
             continue
@@ -174,10 +188,13 @@ def preview(doc_id: str, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail="原件尚未就绪")
     try:
         stream, mime = adapter.stream_original_or_archive(ref.archive_document_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="归档后端中找不到该原件") from None
     except ArchiveUnavailableError:
         raise HTTPException(status_code=503, detail="归档后端暂不可用,预览暂不可用") from None
     audit(db, "document_preview", "document_ref", ref.id)
-    return StreamingResponse(stream, media_type=mime or ref.mime_type or "application/octet-stream")
+    return StreamingResponse(stream, media_type=mime or ref.mime_type or "application/octet-stream",
+                             headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/{doc_id}/download")
@@ -189,11 +206,20 @@ def download(doc_id: str, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail="原件尚未就绪")
     try:
         stream, mime = adapter.stream_original_or_archive(ref.archive_document_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="归档后端中找不到该原件") from None
     except ArchiveUnavailableError:
         raise HTTPException(status_code=503, detail="归档后端暂不可用") from None
+    import urllib.parse
+
     filename = ref.original_filename or "document"
+    # RFC 5987:非 ASCII 文件名必须 percent-encode,并附 ASCII 兜底
+    quoted = urllib.parse.quote(filename)
     return StreamingResponse(
         stream,
         media_type=mime,
-        headers={"Content-Disposition": f'attachment; filename*=UTF-8\'\'{filename}'},
+        headers={
+            "Content-Disposition": f"attachment; filename=\"document\"; filename*=UTF-8''{quoted}",
+            "X-Content-Type-Options": "nosniff",
+        },
     )

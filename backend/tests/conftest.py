@@ -11,15 +11,11 @@ from app.db import Base  # noqa: E402
 
 @pytest.fixture()
 def db_session():
-    from sqlalchemy import create_engine
+    from app.db import make_engine
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
 
-    engine = create_engine(
-        "sqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+    engine = make_engine("sqlite:///:memory:", poolclass=StaticPool)
     Base.metadata.create_all(engine)
     session = sessionmaker(bind=engine)()
     yield session

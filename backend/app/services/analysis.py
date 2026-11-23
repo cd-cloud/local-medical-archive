@@ -73,10 +73,20 @@ def run_analysis(
         except Exception:
             ocr_text = None  # 归档不可用不阻塞: analyzer 会得到 no_input
 
-    result = analyzer.analyze_document(
-        DocumentReference(document_id=doc.id, ocr_text=ocr_text, mime_type=doc.mime_type),
-        analysis_profile=profile,
-    )
+    result = None
+    try:
+        result = analyzer.analyze_document(
+            DocumentReference(document_id=doc.id, ocr_text=ocr_text, mime_type=doc.mime_type),
+            analysis_profile=profile,
+        )
+    except Exception as exc:  # 分析器未预期异常不得让运行记录卡 running
+        run.status = "failed"
+        run.error_code = "internal_error"
+        run.warnings_json = [f"分析器内部错误: {type(exc).__name__}"]
+        run.completed_at = datetime.now(timezone.utc)
+        doc.analysis_status = "failed"
+        db.commit()
+        return run
     run.provider_version = result.provider_version
     run.status = result.status
     run.output_json = _serialize(result)
@@ -94,14 +104,36 @@ def confirm_candidate(
     candidate_index: int,
     overrides: dict | None = None,
 ) -> dict:
-    """确认一条候选,写入正式记录。返回创建/更新的记录描述。
-
-    overrides 允许用户在确认前修正候选值(如指标名、数值)。
-    """
+    """确认一条候选(幂等),写入正式记录并记录 confirmed_indices。"""
     output = run.output_json or {}
     candidates = output.get("candidates", [])
     if candidate_index < 0 or candidate_index >= len(candidates):
         raise IndexError("候选序号越界")
+    if candidate_index in (output.get("confirmed_indices") or []):
+        raise ValueError("该候选已确认过,不能重复确认")
+    if candidate_index in (output.get("rejected_indices") or []):
+        raise ValueError("该候选已被驳回")
+
+    result = _apply_candidate(db, run, candidate_index, overrides)
+
+    output = dict(run.output_json or {})
+    confirmed = set(output.get("confirmed_indices") or [])
+    confirmed.add(candidate_index)
+    output["confirmed_indices"] = sorted(confirmed)
+    run.output_json = output
+    db.commit()
+    return result
+
+
+def _apply_candidate(
+    db: Session,
+    run: AnalysisRun,
+    candidate_index: int,
+    overrides: dict | None = None,
+) -> dict:
+    """把候选写入正式记录(内部;幂等与状态检查由 confirm_candidate 负责)。"""
+    output = run.output_json or {}
+    candidates = output.get("candidates", [])
     cand = candidates[candidate_index]
     value = {**cand.get("value", {}), **(overrides or {})}
     doc = db.get(DocumentRef, run.document_id)
@@ -127,6 +159,8 @@ def confirm_candidate(
         name = (value.get("name") or "").strip()
         if not name:
             raise ValueError("指标名不能为空")
+        if not doc.member_id:
+            raise ValueError("该单据未指定家庭成员,请先在收件箱中设置后再确认")
         indicator = _match_indicator(db, name)
         if indicator is None:
             indicator = Indicator(canonical_name=name, aliases=[], common_units=[])
@@ -180,12 +214,16 @@ def confirm_candidate(
         return {"created": "document_condition", "id": link.id, "condition_id": condition.id}
 
     if cand["kind"] == "expense":
+        from decimal import Decimal
+
         amount = value.get("amount_yuan")
+        # 元→分用 Decimal,禁止二进制浮点
+        cents = int((Decimal(str(amount)) * 100).quantize(Decimal("1"))) if amount is not None else None
         expense = Expense(
             encounter_id=doc.encounter_id,
             document_id=doc.id,
             expense_date=doc.document_date,
-            total_amount_cents=int(round(float(amount) * 100)) if amount is not None else None,
+            total_amount_cents=cents,
             source_page=source.get("page"),
             source_snippet=source.get("snippet"),
             source_type=cand.get("provider", "rule"),

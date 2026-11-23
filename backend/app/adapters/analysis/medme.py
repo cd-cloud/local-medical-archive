@@ -83,7 +83,7 @@ class MedMeAdapter:
                 )
 
             out = self._run_bridge(path)
-        except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
+        except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
             return AnalysisResult(
                 run_id=None,
                 provider=self.provider_name,

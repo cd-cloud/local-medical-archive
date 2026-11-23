@@ -102,9 +102,11 @@ def update_expense(expense_id: str, body: ExpenseBody, db: Session = Depends(get
     x = db.get(Expense, expense_id)
     if x is None:
         raise HTTPException(status_code=404, detail="费用记录不存在")
-    if body.reimbursement_status not in REIMBURSEMENT_STATUSES:
+    # 部分更新:只改请求里显式给出的字段,避免清空金额/日期
+    updates = body.model_dump(exclude_unset=True)
+    if "reimbursement_status" in updates and updates["reimbursement_status"] not in REIMBURSEMENT_STATUSES:
         raise HTTPException(status_code=400, detail="非法报销状态")
-    for k, v in body.model_dump().items():
+    for k, v in updates.items():
         if k == "expense_date":
             x.expense_date = datetime.fromisoformat(v) if v else None
         else:
