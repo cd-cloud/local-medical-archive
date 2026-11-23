@@ -56,19 +56,22 @@ class OpenAICompatProvider:
         prompt = context.get("prompt")
         if not prompt:
             raise AIUnavailableError("缺少提示词")
+        body: dict = {
+            "model": self._model,
+            "messages": [
+                {"role": "system", "content": context.get("system", "")},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {"type": "json_object"},
+        }
+        # 部分模型(如 kimi-k3)只允许 temperature=1;不强制下发,由服务端默认
+        if context.get("temperature") is not None:
+            body["temperature"] = context["temperature"]
         try:
             resp = httpx.post(
                 f"{self._base_url}/chat/completions",
                 headers={"Authorization": f"Bearer {self._api_key}"},
-                json={
-                    "model": self._model,
-                    "messages": [
-                        {"role": "system", "content": context.get("system", "")},
-                        {"role": "user", "content": prompt},
-                    ],
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.2,
-                },
+                json=body,
                 timeout=self._timeout,
             )
         except httpx.HTTPError as exc:

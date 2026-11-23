@@ -76,11 +76,28 @@ def create_proposal(body: ProposalBody, db: Session = Depends(get_db),
         if target is None:
             raise HTTPException(status_code=404, detail="就诊不存在")
         docs = db.query(DocumentRef).filter(DocumentRef.encounter_id == target.id).all()
+        # 上下文包含各单据的 OCR 文本(截断),否则模型只能看到标题
+        from ..deps import get_archive_adapter
+
+        archive = get_archive_adapter()
+        parts = []
+        budget = 6000
+        for d in docs:
+            text = None
+            if d.archive_document_id:
+                try:
+                    text = archive.get_ocr_text(d.archive_document_id)
+                except Exception:
+                    text = None
+            header = f"【{d.title or d.original_filename}】{d.document_type or ''} {d.hospital or ''}"
+            chunk = f"{header}\n{(text or '')[:2000]}"
+            parts.append(chunk[: max(budget, 0)])
+            budget -= len(chunk)
+            if budget <= 0:
+                break
         context = {
-            "ocr_text": "\n".join(
-                f"【{d.title or d.original_filename}】{d.document_type or ''} {d.hospital or ''}"
-                for d in docs
-            ) + f"\n诊断:{target.diagnosis_text or ''}"
+            "ocr_text": "\n\n".join(parts)
+            + f"\n\n诊断:{target.diagnosis_text or ''}"
         }
 
     try:

@@ -47,16 +47,16 @@ def build_prompt(task_type: str, context: dict) -> tuple[str, dict]:
         )
     if task_type == "encounter_summary":
         return (
-            "根据以下就诊资料,为用户整理一段就诊摘要草稿(200 字内,客观陈述,"
-            "不做诊断建议),输出 JSON {\"summary\": \"...\"}。\n\n资料:\n{text}",
+            f"根据以下就诊资料,为用户整理一段就诊摘要草稿(200 字内,客观陈述,"
+            f"不做诊断建议),输出 JSON {{\"summary\": \"...\"}}。\n\n资料:\n{text}",
             {"type": "object", "required": ["summary"]},
         )
     if task_type == "action_item_candidates":
         return (
-            "从以下医嘱/病历内容中提取需要后续跟进的事项(复诊、检查、报销、补办等),"
-            "输出 JSON {\"items\": [{\"title\": \"...\", \"action_type\": "
-            "\"followup/exam/document/reimbursement/other\", \"due_date\": \"YYYY-MM-DD 或 null\","
-            " \"source_snippet\": \"原文片段\"}]}。没有事项就返回空数组。\n\n内容:\n{text}",
+            f"从以下医嘱/病历内容中提取需要后续跟进的事项(复诊、检查、报销、补办等),"
+            f"输出 JSON {{\"items\": [{{\"title\": \"...\", \"action_type\": "
+            f"\"followup/exam/document/reimbursement/other\", \"due_date\": \"YYYY-MM-DD 或 null\","
+            f" \"source_snippet\": \"原文片段\"}}]}}。没有事项就返回空数组。\n\n内容:\n{text}",
             {"type": "object", "required": ["items"]},
         )
     raise AIUnavailableError(f"未知任务类型: {task_type}")

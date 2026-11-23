@@ -55,6 +55,16 @@ def login(client) -> dict:
     return {"X-CSRF-Token": r.json()["csrf_token"]}
 
 
+class TestPrompts:
+    def test_prompts_substitute_text(self):
+        """回归:提示词模板必须真正代入 OCR 文本(曾漏 f-string 导致模型收到字面 {text})。"""
+        for task in ("document_classification", "encounter_summary",
+                     "action_item_candidates"):
+            prompt, _ = ai_svc.build_prompt(task, {"ocr_text": "肌酐 87 umol/L"})
+            assert "{text}" not in prompt
+            assert "肌酐 87" in prompt
+
+
 class TestRemoteGuard:
     def test_remote_requires_explicit_allow(self):
         with pytest.raises(AIUnavailableError, match="AI_ALLOW_REMOTE"):
