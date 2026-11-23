@@ -1,0 +1,41 @@
+[project]
+name = "local-medical-archive-assistant"
+version = "0.0.0+m0"
+description = "本地就诊档案 · 就诊助手后端(M0 工程骨架)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "pydantic>=2.8",
+    "pydantic-settings>=2.4",
+    "httpx>=0.27",
+    "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "contract: 归档适配器契约测试(同一套用例运行于 Fake 与 Paperless)",
+    "live: 需要真实外部服务(Docker/Paperless)的测试,默认跳过",
+]
+addopts = "-m 'not live'"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100

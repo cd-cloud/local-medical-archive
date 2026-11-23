@@ -1,0 +1,93 @@
+# 本地就诊档案(Local Medical Archive)
+
+一套部署在个人电脑/家庭服务器上的本地就诊资料管理系统。
+当前状态:**M0 完成(技术验证与工程骨架)**,业务功能自 M1 起实现。
+
+> 本系统只做个人医疗资料整理、检索与展示,不提供诊断、治疗或用药建议。
+> 仓库内所有演示数据均为虚构并明确标注。
+
+## 架构(M0 决策,详见 docs/adr/)
+
+```text
+浏览器 → 就诊助手(React + FastAPI + SQLite)
+          ├─ DocumentArchiveAdapter → Paperless-ngx(唯一原件库,OCR/全文检索)
+          ├─ MedicalAnalysisAdapter → 规则兜底(默认)/ MedMe parser(可选,经桥接子进程)
+          └─ AIProvider → NullAIProvider(首版 AI 全部关闭)
+```
+
+- 唯一原件库:Paperless-ngx(ADR-0001);任何时候只有一个活动归档后端;
+- OCR:单一主路径 Paperless/Tesseract `chi_sim+eng`(ADR-0003);
+- 医疗分析:规则兜底必备,MedMe parser 经 M0 验证后可选接入(ADR-0002);
+- FHIR:版本化映射 `r4-local-v1`(docs/fhir-mapping.md),不等同完整 FHIR 合规。
+
+## 开发(M0)
+
+```bash
+# 后端(Python 3.12)
+cd backend
+uv venv --python 3.12 .venv && uv pip install -e ".[dev]"
+.venv/bin/python -m pytest            # 单元 + 契约(Fake)测试
+.venv/bin/python -m alembic upgrade head
+.venv/bin/uvicorn app.main:app --reload --port 8088
+
+# 前端(Node 20+)
+cd frontend
+npm install
+npm run dev                           # 开发服务器,/api 代理到 8088
+npm run build && npm test
+
+# 合成样本(全部虚构)
+backend/.venv/bin/python scripts/make_samples.py
+
+# 演示数据(虚构)
+backend/.venv/bin/python scripts/seed_demo.py load|clear
+
+# MedMe 桥接(可选,需 Rust;自动使用 .tools/medme-src 固定提交)
+scripts/setup_medme.sh                # 克隆固定提交并构建桥接
+```
+
+## Docker Compose(默认部署)
+
+```bash
+cp .env.example .env   # 修改所有 change-me
+docker compose up -d
+```
+
+包含:assistant(8088,默认仅 127.0.0.1)、paperless、postgres、redis。
+资源占用:Paperless 全栈(Python + PG + Redis + Tesseract)空载约 1GB 内存;
+OCR 批量与文档数量会显著增加 CPU/磁盘需求;MedMe 桥接为按需子进程,非常驻。
+
+## Paperless 实测验证(M0)
+
+需要 Docker:
+
+```bash
+docker compose up -d paperless db broker
+# 在 Paperless 管理界面创建 API Token 后:
+backend/.venv/bin/python scripts/verify_paperless.py \
+    --base-url http://localhost:8000 --token <API_TOKEN>
+```
+
+结果写入 `docs/m0/paperless-verification.json`。
+
+## 安全与隐私
+
+- 默认仅监听本机;`ALLOW_LAN=true` 才开放局域网(自担风险,见设置页说明);
+- 归档后端 Token 只存在于后端环境变量,不进入前端与日志;
+- 本地保存 ≠ 自动加密:建议启用 FileVault/BitLocker 与加密离线备份;
+- 真实 `.env`、病历、备份文件不得提交到仓库;
+- AI 首版完全关闭(`AI_ENABLED=false`),无任何模型、向量库或远程调用。
+
+## 目录
+
+- `backend/` FastAPI + SQLAlchemy + Alembic + 适配器 + 测试
+- `frontend/` React + TypeScript + Vite + Tailwind
+- `bridge/medme-parse/` MedMe parser 桥接子进程(AGPL-3.0,独立进程)
+- `scripts/` 样本生成、演示数据、Paperless 验证、MedMe 安装
+- `docs/adr/` 架构决策记录 · `docs/m0/` M0 验证产物
+- `samples/` 合成样本说明(生成物不入库)
+
+## 第三方组件与许可证
+
+见 `docs/license-review.md`。要点:Paperless-ngx GPL-3.0、MedMe AGPL-3.0、
+Papra AGPL-3.0(未来候选);本项目不复制其源码,仅以独立服务/子进程方式使用。

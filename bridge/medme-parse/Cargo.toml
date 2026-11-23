@@ -1,0 +1,17 @@
+[package]
+name = "medme-parse-bridge"
+version = "0.1.0"
+edition = "2021"
+# 本桥接链接 MedMe parser(AGPL-3.0),因此桥接本身以 AGPL-3.0 发布;
+# 就诊助手主程序不链接本桥接,仅以子进程方式调用(JSON over stdout)。
+license = "AGPL-3.0-only"
+description = "本地就诊档案 ↔ MedMe parser 的最小桥接:单文档解析,输出 JSON;不创建 MedMe 保险箱"
+
+[dependencies]
+parser = { path = "../../.tools/medme-src/packages/parser" }
+anyhow = "1"
+serde_json = "1"
+chrono = "0.4"
+
+[profile.release]
+strip = true

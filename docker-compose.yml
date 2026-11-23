@@ -1,0 +1,66 @@
+# 本地就诊档案 — 默认部署:Paperless-ngx + PostgreSQL + Redis + 就诊助手
+# 首版只有一个活动原件归档后端(Paperless-ngx)。
+services:
+  assistant:
+    build: ./backend
+    image: local-medical-archive/assistant:m0
+    ports:
+      # ALLOW_LAN=false 时仅绑定本机
+      - "127.0.0.1:${APP_PORT:-8088}:8088"
+    env_file: .env
+    volumes:
+      - assistant-data:/data
+    depends_on:
+      paperless:
+        condition: service_started
+    restart: unless-stopped
+
+  paperless:
+    image: ghcr.io/paperless-ngx/paperless-ngx:2.18
+    env_file: .env
+    environment:
+      PAPERLESS_REDIS: redis://broker:6379
+      PAPERLESS_DBHOST: db
+      PAPERLESS_DBNAME: paperless
+      PAPERLESS_DBUSER: paperless
+      PAPERLESS_DBPASS: paperless
+      PAPERLESS_TIME_ZONE: ${APP_TIMEZONE:-Asia/Shanghai}
+      PAPERLESS_OCR_LANGUAGES: chi_sim+eng
+      # 已有文本层的 PDF 跳过重复 OCR
+      PAPERLESS_OCR_MODE: skip
+      PAPERLESS_CONSUMER_POLLING: "30"
+      PAPERLESS_URL: http://localhost:${APP_PORT:-8088}
+    volumes:
+      - paperless-data:/usr/src/paperless/data
+      - paperless-media:/usr/src/paperless/media
+      - paperless-export:/usr/src/paperless/export
+      - paperless-consume:/usr/src/paperless/consume
+    depends_on:
+      - db
+      - broker
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: paperless
+      POSTGRES_USER: paperless
+      POSTGRES_PASSWORD: paperless
+    volumes:
+      - paperless-db:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  broker:
+    image: redis:7-alpine
+    volumes:
+      - paperless-redis:/data
+    restart: unless-stopped
+
+volumes:
+  assistant-data:
+  paperless-data:
+  paperless-media:
+  paperless-export:
+  paperless-consume:
+  paperless-db:
+  paperless-redis:
