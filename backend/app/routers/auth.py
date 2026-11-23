@@ -9,6 +9,8 @@ from ..auth import (
     create_admin,
     create_session,
     get_current_session,
+    login_locked_out,
+    require_auth,
     revoke_session,
     set_session_cookie,
     verify_password,
@@ -50,6 +52,8 @@ def setup(body: PasswordBody, request: Request, response: Response,
 @router.post("/login")
 def login(body: PasswordBody, request: Request, response: Response,
           db: Session = Depends(get_db)):
+    if login_locked_out(db):
+        raise HTTPException(status_code=429, detail="失败次数过多,请 10 分钟后再试")
     admin = db.query(AdminUser).first()
     if admin is None or not verify_password(admin.password_hash, body.password):
         audit(db, "login_failed")
@@ -58,6 +62,25 @@ def login(body: PasswordBody, request: Request, response: Response,
     audit(db, "login_success")
     set_session_cookie(response, session.id)
     return {"ok": True, "csrf_token": session.csrf_token}
+
+
+class ChangePasswordBody(BaseModel):
+    old_password: str
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+@router.post("/change-password")
+def change_password(body: ChangePasswordBody, db: Session = Depends(get_db),
+                    _=Depends(require_auth)):
+    from ..auth import hash_password
+
+    admin = db.query(AdminUser).first()
+    if admin is None or not verify_password(admin.password_hash, body.old_password):
+        raise HTTPException(status_code=400, detail="原密码错误")
+    admin.password_hash = hash_password(body.new_password)
+    db.commit()
+    audit(db, "password_change", "admin", admin.id)
+    return {"ok": True}
 
 
 @router.post("/logout")

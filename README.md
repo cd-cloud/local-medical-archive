@@ -1,127 +1,150 @@
 # 本地就诊档案(Local Medical Archive)
 
-一套部署在个人电脑/家庭服务器上的本地就诊资料管理系统。
-当前状态:**M0 完成(技术验证与工程骨架)**,业务功能自 M1 起实现。
+部署在个人电脑/家庭服务器上的本地就诊资料管理系统:以可替换归档后端保存唯一原件,
+本地就诊助手管理医疗视图,支持就诊归档、疾病与指标筛选、长期趋势、后续待办、
+费用报销和统一检索。
 
-> 本系统只做个人医疗资料整理、检索与展示,不提供诊断、治疗或用药建议。
+> **本系统只做个人医疗资料整理、检索与展示,不提供诊断、治疗或用药建议。**
 > 仓库内所有演示数据均为虚构并明确标注。
 
-## 架构(M0 决策,详见 docs/adr/)
+## 架构
 
 ```text
-浏览器 → 就诊助手(React + FastAPI + SQLite)
-          ├─ DocumentArchiveAdapter → Paperless-ngx(唯一原件库,OCR/全文检索)
-          ├─ MedicalAnalysisAdapter → 规则兜底(默认)/ MedMe parser(可选,经桥接子进程)
-          └─ AIProvider → NullAIProvider(首版 AI 全部关闭)
+浏览器(桌面/手机)
+   │
+   ▼
+就诊助手(React + FastAPI + SQLite)        ← 唯一入口,默认 127.0.0.1:8088
+   ├─ DocumentArchiveAdapter → Paperless-ngx(唯一原件库:原件、OCR、全文索引)
+   ├─ MedicalAnalysisAdapter → 规则兜底(默认)/ MedMe parser(可选,桥接子进程)
+   └─ AIProvider → NullAIProvider(首版 AI 全部关闭)
+   │
+   ▼
+Paperless-ngx + PostgreSQL + Redis(容器)
 ```
 
-- 唯一原件库:Paperless-ngx(ADR-0001);任何时候只有一个活动归档后端;
-- OCR:单一主路径 Paperless/Tesseract `chi_sim+eng`(ADR-0003);
-- 医疗分析:规则兜底必备,MedMe parser 经 M0 验证后可选接入(ADR-0002);
-- FHIR:版本化映射 `r4-local-v1`(docs/fhir-mapping.md),不等同完整 FHIR 合规。
+核心约束:**原件只有一份;结构化数据可追溯到原件;AI 默认关闭;AI/规则/ MedMe
+结果必须人工确认。** 架构决策见 `docs/adr/`,M0 验证见 `docs/m0-validation-report.md`。
 
-## 开发(M2)
+## 安装与启动
 
-```bash
-# 后端(Python 3.12)
-cd backend
-uv venv --python 3.12 .venv && uv pip install -e ".[dev]"
-.venv/bin/python -m pytest            # 单元 + 契约(Fake)测试
-.venv/bin/python -m pytest -m medme   # MedMe 适配器回归(需先 scripts/setup_medme.sh)
-.venv/bin/python -m alembic upgrade head
-.venv/bin/uvicorn app.main:app --reload --port 8088
+### 1. 容器环境(二选一)
 
-# 前端(Node 20+)
-cd frontend
-npm install
-npm run dev                           # 开发服务器,/api 代理到 8088
-npm run build && npm test
+- **自带环境(免 Docker Desktop、免 sudo)**:`scripts/setup_docker_env.sh`
+  (Lima + Docker 客户端,全部在项目 `.tools/` 内),之后 `source scripts/env.sh`;
+- 或安装 Docker Desktop / OrbStack,直接使用。
 
-# 合成样本(全部虚构)
-backend/.venv/bin/python scripts/make_samples.py
-
-# 演示数据(虚构)
-backend/.venv/bin/python scripts/seed_demo.py load|clear
-
-# MedMe 桥接(可选,需 Rust;自动使用 .tools/medme-src 固定提交)
-scripts/setup_medme.sh                # 克隆固定提交并构建桥接
-```
-
-## 端到端验证(不污染你的数据)
-
-验证脚本使用**独立 Compose 项目**(独立端口 8089/8001、独立数据卷):
+### 2. 配置与启动
 
 ```bash
-source scripts/env.sh
-export COMPOSE_PROJECT_NAME=lma-verify APP_ENV_FILE=.env.verify
-docker compose --env-file .env.verify up -d
-backend/.venv/bin/python scripts/setup_paperless_token.py \
-    --base-url http://localhost:8001 --env-file .env.verify
-docker compose --env-file .env.verify up -d assistant
-backend/.venv/bin/python scripts/verify_m1.py --port 8089 --password m1-verify-password
-backend/.venv/bin/python scripts/verify_m2.py --port 8089 --password m1-verify-password
-# 清理:docker compose --env-file .env.verify down -v
-```
-
-## Docker Compose(默认部署)
-
-本仓库自带**免 Docker Desktop、免 sudo** 的容器环境(Lima + Docker 静态客户端,
-全部在项目 `.tools` 内)。首次安装:
-
-```bash
-scripts/setup_docker_env.sh   # 安装 Lima/Docker 客户端并启动虚拟机(约 5-10 分钟)
-```
-
-日常使用:
-
-```bash
-source scripts/env.sh         # 之后 docker / docker compose 可直接使用
-cp .env.example .env          # 修改所有 change-me
+cp .env.example .env          # 修改所有 change-me(可用 openssl rand -hex 24 生成)
 docker compose up -d
 backend/.venv/bin/python scripts/setup_paperless_token.py   # 引导 API Token 写入 .env
-docker compose up -d assistant   # 重建助手容器使 Token 生效(注意:restart 不会重载 .env)
+docker compose up -d assistant   # 重建助手使 Token 生效(注意:restart 不重载 .env)
 ```
 
-然后访问 http://localhost:8088 ,首次打开会引导创建本地管理员密码。
+访问 `http://localhost:8088`,首次打开创建本地管理员密码(至少 8 位,Argon2 哈希)。
 
-如使用自己的 Docker Desktop / OrbStack,跳过 setup,直接 `docker compose up -d` 即可。
-
-包含:assistant(8088,默认仅 127.0.0.1)、paperless、postgres、redis。
-资源占用:Paperless 全栈(Python + PG + Redis + Tesseract)空载约 1GB 内存;
-OCR 批量与文档数量会显著增加 CPU/磁盘需求;MedMe 桥接为按需子进程,非常驻。
-
-## Paperless 实测验证(M0,已通过 13/13)
+### 3. 停止 / 升级
 
 ```bash
-source scripts/env.sh
-docker compose up -d db broker paperless
-backend/.venv/bin/python scripts/verify_paperless.py \
-    --base-url http://localhost:8000 --user admin --password <.env 中的密码> --clean
+docker compose stop          # 停止(数据保留在命名卷)
+docker compose up -d --build assistant   # 升级助手镜像后重建
 ```
 
-结果写入 `docs/m0/paperless-verification.json`。
-注意:中文 OCR 语言包由 `deploy/paperless/Dockerfile` 安装;
-OCR 模式为 `force`(原因见 `docs/adr/0003-ocr-path.md`);
-中文全文搜索由适配器自动加 `*通配*` 获得子串匹配。
+升级前请先备份(见下)。
 
-## 安全与隐私
+## 数据目录与端口
 
-- 默认仅监听本机;`ALLOW_LAN=true` 才开放局域网(自担风险,见设置页说明);
+| 内容 | 位置 |
+| --- | --- |
+| 就诊助手 SQLite | 命名卷 `assistant-data`(`/data/assistant/app.db`) |
+| Paperless 原件/归档/索引 | 命名卷 `paperless-data` / `paperless-media` |
+| PostgreSQL | 命名卷 `paperless-db` |
+| 助手端口 | `APP_PORT`(默认 8088,仅 127.0.0.1) |
+| Paperless 管理界面 | `PAPERLESS_HOST_PORT`(默认 8000,仅 127.0.0.1) |
+
+## 备份与恢复
+
+```bash
+scripts/backup.sh                    # 生成 backups/<时间戳>/:Paperless 导出 +
+                                     # PG 一致性备份 + SQLite 在线快照 + 清单 + 校验和
+scripts/restore.sh backups/<时间戳>   # 校验完整性后恢复(会覆盖现有数据)
+```
+
+- SQLite 使用在线备份 API,不在写入时直接复制文件;
+- 备份不含 `.env` 与任何密钥;密钥请用密码管理器另行保管;
+- **本地保存 ≠ 自动加密**:建议启用 FileVault/BitLocker,并把备份复制到加密离线介质;
+- 恢复流程已在干净环境实测(`docs/m4/verification-report.md`)。
+
+## 中文 OCR 与医疗分析
+
+- OCR:Paperless + Tesseract `chi_sim+eng`(语言包由 `deploy/paperless/Dockerfile`
+  安装);`PAPERLESS_OCR_MODE=force`——实测 skip 模式下部分中文 PDF 归档后文本层
+  乱码,原因见 `docs/adr/0003-ocr-path.md`;
+- 已知限制:tesseract 对罕用字可能误识(如"肌酐"→"肌梧"),扫描件清晰度直接影响
+  识别率;**OCR 文本用于检索,字段级医疗信息必须人工确认**;
+- 医疗分析:默认规则兜底(无外部依赖);MedMe parser 为可选增强:
+  `scripts/setup_medme.sh` 构建桥接后,设 `MEDICAL_ANALYSIS_PROVIDER=medme`、
+  `MEDME_ANALYSIS_ENABLED=true`、`MEDME_ANALYSIS_URL=<桥接二进制路径>`;
+- 分析候选一律需人工确认;重新分析不会覆盖已确认数据。
+
+## 局域网模式
+
+默认仅本机访问。确需在家庭局域网使用(如手机拍照上传):
+
+```dotenv
+ALLOW_LAN=true
+BIND_ADDR=0.0.0.0
+```
+
+风险须知:局域网内任何人都能访问登录页;请使用强密码(系统有 5 次失败锁定 10 分钟);
+确认路由器不暴露端口到公网;不要用端口转发把 8088 映射到公网。**不提供公网部署。**
+
+## 安全与隐私边界
+
+- 密码 Argon2 哈希;会话 HttpOnly + SameSite=Strict Cookie;写操作需 CSRF 头;
 - 归档后端 Token 只存在于后端环境变量,不进入前端与日志;
-- 本地保存 ≠ 自动加密:建议启用 FileVault/BitLocker 与加密离线备份;
-- 真实 `.env`、病历、备份文件不得提交到仓库;
-- AI 首版完全关闭(`AI_ENABLED=false`),无任何模型、向量库或远程调用。
+- 日志不记录病历正文、完整 OCR、密码、Token;
+- 无任何外部分析、广告、字体、CDN;AI 首版完全关闭(无模型、无向量库、无远程调用);
+- 第三方组件及许可证见 `THIRD_PARTY.md` 与 `docs/license-review.md`。
 
-## 目录
+## FHIR 映射边界
 
-- `backend/` FastAPI + SQLAlchemy + Alembic + 适配器 + 测试
-- `frontend/` React + TypeScript + Vite + Tailwind
-- `bridge/medme-parse/` MedMe parser 桥接子进程(AGPL-3.0,独立进程)
-- `scripts/` 样本生成、演示数据、Paperless 验证、MedMe 安装
-- `docs/adr/` 架构决策记录 · `docs/m0/` M0 验证产物
-- `samples/` 合成样本说明(生成物不入库)
+本地实体到 FHIR R4 的版本化映射(`r4-local-v1`)见 `docs/fhir-mapping.md`,
+设置页可查看版本。**不等同于完整 FHIR 合规**;对接外部系统前须做字段语义验证。
 
-## 第三方组件与许可证
+## 归档后端替换
 
-见 `docs/license-review.md`。要点:Paperless-ngx GPL-3.0、MedMe AGPL-3.0、
-Papra AGPL-3.0(未来候选);本项目不复制其源码,仅以独立服务/子进程方式使用。
+业务层只依赖 `DocumentArchiveAdapter`;当前唯一活动后端为 Paperless-ngx。
+未来替换(如 Papra)须实现同一适配器并通过同一契约测试,采用显式
+导出-迁移-校验-切换流程,禁止双库长期同步。见 `docs/adr/0001-archive-backend.md`。
+
+## AI 现状与未来接入
+
+首版 AI 完全关闭(`AI_ENABLED=false`),设置页显示"未启用"。未来接入本地模型
+(Ollama 等)将实现同一 `AIProvider` 接口,产出仅进入 `ai_proposals`,
+经人工确认后生效;远程 AI 需单独授权(`AI_ALLOW_REMOTE` 默认 false)。
+
+## 故障排查
+
+| 现象 | 处理 |
+| --- | --- |
+| 上传提示"归档后端暂不可用" | `docker compose ps` 确认 paperless 健康;Token 失效时重跑 `setup_paperless_token.py` 后 `up -d assistant` |
+| OCR 一直是 pending | 查看 `docker compose logs paperless`;chi_sim 大包首次 OCR 较慢 |
+| 改了 .env 不生效 | `docker compose up -d`(restart 不重载环境变量) |
+| 中文搜索不到 | 适配器已自动加 `*通配*`;OCR 误识字请换关键词或按单据类型筛选 |
+| 预览失败 | 用下载回退;确认 Paperless 中对应文档存在 |
+
+## 开发
+
+见 `docs/` 与各 `scripts/verify_m*.py`。测试:
+
+```bash
+backend/.venv/bin/python -m pytest            # 单元 + 集成 + 契约(Fake)
+backend/.venv/bin/python -m pytest -m medme   # MedMe 适配器回归
+backend/.venv/bin/python -m pytest -m live    # Paperless 实机契约(需容器环境)
+cd frontend && npm test && npm run build
+```
+
+端到端验证使用独立 Compose 项目(端口 8089/8001,不污染你的数据),步骤见
+`docs/m4/verification-report.md` 附录。

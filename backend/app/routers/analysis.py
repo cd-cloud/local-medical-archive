@@ -74,6 +74,27 @@ class ConfirmBody(BaseModel):
     overrides: dict | None = None
 
 
+@router.post("/analysis-runs/{run_id}/reject")
+def reject(run_id: str, body: ConfirmBody, db: Session = Depends(get_db),
+           _=Depends(require_auth)):
+    """驳回候选:记录在运行记录中,不写入任何正式记录。"""
+    run = db.get(AnalysisRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="分析记录不存在")
+    output = dict(run.output_json or {})
+    candidates = output.get("candidates", [])
+    if body.candidate_index < 0 or body.candidate_index >= len(candidates):
+        raise HTTPException(status_code=400, detail="候选序号越界")
+    rejected = set(output.get("rejected_indices", []))
+    rejected.add(body.candidate_index)
+    output["rejected_indices"] = sorted(rejected)
+    run.output_json = output
+    db.commit()
+    audit(db, "candidate_reject", "analysis_run", run_id,
+          {"index": body.candidate_index})
+    return {"ok": True, "rejected_indices": output["rejected_indices"]}
+
+
 @router.post("/analysis-runs/{run_id}/confirm", status_code=201)
 def confirm(run_id: str, body: ConfirmBody, db: Session = Depends(get_db),
             _=Depends(require_auth)):

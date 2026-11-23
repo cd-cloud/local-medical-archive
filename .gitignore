@@ -25,3 +25,6 @@ samples/generated/
 
 # Rust 构建产物
 target/
+
+# 验证实例环境
+.env.verify

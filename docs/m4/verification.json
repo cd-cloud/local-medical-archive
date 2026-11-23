@@ -1,0 +1,60 @@
+{
+  "checks": [
+    {
+      "check": "准备验证数据",
+      "ok": true,
+      "detail": "{\"members\": 3, \"encounters\": 3, \"expenses_total\": 37035, \"documents\": 1}"
+    },
+    {
+      "check": "AC-12 备份脚本执行",
+      "ok": true,
+      "detail": "manifest + checksums 已生成"
+    },
+    {
+      "check": "AC-12 恢复脚本执行",
+      "ok": true,
+      "detail": "恢复完成"
+    },
+    {
+      "check": "AC-12 恢复后数据一致",
+      "ok": true,
+      "detail": "before={\"members\": 3, \"encounters\": 3, \"expenses_total\": 37035, \"documents\": 1} after={\"members\": 3, \"encounters\": 3, \"expenses_total\": 37035, \"documents\": 1}"
+    },
+    {
+      "check": "AC-12 恢复后原件可取",
+      "ok": true,
+      "detail": "122138 字节"
+    },
+    {
+      "check": "AC-11 归档后端停止:结构化可用/上传与全文降级",
+      "ok": true,
+      "detail": "{\"structured\": true, \"home\": true, \"upload_blocked\": true, \"fulltext_degraded\": true}"
+    },
+    {
+      "check": "AC-11 后端恢复后服务正常",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-10 AI 关闭且无远程",
+      "ok": true,
+      "detail": "{\"enabled\": false, \"provider\": \"none\", \"remote_allowed\": false}"
+    },
+    {
+      "check": "AC-10 无 AI/向量库容器",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "AC-16 单一活动归档后端",
+      "ok": true,
+      "detail": "paperless"
+    },
+    {
+      "check": "AC-16 FHIR 映射版本可见",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "passed": true
+}

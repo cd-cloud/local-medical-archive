@@ -20,6 +20,8 @@ from .models import AdminUser, AuditEvent, AuthSession
 
 SESSION_COOKIE = "lma_session"
 SESSION_TTL = timedelta(days=7)
+LOGIN_MAX_FAILURES = 5
+LOGIN_LOCKOUT = timedelta(minutes=10)
 
 _hasher = PasswordHasher()
 
@@ -69,6 +71,17 @@ def audit(db: Session, event_type: str, target_type: str | None = None,
     db.add(AuditEvent(event_type=event_type, target_type=target_type,
                       target_id=target_id, detail_json=detail))
     db.commit()
+
+
+def login_locked_out(db: Session) -> bool:
+    """登录防暴力破解:最近 10 分钟内失败 >=5 次则锁定。"""
+    since = datetime.now(timezone.utc) - LOGIN_LOCKOUT
+    count = (
+        db.query(AuditEvent)
+        .filter(AuditEvent.event_type == "login_failed", AuditEvent.created_at >= since)
+        .count()
+    )
+    return count >= LOGIN_MAX_FAILURES
 
 
 def set_session_cookie(response: Response, session_id: str, secure: bool = False) -> None:
