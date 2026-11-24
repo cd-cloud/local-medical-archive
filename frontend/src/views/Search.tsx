@@ -1,20 +1,39 @@
-import { useState } from "react";
-import { api, type Member } from "../api";
-import { Badge, Button, Card, inputCls, PageHeader } from "../ui";
+import { useEffect, useState } from "react";
+import { api, DOC_TYPE_LABELS, errorMessage, type Member } from "../api";
+import { navigate } from "../router";
+import { Badge, Button, Card, inputCls, PageHeader, toast } from "../ui";
 
 type Structured = {
   encounters: { id: string; encounter_date: string | null; hospital: string | null; diagnosis_text: string | null }[];
-  documents: { id: string; title: string | null; document_type: string | null }[];
-  observations: { id: string; observed_at: string | null; value_numeric: number | null; value_text: string | null; unit: string | null; is_confirmed: boolean }[];
-  action_items: { id: string; title: string; status: string; due_at: string | null }[];
-  expenses: { id: string; total_amount_cents: number | null; reimbursement_status: string; is_confirmed: boolean }[];
+  documents: { id: string; title: string | null; document_type: string | null; encounter_id: string | null }[];
+  observations: {
+    id: string; indicator_id: string; indicator_name: string | null;
+    encounter_id: string | null; document_id: string | null;
+    observed_at: string | null; value_numeric: number | null; value_text: string | null;
+    unit: string | null; is_confirmed: boolean;
+  }[];
+  action_items: { id: string; title: string; status: string; due_at: string | null; encounter_id: string | null }[];
+  expenses: {
+    id: string; total_amount_cents: number | null; reimbursement_status: string;
+    is_confirmed: boolean; encounter_id: string | null; document_id: string | null;
+    expense_date: string | null;
+  }[];
+};
+
+type FulltextItem = {
+  archive_document_id: string; title: string | null; document_date: string | null;
+  local_document_id: string | null;
 };
 
 type Unified = {
   keyword: string;
   structured: Structured;
-  fulltext: { available: boolean; items: { archive_document_id: string; title: string | null }[]; message?: string };
+  fulltext: { available: boolean; items: FulltextItem[]; message?: string };
 };
+
+function openPreview(docId: string) {
+  window.open(`/api/documents/${docId}/preview`, "_blank", "noopener,noreferrer");
+}
 
 export default function Search({ members, defaultMemberId }: { members: Member[]; defaultMemberId?: string }) {
   const [q, setQ] = useState("");
@@ -24,48 +43,58 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
   const [hospital, setHospital] = useState("");
   const [result, setResult] = useState<Unified | null>(null);
   const [structured, setStructured] = useState<Structured | null>(null);
+  const [searching, setSearching] = useState(false);
+
+  useEffect(() => { setMemberId(defaultMemberId ?? ""); }, [defaultMemberId]);
 
   async function run() {
-    const params = new URLSearchParams();
-    if (q) params.set("q", q);
-    if (memberId) params.set("member_id", memberId);
-    const r = await api.get<Unified>(`/api/search?${params}`);
-    setResult(r);
-    const sp = new URLSearchParams(params);
-    if (dateFrom) sp.set("date_from", dateFrom);
-    if (dateTo) sp.set("date_to", dateTo);
-    if (hospital) sp.set("hospital", hospital);
-    sp.set("keyword", q);
-    setStructured(await api.get<Structured>(`/api/search/structured?${sp}`));
+    setSearching(true);
+    try {
+      const params = new URLSearchParams();
+      if (q) params.set("q", q);
+      if (memberId) params.set("member_id", memberId);
+      const r = await api.get<Unified>(`/api/search?${params}`);
+      setResult(r);
+      const sp = new URLSearchParams(params);
+      if (dateFrom) sp.set("date_from", dateFrom);
+      if (dateTo) sp.set("date_to", dateTo);
+      if (hospital) sp.set("hospital", hospital);
+      sp.set("keyword", q);
+      setStructured(await api.get<Structured>(`/api/search/structured?${sp}`));
+    } catch (e) {
+      toast(errorMessage(e, "搜索失败"), "error");
+    } finally {
+      setSearching(false);
+    }
   }
 
   const s = structured ?? result?.structured;
 
   return (
     <div>
-      <PageHeader title="统一搜索" desc="一个关键词,同时查结构化记录与单据全文" />
+      <PageHeader title="统一搜索" desc="一个关键词,同时查结构化记录与单据全文;点击结果直达详情或原件" />
 
       <Card className="mb-5 p-4">
         <div className="flex flex-wrap items-center gap-2">
           <input
-            className={inputCls + " min-w-60 flex-1"}
+            className={inputCls + " min-w-0 flex-1 sm:min-w-60"}
             placeholder="医院、药名、检查项目、关键词…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && run()}
             autoFocus
           />
-          <Button onClick={run}>搜索</Button>
+          <Button onClick={run} disabled={searching}>{searching ? "搜索中…" : "搜索"}</Button>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
           <select className={inputCls + " !w-auto"} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
             <option value="">全部成员(跨成员查找)</option>
             {members.map((m) => <option key={m.id} value={m.id}>{m.display_name}</option>)}
           </select>
-          <input type="date" className={inputCls + " !w-auto"} value={dateFrom}
+          <input type="date" aria-label="开始日期" className={inputCls + " !w-auto"} value={dateFrom}
             onChange={(e) => setDateFrom(e.target.value)} />
           <span className="text-xs text-ink-secondary">至</span>
-          <input type="date" className={inputCls + " !w-auto"} value={dateTo}
+          <input type="date" aria-label="结束日期" className={inputCls + " !w-auto"} value={dateTo}
             onChange={(e) => setDateTo(e.target.value)} />
           <input className={inputCls + " !w-auto"} placeholder="医院" value={hospital}
             onChange={(e) => setHospital(e.target.value)} />
@@ -81,16 +110,29 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
       {result && (
         <Card className="mb-4 p-5">
           <h2 className="mb-2 text-sm font-semibold">
-            全文结果 <span className="text-xs font-normal text-ink-secondary">(归档后端 OCR)</span>
+            全文结果({result.fulltext.items.length})
+            <span className="ml-1 text-xs font-normal text-ink-secondary">归档后端 OCR</span>
           </h2>
           {result.fulltext.items.length === 0 ? (
             <p className="text-sm text-ink-secondary">无全文命中。</p>
           ) : (
             <ul className="divide-y divide-line text-sm">
               {result.fulltext.items.map((d) => (
-                <li key={d.archive_document_id} className="flex items-center gap-2 py-2">
-                  <Badge tone="blue">单据</Badge>
-                  <span>{d.title}</span>
+                <li key={d.archive_document_id}>
+                  {d.local_document_id ? (
+                    <button className="flex w-full items-center gap-2 py-2 text-left hover:text-primary"
+                      onClick={() => openPreview(d.local_document_id!)}>
+                      <Badge tone="blue">单据</Badge>
+                      <span className="flex-1 truncate">{d.title}</span>
+                      <span className="text-xs text-ink-secondary">{d.document_date?.slice(0, 10) ?? ""}</span>
+                      <span className="text-xs text-primary">查看原件 →</span>
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2 py-2 text-ink-secondary">
+                      <Badge tone="gray">未关联</Badge>
+                      <span>{d.title}</span>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -100,28 +142,98 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
 
       {s && (
         <div className="space-y-4">
-          <Group title="就诊" items={s.encounters.map((e) =>
-            `${e.encounter_date ?? "未定日期"} · ${e.hospital ?? ""} ${e.diagnosis_text ?? ""}`)} />
-          <Group title="单据" items={s.documents.map((d) => d.title ?? "(无标题)")} />
-          <Group title="指标记录" items={s.observations.map((o) =>
-            `${o.observed_at?.slice(0, 10) ?? ""} ${o.value_numeric ?? o.value_text ?? ""} ${o.unit ?? ""}${o.is_confirmed ? "" : "(待确认)"}`)} />
-          <Group title="待办" items={s.action_items.map((t) => `${t.title}(${t.status})`)} />
-          <Group title="费用" items={s.expenses.map((x) =>
-            `${x.total_amount_cents != null ? (x.total_amount_cents / 100).toFixed(2) + " 元" : "金额未定"} · ${x.reimbursement_status}${x.is_confirmed ? "" : "(待确认)"}`)} />
+          <ResultGroup title="就诊" count={s.encounters.length}>
+            {s.encounters.map((e) => (
+              <li key={e.id}>
+                <button className="flex w-full items-center gap-2 py-2 text-left hover:text-primary"
+                  onClick={() => navigate("encounter", e.id)}>
+                  <span className="tnum text-xs text-ink-secondary">{e.encounter_date ?? "未定日期"}</span>
+                  <span>{e.hospital ?? "未知医院"}</span>
+                  {e.diagnosis_text && <span className="truncate text-xs text-ink-secondary">— {e.diagnosis_text}</span>}
+                  <span className="ml-auto shrink-0 text-xs text-primary">详情 →</span>
+                </button>
+              </li>
+            ))}
+          </ResultGroup>
+
+          <ResultGroup title="单据" count={s.documents.length}>
+            {s.documents.map((d) => (
+              <li key={d.id} className="flex items-center gap-2 py-2">
+                <button className="flex flex-1 items-center gap-2 text-left hover:text-primary"
+                  onClick={() => openPreview(d.id)}>
+                  {d.document_type && <Badge tone="gray">{DOC_TYPE_LABELS[d.document_type] ?? d.document_type}</Badge>}
+                  <span className="truncate">{d.title ?? "(无标题)"}</span>
+                  <span className="ml-auto shrink-0 text-xs text-primary">预览 →</span>
+                </button>
+                {d.encounter_id && (
+                  <button className="shrink-0 text-xs text-ink-secondary underline hover:text-primary"
+                    onClick={() => navigate("encounter", d.encounter_id!)}>所属就诊</button>
+                )}
+              </li>
+            ))}
+          </ResultGroup>
+
+          <ResultGroup title="指标记录" count={s.observations.length}>
+            {s.observations.map((o) => (
+              <li key={o.id}>
+                <button className="flex w-full items-center gap-2 py-2 text-left hover:text-primary"
+                  onClick={() => o.encounter_id
+                    ? navigate("encounter", o.encounter_id)
+                    : o.document_id
+                      ? openPreview(o.document_id)
+                      : navigate("indicators")}>
+                  <span className="tnum text-xs text-ink-secondary">{o.observed_at?.slice(0, 10) ?? ""}</span>
+                  <span>{o.indicator_name ?? "指标"}</span>
+                  <span className="tnum font-medium">{o.value_numeric ?? o.value_text ?? ""} {o.unit ?? ""}</span>
+                  {!o.is_confirmed && <Badge tone="amber">待确认</Badge>}
+                  <span className="ml-auto text-xs text-primary">{o.encounter_id ? "就诊 →" : o.document_id ? "原件 →" : "指标 →"}</span>
+                </button>
+              </li>
+            ))}
+          </ResultGroup>
+
+          <ResultGroup title="待办" count={s.action_items.length}>
+            {s.action_items.map((t) => (
+              <li key={t.id}>
+                <button className="flex w-full items-center gap-2 py-2 text-left hover:text-primary"
+                  onClick={() => t.encounter_id ? navigate("encounter", t.encounter_id) : navigate("todos")}>
+                  <Badge tone={t.status === "done" ? "green" : "blue"}>
+                    {t.status === "done" ? "已完成" : t.status === "cancelled" ? "已取消" : "待处理"}
+                  </Badge>
+                  <span className="truncate">{t.title}</span>
+                  {t.due_at && <span className="tnum ml-auto text-xs text-ink-secondary">{t.due_at}</span>}
+                </button>
+              </li>
+            ))}
+          </ResultGroup>
+
+          <ResultGroup title="费用" count={s.expenses.length}>
+            {s.expenses.map((x) => (
+              <li key={x.id}>
+                <button className="flex w-full items-center gap-2 py-2 text-left hover:text-primary"
+                  onClick={() => x.encounter_id ? navigate("encounter", x.encounter_id) : navigate("expenses")}>
+                  <span className="tnum text-xs text-ink-secondary">{x.expense_date ?? ""}</span>
+                  <span className="tnum font-medium">
+                    {x.total_amount_cents != null ? `¥${(x.total_amount_cents / 100).toFixed(2)}` : "金额未定"}
+                  </span>
+                  {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
+                  <span className="ml-auto text-xs text-primary">{x.encounter_id ? "就诊 →" : "费用 →"}</span>
+                </button>
+              </li>
+            ))}
+          </ResultGroup>
         </div>
       )}
     </div>
   );
 }
 
-function Group({ title, items }: { title: string; items: string[] }) {
-  if (items.length === 0) return null;
+function ResultGroup({ title, count, children }: { title: string; count: number; children: React.ReactNode }) {
+  if (count === 0) return null;
   return (
     <Card className="p-5">
-      <h2 className="mb-2 text-sm font-semibold">{title}({items.length})</h2>
-      <ul className="divide-y divide-line text-sm">
-        {items.map((t, i) => <li key={i} className="py-1.5">{t}</li>)}
-      </ul>
+      <h2 className="mb-2 text-sm font-semibold">{title}({count})</h2>
+      <ul className="divide-y divide-line text-sm">{children}</ul>
     </Card>
   );
 }

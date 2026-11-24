@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, type Member } from "../api";
+import PendingReview from "../components/PendingReview";
 import { navigate } from "../router";
 import { Badge, Button, Card, EmptyState, PageHeader, Spinner } from "../ui";
 
@@ -22,19 +23,25 @@ const TODO_TYPE: Record<string, string> = {
   reimbursement: "报销", other: "其他",
 };
 
-export default function Home({ member, members }: { member: Member | null; members: Member[] }) {
+export default function Home({ member, members, onAddMember }: {
+  member: Member | null; members: Member[]; onAddMember?: () => void;
+}) {
   const [data, setData] = useState<HomeData | null>(null);
+  const [showPending, setShowPending] = useState(false);
+  const memberId = member?.id ?? "";
 
-  useEffect(() => {
-    if (!member) return;
-    api.get<HomeData>(`/api/home?member_id=${member.id}`).then(setData).catch(() => {});
-  }, [member?.id]);
+  const refresh = useCallback(() => {
+    if (!memberId) return;
+    api.get<HomeData>(`/api/home?member_id=${memberId}`).then(setData).catch(() => {});
+  }, [memberId]);
+
+  useEffect(() => { refresh(); }, [refresh]);
 
   if (!member) {
     return (
       <EmptyState title="先添加一位家庭成员"
-        hint="所有就诊资料都挂在成员名下。到「设置」添加后即可开始。"
-        action={<Button onClick={() => navigate("settings")}>去添加成员</Button>} />
+        hint="所有就诊资料都挂在成员名下。添加自己或家人后即可开始上传单据。"
+        action={<Button onClick={() => (onAddMember ? onAddMember() : navigate("settings"))}>添加家庭成员</Button>} />
     );
   }
   if (!data) return <Spinner />;
@@ -50,11 +57,13 @@ export default function Home({ member, members }: { member: Member | null; membe
       />
 
       {empty && (
-        <EmptyState
-          title="还没有任何资料"
-          hint="第一步:到「设置」添加家庭成员;第二步:上传就诊单据;第三步:在收件箱整理成就诊记录。"
-          action={<Button onClick={() => navigate("settings")}>先添加家庭成员</Button>}
-        />
+        <div className="mb-5">
+          <EmptyState
+            title="还没有任何资料"
+            hint={`第一步:上传 ${member.display_name} 的就诊单据(PDF/照片);第二步:等待自动 OCR 与分析;第三步:在收件箱核对候选并归并成就诊记录。`}
+            action={<Button onClick={() => navigate("inbox")}>去上传第一份单据</Button>}
+          />
+        </div>
       )}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -62,7 +71,7 @@ export default function Home({ member, members }: { member: Member | null; membe
           onClick={() => navigate("inbox")} />
         <StatCard label="待确认记录" value={data.pending_confirmations.total}
           tone={data.pending_confirmations.total > 0 ? "amber" : "gray"}
-          onClick={() => navigate("inbox")} />
+          onClick={() => setShowPending(true)} />
         <StatCard label="逾期待办" value={data.overdue_todos.length}
           tone={data.overdue_todos.length > 0 ? "red" : "gray"} onClick={() => navigate("todos")} />
         <StatCard label={`${data.year_expense.year} 年费用`}
@@ -126,6 +135,9 @@ export default function Home({ member, members }: { member: Member | null; membe
           )}
         </Card>
       </div>
+      {showPending && (
+        <PendingReview member={member} onClose={() => setShowPending(false)} onChanged={refresh} />
+      )}
     </div>
   );
 }

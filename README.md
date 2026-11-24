@@ -15,8 +15,8 @@
    ▼
 就诊助手(React + FastAPI + SQLite)        ← 唯一入口,默认 127.0.0.1:8088
    ├─ DocumentArchiveAdapter → Paperless-ngx(唯一原件库:原件、OCR、全文索引)
-   ├─ MedicalAnalysisAdapter → 规则兜底(默认)/ MedMe parser(可选,桥接子进程)
-   └─ AIProvider → NullAIProvider(首版 AI 全部关闭)
+   ├─ MedicalAnalysisAdapter → MedMe parser(容器内置,默认)/ 规则兜底(自动降级)
+   └─ AIProvider → 默认关闭;支持界面在线配置 Kimi / OpenAI / 本地 Ollama
    │
    ▼
 Paperless-ngx + PostgreSQL + Redis(容器)
@@ -29,26 +29,41 @@ Paperless-ngx + PostgreSQL + Redis(容器)
 
 ### 1. 容器环境(二选一)
 
-- **自带环境(免 Docker Desktop、免 sudo)**:`scripts/setup_docker_env.sh`
+- **自带环境(免 Docker Desktop、免 sudo,macOS Apple Silicon)**:`scripts/setup_docker_env.sh`
   (Lima + Docker 客户端,全部在项目 `.tools/` 内),之后 `source scripts/env.sh`;
-- 或安装 Docker Desktop / OrbStack,直接使用。
+- 或安装 Docker Desktop / OrbStack(macOS/Windows)或系统 Docker Engine + Compose 插件(Linux/NAS)。
 
-### 2. 配置与启动
+### 2. 一键启动(推荐)
 
 ```bash
-cp .env.example .env          # 修改所有 change-me(可用 openssl rand -hex 24 生成)
+scripts/quickstart.sh
+```
+
+脚本自动完成:创建 `.env` 并生成随机密钥 → 构建并启动全栈 → 等待 Paperless 就绪 →
+自动换取 API Token 并写入 `.env` → 重载助手并做健康检查。可重复执行,不会覆盖已有有效密钥。
+
+首次构建需下载镜像并编译内置 MedMe 解析器,耗时较长;之后增量启动很快。
+启动完成后访问 `http://localhost:8088`,创建本地管理员密码(至少 8 位),
+按引导添加第一位家庭成员(或一键载入虚构演示数据体验)。
+
+### 3. 手动分步启动(可选)
+
+```bash
+cp .env.example .env          # 替换所有 change-me(可用 openssl rand -hex 24 生成)
 docker compose up -d
-backend/.venv/bin/python scripts/setup_paperless_token.py   # 引导 API Token 写入 .env
+# 使用宿主机 Python(需 httpx)或直接容器内引导:
+docker compose exec assistant python -c "import httpx,os; print(httpx.post('http://paperless:8000/api/token/', json={'username':os.environ['PAPERLESS_ADMIN_USER'],'password':os.environ['PAPERLESS_ADMIN_PASSWORD']}).json()['token'])"
+# 将输出的 token 填入 .env 的 PAPERLESS_API_TOKEN,然后:
 docker compose up -d assistant   # 重建助手使 Token 生效(注意:restart 不重载 .env)
 ```
 
-访问 `http://localhost:8088`,首次打开创建本地管理员密码(至少 8 位,Argon2 哈希)。
-
-### 3. 停止 / 升级
+### 4. 停止 / 升级 / 密码重置
 
 ```bash
-docker compose stop          # 停止(数据保留在命名卷)
-docker compose up -d --build assistant   # 升级助手镜像后重建
+docker compose stop                # 停止(数据保留在命名卷)
+scripts/quickstart.sh              # 升级代码后重新构建并启动(自动保留数据与配置)
+scripts/reset_password.sh          # 忘记管理员密码时在本机重置(同时注销旧会话)
+scripts/unlock_login.sh            # 登录失败 5 次锁定 10 分钟后在本机立即解锁
 ```
 
 升级前请先备份(见下)。
@@ -65,14 +80,19 @@ docker compose up -d --build assistant   # 升级助手镜像后重建
 
 ## 备份与恢复
 
+- **界面一键导出(日常推荐)**:登录后进入「设置 → 备份、演示数据与安全 → 下载完整备份 (.zip)」,
+  直接下载包含 SQLite 在线一致性快照、全部原始单据、manifest 与 SHA-256 校验和的 ZIP 包;
+- **服务器/定时备份与整机恢复(命令行)**:
+
 ```bash
 scripts/backup.sh                    # 生成 backups/<时间戳>/:Paperless 导出 +
                                      # PG 一致性备份 + SQLite 在线快照 + 清单 + 校验和
-scripts/restore.sh backups/<时间戳>   # 校验完整性后恢复(会覆盖现有数据)
+scripts/restore.sh backups/<时间戳>   # 校验完整性后恢复(已有数据时需显式 --wipe)
 ```
 
 - SQLite 使用在线备份 API,不在写入时直接复制文件;
-- 备份不含 `.env` 与任何密钥;密钥请用密码管理器另行保管;
+- 命令行备份不含 `.env` 与密钥,密钥请用密码管理器另行保管;界面导出的 SQLite 快照中包含
+  已保存的运行时 AI 配置,请妥善保管备份文件;
 - **本地保存 ≠ 自动加密**:建议启用 FileVault/BitLocker,并把备份复制到加密离线介质;
 - 恢复流程已在干净环境实测(`docs/m4/verification-report.md`)。
 
@@ -83,10 +103,12 @@ scripts/restore.sh backups/<时间戳>   # 校验完整性后恢复(会覆盖现
   乱码,原因见 `docs/adr/0003-ocr-path.md`;
 - 已知限制:tesseract 对罕用字可能误识(如"肌酐"→"肌梧"),扫描件清晰度直接影响
   识别率;**OCR 文本用于检索,字段级医疗信息必须人工确认**;
-- 医疗分析:默认规则兜底(无外部依赖);MedMe parser 为可选增强:
-  `scripts/setup_medme.sh` 构建桥接后,设 `MEDICAL_ANALYSIS_PROVIDER=medme`、
-  `MEDME_ANALYSIS_ENABLED=true`、`MEDME_ANALYSIS_URL=<桥接二进制路径>`;
-- 分析候选一律需人工确认;重新分析不会覆盖已确认数据。
+- 医疗分析:助手镜像已内置 `medme-parse-bridge`(`/opt/medme/medme-parse-bridge`),
+  默认启用 `MEDICAL_ANALYSIS_PROVIDER=medme` + `MEDME_ANALYSIS_ENABLED=true`;
+  桥接不可用或设为 `rules` 时自动使用正则规则兜底。配置键为 `MEDME_BRIDGE_PATH`
+  (兼容旧版文档写法 `MEDME_ANALYSIS_URL`);
+- 单据分析面板支持**左侧原件预览 / OCR 全文与右侧候选并排对照**,可修正指标名、数值、
+  单位、参考区间后再确认;重新分析不会覆盖已确认数据。
 
 ## 局域网模式
 
@@ -105,7 +127,8 @@ BIND_ADDR=0.0.0.0
 - 密码 Argon2 哈希;会话 HttpOnly + SameSite=Strict Cookie;写操作需 CSRF 头;
 - 归档后端 Token 只存在于后端环境变量,不进入前端与日志;
 - 日志不记录病历正文、完整 OCR、密码、Token;
-- 无任何外部分析、广告、字体、CDN;AI 首版完全关闭(无模型、无向量库、无远程调用);
+- 无任何外部分析、广告、字体、CDN;AI 默认关闭(无模型、无向量库、无远程调用),
+  启用远程 AI 必须在设置页显式勾选授权;
 - 第三方组件及许可证见 `THIRD_PARTY.md` 与 `docs/license-review.md`。
 
 ## FHIR 映射边界
@@ -121,31 +144,29 @@ BIND_ADDR=0.0.0.0
 
 ## AI 接入(可选,默认关闭)
 
-首版预留的 AI 接口已实装(ADR-0004):支持 **Kimi / OpenAI 及自定义
-OpenAI 兼容端点**。启用方式(`.env`):
+支持 **Kimi / OpenAI 及自定义 OpenAI 兼容端点(含本地 Ollama)**(ADR-0004)。
 
-```dotenv
-AI_ENABLED=true
-AI_PROVIDER=kimi            # 或 openai / custom
-AI_API_KEY=sk-...           # 只存后端,不进前端与日志
-AI_MODEL=                   # 留空用预设默认模型
-AI_ALLOW_REMOTE=true        # 远程必须显式授权(病历内容将离开本机)
-```
-
-- 能力:单据分类建议、就诊摘要草稿、待办候选(指标数值不交给 AI);
-- 所有 AI 输出进入 `ai_proposals`,**人工确认后才写入正式记录**,
-  记录提供方/模型/提示词版本/确认时间;驳回不留痕于正式数据;
-- 未启用或 AI 服务故障时,全部核心功能不受影响;
-- 未来接本地 Ollama:`AI_BASE_URL=http://localhost:11434/v1`,
-  去掉 `AI_ALLOW_REMOTE` 即可,代码不变。
+- **界面配置(推荐,免重启)**:登录后进入「设置 → AI 接入」,选择提供方、填写模型与
+  API Key,点击「测试连接」确认可用后保存即可,**无需修改 `.env` 或重建容器**。
+  配置保存在后端本地 SQLite,API Key 仅以脱敏形式回显,不进入前端状态或日志;
+  界面修改优先于 `.env` 中的同名变量;
+- **环境变量配置(初始默认)**:仍可在 `.env` 中设置 `AI_ENABLED` / `AI_PROVIDER` /
+  `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` / `AI_ALLOW_REMOTE`;
+- **本地 Ollama**:选择「本地 Ollama / 自定义」,容器内访问宿主机可填
+  `http://host.docker.internal:11434/v1`(Mac/Windows)或宿主机局域网 IP(Linux),
+  本机/内网端点无需勾选远程授权;
+- **安全护栏**:能力限于单据分类建议、就诊摘要草稿、待办候选(指标数值不交给 AI);
+  所有 AI 输出进入 `ai_proposals`,**人工确认后才写入正式记录**并记录提供方/模型/确认时间;
+  未启用或 AI 服务故障时,全部核心功能不受影响。
 
 ## 故障排查
 
 | 现象 | 处理 |
 | --- | --- |
-| 上传提示"归档后端暂不可用" | `docker compose ps` 确认 paperless 健康;Token 失效时重跑 `setup_paperless_token.py` 后 `up -d assistant` |
+| 上传提示"归档后端暂不可用" | 查看「设置 → 系统状态」中的归档后端健康度;或重跑 `scripts/quickstart.sh` 自动修复 Token |
+| 忘记管理员密码 / 登录被锁定 | 本机执行 `scripts/reset_password.sh` / `scripts/unlock_login.sh` |
 | OCR 一直是 pending | 查看 `docker compose logs paperless`;chi_sim 大包首次 OCR 较慢 |
-| 改了 .env 不生效 | `docker compose up -d`(restart 不重载环境变量) |
+| 改了 .env 不生效 | `docker compose up -d`(restart 不重载环境变量;AI 设置直接在网页保存即可) |
 | 中文搜索不到 | 适配器已自动加 `*通配*`;OCR 误识字请换关键词或按单据类型筛选 |
 | 预览失败 | 用下载回退;确认 Paperless 中对应文档存在 |
 

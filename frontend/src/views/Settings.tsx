@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, type Member } from "../api";
-import { useAIStatus } from "../components/AIPanel";
-import { Badge, Button, Card, Field, inputCls, PageHeader } from "../ui";
+import { api, downloadFile, errorMessage, type Member } from "../api";
+import { Badge, Button, Card, Field, inputCls, Modal, PageHeader, StatusDot, toast } from "../ui";
 
 type Meta = {
   archive_backend: string;
@@ -10,29 +9,68 @@ type Meta = {
   ai: { enabled: boolean; provider: string; remote_allowed: boolean };
 };
 
+type SystemInfo = {
+  version: string;
+  archive: { backend: string; ok: boolean; detail: string | null };
+  analysis: { active_provider: string; medme_available: boolean };
+  storage: {
+    db_size_bytes: number | null; disk_free_bytes: number | null;
+    documents: number; encounters: number; observations: number;
+  };
+  demo_loaded: boolean;
+};
+
+type AIConfig = {
+  enabled: boolean; provider: string; base_url: string; model: string;
+  allow_remote: boolean; has_api_key: boolean; api_key_masked: string; source: string;
+};
+
+const PRESETS: Record<string, { label: string; base_url: string; model: string; hint: string }> = {
+  none: { label: "关闭 AI", base_url: "", model: "", hint: "所有核心功能均可在无 AI 下正常使用。" },
+  kimi: { label: "Kimi (Moonshot)", base_url: "https://api.moonshot.cn/v1", model: "kimi-k2-0905-preview", hint: "远程调用需勾选授权,病历文本将发送至 Moonshot。" },
+  openai: { label: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", hint: "远程调用需勾选授权,病历文本将发送至 OpenAI。" },
+  custom: { label: "本地 Ollama / 自定义", base_url: "http://host.docker.internal:11434/v1", model: "qwen3:8b", hint: "本机或局域网地址无需远程授权;容器内访问宿主机 Ollama 请用 host.docker.internal(Mac/Windows)或宿主机局域网 IP。" },
+};
+
+function formatBytes(n: number | null): string {
+  if (n == null) return "—";
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024).toFixed(1)} KB`;
+}
+
 export default function Settings({ members, onMembersChange }: {
   members: Member[]; onMembersChange: (m: Member[]) => void;
 }) {
   const [meta, setMeta] = useState<Meta | null>(null);
-  useEffect(() => { api.get<Meta>("/api/meta").then(setMeta).catch(() => {}); }, []);
+  const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
+
+  async function refreshMeta() {
+    try {
+      const [m, s] = await Promise.all([
+        api.get<Meta>("/api/meta"),
+        api.get<SystemInfo>("/api/system/info"),
+      ]);
+      setMeta(m);
+      setSysInfo(s);
+    } catch {
+      /* ignore */
+    }
+  }
+  useEffect(() => { refreshMeta(); }, []);
 
   return (
     <div>
-      <PageHeader title="设置" desc="家庭成员、系统状态、安全与备份" />
+      <PageHeader title="设置" desc="家庭成员、AI 接入、系统状态、备份与演示数据" />
       <div className="space-y-5">
         <MembersCard members={members} onChange={onMembersChange} />
+        <AICard onSaved={refreshMeta} />
+        {meta && <SystemCard meta={meta} info={sysInfo} />}
         <PasswordCard />
-        {meta && <SystemCard meta={meta} />}
-        <AICard />
-        <Card className="p-5 text-sm">
-          <h2 className="mb-2 text-sm font-semibold">备份与安全</h2>
-          <ul className="list-inside list-disc space-y-1 text-ink-secondary">
-            <li>备份:项目目录运行 <code className="rounded bg-gray-100 px-1">scripts/backup.sh</code>,恢复用 <code className="rounded bg-gray-100 px-1">scripts/restore.sh</code></li>
-            <li>本地保存 ≠ 自动加密:建议启用 FileVault/BitLocker 与加密离线备份</li>
-            <li>密钥与 .env 不纳入备份,请用密码管理器另行保管</li>
-            <li>第三方组件与许可证:见项目 THIRD_PARTY.md</li>
-          </ul>
-        </Card>
+        <BackupCard info={sysInfo} onChanged={(list) => {
+          if (list) onMembersChange(list);
+          refreshMeta();
+        }} />
       </div>
     </div>
   );
@@ -41,11 +79,16 @@ export default function Settings({ members, onMembersChange }: {
 function MembersCard({ members, onChange }: { members: Member[]; onChange: (m: Member[]) => void }) {
   const [name, setName] = useState("");
   const [birthYear, setBirthYear] = useState("");
+  const [editing, setEditing] = useState<Member | null>(null);
+
+  async function refreshMembers() {
+    onChange(await api.get<Member[]>("/api/members"));
+  }
 
   return (
     <Card className="p-5">
       <h2 className="mb-1 text-sm font-semibold">家庭成员</h2>
-      <p className="mb-3 text-xs text-ink-secondary">家庭成员是档案主体,不是登录账号。</p>
+      <p className="mb-3 text-xs text-ink-secondary">家庭成员是档案主体,不是登录账号。所有资料按成员独立归档。</p>
       {members.length === 0 && (
         <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
           还没有成员。先添加一位,才能上传单据和创建就诊。
@@ -53,9 +96,12 @@ function MembersCard({ members, onChange }: { members: Member[]; onChange: (m: M
       )}
       <ul className="mb-3 divide-y divide-line">
         {members.map((m) => (
-          <li key={m.id} className="flex items-center py-2 text-sm">
+          <li key={m.id} className="flex items-center gap-2 py-2 text-sm">
             <span className="font-medium">{m.display_name}</span>
-            {m.birth_year && <span className="ml-2 text-xs text-ink-secondary">{m.birth_year} 年生</span>}
+            {m.birth_year && <span className="text-xs text-ink-secondary">{m.birth_year} 年生</span>}
+            {m.notes && <span className="truncate text-xs text-gray-400">{m.notes}</span>}
+            <span className="flex-1" />
+            <button className="text-xs text-primary hover:underline" onClick={() => setEditing(m)}>编辑</button>
           </li>
         ))}
       </ul>
@@ -66,13 +112,211 @@ function MembersCard({ members, onChange }: { members: Member[]; onChange: (m: M
           onChange={(e) => setBirthYear(e.target.value)} />
         <Button onClick={async () => {
           if (!name.trim()) return;
-          await api.post("/api/members", {
-            display_name: name.trim(),
-            birth_year: birthYear ? Number(birthYear) : null,
-          });
-          setName(""); setBirthYear("");
-          onChange(await api.get<Member[]>("/api/members"));
+          try {
+            await api.post("/api/members", {
+              display_name: name.trim(),
+              birth_year: birthYear ? Number(birthYear) : null,
+            });
+            setName(""); setBirthYear("");
+            await refreshMembers();
+            toast("成员已添加");
+          } catch (e) {
+            toast(errorMessage(e), "error");
+          }
         }}>添加</Button>
+      </div>
+      {editing && (
+        <MemberEditModal member={editing} onClose={() => setEditing(null)}
+          onSaved={() => { setEditing(null); refreshMembers(); }} />
+      )}
+    </Card>
+  );
+}
+
+function MemberEditModal({ member, onClose, onSaved }: {
+  member: Member; onClose: () => void; onSaved: () => void;
+}) {
+  const [name, setName] = useState(member.display_name);
+  const [birthYear, setBirthYear] = useState(member.birth_year ? String(member.birth_year) : "");
+  const [notes, setNotes] = useState(member.notes ?? "");
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    try {
+      await api.patch(`/api/members/${member.id}`, {
+        display_name: name.trim(),
+        birth_year: birthYear ? Number(birthYear) : null,
+        notes: notes.trim() || null,
+      });
+      toast("成员信息已更新");
+      onSaved();
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <Modal title="编辑家庭成员" onClose={onClose}>
+      <div className="space-y-3">
+        <Field label="姓名/称呼">
+          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <Field label="出生年份">
+          <input className={inputCls} value={birthYear} onChange={(e) => setBirthYear(e.target.value)} />
+        </Field>
+        <Field label="备注(如过敏史、血型等,可选)">
+          <textarea className={inputCls} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </Field>
+        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button onClick={save}>保存</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function AICard({ onSaved }: { onSaved: () => void }) {
+  const [loaded, setLoaded] = useState(false);
+  const [form, setForm] = useState({
+    enabled: false, provider: "none", base_url: "", model: "",
+    api_key: "", allow_remote: false,
+  });
+  const [saved, setSaved] = useState<AIConfig | null>(null);
+  const [busy, setBusy] = useState<"save" | "test" | null>(null);
+  const [resultMsg, setResultMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    api.get<AIConfig>("/api/ai/config").then((cfg) => {
+      setSaved(cfg);
+      const provider = cfg.provider || "none";
+      setForm({
+        enabled: cfg.enabled,
+        provider,
+        base_url: cfg.base_url || PRESETS[provider]?.base_url || "",
+        model: cfg.model || PRESETS[provider]?.model || "",
+        api_key: "",
+        allow_remote: cfg.allow_remote,
+      });
+      setLoaded(true);
+    }).catch(() => setLoaded(true));
+  }, []);
+
+  function switchProvider(p: string) {
+    const preset = PRESETS[p] ?? PRESETS.custom;
+    setForm({
+      ...form,
+      provider: p,
+      enabled: p !== "none",
+      base_url: p === "none" ? "" : preset.base_url,
+      model: p === "none" ? "" : preset.model,
+    });
+    setResultMsg(null);
+  }
+
+  function payload() {
+    return {
+      enabled: form.enabled && form.provider !== "none",
+      provider: form.provider,
+      base_url: form.base_url,
+      model: form.model,
+      api_key: form.api_key || null,
+      allow_remote: form.allow_remote,
+    };
+  }
+
+  async function testConnection() {
+    setBusy("test");
+    setResultMsg(null);
+    try {
+      const r = await api.post<{ ok: boolean; model: string; elapsed_ms: number }>("/api/ai/test", payload());
+      setResultMsg({ ok: true, text: `连接成功(${r.model},${r.elapsed_ms} ms)` });
+    } catch (e) {
+      setResultMsg({ ok: false, text: errorMessage(e, "连接失败") });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function saveConfig() {
+    setBusy("save");
+    setResultMsg(null);
+    try {
+      const cfg = await api.put<AIConfig>("/api/ai/config", payload());
+      setSaved(cfg);
+      setForm((f) => ({ ...f, api_key: "", enabled: cfg.enabled }));
+      toast("AI 配置已保存,无需重启容器");
+      onSaved();
+    } catch (e) {
+      setResultMsg({ ok: false, text: errorMessage(e, "保存失败") });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  if (!loaded) return null;
+  const isRemote = /^https?:\/\//.test(form.base_url) &&
+    !/(localhost|127\.0\.0\.1|host\.docker\.internal|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(form.base_url);
+
+  return (
+    <Card className="p-5">
+      <div className="mb-3 flex items-center gap-2">
+        <h2 className="text-sm font-semibold">AI 接入</h2>
+        {saved?.enabled ? <Badge tone="green">已启用</Badge> : <Badge tone="gray">未启用</Badge>}
+      </div>
+      <p className="mb-3 text-xs text-ink-secondary">
+        支持单据分类建议、就诊摘要草稿与待办候选;指标数值不交给 AI。所有 AI 输出均需人工确认后才生效。
+      </p>
+      <div className="space-y-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label="提供方">
+            <select className={inputCls} value={form.provider} onChange={(e) => switchProvider(e.target.value)}>
+              {Object.entries(PRESETS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+          </Field>
+          <Field label="模型名称">
+            <input className={inputCls} placeholder="如 kimi-k2-0905-preview / qwen3:8b"
+              disabled={form.provider === "none"} value={form.model}
+              onChange={(e) => setForm({ ...form, model: e.target.value })} />
+          </Field>
+        </div>
+        {form.provider !== "none" && (
+          <>
+            <Field label="API 地址(Base URL)">
+              <input className={inputCls} value={form.base_url}
+                onChange={(e) => setForm({ ...form, base_url: e.target.value })} />
+            </Field>
+            <Field label={`API Key ${saved?.has_api_key ? `(已保存:${saved.api_key_masked},留空保持不变)` : ""}`}>
+              <input type="password" className={inputCls} autoComplete="new-password"
+                placeholder={isRemote ? "远程服务必填,仅存于后端本地数据库" : "本地服务可留空"}
+                value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} />
+            </Field>
+            {isRemote && (
+              <label className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <input type="checkbox" className="mt-0.5 accent-primary" checked={form.allow_remote}
+                  onChange={(e) => setForm({ ...form, allow_remote: e.target.checked })} />
+                <span>我授权将单据 OCR 文本发送至该远程服务(病历内容将离开本机)</span>
+              </label>
+            )}
+            <p className="text-xs text-gray-400">{PRESETS[form.provider]?.hint}</p>
+          </>
+        )}
+        {resultMsg && (
+          <p className={`rounded-lg px-3 py-2 text-sm ${resultMsg.ok ? "bg-green-50 text-green-700" : "bg-red-50 text-red-600"}`}>
+            {resultMsg.text}
+          </p>
+        )}
+        <div className="flex flex-wrap gap-2">
+          {form.provider !== "none" && (
+            <Button variant="ghost" disabled={busy !== null} onClick={testConnection}>
+              {busy === "test" ? "测试中…" : "测试连接"}
+            </Button>
+          )}
+          <Button disabled={busy !== null} onClick={saveConfig}>
+            {busy === "save" ? "保存中…" : "保存 AI 设置"}
+          </Button>
+        </div>
       </div>
     </Card>
   );
@@ -102,75 +346,102 @@ function PasswordCard() {
             await api.post("/api/auth/change-password", {
               old_password: oldPw, new_password: newPw,
             });
-            setOk(true); setMsg("密码已修改"); setOldPw(""); setNewPw("");
+            setOk(true); setMsg("密码已修改,其他设备会话已注销"); setOldPw(""); setNewPw("");
           } catch (e) {
-            setMsg(e instanceof Error ? e.message : "修改失败");
+            setMsg(errorMessage(e, "修改失败"));
           }
         }}>修改</Button>
       </div>
       {msg && <p className={`mt-2 text-sm ${ok ? "text-green-700" : "text-red-600"}`}>{msg}</p>}
+      <p className="mt-2 text-xs text-gray-400">
+        忘记密码或连续失败被锁定时,可在本机项目目录执行 <code className="rounded bg-gray-100 px-1">scripts/reset_password.sh</code>
+        {" "}或 <code className="rounded bg-gray-100 px-1">scripts/unlock_login.sh</code>。
+      </p>
     </Card>
   );
 }
 
-function SystemCard({ meta }: { meta: Meta }) {
+function SystemCard({ meta, info }: { meta: Meta; info: SystemInfo | null }) {
   return (
     <Card className="p-5">
       <h2 className="mb-3 text-sm font-semibold">系统状态</h2>
       <dl className="space-y-2.5 text-sm">
-        <Row label="归档后端" value={meta.archive_backend} />
-        <Row label="医疗分析" value={meta.medical_analysis_provider} />
-        <Row label="FHIR 映射版本" value={meta.fhir_mapping_version} />
+        <Row label="应用版本" value={info?.version ?? "—"} />
         <div className="flex items-center justify-between">
-          <dt className="text-ink-secondary">AI</dt>
-          <dd>{meta.ai.enabled ? <Badge tone="green">已启用</Badge> : <Badge tone="gray">未启用</Badge>}</dd>
+          <dt className="text-ink-secondary">归档后端({meta.archive_backend})</dt>
+          <dd className="flex items-center gap-1.5">
+            <StatusDot ok={info ? info.archive.ok : null} />
+            {info ? (info.archive.ok ? "运行正常" : info.archive.detail ?? "不可用") : "检测中…"}
+          </dd>
         </div>
+        <Row label="医疗分析"
+          value={info ? `${info.analysis.active_provider}${info.analysis.medme_available ? "(MedMe 已就绪)" : "(规则兜底)"}` : meta.medical_analysis_provider} />
+        <Row label="数据规模"
+          value={info ? `${info.storage.documents} 份单据 · ${info.storage.encounters} 次就诊 · ${info.storage.observations} 条指标` : "—"} />
+        <Row label="磁盘剩余空间" value={info ? formatBytes(info.storage.disk_free_bytes) : "—"} />
+        <Row label="FHIR 映射版本" value={meta.fhir_mapping_version} />
       </dl>
+    </Card>
+  );
+}
 
+function BackupCard({ info, onChanged }: {
+  info: SystemInfo | null; onChanged: (members?: Member[]) => void;
+}) {
+  const [exporting, setExporting] = useState(false);
+
+  async function exportZip() {
+    setExporting(true);
+    try {
+      await downloadFile("/api/system/backup/export", "local-medical-archive-backup.zip");
+      toast("备份包已开始下载");
+    } catch (e) {
+      toast(errorMessage(e, "备份导出失败"), "error");
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function toggleDemo(action: "load" | "clear") {
+    if (action === "clear" && !window.confirm("确定清除虚构演示成员及其就诊/指标/待办吗?你自己的数据不受影响。")) return;
+    try {
+      await api.post("/api/system/demo", { action });
+      const members = await api.get<Member[]>("/api/members");
+      onChanged(members);
+      toast(action === "load" ? "演示数据已载入" : "演示数据已清除");
+    } catch (e) {
+      toast(errorMessage(e), "error");
+    }
+  }
+
+  return (
+    <Card className="p-5 text-sm">
+      <h2 className="mb-2 text-sm font-semibold">备份、演示数据与安全</h2>
+      <div className="mb-3 flex flex-wrap gap-2">
+        <Button onClick={exportZip} disabled={exporting}>
+          {exporting ? "正在打包原件与数据库…" : "下载完整备份 (.zip)"}
+        </Button>
+        {info?.demo_loaded ? (
+          <Button variant="ghost" onClick={() => toggleDemo("clear")}>清除演示数据</Button>
+        ) : (
+          <Button variant="ghost" onClick={() => toggleDemo("load")}>载入虚构演示数据</Button>
+        )}
+      </div>
+      <ul className="list-inside list-disc space-y-1 text-xs text-ink-secondary">
+        <li>备份 ZIP 包含 SQLite 一致性快照、全部原始单据、manifest 与 SHA-256 校验和,请保存到加密离线介质。</li>
+        <li>定时自动备份可在服务器上使用 <code className="rounded bg-gray-100 px-1">scripts/backup.sh</code>,整机恢复用 <code className="rounded bg-gray-100 px-1">scripts/restore.sh</code>。</li>
+        <li>本地保存 ≠ 自动加密:建议启用 FileVault / BitLocker;密钥不纳入备份,请用密码管理器另行保管。</li>
+        <li>第三方组件与许可证见仓库 <code className="rounded bg-gray-100 px-1">THIRD_PARTY.md</code>。</li>
+      </ul>
     </Card>
   );
 }
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between">
-      <dt className="text-ink-secondary">{label}</dt>
-      <dd className="font-medium">{value}</dd>
+    <div className="flex items-center justify-between gap-4">
+      <dt className="shrink-0 text-ink-secondary">{label}</dt>
+      <dd className="truncate font-medium">{value}</dd>
     </div>
-  );
-}
-
-function AICard() {
-  const status = useAIStatus();
-  if (!status) return null;
-  return (
-    <Card className="p-5">
-      <h2 className="mb-3 text-sm font-semibold">AI 接入</h2>
-      <dl className="space-y-2.5 text-sm">
-        <div className="flex items-center justify-between">
-          <dt className="text-ink-secondary">状态</dt>
-          <dd>{status.enabled ? <Badge tone="green">已启用</Badge> : <Badge tone="gray">未启用</Badge>}</dd>
-        </div>
-        {status.enabled && (
-          <>
-            <div className="flex items-center justify-between">
-              <dt className="text-ink-secondary">提供方 / 模型</dt>
-              <dd className="font-medium">{status.provider}{status.model ? ` · ${status.model}` : ""}</dd>
-            </div>
-            <div className="flex items-center justify-between">
-              <dt className="text-ink-secondary">远程调用授权</dt>
-              <dd>{status.remote_allowed ? <Badge tone="amber">已授权(内容出机)</Badge> : <Badge tone="gray">仅本机/内网</Badge>}</dd>
-            </div>
-          </>
-        )}
-      </dl>
-      {status.error && (
-        <p className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{status.error}</p>
-      )}
-      <p className="mt-3 text-xs text-gray-400">
-        {status.note} 支持 Kimi / OpenAI 及自定义 OpenAI 兼容端点;API Key 只存后端 .env,
-        不进入前端与日志。AI 建议一律经人工确认才写入正式记录。
-      </p>
-    </Card>
   );
 }

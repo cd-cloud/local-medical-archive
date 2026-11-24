@@ -4,7 +4,6 @@
 - 汇总只含已确认记录;未确认金额不进入正式汇总;
 - 汇总维度:成员/疾病/医院/就诊/月/年。
 """
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -62,6 +61,7 @@ def list_expenses(
     encounter_id: str | None = None,
     reimbursement_status: str | None = None,
     confirmed_only: bool = False,
+    confirmed: bool | None = None,
     year: int | None = None,
     db: Session = Depends(get_db),
     _=Depends(require_auth),
@@ -71,8 +71,10 @@ def list_expenses(
         q = q.filter(Expense.encounter_id == encounter_id)
     if reimbursement_status:
         q = q.filter(Expense.reimbursement_status == reimbursement_status)
-    if confirmed_only:
+    if confirmed_only or confirmed is True:
         q = q.filter(Expense.is_confirmed.is_(True))
+    elif confirmed is False:
+        q = q.filter(Expense.is_confirmed.is_(False))
     if member_id:
         sub = db.query(Encounter.id).filter(Encounter.member_id == member_id)
         q = q.filter(Expense.encounter_id.in_(sub))
@@ -81,10 +83,20 @@ def list_expenses(
     return [to_dict(x) for x in q.order_by(Expense.expense_date.desc().nullslast()).all()]
 
 
+def _validate_refs(db: Session, encounter_id: str | None, document_id: str | None) -> None:
+    from ..models import DocumentRef
+
+    if encounter_id and db.get(Encounter, encounter_id) is None:
+        raise HTTPException(status_code=400, detail="关联就诊不存在")
+    if document_id and db.get(DocumentRef, document_id) is None:
+        raise HTTPException(status_code=400, detail="关联单据不存在")
+
+
 @router.post("", status_code=201)
 def create_expense(body: ExpenseBody, db: Session = Depends(get_db), _=Depends(require_auth)):
     if body.reimbursement_status not in REIMBURSEMENT_STATUSES:
         raise HTTPException(status_code=400, detail="非法报销状态")
+    _validate_refs(db, body.encounter_id, body.document_id)
     x = Expense(
         **{k: v for k, v in body.model_dump().items() if k != "expense_date"},
         expense_date=parse_date(body.expense_date, "费用日期"),
@@ -107,6 +119,7 @@ def update_expense(expense_id: str, body: ExpenseBody, db: Session = Depends(get
     updates = body.model_dump(exclude_unset=True)
     if "reimbursement_status" in updates and updates["reimbursement_status"] not in REIMBURSEMENT_STATUSES:
         raise HTTPException(status_code=400, detail="非法报销状态")
+    _validate_refs(db, updates.get("encounter_id"), updates.get("document_id"))
     for k, v in updates.items():
         if k == "expense_date":
             x.expense_date = parse_date(v, "费用日期")
@@ -125,6 +138,17 @@ def confirm_expense(expense_id: str, db: Session = Depends(get_db), _=Depends(re
     db.commit()
     audit(db, "expense_confirm", "expense", x.id)
     return to_dict(x)
+
+
+@router.delete("/{expense_id}")
+def delete_expense(expense_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    x = db.get(Expense, expense_id)
+    if x is None:
+        raise HTTPException(status_code=404, detail="费用记录不存在")
+    db.delete(x)
+    db.commit()
+    audit(db, "expense_delete", "expense", expense_id)
+    return {"ok": True}
 
 
 @router.get("/summary")

@@ -91,10 +91,24 @@ def list_items(
     return items
 
 
+def _validate_todo_refs(db: Session, member_id: str, encounter_id: str | None) -> None:
+    from ..models import Encounter, FamilyMember
+
+    if db.get(FamilyMember, member_id) is None:
+        raise HTTPException(status_code=400, detail="家庭成员不存在")
+    if encounter_id:
+        enc = db.get(Encounter, encounter_id)
+        if enc is None:
+            raise HTTPException(status_code=400, detail="关联就诊不存在")
+        if enc.member_id != member_id:
+            raise HTTPException(status_code=400, detail="待办成员与关联就诊的成员不一致")
+
+
 @router.post("", status_code=201)
 def create_item(body: ActionItemBody, db: Session = Depends(get_db), _=Depends(require_auth)):
     if body.action_type not in ACTION_TYPES:
         raise HTTPException(status_code=400, detail="非法待办类型")
+    _validate_todo_refs(db, body.member_id, body.encounter_id)
     t = ActionItem(
         **{k: v for k, v in body.model_dump().items() if k not in ("due_at", "due_end")},
         due_at=parse_date(body.due_at, "截止日期"),
@@ -116,6 +130,7 @@ def update_item(item_id: str, body: ActionItemBody, db: Session = Depends(get_db
         raise HTTPException(status_code=404, detail="待办不存在")
     if body.action_type not in ACTION_TYPES:
         raise HTTPException(status_code=400, detail="非法待办类型")
+    _validate_todo_refs(db, body.member_id, body.encounter_id)
     for k, v in body.model_dump().items():
         if k in ("due_at", "due_end"):
             setattr(t, k, parse_date(v, "截止日期"))
@@ -123,6 +138,17 @@ def update_item(item_id: str, body: ActionItemBody, db: Session = Depends(get_db
             setattr(t, k, v)
     db.commit()
     return to_dict(t)
+
+
+@router.delete("/{item_id}")
+def delete_item(item_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    t = db.get(ActionItem, item_id)
+    if t is None:
+        raise HTTPException(status_code=404, detail="待办不存在")
+    db.delete(t)
+    db.commit()
+    audit(db, "action_item_delete", "action_item", item_id)
+    return {"ok": True}
 
 
 @router.post("/{item_id}/complete")

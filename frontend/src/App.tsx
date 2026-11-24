@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, setCsrf, type Member } from "./api";
+import Onboarding from "./components/Onboarding";
 import { navigate, useRoute } from "./router";
-import { StatusDot } from "./ui";
+import { StatusDot, ToastHost, toast } from "./ui";
 import Login from "./views/Login";
 import Home from "./views/Home";
 import Inbox from "./views/Inbox";
@@ -33,6 +34,7 @@ export default function App() {
     () => localStorage.getItem("lma_member") ?? ""
   );
   const [backendOk, setBackendOk] = useState<boolean | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const route = useRoute();
 
   useEffect(() => {
@@ -71,13 +73,22 @@ export default function App() {
   }
 
   if (authed === null) return <div className="p-10 text-center text-sm text-ink-secondary">加载中…</div>;
-  if (!authed) return <Login onLogin={() => setAuthed(true)} />;
+  if (!authed) {
+    return (
+      <>
+        <ToastHost />
+        <Login onLogin={() => setAuthed(true)} />
+      </>
+    );
+  }
 
   const active = route.name === "encounter" ? "encounters" : route.name;
   const currentMember = members.find((m) => m.id === memberId) ?? null;
+  const showOnboarding = members.length === 0 && !onboardingDismissed && route.name !== "settings";
 
   return (
     <div className="flex min-h-screen">
+      <ToastHost />
       {/* 侧边栏 */}
       <aside className="fixed inset-y-0 left-0 z-10 flex w-16 flex-col border-r border-line bg-surface sm:w-52">
         <div className="flex h-14 items-center gap-2 border-b border-line px-4">
@@ -137,13 +148,16 @@ export default function App() {
       {/* 内容区 */}
       <main className="ml-16 flex-1 px-4 py-6 sm:ml-52 sm:px-8">
         <div className="mx-auto max-w-5xl">
-          {route.name === "home" && <Home member={currentMember} members={members} />}
-          {route.name === "inbox" && <Inbox member={currentMember} />}
+          {route.name === "home" && (
+            <Home member={currentMember} members={members}
+              onAddMember={() => setOnboardingDismissed(false)} />
+          )}
+          {route.name === "inbox" && <Inbox member={currentMember} members={members} />}
           {route.name === "encounters" && <Encounters member={currentMember} members={members} />}
           {route.name === "encounter" && route.param && (
             <EncounterDetail id={route.param} members={members} />
           )}
-          {route.name === "conditions" && <Conditions members={members} />}
+          {route.name === "conditions" && <Conditions members={members} memberId={memberId} />}
           {route.name === "indicators" && <Indicators member={currentMember} />}
           {route.name === "todos" && <Todos member={currentMember} members={members} />}
           {route.name === "expenses" && <Expenses member={currentMember} />}
@@ -154,6 +168,17 @@ export default function App() {
           </footer>
         </div>
       </main>
+      {showOnboarding && (
+        <Onboarding
+          onSkip={() => setOnboardingDismissed(true)}
+          onDone={(list, selectedId) => {
+            setMembers(list);
+            switchMember(selectedId);
+            setOnboardingDismissed(true);
+            toast("准备就绪,可以开始上传单据了");
+          }}
+        />
+      )}
     </div>
   );
 }

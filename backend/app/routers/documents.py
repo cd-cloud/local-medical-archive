@@ -162,30 +162,125 @@ def retry(doc_id: str, db: Session = Depends(get_db),
 
 
 class AssignBody(BaseModel):
-    encounter_id: str | None
+    encounter_id: str | None = None
     document_type: str | None = None
+    member_id: str | None = None
+    title: str | None = None
+    document_date: str | None = None
+    hospital: str | None = None
+
+
+@router.get("/{doc_id}")
+def get_document(doc_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    ref = db.get(DocumentRef, doc_id)
+    if ref is None:
+        raise HTTPException(status_code=404, detail="单据不存在")
+    return to_dict(ref)
+
+
+@router.get("/{doc_id}/ocr")
+def get_document_ocr(doc_id: str, db: Session = Depends(get_db),
+                     adapter: DocumentArchiveAdapter = Depends(get_archive_adapter),
+                     _=Depends(require_auth)):
+    ref = db.get(DocumentRef, doc_id)
+    if ref is None:
+        raise HTTPException(status_code=404, detail="单据不存在")
+    if not ref.archive_document_id:
+        return {"document_id": doc_id, "ocr_text": None, "available": False,
+                "message": "原件尚未完成归档,OCR 文本暂不可用"}
+    try:
+        text = adapter.get_ocr_text(ref.archive_document_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="归档后端中找不到该原件") from None
+    except ArchiveUnavailableError:
+        raise HTTPException(status_code=503, detail="归档后端暂不可用") from None
+    return {"document_id": doc_id, "ocr_text": text, "available": True}
 
 
 @router.patch("/{doc_id}")
 def update_document(doc_id: str, body: AssignBody, db: Session = Depends(get_db),
                     _=Depends(require_auth)):
-    from ..models import Encounter
+    from ..models import Encounter, FamilyMember, Observation
+    from ..services.analysis import DOC_TYPES_VALID
+    from ..validation import parse_date
 
     ref = db.get(DocumentRef, doc_id)
     if ref is None:
         raise HTTPException(status_code=404, detail="单据不存在")
-    if body.encounter_id is not None:
-        enc = db.get(Encounter, body.encounter_id)
+    updates = body.model_dump(exclude_unset=True)
+
+    if "encounter_id" in updates and updates["encounter_id"] is not None:
+        enc = db.get(Encounter, updates["encounter_id"])
         if enc is None:
             raise HTTPException(status_code=400, detail="就诊不存在")
-        # 待认领单据(无成员)移入就诊时回填成员归属
+        if ref.member_id is not None and ref.member_id != enc.member_id:
+            raise HTTPException(status_code=400, detail="单据与就诊属于不同家庭成员")
         if ref.member_id is None:
             ref.member_id = enc.member_id
-    ref.encounter_id = body.encounter_id
-    if body.document_type is not None:
-        ref.document_type = body.document_type
+        ref.encounter_id = enc.id
+    elif "encounter_id" in updates:
+        ref.encounter_id = None
+
+    if "member_id" in updates and updates["member_id"] is not None:
+        if db.get(FamilyMember, updates["member_id"]) is None:
+            raise HTTPException(status_code=400, detail="家庭成员不存在")
+        if ref.encounter_id:
+            enc = db.get(Encounter, ref.encounter_id)
+            if enc and enc.member_id != updates["member_id"]:
+                raise HTTPException(status_code=400, detail="单据与所属就诊的成员不一致")
+        old_member = ref.member_id
+        ref.member_id = updates["member_id"]
+        if old_member != ref.member_id and ref.encounter_id is None:
+            db.query(Observation).filter(
+                Observation.document_id == ref.id, Observation.encounter_id.is_(None)
+            ).update({"member_id": ref.member_id})
+
+    if "document_type" in updates and updates["document_type"] is not None:
+        if updates["document_type"] not in DOC_TYPES_VALID:
+            raise HTTPException(status_code=400, detail="非法单据类型")
+        ref.document_type = updates["document_type"]
+    elif "document_type" in updates:
+        ref.document_type = None
+
+    if "title" in updates:
+        ref.title = (updates["title"] or "").strip() or None
+    if "hospital" in updates:
+        ref.hospital = (updates["hospital"] or "").strip() or None
+    if "document_date" in updates:
+        ref.document_date = parse_date(updates["document_date"], "单据日期")
+
     db.commit()
     return to_dict(ref)
+
+
+@router.delete("/{doc_id}")
+def delete_document(doc_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    """移除本地单据引用与派生关联;不删除归档后端中的原件。"""
+    from ..models import (
+        AIProposal,
+        ActionItem,
+        AnalysisRun,
+        DocumentCondition,
+        Expense,
+        Observation,
+    )
+
+    ref = db.get(DocumentRef, doc_id)
+    if ref is None:
+        raise HTTPException(status_code=404, detail="单据不存在")
+    db.query(DocumentCondition).filter(DocumentCondition.document_id == doc_id).delete()
+    db.query(AnalysisRun).filter(AnalysisRun.document_id == doc_id).delete()
+    db.query(Observation).filter(Observation.document_id == doc_id).update({"document_id": None})
+    db.query(ActionItem).filter(ActionItem.source_document_id == doc_id).update(
+        {"source_document_id": None})
+    db.query(Expense).filter(Expense.document_id == doc_id).update({"document_id": None})
+    db.query(AIProposal).filter(AIProposal.source_document_id == doc_id).update(
+        {"source_document_id": None})
+    db.delete(ref)
+    db.commit()
+    audit(db, "document_delete", "document_ref", doc_id,
+          {"archive_document_id": ref.archive_document_id})
+    return {"ok": True, "note": "已移除本地单据记录;归档库中的原件未删除"}
 
 
 @router.get("/{doc_id}/preview")

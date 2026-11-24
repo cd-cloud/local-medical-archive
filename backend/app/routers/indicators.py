@@ -47,6 +47,31 @@ def create_category(body: CategoryBody, db: Session = Depends(get_db), _=Depends
     return {"id": c.id, "name": c.name, "sort_order": c.sort_order}
 
 
+@router.patch("/indicator-categories/{category_id}")
+def update_category(category_id: str, body: CategoryBody, db: Session = Depends(get_db),
+                    _=Depends(require_auth)):
+    c = db.get(IndicatorCategory, category_id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="类别不存在")
+    c.name = body.name
+    c.sort_order = body.sort_order
+    db.commit()
+    return {"id": c.id, "name": c.name, "sort_order": c.sort_order}
+
+
+@router.delete("/indicator-categories/{category_id}")
+def delete_category(category_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    c = db.get(IndicatorCategory, category_id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="类别不存在")
+    used = db.query(Indicator).filter(Indicator.category_id == category_id).count()
+    if used:
+        raise HTTPException(status_code=400, detail="该类别下仍有指标,请先移出或删除指标")
+    db.delete(c)
+    db.commit()
+    return {"ok": True}
+
+
 @router.get("/indicators")
 def list_indicators(category_id: str | None = None, db: Session = Depends(get_db),
                     _=Depends(require_auth)):
@@ -80,6 +105,20 @@ def update_indicator(indicator_id: str, body: IndicatorBody, db: Session = Depen
         setattr(i, k, v)
     db.commit()
     return {"id": i.id}
+
+
+@router.delete("/indicators/{indicator_id}")
+def delete_indicator(indicator_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    i = db.get(Indicator, indicator_id)
+    if i is None:
+        raise HTTPException(status_code=404, detail="指标不存在")
+    used = db.query(Observation).filter(Observation.indicator_id == indicator_id).count()
+    if used:
+        raise HTTPException(status_code=400, detail="该指标已有检测记录,请先删除记录或停用指标")
+    db.delete(i)
+    db.commit()
+    audit(db, "indicator_delete", "indicator", indicator_id)
+    return {"ok": True}
 
 
 # ---- 指标记录 ----
@@ -142,13 +181,27 @@ def list_observations(
     return [obs_to_dict(o) for o in q.order_by(Observation.observed_at)]
 
 
+def _validate_observation_refs(db: Session, member_id: str, indicator_id: str,
+                               encounter_id: str | None, document_id: str | None) -> None:
+    from ..models import Encounter, FamilyMember
+
+    if db.get(FamilyMember, member_id) is None:
+        raise HTTPException(status_code=400, detail="家庭成员不存在")
+    if db.get(Indicator, indicator_id) is None:
+        raise HTTPException(status_code=400, detail="指标不存在")
+    if encounter_id and db.get(Encounter, encounter_id) is None:
+        raise HTTPException(status_code=400, detail="就诊不存在")
+    if document_id and db.get(DocumentRef, document_id) is None:
+        raise HTTPException(status_code=400, detail="单据不存在")
+
+
 @router.post("/observations", status_code=201)
 def create_observation(body: ObservationBody, db: Session = Depends(get_db),
                        _=Depends(require_auth)):
     if body.value_numeric is None and not body.value_text:
         raise HTTPException(status_code=400, detail="数值与文本结果至少需要一个")
-    if db.get(Indicator, body.indicator_id) is None:
-        raise HTTPException(status_code=400, detail="指标不存在")
+    _validate_observation_refs(db, body.member_id, body.indicator_id,
+                               body.encounter_id, body.document_id)
     from ..validation import parse_date
 
     o = Observation(
@@ -161,6 +214,47 @@ def create_observation(body: ObservationBody, db: Session = Depends(get_db),
     db.commit()
     audit(db, "observation_create", "observation", o.id)
     return obs_to_dict(o)
+
+
+@router.patch("/observations/{obs_id}")
+def update_observation(obs_id: str, body: ObservationBody, db: Session = Depends(get_db),
+                       _=Depends(require_auth)):
+    from ..validation import parse_date
+
+    o = db.get(Observation, obs_id)
+    if o is None:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    updates = body.model_dump(exclude_unset=True)
+    value_numeric = updates.get("value_numeric", o.value_numeric)
+    value_text = updates.get("value_text", o.value_text)
+    if value_numeric is None and not value_text:
+        raise HTTPException(status_code=400, detail="数值与文本结果至少需要一个")
+    _validate_observation_refs(
+        db,
+        updates.get("member_id", o.member_id),
+        updates.get("indicator_id", o.indicator_id),
+        updates.get("encounter_id", o.encounter_id),
+        updates.get("document_id", o.document_id),
+    )
+    for k, v in updates.items():
+        if k == "observed_at":
+            o.observed_at = parse_date(v, "检测日期")
+        else:
+            setattr(o, k, v)
+    db.commit()
+    audit(db, "observation_update", "observation", o.id)
+    return obs_to_dict(o)
+
+
+@router.delete("/observations/{obs_id}")
+def delete_observation(obs_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    o = db.get(Observation, obs_id)
+    if o is None:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    db.delete(o)
+    db.commit()
+    audit(db, "observation_delete", "observation", obs_id)
+    return {"ok": True}
 
 
 @router.post("/observations/{obs_id}/confirm")
@@ -203,6 +297,7 @@ def trend(indicator_id: str, member_id: str | None = None, db: Session = Depends
             "reference_text": o.reference_text,
             "hospital_or_lab": o.hospital_or_lab,
             "document_id": o.document_id,
+            "encounter_id": o.encounter_id,
         })
     return {
         "indicator": {"id": indicator.id, "canonical_name": indicator.canonical_name},

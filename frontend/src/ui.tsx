@@ -1,4 +1,50 @@
-import { ReactNode, useEffect } from "react";
+import { ReactNode, useEffect, useState } from "react";
+
+export type ToastTone = "success" | "error" | "info";
+type ToastItem = { id: number; message: string; tone: ToastTone };
+let toastSeq = 0;
+
+export function toast(message: string, tone: ToastTone = "success") {
+  const id = ++toastSeq;
+  window.dispatchEvent(new CustomEvent<ToastItem>("lma:toast", { detail: { id, message, tone } }));
+}
+
+export function ToastHost() {
+  const [items, setItems] = useState<ToastItem[]>([]);
+  useEffect(() => {
+    const timers = new Map<number, ReturnType<typeof setTimeout>>();
+    const onToast = (e: Event) => {
+      const item = (e as CustomEvent<ToastItem>).detail;
+      setItems((prev) => [...prev.slice(-3), item]);
+      const t = setTimeout(() => {
+        setItems((prev) => prev.filter((x) => x.id !== item.id));
+        timers.delete(item.id);
+      }, item.tone === "error" ? 5000 : 3000);
+      timers.set(item.id, t);
+    };
+    window.addEventListener("lma:toast", onToast);
+    return () => {
+      window.removeEventListener("lma:toast", onToast);
+      timers.forEach(clearTimeout);
+    };
+  }, []);
+  if (items.length === 0) return null;
+  const toneCls: Record<ToastTone, string> = {
+    success: "border-teal-200 bg-teal-50 text-teal-800",
+    error: "border-red-200 bg-red-50 text-red-700",
+    info: "border-gray-200 bg-white text-ink",
+  };
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4">
+      {items.map((t) => (
+        <div key={t.id} role={t.tone === "error" ? "alert" : "status"}
+          className={`pointer-events-auto max-w-md rounded-xl border px-4 py-2.5 text-sm shadow-lg ${toneCls[t.tone]}`}>
+          {t.message}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** 共享 UI 基元:统一卡片、按钮、徽章、空状态、弹窗、页头。 */
 
@@ -71,18 +117,20 @@ export function EmptyState({ title, hint, action }: {
   );
 }
 
-export function Modal({ title, onClose, children, wide }: {
-  title: string; onClose: () => void; children: ReactNode; wide?: boolean;
+export function Modal({ title, onClose, children, wide, size }: {
+  title: string; onClose: () => void; children: ReactNode;
+  wide?: boolean; size?: "md" | "wide" | "xl";
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+  const widthCls = size === "xl" ? "max-w-6xl" : size === "wide" || wide ? "max-w-3xl" : "max-w-md";
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-4"
+    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-3 sm:p-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`max-h-[88vh] w-full overflow-y-auto rounded-xl bg-surface p-6 shadow-xl ${wide ? "max-w-3xl" : "max-w-md"}`}>
+      <div className={`max-h-[92vh] w-full overflow-y-auto rounded-xl bg-surface p-5 shadow-xl sm:p-6 ${widthCls}`}>
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-base font-semibold">{title}</h3>
           <button className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
@@ -117,4 +165,8 @@ export function StatusDot({ ok }: { ok: boolean | null }) {
     <span className={`inline-block h-2 w-2 rounded-full ${
       ok === null ? "bg-gray-300" : ok ? "bg-green-500" : "bg-red-500"}`} />
   );
+}
+
+export function TableWrap({ children }: { children: ReactNode }) {
+  return <div className="-mx-1 overflow-x-auto px-1">{children}</div>;
 }

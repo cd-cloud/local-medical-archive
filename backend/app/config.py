@@ -1,7 +1,10 @@
 """应用配置:全部来自环境变量 / .env,密钥只在后端可读。"""
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_MEDME_CONTAINER_PATH = "/opt/medme/medme-parse-bridge"
 
 
 class Settings(BaseSettings):
@@ -19,6 +22,7 @@ class Settings(BaseSettings):
     medical_analysis_provider: str = "rules"
     medme_analysis_enabled: bool = False
     medme_bridge_path: str = ""  # medme-parse-bridge 二进制路径
+    medme_analysis_url: str = ""  # 兼容旧版文档中的 MEDME_ANALYSIS_URL 写法
     medme_analysis_version: str = ""
 
     fhir_mapping_version: str = "r4-local-v1"
@@ -32,6 +36,15 @@ class Settings(BaseSettings):
     ai_api_key: str = ""
     ai_model: str = ""
     ai_prompt_version: str = "v1"
+
+
+def resolve_medme_bridge_path(settings: Settings) -> str:
+    explicit = settings.medme_bridge_path or settings.medme_analysis_url
+    if explicit:
+        return explicit
+    if Path(DEFAULT_MEDME_CONTAINER_PATH).is_file():
+        return DEFAULT_MEDME_CONTAINER_PATH
+    return ""
 
 
 @lru_cache

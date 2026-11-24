@@ -1,0 +1,48 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import AnalysisPanel from "./components/AnalysisPanel";
+import { setCsrf } from "./api";
+
+describe("AnalysisPanel", () => {
+  beforeEach(() => {
+    setCsrf("t");
+    vi.restoreAllMocks();
+  });
+
+  it("并排展示原件预览与 OCR 全文切换,支持确认候选", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST") calls.push(url);
+      if (url.endsWith("/api/documents/d1/analysis")) {
+        return new Response(JSON.stringify([{
+          id: "r1", provider: "rule", provider_version: "0.1", status: "success",
+          error_code: null,
+          output: {
+            warnings: [],
+            candidates: [{
+              kind: "observation", provider: "rule", confidence: 0.4,
+              value: { name: "肌酐", value_numeric: 87, unit: "umol/L" },
+              source: { page: null, snippet: "肌酐 87 umol/L" },
+            }],
+          },
+        }]));
+      }
+      if (url.endsWith("/api/documents/d1/ocr")) {
+        return new Response(JSON.stringify({ ocr_text: "报告全文:肌酐 87 umol/L", available: true }));
+      }
+      if (url.endsWith("/api/documents/d1")) {
+        return new Response(JSON.stringify({ id: "d1", title: "检验报告", mime_type: "application/pdf" }));
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    render(<AnalysisPanel docId="d1" onClose={() => {}} />);
+    expect(await screen.findByText(/医疗分析对照 · 检验报告/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "OCR 全文" }));
+    expect(await screen.findByText(/报告全文:肌酐/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "确认" }));
+    await waitFor(() => expect(calls.some((u) => u.includes("/api/analysis-runs/r1/confirm"))).toBe(true));
+  });
+});

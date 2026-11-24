@@ -61,6 +61,10 @@ class OpenAICompatProvider:
         if not self._api_key and not is_local_endpoint(self._base_url):
             raise AIUnavailableError("远程提供方需要 AI_API_KEY")
 
+    @property
+    def model_name(self) -> str:
+        return self._model
+
     def propose(self, task_type: str, context: dict, output_schema: dict) -> AIProposalDraft:
         prompt = context.get("prompt")
         if not prompt:

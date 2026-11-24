@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ..adapters.ai import AIUnavailableError, get_ai_provider
+from ..adapters.ai import AIUnavailableError
 from ..adapters.archive.base import DocumentArchiveAdapter
 from ..auth import audit, require_auth
 from ..config import get_settings
@@ -16,31 +16,86 @@ from ..db import get_db
 from ..deps import get_archive_adapter
 from ..models import AIProposal, DocumentRef, Encounter
 from ..services import ai as ai_svc
+from ..services import runtime_config
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
 
 @router.get("/status")
 def status(db: Session = Depends(get_db), _=Depends(require_auth)):
+    cfg = runtime_config.get_effective_ai_config(db)
     settings = get_settings()
     try:
-        provider = get_ai_provider(settings)
+        provider = runtime_config.build_provider_from_config(cfg)
         enabled = provider.provider_name != "none"
         error = None
     except AIUnavailableError as exc:
-        # 配置被护栏拒绝(如忘开 AI_ALLOW_REMOTE):明确展示指引而非 500
         enabled = False
         error = str(exc)
     return {
         "enabled": enabled,
-        "provider": settings.ai_provider if enabled else "none",
-        "model": settings.ai_model or None,
-        "remote_allowed": settings.ai_allow_remote,
+        "provider": provider.provider_name if enabled else "none",
+        "model": (cfg["model"] or provider.model_name) if enabled else None,
+        "remote_allowed": bool(cfg["allow_remote"]),
         "prompt_version": settings.ai_prompt_version,
         "error": error,
         "note": "AI 建议仅为候选,确认后才写入正式记录。" if enabled
-                else "AI 未启用;启用方式见 README「AI 接入」。",
+                else "AI 未启用;可在「设置 → AI 接入」中直接配置并测试连接。",
     }
+
+
+@router.get("/config")
+def get_config(db: Session = Depends(get_db), _=Depends(require_auth)):
+    return runtime_config.public_ai_config(runtime_config.get_effective_ai_config(db))
+
+
+class AIConfigBody(BaseModel):
+    enabled: bool = False
+    provider: str = "none"
+    base_url: str = ""
+    api_key: str | None = None
+    clear_api_key: bool = False
+    model: str = ""
+    allow_remote: bool = False
+
+
+@router.put("/config")
+def put_config(body: AIConfigBody, db: Session = Depends(get_db), _=Depends(require_auth)):
+    try:
+        result = runtime_config.save_ai_config(
+            db,
+            enabled=body.enabled,
+            provider=body.provider,
+            base_url=body.base_url,
+            api_key=body.api_key,
+            clear_api_key=body.clear_api_key,
+            model=body.model,
+            allow_remote=body.allow_remote,
+        )
+    except (ValueError, AIUnavailableError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    audit(db, "ai_config_update", detail={"enabled": body.enabled, "provider": body.provider})
+    return result
+
+
+@router.post("/test")
+def test_connection(body: AIConfigBody, db: Session = Depends(get_db), _=Depends(require_auth)):
+    current = runtime_config.get_effective_ai_config(db)
+    candidate = {
+        **current,
+        "enabled": body.enabled,
+        "provider": body.provider,
+        "base_url": body.base_url,
+        "model": body.model,
+        "allow_remote": body.allow_remote,
+        "api_key": "" if body.clear_api_key else (body.api_key or current["api_key"]),
+    }
+    try:
+        return runtime_config.test_ai_connection(candidate)
+    except AIUnavailableError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 class ProposalBody(BaseModel):
@@ -61,9 +116,8 @@ _ALLOWED_COMBOS = {
 def create_proposal(body: ProposalBody, db: Session = Depends(get_db),
                     archive: DocumentArchiveAdapter = Depends(get_archive_adapter),
                     _=Depends(require_auth)):
-    settings = get_settings()
     try:
-        provider = get_ai_provider(settings)
+        provider = runtime_config.get_ai_provider_for_db(db)
     except AIUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from None
     if provider.provider_name == "none":

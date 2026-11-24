@@ -45,10 +45,48 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return resp.json();
 }
 
+async function readError(resp: Response): Promise<never> {
+  let detail = `HTTP ${resp.status}`;
+  try {
+    const data = await resp.json();
+    if (data.detail) detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+  } catch {
+    /* ignore */
+  }
+  throw new ApiError(resp.status, detail);
+}
+
+export async function downloadFile(path: string, fallbackName: string): Promise<void> {
+  const resp = await fetch(path, { credentials: "same-origin" });
+  if (resp.status === 401) {
+    setCsrf(null);
+    window.dispatchEvent(new Event("lma:unauthorized"));
+  }
+  if (!resp.ok) await readError(resp);
+  const blob = await resp.blob();
+  const disp = resp.headers.get("Content-Disposition") ?? "";
+  const match = /filename\*=UTF-8''([^;]+)/i.exec(disp) ?? /filename="?([^";]+)"?/i.exec(disp);
+  const filename = match ? decodeURIComponent(match[1]) : fallbackName;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function errorMessage(e: unknown, fallback = "操作失败"): string {
+  return e instanceof Error ? e.message : fallback;
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
+  put: <T>(path: string, body: unknown) =>
+    request<T>(path, { method: "PUT", body: JSON.stringify(body) }),
   patch: <T>(path: string, body: unknown) =>
     request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
   delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),

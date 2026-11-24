@@ -4,7 +4,6 @@
 - 全文搜索:经 DocumentArchiveAdapter 查询归档后端;不可用时明确降级;
 - 结果标注类型,不混成单一列表。
 """
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
@@ -15,7 +14,6 @@ from ..db import get_db
 from ..deps import get_archive_adapter
 from ..models import (
     ActionItem,
-    Condition,
     DocumentCondition,
     DocumentRef,
     Encounter,
@@ -124,6 +122,12 @@ def structured_search(
     if dt:
         oq = oq.filter(Observation.observed_at <= dt)
     observations = oq.order_by(Observation.observed_at.desc()).limit(100).all()
+    indicator_names = {
+        i.id: i.canonical_name
+        for i in db.query(Indicator).filter(
+            Indicator.id.in_([o.indicator_id for o in observations] or ["-"])
+        )
+    }
 
     # 就诊维度有筛选条件但零命中时,待办/费用应为空而非全表
     encounter_filter_active = bool(
@@ -172,6 +176,9 @@ def structured_search(
         ],
         "observations": [
             {"id": o.id, "indicator_id": o.indicator_id,
+             "indicator_name": indicator_names.get(o.indicator_id),
+             "member_id": o.member_id, "encounter_id": o.encounter_id,
+             "document_id": o.document_id,
              "observed_at": o.observed_at.isoformat() if o.observed_at else None,
              "value_numeric": float(o.value_numeric) if o.value_numeric is not None else None,
              "value_text": o.value_text, "unit": o.unit, "is_confirmed": o.is_confirmed}
@@ -179,11 +186,15 @@ def structured_search(
         ],
         "action_items": [
             {"id": t.id, "title": t.title, "status": t.status,
+             "member_id": t.member_id, "encounter_id": t.encounter_id,
+             "source_document_id": t.source_document_id,
              "due_at": t.due_at.date().isoformat() if t.due_at else None}
             for t in todos
         ],
         "expenses": [
             {"id": x.id, "total_amount_cents": x.total_amount_cents,
+             "encounter_id": x.encounter_id, "document_id": x.document_id,
+             "expense_date": x.expense_date.date().isoformat() if x.expense_date else None,
              "reimbursement_status": x.reimbursement_status, "is_confirmed": x.is_confirmed}
             for x in expenses
         ],

@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
-import { api, DOC_TYPE_LABELS, STATUS_LABELS, type DocumentRef, type Encounter, type Member } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, DOC_TYPE_LABELS, errorMessage, STATUS_LABELS, type DocumentRef, type Encounter, type Member } from "../api";
 import { navigate } from "../router";
 import AIPanel from "../components/AIPanel";
-import { Badge, Button, Card, Spinner } from "../ui";
+import AnalysisPanel from "../components/AnalysisPanel";
+import DocumentEditModal from "../components/DocumentEditModal";
+import { Badge, Button, Card, Spinner, toast } from "../ui";
 import { ENCOUNTER_TYPE_LABELS, EncounterForm } from "./Encounters";
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -14,14 +16,18 @@ type Summary = {
   basic: { member: string | null; encounter_date: string | null; hospital: string | null; department: string | null; encounter_type: string };
   diagnosis: { text: string | null; source_type: string };
   summary: { text: string | null; source_type: string; note: string };
-  conditions: { id: string; name: string; source_type: string; is_confirmed: boolean }[];
+  conditions: { id: string; link_id: string; name: string; source_type: string; is_confirmed: boolean }[];
   action_items: { id: string; title: string; status: string; due_at: string | null }[];
-  observations: { id: string; value_numeric: number | null; value_text: string | null; unit: string | null; is_confirmed: boolean; source_type: string }[];
+  observations: {
+    id: string; indicator_id: string; indicator_name: string | null;
+    value_numeric: number | null; value_text: string | null; unit: string | null;
+    is_confirmed: boolean; source_type: string;
+  }[];
   expense_overview: { confirmed_count: number; total_cents: number; self_pay_cents: number; pending_count: number };
   documents: DocumentRef[];
 };
 
-/** 就诊详情(全页):摘要 + 单据 + 疾病 + 指标 + 待办 + 费用。 */
+/** 就诊详情(全页):摘要 + 疾病 + 指标 + 单据 + 待办 + 费用。 */
 export default function EncounterDetail({ id, members }: { id: string; members: Member[] }) {
   const [encounter, setEncounter] = useState<Encounter | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -30,15 +36,25 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
   const [conditions, setConditions] = useState<{ id: string; name: string }[]>([]);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState(false);
+  const [analyzingDoc, setAnalyzingDoc] = useState<string | null>(null);
+  const [editingDoc, setEditingDoc] = useState<DocumentRef | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const uploadRef = useRef<HTMLInputElement>(null);
 
   async function refresh() {
     const enc = await api.get<Encounter>(`/api/encounters/${id}`);
     setEncounter(enc);
-    setSummary(await api.get<Summary>(`/api/encounters/${id}/summary`));
-    setAllEncounters(await api.get<Encounter[]>("/api/encounters"));
-    setInboxDocs(await api.get<DocumentRef[]>(`/api/documents?inbox=true&member_id=${enc.member_id}`));
-    setConditions(await api.get<{ id: string; name: string }[]>("/api/conditions"));
+    const [sum, encs, inbox, conds] = await Promise.all([
+      api.get<Summary>(`/api/encounters/${id}/summary`),
+      api.get<Encounter[]>(`/api/encounters?member_id=${enc.member_id}`),
+      api.get<DocumentRef[]>(`/api/documents?inbox=true&member_id=${enc.member_id}`),
+      api.get<{ id: string; name: string }[]>("/api/conditions"),
+    ]);
+    setSummary(sum);
+    setAllEncounters(encs);
+    setInboxDocs(inbox);
+    setConditions(conds);
   }
   useEffect(() => { refresh().catch(() => setError("就诊不存在或已删除")); }, [id]);
 
@@ -46,14 +62,49 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
   if (!encounter || !summary) return <Spinner />;
 
   const docs = encounter.documents ?? [];
-  const others = allEncounters.filter(
-    (e) => e.id !== id && e.member_id === encounter.member_id);
+  const others = allEncounters.filter((e) => e.id !== id && e.member_id === encounter.member_id);
+  const linkedIds = new Set(summary.conditions.map((c) => c.id));
+  const availableConditions = conditions.filter((c) => !linkedIds.has(c.id));
 
   function toggle(docId: string) {
     const next = new Set(checked);
     if (next.has(docId)) next.delete(docId);
     else next.add(docId);
     setChecked(next);
+  }
+
+  async function runAction(action: () => Promise<unknown>, okMsg: string) {
+    try {
+      await action();
+      toast(okMsg);
+      await refresh();
+    } catch (e) {
+      toast(errorMessage(e), "error");
+    }
+  }
+
+  async function uploadDirect(files: FileList | null) {
+    if (!files?.length || !encounter) return;
+    const encMemberId = encounter.member_id;
+    setUploading(true);
+    const form = new FormData();
+    Array.from(files).forEach((f) => form.append("files", f));
+    try {
+      const r = await api.upload<{ results: { filename: string; error?: string; duplicate?: boolean }[] }>(
+        `/api/documents/upload?member_id=${encMemberId}&encounter_id=${id}`, form);
+      const failed = r.results.filter((x) => x.error || x.duplicate);
+      if (failed.length) {
+        toast(`${r.results.length - failed.length} 份已上传,${failed.length} 份重复或失败`, "info");
+      } else {
+        toast(`已上传 ${r.results.length} 份单据`);
+      }
+      await refresh();
+    } catch (e) {
+      toast(errorMessage(e, "上传失败"), "error");
+    } finally {
+      setUploading(false);
+      if (uploadRef.current) uploadRef.current.value = "";
+    }
   }
 
   return (
@@ -73,11 +124,16 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
         <span className="flex-1" />
         <Button variant="ghost" onClick={() => setEditing(true)}>编辑</Button>
         <Button variant="danger" onClick={async () => {
-          const imp = await api.get<{ documents_to_inbox: number; note: string }>(
-            `/api/encounters/${id}/delete-impact`);
-          if (window.confirm(`删除影响:${imp.documents_to_inbox} 份单据将回到收件箱。${imp.note}\n确认删除?`)) {
-            await api.delete(`/api/encounters/${id}`);
-            navigate("encounters");
+          try {
+            const imp = await api.get<{ documents_to_inbox: number; note: string }>(
+              `/api/encounters/${id}/delete-impact`);
+            if (window.confirm(`删除影响:${imp.documents_to_inbox} 份单据将回到收件箱。${imp.note}\n确认删除?`)) {
+              await api.delete(`/api/encounters/${id}`);
+              toast("就诊已删除,单据已回到收件箱");
+              navigate("encounters");
+            }
+          } catch (e) {
+            toast(errorMessage(e), "error");
           }
         }}>删除</Button>
       </div>
@@ -98,18 +154,56 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
         {encounter.summary_text && (
           <p className="mb-2 text-sm"><span className="text-ink-secondary">摘要:</span>{encounter.summary_text}</p>
         )}
-        <div className="flex flex-wrap gap-1.5">
+
+        {/* 疾病关联 */}
+        <div className="mb-3 flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-ink-secondary">疾病:</span>
+          {summary.conditions.length === 0 && <span className="text-xs text-gray-400">未关联疾病</span>}
           {summary.conditions.map((c) => (
-            <Badge key={c.id} tone={c.is_confirmed ? "teal" : "amber"}>
-              {c.name}{!c.is_confirmed && "(待确认)"}
-            </Badge>
+            <span key={c.id} className="inline-flex items-center gap-1">
+              <Badge tone={c.is_confirmed ? "teal" : "amber"}>
+                {c.name}{!c.is_confirmed && "(待确认)"}
+              </Badge>
+              {!c.is_confirmed && (
+                <button className="text-xs text-primary underline" title="确认关联"
+                  onClick={() => runAction(
+                    () => api.post(`/api/conditions/links/${c.link_id}/confirm?target=encounter`), "疾病关联已确认")}>
+                  确认
+                </button>
+              )}
+              <button className="text-xs text-gray-400 hover:text-red-600" title="解除关联" aria-label={`解除${c.name}关联`}
+                onClick={() => runAction(
+                  () => api.delete(`/api/conditions/links/${c.link_id}?target=encounter`), "已解除疾病关联")}>
+                ✕
+              </button>
+            </span>
           ))}
+          <select aria-label="关联疾病" className="rounded-lg border border-line px-2 py-1 text-xs" value=""
+            onChange={(e) => {
+              if (!e.target.value) return;
+              if (e.target.value === "__new__") { navigate("conditions"); return; }
+              runAction(() => api.post(`/api/conditions/${e.target.value}/link`, {
+                target: "encounter", target_id: id,
+              }), "已关联疾病");
+            }}>
+            <option value="">+ 关联疾病…</option>
+            {availableConditions.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <option value="__new__">管理疾病目录…</option>
+          </select>
+        </div>
+
+        {/* 指标 */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-xs text-ink-secondary">指标:</span>
+          {summary.observations.length === 0 && <span className="text-xs text-gray-400">暂无指标记录</span>}
           {summary.observations.map((o) => (
             <Badge key={o.id} tone={o.is_confirmed ? "blue" : "amber"}>
-              {o.value_numeric ?? o.value_text}{o.unit ?? ""}{!o.is_confirmed && "(待确认)"}
+              {o.indicator_name ?? "指标"} {o.value_numeric ?? o.value_text}{o.unit ? ` ${o.unit}` : ""}
+              {!o.is_confirmed && "(待确认)"}
             </Badge>
           ))}
         </div>
+
         <div className="mt-3 grid grid-cols-3 gap-3 border-t border-line pt-3 text-center text-sm">
           <div>
             <div className="tnum font-semibold">{summary.expense_overview.confirmed_count} 笔</div>
@@ -129,27 +223,44 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
 
       {/* 单据 */}
       <Card className="mb-5 p-5">
-        <h2 className="mb-3 text-sm font-semibold">原始单据({docs.length})</h2>
-        {docs.length === 0 && <p className="text-sm text-ink-secondary">尚无单据;可从收件箱移入。</p>}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">原始单据({docs.length})</h2>
+          <Button variant="ghost" className="!px-2.5 !py-1 text-xs" disabled={uploading}
+            onClick={() => uploadRef.current?.click()}>
+            {uploading ? "上传中…" : "+ 上传单据"}
+          </Button>
+          <input ref={uploadRef} type="file" multiple accept=".pdf,.jpg,.jpeg,.png" className="hidden"
+            onChange={(e) => uploadDirect(e.target.files)} />
+        </div>
+        {docs.length === 0 && <p className="text-sm text-ink-secondary">尚无单据;可直接上传,或从收件箱移入。</p>}
         <ul className="divide-y divide-line">
           {docs.map((d) => (
-            <li key={d.id} className="flex flex-wrap items-center gap-3 py-2.5">
-              <input type="checkbox" className="accent-primary" checked={checked.has(d.id)}
-                onChange={() => toggle(d.id)} />
-              <div className="min-w-0 flex-1">
+            <li key={d.id} className="flex flex-wrap items-center gap-2 py-2.5">
+              <input type="checkbox" aria-label={`选择${d.title ?? d.original_filename}`} className="accent-primary"
+                checked={checked.has(d.id)} onChange={() => toggle(d.id)} />
+              <div className="min-w-40 flex-1">
                 <p className="truncate text-sm font-medium">{d.title ?? d.original_filename}</p>
                 <p className="text-xs text-ink-secondary">
-                  {d.document_type ? DOC_TYPE_LABELS[d.document_type] ?? d.document_type : "未分类"}
+                  {d.document_date ?? "未定日期"} · {d.document_type ? DOC_TYPE_LABELS[d.document_type] ?? d.document_type : "未分类"}
                 </p>
               </div>
               <Badge tone={d.ingest_status === "consumed" ? "green" : "blue"}>
                 {STATUS_LABELS[d.ingest_status] ?? d.ingest_status}
               </Badge>
-              <a className="rounded-lg px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary-soft"
+              <Button variant="ghost" className="!px-2 !py-1 text-xs" onClick={() => setAnalyzingDoc(d.id)}>分析</Button>
+              <Button variant="ghost" className="!px-2 !py-1 text-xs" onClick={() => setEditingDoc(d)}>编辑</Button>
+              <a className="rounded-lg px-2 py-1 text-xs font-medium text-primary hover:bg-primary-soft"
                 href={`/api/documents/${d.id}/preview`} target="_blank" rel="noreferrer">预览</a>
-              <button className="text-xs text-ink-secondary hover:text-red-600"
-                onClick={async () => { await api.patch(`/api/documents/${d.id}`, { encounter_id: null }); refresh(); }}>
+              <button className="text-xs text-ink-secondary hover:text-primary"
+                onClick={() => runAction(() => api.patch(`/api/documents/${d.id}`, { encounter_id: null }), "已移回收件箱")}>
                 移出
+              </button>
+              <button className="text-xs text-ink-secondary hover:text-red-600"
+                onClick={() => {
+                  if (!window.confirm(`确定移除「${d.title ?? d.original_filename}」的本地记录吗?归档库原件不会删除。`)) return;
+                  runAction(() => api.delete(`/api/documents/${d.id}`), "已移除单据记录");
+                }}>
+                移除
               </button>
             </li>
           ))}
@@ -157,10 +268,9 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
           {inboxDocs.length > 0 && (
             <select aria-label="从收件箱移入" className="rounded-lg border border-line px-2 py-1 text-xs" value=""
-              onChange={async (e) => {
+              onChange={(e) => {
                 if (!e.target.value) return;
-                await api.patch(`/api/documents/${e.target.value}`, { encounter_id: id });
-                refresh();
+                runAction(() => api.patch(`/api/documents/${e.target.value}`, { encounter_id: id }), "已移入本次就诊");
               }}>
               <option value="">从收件箱移入…</option>
               {inboxDocs.map((d) => (
@@ -169,19 +279,17 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
             </select>
           )}
           <Button variant="ghost" className="!px-2.5 !py-1 text-xs" disabled={!checked.size}
-            onClick={async () => {
+            onClick={() => runAction(async () => {
               await api.post(`/api/encounters/${id}/split`, { document_ids: [...checked] });
               setChecked(new Set());
-              refresh();
-            }}>
+            }, "已拆分为新就诊")}>
             拆分选中({checked.size})为新就诊
           </Button>
           {others.length > 0 && (
             <select aria-label="合并其他就诊进来" className="rounded-lg border border-line px-2 py-1 text-xs" value=""
-              onChange={async (e) => {
+              onChange={(e) => {
                 if (!e.target.value) return;
-                await api.post(`/api/encounters/${id}/merge`, { source_encounter_id: e.target.value });
-                refresh();
+                runAction(() => api.post(`/api/encounters/${id}/merge`, { source_encounter_id: e.target.value }), "就诊已合并");
               }}>
               <option value="">合并其他就诊进来…</option>
               {others.map((e) => (
@@ -195,7 +303,10 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
       {/* 待办 */}
       {summary.action_items.length > 0 && (
         <Card className="mb-5 p-5">
-          <h2 className="mb-2 text-sm font-semibold">关联待办</h2>
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-sm font-semibold">关联待办</h2>
+            <button className="text-xs text-primary hover:underline" onClick={() => navigate("todos")}>前往待办中心 →</button>
+          </div>
           <ul className="divide-y divide-line text-sm">
             {summary.action_items.map((t) => (
               <li key={t.id} className="flex items-center gap-2 py-2">
@@ -213,6 +324,12 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
       {editing && (
         <EncounterForm members={members} encounter={encounter}
           onClose={() => setEditing(false)} onSaved={() => { setEditing(false); refresh(); }} />
+      )}
+      {analyzingDoc && (
+        <AnalysisPanel docId={analyzingDoc} onClose={() => { setAnalyzingDoc(null); refresh(); }} />
+      )}
+      {editingDoc && (
+        <DocumentEditModal doc={editingDoc} onClose={() => setEditingDoc(null)} onSaved={refresh} />
       )}
     </div>
   );

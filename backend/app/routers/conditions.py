@@ -67,6 +67,21 @@ def update_condition(condition_id: str, body: ConditionBody, db: Session = Depen
     return to_dict(c)
 
 
+@router.delete("/{condition_id}")
+def delete_condition(condition_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
+    c = db.get(Condition, condition_id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="疾病不存在")
+    used = db.query(EncounterCondition).filter_by(condition_id=condition_id).count()
+    used += db.query(DocumentCondition).filter_by(condition_id=condition_id).count()
+    if used:
+        raise HTTPException(status_code=400, detail="该疾病已关联就诊或单据,请先解除关联或改为停用")
+    db.delete(c)
+    db.commit()
+    audit(db, "condition_delete", "condition", condition_id)
+    return {"ok": True}
+
+
 class LinkBody(BaseModel):
     target: str = Field(pattern="^(encounter|document)$")
     target_id: str
@@ -203,21 +218,44 @@ def condition_archive(condition_id: str, db: Session = Depends(get_db),
 
 
 @router.get("/filters/unconfirmed")
-def unconfirmed_links(db: Session = Depends(get_db), _=Depends(require_auth)):
-    """待确认疾病关联 + 未分类入口。"""
-    pending_enc = db.query(EncounterCondition).filter(
-        EncounterCondition.is_confirmed.is_(False)).all()
-    pending_doc = db.query(DocumentCondition).filter(
-        DocumentCondition.is_confirmed.is_(False)).all()
+def unconfirmed_links(member_id: str | None = None, db: Session = Depends(get_db),
+                      _=Depends(require_auth)):
+    """待确认疾病关联(可按成员过滤,附带疾病名与目标标题)。"""
+    enc_q = db.query(EncounterCondition).filter(EncounterCondition.is_confirmed.is_(False))
+    doc_q = db.query(DocumentCondition).filter(DocumentCondition.is_confirmed.is_(False))
+    if member_id:
+        enc_q = enc_q.join(Encounter, EncounterCondition.encounter_id == Encounter.id).filter(
+            Encounter.member_id == member_id)
+        doc_q = doc_q.join(DocumentRef, DocumentCondition.document_id == DocumentRef.id).filter(
+            DocumentRef.member_id == member_id)
+    pending_enc = enc_q.all()
+    pending_doc = doc_q.all()
+    cond_names = {c.id: c.name for c in db.query(Condition).all()}
     return {
         "pending_encounter_links": [
             {"id": l.id, "encounter_id": l.encounter_id, "condition_id": l.condition_id,
+             "condition_name": cond_names.get(l.condition_id),
+             "target_label": _encounter_label(db, l.encounter_id),
              "source_type": l.source_type, "source_snippet": l.source_snippet}
             for l in pending_enc
         ],
         "pending_document_links": [
             {"id": l.id, "document_id": l.document_id, "condition_id": l.condition_id,
+             "condition_name": cond_names.get(l.condition_id),
+             "target_label": _document_label(db, l.document_id),
              "source_type": l.source_type, "source_snippet": l.source_snippet}
             for l in pending_doc
         ],
     }
+
+
+def _encounter_label(db: Session, encounter_id: str) -> str:
+    e = db.get(Encounter, encounter_id)
+    if not e:
+        return "(未知就诊)"
+    return f"{e.encounter_date.date().isoformat() if e.encounter_date else '未定日期'} {e.hospital or ''}".strip()
+
+
+def _document_label(db: Session, document_id: str) -> str:
+    d = db.get(DocumentRef, document_id)
+    return (d.title or d.original_filename or "(未知单据)") if d else "(未知单据)"

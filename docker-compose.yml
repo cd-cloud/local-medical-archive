@@ -5,7 +5,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
-    image: local-medical-archive/assistant:m1
+    image: local-medical-archive/assistant:0.2
     ports:
       # ALLOW_LAN=false(默认)仅本机;ALLOW_LAN=true 时设 BIND_ADDR=0.0.0.0
       - "${BIND_ADDR:-127.0.0.1}:${APP_PORT:-8088}:8088"

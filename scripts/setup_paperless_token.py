@@ -50,7 +50,7 @@ def main() -> int:
     content = re.sub(r"^PAPERLESS_API_TOKEN=.*$", f"PAPERLESS_API_TOKEN={token}",
                      content, flags=re.M)
     env_path.write_text(content)
-    print("PAPERLESS_API_TOKEN 已写入 .env(未打印)。重启助手容器生效: docker compose restart assistant")
+    print("PAPERLESS_API_TOKEN 已写入 .env(未打印)。重建助手容器生效: docker compose up -d assistant")
     return 0
 
 

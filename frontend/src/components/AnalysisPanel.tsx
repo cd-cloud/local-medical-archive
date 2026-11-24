@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
-import { Badge, Button, Modal } from "../ui";
+import { api, DOC_TYPE_LABELS, errorMessage, type DocumentRef } from "../api";
+import { Badge, Button, Modal, toast } from "../ui";
 
 type Candidate = {
   kind: string;
@@ -24,41 +24,65 @@ type Run = {
   error_code: string | null;
 };
 
+type CandidateEdit = {
+  name?: string; value?: string; unit?: string;
+  ref_low?: string; ref_high?: string; amount?: string;
+};
+
 const KIND_LABELS: Record<string, string> = {
   document_type: "单据类型", date: "日期", hospital: "医院",
   observation: "指标", condition_link: "疾病关联", expense: "费用",
 };
 
-/** 分析候选面板:执行分析、展示候选、逐条确认/驳回。候选不等于事实。 */
+/** 分析候选面板:左侧原件/OCR 对照,右侧执行分析与逐条确认/驳回。 */
 export default function AnalysisPanel({ docId, onClose }: { docId: string; onClose: () => void }) {
+  const [doc, setDoc] = useState<DocumentRef | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState<Set<number>>(new Set());
   const [rejected, setRejected] = useState<Set<number>>(new Set());
   const [error, setError] = useState<string | null>(null);
-  const [edits, setEdits] = useState<Record<number, { name?: string; value?: string }>>({});
+  const [edits, setEdits] = useState<Record<number, CandidateEdit>>({});
+  const [leftTab, setLeftTab] = useState<"preview" | "ocr">("preview");
+  const [ocrText, setOcrText] = useState<string | null>(null);
+  const [ocrLoading, setOcrLoading] = useState(false);
 
   function applyRun(r: Run) {
     setRun(r);
-    // 用服务端持久化的确认/驳回状态初始化,关闭重开不丢
     setConfirmed(new Set(r.output?.confirmed_indices ?? []));
     setRejected(new Set(r.output?.rejected_indices ?? []));
   }
 
-  // 打开面板时加载最近一次运行记录
+  async function loadOcr() {
+    setOcrLoading(true);
+    try {
+      const r = await api.get<{ ocr_text: string | null; message?: string }>(`/api/documents/${docId}/ocr`);
+      setOcrText(r.ocr_text ?? r.message ?? "(暂无 OCR 文本)");
+    } catch (e) {
+      setOcrText(`(OCR 文本加载失败:${errorMessage(e)})`);
+    } finally {
+      setOcrLoading(false);
+    }
+  }
+
   useEffect(() => {
+    api.get<DocumentRef>(`/api/documents/${docId}`).then(setDoc).catch(() => {});
     api.get<Run[]>(`/api/documents/${docId}/analysis`)
       .then((runs) => runs[0] && applyRun(runs[0]))
       .catch(() => {});
+    loadOcr();
   }, [docId]);
 
   async function analyze() {
     setBusy(true);
     setError(null);
     try {
-      applyRun(await api.post<Run>(`/api/documents/${docId}/analyze`));
+      const r = await api.post<Run>(`/api/documents/${docId}/analyze`);
+      applyRun(r);
+      loadOcr();
+      if (r.status === "success") toast("分析完成,请对照原件核对候选");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "分析失败");
+      setError(errorMessage(e, "分析失败"));
     } finally {
       setBusy(false);
     }
@@ -66,23 +90,29 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
 
   async function confirm(idx: number) {
     if (!run) return;
+    const cand = run.output?.candidates[idx];
+    if (!cand) return;
     try {
-      // 确认前允许修正指标名/数值(overrides)
       const edit = edits[idx];
-      const overrides =
-        edit && (edit.name !== undefined || edit.value !== undefined)
-          ? {
-              ...(edit.name !== undefined ? { name: edit.name } : {}),
-              ...(edit.value !== undefined && edit.value !== ""
-                ? { value_numeric: Number(edit.value) } : {}),
-            }
-          : null;
+      const overrides: Record<string, unknown> = {};
+      if (edit) {
+        if (cand.kind === "observation") {
+          if (edit.name !== undefined) overrides.name = edit.name;
+          if (edit.value !== undefined && edit.value !== "") overrides.value_numeric = Number(edit.value);
+          if (edit.unit !== undefined) overrides.unit = edit.unit || null;
+          if (edit.ref_low !== undefined) overrides.reference_low = edit.ref_low === "" ? null : Number(edit.ref_low);
+          if (edit.ref_high !== undefined) overrides.reference_high = edit.ref_high === "" ? null : Number(edit.ref_high);
+        } else if (cand.kind === "expense" && edit.amount !== undefined && edit.amount !== "") {
+          overrides.amount_yuan = edit.amount;
+        }
+      }
       await api.post(`/api/analysis-runs/${run.id}/confirm`, {
-        candidate_index: idx, overrides,
+        candidate_index: idx, overrides: Object.keys(overrides).length ? overrides : null,
       });
       setConfirmed(new Set([...confirmed, idx]));
+      toast("候选已确认并写入正式记录");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "确认失败");
+      setError(errorMessage(e, "确认失败"));
     }
   }
 
@@ -92,93 +122,149 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
       await api.post(`/api/analysis-runs/${run.id}/reject`, { candidate_index: idx });
       setRejected(new Set([...rejected, idx]));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "驳回失败");
+      setError(errorMessage(e, "驳回失败"));
     }
   }
 
   function renderValue(c: Candidate): string {
     const v = c.value;
     switch (c.kind) {
-      case "document_type": return String(v.document_type ?? "");
+      case "document_type":
+        return DOC_TYPE_LABELS[String(v.document_type ?? "")] ?? String(v.document_type ?? "");
       case "date": return String(v.date ?? "");
       case "hospital": return String(v.hospital ?? "");
       case "observation":
-        return `${v.name} ${v.value_numeric ?? ""} ${v.unit ?? ""}` +
-          (v.reference_low != null ? ` (参考 ${v.reference_low}–${v.reference_high})` : "");
+        return `${v.name} ${v.value_numeric ?? v.value_text ?? ""} ${v.unit ?? ""}` +
+          (v.reference_low != null || v.reference_text
+            ? ` (参考 ${v.reference_low ?? ""}–${v.reference_high ?? v.reference_text ?? ""})` : "");
       case "condition_link": return String(v.name ?? "");
       case "expense": return `${v.amount_yuan ?? "?"} 元`;
       default: return JSON.stringify(v);
     }
   }
 
+  const isImage = doc?.mime_type?.startsWith("image/");
+
   return (
-    <Modal title="医疗分析(候选需人工确认)" onClose={onClose} wide>
-      <div className="space-y-3">
-        <div className="flex items-center gap-2">
-          <Button onClick={analyze} disabled={busy}>
-            {busy ? "分析中…" : run ? "重新分析" : "开始分析"}
-          </Button>
-          {run && (
-            <span className="text-xs text-ink-secondary">
-              提供方:{run.provider} {run.provider_version} · 确认后才写入正式记录,重新分析不覆盖已确认数据
-            </span>
+    <Modal title={`医疗分析对照 · ${doc?.title ?? doc?.original_filename ?? ""}`} onClose={onClose} size="xl">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* 左栏:原件预览 / OCR 全文 */}
+        <div className="flex min-h-105 flex-col rounded-xl border border-line bg-gray-50">
+          <div className="flex items-center gap-1 border-b border-line bg-surface px-3 py-2">
+            <button
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium ${leftTab === "preview" ? "bg-primary-soft text-primary" : "text-ink-secondary"}`}
+              onClick={() => setLeftTab("preview")}>
+              原件预览
+            </button>
+            <button
+              className={`rounded-lg px-2.5 py-1 text-xs font-medium ${leftTab === "ocr" ? "bg-primary-soft text-primary" : "text-ink-secondary"}`}
+              onClick={() => setLeftTab("ocr")}>
+              OCR 全文
+            </button>
+            <span className="flex-1" />
+            <a className="text-xs text-primary hover:underline" target="_blank" rel="noreferrer"
+              href={`/api/documents/${docId}/preview`}>新窗口打开 ↗</a>
+          </div>
+          <div className="relative flex-1 overflow-auto p-2">
+            {leftTab === "preview" ? (
+              isImage ? (
+                <img src={`/api/documents/${docId}/preview`} alt="单据原件" className="mx-auto max-h-[65vh] object-contain" />
+              ) : (
+                <iframe title="单据原件预览" src={`/api/documents/${docId}/preview`}
+                  className="h-[65vh] min-h-96 w-full rounded-lg bg-white" />
+              )
+            ) : ocrLoading ? (
+              <p className="p-4 text-center text-xs text-ink-secondary">加载 OCR 文本中…</p>
+            ) : (
+              <pre className="whitespace-pre-wrap break-words p-2 font-sans text-xs leading-relaxed text-ink">
+                {ocrText}
+              </pre>
+            )}
+          </div>
+        </div>
+
+        {/* 右栏:分析候选 */}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={analyze} disabled={busy}>
+              {busy ? "分析中…" : run ? "重新分析" : "开始分析"}
+            </Button>
+            {run && (
+              <span className="text-xs text-ink-secondary">
+                提供方:{run.provider} {run.provider_version}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-gray-400">候选确认后才写入正式记录;重新分析不会覆盖已确认数据。</p>
+          {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
+          {run && run.status === "failed" && (
+            <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
+              分析未完成({run.error_code})。可对照左侧原件手工整理,或稍后重试。
+              {run.output?.warnings?.map((w, i) => <p key={i} className="mt-1 text-xs">{w}</p>)}
+            </div>
+          )}
+          {run && run.output && run.output.candidates.length > 0 && (
+            <ul className="max-h-[62vh] divide-y divide-line overflow-y-auto rounded-xl border border-line px-3">
+              {run.output.candidates.map((c, i) => (
+                <li key={i} className="py-3 text-sm">
+                  <div className="flex items-start gap-2">
+                    <Badge tone="gray">{KIND_LABELS[c.kind] ?? c.kind}</Badge>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium">{renderValue(c)}</p>
+                      {c.source.snippet && (
+                        <p className="mt-0.5 truncate text-xs text-gray-400">原文:{c.source.snippet}</p>
+                      )}
+                    </div>
+                    {confirmed.has(i) ? (
+                      <Badge tone="green">已确认</Badge>
+                    ) : rejected.has(i) ? (
+                      <Badge tone="gray">已驳回</Badge>
+                    ) : (
+                      <span className="flex shrink-0 gap-1">
+                        <Button variant="subtle" className="!px-2 !py-1 text-xs" onClick={() => confirm(i)}>确认</Button>
+                        <Button variant="ghost" className="!px-2 !py-1 text-xs" onClick={() => reject(i)}>驳回</Button>
+                      </span>
+                    )}
+                  </div>
+                  {c.kind === "observation" && !confirmed.has(i) && !rejected.has(i) && (
+                    <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+                      <input className="col-span-2 rounded border border-line px-1.5 py-1 text-xs sm:col-span-2"
+                        placeholder="指标名称" aria-label={`候选${i + 1}名称`}
+                        value={edits[i]?.name ?? String(c.value.name ?? "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], name: e.target.value } })} />
+                      <input className="rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="数值" aria-label={`候选${i + 1}数值`}
+                        value={edits[i]?.value ?? String(c.value.value_numeric ?? "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], value: e.target.value } })} />
+                      <input className="rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="单位" aria-label={`候选${i + 1}单位`}
+                        value={edits[i]?.unit ?? String(c.value.unit ?? "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], unit: e.target.value } })} />
+                      <input className="rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="参考下限" aria-label={`候选${i + 1}参考下限`}
+                        value={edits[i]?.ref_low ?? (c.value.reference_low != null ? String(c.value.reference_low) : "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], ref_low: e.target.value } })} />
+                    </div>
+                  )}
+                  {c.kind === "expense" && !confirmed.has(i) && !rejected.has(i) && (
+                    <div className="mt-2 flex items-center gap-1">
+                      <input className="w-32 rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="金额(元)" aria-label={`候选${i + 1}金额`}
+                        value={edits[i]?.amount ?? String(c.value.amount_yuan ?? "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], amount: e.target.value } })} />
+                      <span className="text-xs text-ink-secondary">元</span>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {run && run.output && run.output.candidates.length === 0 && run.status === "success" && (
+            <p className="py-4 text-center text-sm text-ink-secondary">
+              没有提取到候选,可在「指标 / 费用」页对照左侧原件手工录入。
+            </p>
           )}
         </div>
-        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
-        {run && run.status === "failed" && (
-          <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            分析未完成({run.error_code})。可手工整理,或稍后重试。
-            {run.output?.warnings?.map((w, i) => <p key={i} className="mt-1 text-xs">{w}</p>)}
-          </div>
-        )}
-        {run && run.output && run.output.candidates.length > 0 && (
-          <ul className="divide-y divide-line">
-            {run.output.candidates.map((c, i) => (
-              <li key={i} className="flex items-center gap-3 py-2.5 text-sm">
-                <Badge tone="gray">{KIND_LABELS[c.kind] ?? c.kind}</Badge>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{renderValue(c)}</span>
-                  {c.source.snippet && (
-                    <span className="block truncate text-xs text-gray-400">原文:{c.source.snippet}</span>
-                  )}
-                  {c.kind === "observation" && !confirmed.has(i) && !rejected.has(i) && (
-                    <span className="mt-1 flex gap-1">
-                      <input
-                        className="w-24 rounded border border-line px-1 py-0.5 text-xs"
-                        placeholder="修正名称"
-                        value={edits[i]?.name ?? ""}
-                        onChange={(e) =>
-                          setEdits({ ...edits, [i]: { ...edits[i], name: e.target.value || undefined } })
-                        }
-                      />
-                      <input
-                        className="w-20 rounded border border-line px-1 py-0.5 text-xs"
-                        placeholder="修正数值"
-                        value={edits[i]?.value ?? ""}
-                        onChange={(e) =>
-                          setEdits({ ...edits, [i]: { ...edits[i], value: e.target.value } })
-                        }
-                      />
-                    </span>
-                  )}
-                </span>
-                {confirmed.has(i) ? (
-                  <Badge tone="green">已确认</Badge>
-                ) : rejected.has(i) ? (
-                  <Badge tone="gray">已驳回</Badge>
-                ) : (
-                  <span className="flex gap-1">
-                    <Button variant="subtle" className="!px-2 !py-1 text-xs" onClick={() => confirm(i)}>确认</Button>
-                    <Button variant="ghost" className="!px-2 !py-1 text-xs" onClick={() => reject(i)}>驳回</Button>
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        {run && run.output && run.output.candidates.length === 0 && run.status === "success" && (
-          <p className="py-4 text-center text-sm text-ink-secondary">没有提取到候选,可手工录入。</p>
-        )}
       </div>
     </Modal>
   );

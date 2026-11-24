@@ -21,8 +21,13 @@ if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
 fi
 
 echo "校验备份完整性…"
-( cd "$SRC" && shasum -a 256 -c checksums.txt --quiet ) || {
-  echo "校验和不匹配,备份可能已损坏" >&2; exit 1; }
+if command -v shasum >/dev/null 2>&1; then
+  ( cd "$SRC" && shasum -a 256 -c checksums.txt --quiet ) || {
+    echo "校验和不匹配,备份可能已损坏" >&2; exit 1; }
+else
+  ( cd "$SRC" && sha256sum -c checksums.txt --quiet ) || {
+    echo "校验和不匹配,备份可能已损坏" >&2; exit 1; }
+fi
 
 # 检测现有数据:用 alpine 小镜像直接挂 media 卷检查(不触发 paperless 初始化日志)
 PROJECT="${COMPOSE_PROJECT_NAME:-local-medical-archive}"

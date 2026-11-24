@@ -19,10 +19,12 @@ router = APIRouter(prefix="/api", tags=["analysis"])
 
 def get_analyzer() -> MedicalAnalysisAdapter:
     """按配置返回分析提供方;MedMe 未启用/不可用时回退规则兜底。"""
+    from ..config import resolve_medme_bridge_path
+
     settings = get_settings()
     if settings.medical_analysis_provider == "medme" and settings.medme_analysis_enabled:
         adapter = MedMeAdapter(
-            bridge_path=settings.medme_bridge_path or None,
+            bridge_path=resolve_medme_bridge_path(settings) or None,
             version=settings.medme_analysis_version,
         )
         if adapter.healthcheck():

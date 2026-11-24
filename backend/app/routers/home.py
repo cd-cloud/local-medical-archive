@@ -1,5 +1,5 @@
 """首页聚合与就诊摘要(FR-03 / §11.2-A)。"""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -15,12 +15,12 @@ from ..models import (
     EncounterCondition,
     Expense,
     FamilyMember,
+    Indicator,
     Observation,
 )
 from .action_items import to_dict as todo_to_dict
 from .documents import to_dict as doc_to_dict
 from .encounters import to_dict as enc_to_dict
-from .expenses import to_dict as expense_to_dict
 
 router = APIRouter(prefix="/api", tags=["home"])
 
@@ -45,17 +45,37 @@ def home(member_id: str | None = None, db: Session = Depends(get_db), _=Depends(
     overdue = [t for t in pending_todos if t["overdue"]]
     upcoming = [t for t in pending_todos if not t["overdue"]][:10]
 
-    inbox_count = db.query(DocumentRef).filter(DocumentRef.encounter_id.is_(None)).count()
+    inbox_q = db.query(DocumentRef).filter(DocumentRef.encounter_id.is_(None))
+    if member_id:
+        inbox_q = inbox_q.filter(
+            (DocumentRef.member_id == member_id) | (DocumentRef.member_id.is_(None))
+        )
+    inbox_count = inbox_q.count()
 
-    pending_obs = db.query(Observation).filter(Observation.is_confirmed.is_(False)).count()
-    pending_cond = (
-        db.query(EncounterCondition).filter(EncounterCondition.is_confirmed.is_(False)).count()
-        + db.query(DocumentCondition).filter(DocumentCondition.is_confirmed.is_(False)).count()
-    )
-    pending_expenses = db.query(Expense).filter(Expense.is_confirmed.is_(False)).count()
+    pending_obs_q = db.query(Observation).filter(Observation.is_confirmed.is_(False))
+    pending_enc_cond_q = db.query(EncounterCondition).filter(
+        EncounterCondition.is_confirmed.is_(False))
+    pending_doc_cond_q = db.query(DocumentCondition).filter(
+        DocumentCondition.is_confirmed.is_(False))
+    pending_exp_q = db.query(Expense).filter(Expense.is_confirmed.is_(False))
+    year_exp_q = db.query(Expense).filter(
+        Expense.is_confirmed.is_(True), Expense.expense_date >= year_start)
+    if member_id:
+        pending_obs_q = pending_obs_q.filter(Observation.member_id == member_id)
+        pending_enc_cond_q = pending_enc_cond_q.join(
+            Encounter, EncounterCondition.encounter_id == Encounter.id
+        ).filter(Encounter.member_id == member_id)
+        pending_doc_cond_q = pending_doc_cond_q.join(
+            DocumentRef, DocumentCondition.document_id == DocumentRef.id
+        ).filter(DocumentRef.member_id == member_id)
+        member_enc_sub = db.query(Encounter.id).filter(Encounter.member_id == member_id)
+        pending_exp_q = pending_exp_q.filter(Expense.encounter_id.in_(member_enc_sub))
+        year_exp_q = year_exp_q.filter(Expense.encounter_id.in_(member_enc_sub))
 
-    year_expenses = db.query(Expense).filter(
-        Expense.is_confirmed.is_(True), Expense.expense_date >= year_start).all()
+    pending_obs = pending_obs_q.count()
+    pending_cond = pending_enc_cond_q.count() + pending_doc_cond_q.count()
+    pending_expenses = pending_exp_q.count()
+    year_expenses = year_exp_q.all()
     year_total = sum(x.total_amount_cents or 0 for x in year_expenses)
     year_self_pay = sum(x.self_pay_amount_cents or 0 for x in year_expenses)
 
@@ -102,12 +122,18 @@ def encounter_summary(encounter_id: str, db: Session = Depends(get_db), _=Depend
         c = db.get(Condition, link.condition_id)
         if c:
             conditions.append({
-                "id": c.id, "name": c.name,
+                "id": c.id, "link_id": link.id, "name": c.name,
                 "source_type": link.source_type,
                 "is_confirmed": link.is_confirmed,
                 "source_document_id": link.source_document_id,
                 "source_snippet": link.source_snippet,
             })
+    indicator_names = {
+        i.id: i.canonical_name
+        for i in db.query(Indicator).filter(
+            Indicator.id.in_([o.indicator_id for o in observations] or ["-"])
+        )
+    }
 
     return {
         "basic": {
@@ -132,6 +158,7 @@ def encounter_summary(encounter_id: str, db: Session = Depends(get_db), _=Depend
         "observations": [
             {
                 "id": o.id, "indicator_id": o.indicator_id,
+                "indicator_name": indicator_names.get(o.indicator_id),
                 "value_numeric": float(o.value_numeric) if o.value_numeric is not None else None,
                 "value_text": o.value_text, "unit": o.unit,
                 "is_confirmed": o.is_confirmed, "source_type": o.source_type,

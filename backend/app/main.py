@@ -12,11 +12,11 @@ from fastapi.staticfiles import StaticFiles
 
 from .auth import require_auth
 
-from .adapters.ai import NullAIProvider
+from .adapters.ai import AIUnavailableError
 from .adapters.analysis.rules import RuleBasedMedicalAnalysisAdapter
 from .adapters.archive.base import ArchiveUnavailableError
 from .config import get_settings
-from .db import SessionLocal
+from .db import SessionLocal, get_db
 from .deps import get_archive_adapter
 from .fhir import MAPPING_VERSION
 from .routers import (
@@ -32,7 +32,9 @@ from .routers import (
     indicators,
     members,
     search,
+    system,
 )
+from .services import runtime_config
 from .services import ingest
 
 SYNC_INTERVAL_SECONDS = 15
@@ -63,7 +65,9 @@ async def lifespan(app: FastAPI):
         await task
 
 
-app = FastAPI(title="本地就诊档案 · 就诊助手", version="0.1.0+m1", lifespan=lifespan)
+from . import APP_VERSION
+
+app = FastAPI(title="本地就诊档案 · 就诊助手", version=APP_VERSION, lifespan=lifespan)
 
 app.include_router(auth.router)
 app.include_router(members.router)
@@ -77,6 +81,7 @@ app.include_router(action_items.router)
 app.include_router(expenses.router)
 app.include_router(home.router)
 app.include_router(ai.router)
+app.include_router(system.router)
 
 
 @app.get("/api/health")
@@ -86,13 +91,12 @@ def health() -> dict:
 
 
 @app.get("/api/meta")
-def meta(_=Depends(require_auth)) -> dict:
+def meta(db=Depends(get_db), _=Depends(require_auth)) -> dict:
     """设置页所需的公开元信息;不包含任何密钥。"""
     settings = get_settings()
-    from .adapters.ai import AIUnavailableError, get_ai_provider
-
+    cfg = runtime_config.get_effective_ai_config(db)
     try:
-        provider_name = get_ai_provider(settings).provider_name
+        provider_name = runtime_config.build_provider_from_config(cfg).provider_name
     except AIUnavailableError:
         provider_name = "none"  # 配置被护栏拒绝时按未启用展示,详情见 /api/ai/status
     return {
@@ -102,7 +106,7 @@ def meta(_=Depends(require_auth)) -> dict:
         "ai": {
             "enabled": provider_name != "none",
             "provider": provider_name,
-            "remote_allowed": settings.ai_allow_remote,
+            "remote_allowed": bool(cfg["allow_remote"]),
         },
         "rules_analyzer_version": RuleBasedMedicalAnalysisAdapter.provider_name,
     }

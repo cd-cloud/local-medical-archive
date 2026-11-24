@@ -75,7 +75,11 @@ cat > "$DEST/manifest.json" <<EOF
   "notes": "分析模块派生缓存可重建,不在此备份;.env 与密钥不纳入备份,请另行安全保管。"
 }
 EOF
-( cd "$DEST" && find . -type f ! -name checksums.txt -exec shasum -a 256 {} + > checksums.txt )
+if command -v shasum >/dev/null 2>&1; then
+  ( cd "$DEST" && find . -type f ! -name checksums.txt -exec shasum -a 256 {} + > checksums.txt )
+else
+  ( cd "$DEST" && find . -type f ! -name checksums.txt -exec sha256sum {} + > checksums.txt )
+fi
 
 echo "== 恢复助手运行"
 $COMPOSE start assistant >/dev/null

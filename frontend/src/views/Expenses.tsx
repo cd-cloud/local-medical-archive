@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api, type Member } from "../api";
-import { Badge, Button, Card, Field, inputCls, Modal, PageHeader } from "../ui";
+import { api, errorMessage, type Member } from "../api";
+import { Badge, Button, Card, Field, inputCls, Modal, PageHeader, TableWrap, toast } from "../ui";
 
 type Expense = {
   id: string; encounter_id: string | null; document_id: string | null;
@@ -36,29 +36,54 @@ export default function Expenses({ member }: { member: Member | null }) {
   const memberId = member?.id ?? "";
   const [reimbStatus, setReimbStatus] = useState("");
   const [showNew, setShowNew] = useState(false);
+  const [editing, setEditing] = useState<Expense | null>(null);
 
   async function refresh() {
-    const p = new URLSearchParams();
-    if (memberId) p.set("member_id", memberId);
-    if (reimbStatus) p.set("reimbursement_status", reimbStatus);
-    setItems(await api.get<Expense[]>(`/api/expenses?${p}`));
-    const sp = new URLSearchParams({ group_by: groupBy });
-    if (memberId) sp.set("member_id", memberId);
-    setSummary(await api.get<Summary>(`/api/expenses/summary?${sp}`));
+    try {
+      const p = new URLSearchParams();
+      if (memberId) p.set("member_id", memberId);
+      if (reimbStatus) p.set("reimbursement_status", reimbStatus);
+      setItems(await api.get<Expense[]>(`/api/expenses?${p}`));
+      const sp = new URLSearchParams({ group_by: groupBy });
+      if (memberId) sp.set("member_id", memberId);
+      setSummary(await api.get<Summary>(`/api/expenses/summary?${sp}`));
+    } catch (e) {
+      toast(errorMessage(e, "加载费用失败"), "error");
+    }
   }
   useEffect(() => { refresh(); }, [memberId, reimbStatus, groupBy]);
+
+  async function quickStatus(x: Expense, status: string) {
+    try {
+      await api.patch(`/api/expenses/${x.id}`, { reimbursement_status: status });
+      toast("报销状态已更新");
+      refresh();
+    } catch (e) {
+      toast(errorMessage(e), "error");
+    }
+  }
+
+  async function remove(x: Expense) {
+    if (!window.confirm(`确定删除 ${x.expense_date ?? ""} ${yuan(x.total_amount_cents)} 的这条费用记录吗?`)) return;
+    try {
+      await api.delete(`/api/expenses/${x.id}`);
+      toast("费用记录已删除");
+      refresh();
+    } catch (e) {
+      toast(errorMessage(e), "error");
+    }
+  }
 
   return (
     <div>
       <PageHeader
         title={member ? `${member.display_name} 的费用与报销` : "费用与报销"}
-        desc="汇总仅含已确认金额;明细与汇总可相互对照"
+        desc="汇总仅含已确认金额;点击报销状态可快速更新,点击「编辑」补录报销金额"
         actions={<Button onClick={() => setShowNew(true)}>录入费用</Button>}
       />
 
       <Card className="mb-4 flex flex-wrap items-center gap-3 p-4">
-
-        <select className={inputCls + " !w-auto"} value={reimbStatus} onChange={(e) => setReimbStatus(e.target.value)}>
+        <select aria-label="报销状态筛选" className={inputCls + " !w-auto"} value={reimbStatus} onChange={(e) => setReimbStatus(e.target.value)}>
           <option value="">全部报销状态</option>
           {Object.entries(REIMBURSE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
@@ -76,28 +101,30 @@ export default function Expenses({ member }: { member: Member | null }) {
                 onClick={() => setGroupBy(k)}>{v}</button>
             ))}
           </div>
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-line text-left text-xs text-ink-secondary">
-                <th className="py-1.5 font-medium">分组</th>
-                <th className="font-medium">笔数</th>
-                <th className="font-medium">总费用</th>
-                <th className="font-medium">自付</th>
-                <th className="font-medium">已报销</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summary.groups.map((g) => (
-                <tr key={g.key} className="border-b border-line last:border-0">
-                  <td className="py-2">{g.key}</td>
-                  <td className="tnum">{g.count}</td>
-                  <td className="tnum font-medium">{yuan(g.total_cents)}</td>
-                  <td className="tnum">{yuan(g.self_pay_cents)}</td>
-                  <td className="tnum">{yuan(g.reimbursed_cents)}</td>
+          <TableWrap>
+            <table className="w-full min-w-105 text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-xs text-ink-secondary">
+                  <th className="py-1.5 font-medium">分组</th>
+                  <th className="font-medium">笔数</th>
+                  <th className="font-medium">总费用</th>
+                  <th className="font-medium">自付</th>
+                  <th className="font-medium">已报销</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {summary.groups.map((g) => (
+                  <tr key={g.key} className="border-b border-line last:border-0">
+                    <td className="py-2">{g.key}</td>
+                    <td className="tnum">{g.count}</td>
+                    <td className="tnum font-medium">{yuan(g.total_cents)}</td>
+                    <td className="tnum">{yuan(g.self_pay_cents)}</td>
+                    <td className="tnum">{yuan(g.reimbursed_cents)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
         </Card>
       )}
 
@@ -106,93 +133,129 @@ export default function Expenses({ member }: { member: Member | null }) {
         {items.length === 0 ? (
           <p className="py-4 text-center text-sm text-ink-secondary">暂无费用记录。</p>
         ) : (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-line text-left text-xs text-ink-secondary">
-                <th className="py-1.5 font-medium">日期</th>
-                <th className="font-medium">总费用</th>
-                <th className="font-medium">自付</th>
-                <th className="font-medium">报销状态</th>
-                <th className="font-medium">来源</th>
-                <th className="font-medium">发票</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((x) => (
-                <tr key={x.id} className="border-b border-line last:border-0">
-                  <td className="tnum py-2">{x.expense_date ?? "—"}</td>
-                  <td className="tnum font-medium">
-                    {yuan(x.total_amount_cents)}
-                    {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
-                  </td>
-                  <td className="tnum">{yuan(x.self_pay_amount_cents)}</td>
-                  <td>{REIMBURSE_LABELS[x.reimbursement_status] ?? x.reimbursement_status}</td>
-                  <td className="text-xs text-ink-secondary">
-                    {x.source_type === "manual" ? "手工" : x.source_type}
-                  </td>
-                  <td>
-                    {x.document_id && (
-                      <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
-                        href={`/api/documents/${x.document_id}/preview`}>查看</a>
-                    )}
-                  </td>
+          <TableWrap>
+            <table className="w-full min-w-175 text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-xs text-ink-secondary">
+                  <th className="py-1.5 font-medium">日期</th>
+                  <th className="font-medium">总费用</th>
+                  <th className="font-medium">自付</th>
+                  <th className="font-medium">已报销</th>
+                  <th className="font-medium">报销状态</th>
+                  <th className="font-medium">发票</th>
+                  <th className="font-medium">操作</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {items.map((x) => (
+                  <tr key={x.id} className="border-b border-line last:border-0">
+                    <td className="tnum whitespace-nowrap py-2">{x.expense_date ?? "—"}</td>
+                    <td className="tnum whitespace-nowrap font-medium">
+                      {yuan(x.total_amount_cents)}
+                      {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
+                    </td>
+                    <td className="tnum">{yuan(x.self_pay_amount_cents)}</td>
+                    <td className="tnum">{yuan(x.reimbursed_amount_cents)}</td>
+                    <td>
+                      <select aria-label={`更新${x.expense_date ?? ""}报销状态`}
+                        className="rounded-md border border-line px-1.5 py-1 text-xs"
+                        value={x.reimbursement_status}
+                        onChange={(e) => quickStatus(x, e.target.value)}>
+                        {Object.entries(REIMBURSE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                      </select>
+                    </td>
+                    <td>
+                      {x.document_id ? (
+                        <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
+                          href={`/api/documents/${x.document_id}/preview`}>查看</a>
+                      ) : <span className="text-xs text-gray-400">—</span>}
+                    </td>
+                    <td className="whitespace-nowrap">
+                      <button className="mr-2 text-xs text-primary hover:underline" onClick={() => setEditing(x)}>编辑</button>
+                      <button className="text-xs text-red-600 hover:underline" onClick={() => remove(x)}>删除</button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
         )}
       </Card>
 
       {showNew && (
         <Modal title="录入费用(手工录入即确认)" onClose={() => setShowNew(false)}>
-          <NewExpenseForm onSaved={() => { setShowNew(false); refresh(); }}
+          <ExpenseForm memberId={memberId} onSaved={() => { setShowNew(false); refresh(); }}
             onCancel={() => setShowNew(false)} />
+        </Modal>
+      )}
+      {editing && (
+        <Modal title="编辑费用记录" onClose={() => setEditing(null)}>
+          <ExpenseForm memberId={memberId} expense={editing}
+            onSaved={() => { setEditing(null); refresh(); }}
+            onCancel={() => setEditing(null)} />
         </Modal>
       )}
     </div>
   );
 }
 
-function NewExpenseForm({ onSaved, onCancel }: { onSaved: () => void; onCancel: () => void }) {
+function ExpenseForm({ memberId, expense, onSaved, onCancel }: {
+  memberId: string; expense?: Expense; onSaved: () => void; onCancel: () => void;
+}) {
   const [encounters, setEncounters] = useState<{ id: string; label: string }[]>([]);
   const [form, setForm] = useState({
-    encounter_id: "", expense_date: "", total: "", self_pay: "",
-    reimbursement_status: "not_submitted", notes: "",
+    encounter_id: expense?.encounter_id ?? "",
+    expense_date: expense?.expense_date ?? "",
+    total: expense?.total_amount_cents != null ? (expense.total_amount_cents / 100).toFixed(2) : "",
+    self_pay: expense?.self_pay_amount_cents != null ? (expense.self_pay_amount_cents / 100).toFixed(2) : "",
+    reimbursed: expense?.reimbursed_amount_cents != null ? (expense.reimbursed_amount_cents / 100).toFixed(2) : "",
+    reimbursement_status: expense?.reimbursement_status ?? "not_submitted",
+    notes: expense?.notes ?? "",
   });
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    api.get<{ id: string; encounter_date: string | null; hospital: string | null }[]>("/api/encounters")
+    const q = memberId ? `?member_id=${memberId}` : "";
+    api.get<{ id: string; encounter_date: string | null; hospital: string | null }[]>(`/api/encounters${q}`)
       .then((list) => setEncounters(list.map((e) => ({
         id: e.id, label: `${e.encounter_date ?? "未定日期"} ${e.hospital ?? ""}`.trim(),
-      }))));
-  }, []);
+      }))))
+      .catch(() => {});
+  }, [memberId]);
+
+  function parseYuan(v: string, label: string): number | null {
+    if (!v.trim()) return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) throw new Error(`${label}不是有效金额`);
+    return Math.round(n * 100);
+  }
 
   async function save() {
     if (!form.encounter_id) {
       setError("请选择关联就诊(费用需归属到就诊才能按成员汇总)");
       return;
     }
-    if (form.total && Number.isNaN(Number(form.total))) {
-      setError("总费用不是有效数字");
-      return;
-    }
-    if (form.self_pay && Number.isNaN(Number(form.self_pay))) {
-      setError("自付金额不是有效数字");
-      return;
-    }
+    setBusy(true);
+    setError(null);
     try {
-      await api.post("/api/expenses", {
+      const payload = {
         encounter_id: form.encounter_id,
         expense_date: form.expense_date || null,
-        total_amount_cents: form.total ? Math.round(Number(form.total) * 100) : null,
-        self_pay_amount_cents: form.self_pay ? Math.round(Number(form.self_pay) * 100) : null,
+        total_amount_cents: parseYuan(form.total, "总费用"),
+        self_pay_amount_cents: parseYuan(form.self_pay, "自付金额"),
+        reimbursed_amount_cents: parseYuan(form.reimbursed, "已报销金额"),
         reimbursement_status: form.reimbursement_status,
         notes: form.notes || null,
-      });
+      };
+      if (expense) await api.patch(`/api/expenses/${expense.id}`, payload);
+      else await api.post("/api/expenses", payload);
+      toast(expense ? "费用记录已更新" : "费用已录入");
       onSaved();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "保存失败");
+      setError(errorMessage(e, "保存失败"));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -217,12 +280,16 @@ function NewExpenseForm({ onSaved, onCancel }: { onSaved: () => void; onCancel: 
           </select>
         </Field>
         <Field label="总费用(元)">
-          <input className={inputCls} value={form.total}
+          <input className={inputCls} inputMode="decimal" value={form.total}
             onChange={(e) => setForm({ ...form, total: e.target.value })} />
         </Field>
         <Field label="自付(元)">
-          <input className={inputCls} value={form.self_pay}
+          <input className={inputCls} inputMode="decimal" value={form.self_pay}
             onChange={(e) => setForm({ ...form, self_pay: e.target.value })} />
+        </Field>
+        <Field label="已报销(元)">
+          <input className={inputCls} inputMode="decimal" placeholder="报销到账后填写" value={form.reimbursed}
+            onChange={(e) => setForm({ ...form, reimbursed: e.target.value })} />
         </Field>
       </div>
       <Field label="备注(可选)">
@@ -232,7 +299,7 @@ function NewExpenseForm({ onSaved, onCancel }: { onSaved: () => void; onCancel: 
       {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
       <div className="flex justify-end gap-2">
         <Button variant="ghost" onClick={onCancel}>取消</Button>
-        <Button onClick={save}>保存</Button>
+        <Button onClick={save} disabled={busy}>{busy ? "保存中…" : "保存"}</Button>
       </div>
     </div>
   );
