@@ -23,7 +23,7 @@
     {
       "check": "AC-12 恢复后原件可取",
       "ok": true,
-      "detail": "122138 字节"
+      "detail": "122140 字节"
     },
     {
       "check": "AC-11 归档后端停止:结构化可用/上传与全文降级",
@@ -36,9 +36,14 @@
       "detail": ""
     },
     {
-      "check": "AC-10 AI 关闭且无远程",
+      "check": "AC-10 AI 状态可见且密钥不泄漏",
       "ok": true,
-      "detail": "{\"enabled\": false, \"provider\": \"none\", \"remote_allowed\": false}"
+      "detail": "enabled=True remote_allowed=True"
+    },
+    {
+      "check": "AC-10 远程提供方已显式授权",
+      "ok": true,
+      "detail": ""
     },
     {
       "check": "AC-10 无 AI/向量库容器",

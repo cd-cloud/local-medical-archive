@@ -36,6 +36,12 @@ export default function App() {
   const route = useRoute();
 
   useEffect(() => {
+    const onUnauthorized = () => setAuthed(false);
+    window.addEventListener("lma:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("lma:unauthorized", onUnauthorized);
+  }, []);
+
+  useEffect(() => {
     api
       .get<{ authenticated: boolean; csrf_token: string | null }>("/api/auth/status")
       .then((s) => {

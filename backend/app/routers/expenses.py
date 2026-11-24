@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from ..auth import audit, require_auth
 from ..db import get_db
 from ..models import Encounter, EncounterCondition, Expense
+from ..validation import parse_date
 
 router = APIRouter(prefix="/api/expenses", tags=["expenses"])
 
@@ -86,7 +87,7 @@ def create_expense(body: ExpenseBody, db: Session = Depends(get_db), _=Depends(r
         raise HTTPException(status_code=400, detail="非法报销状态")
     x = Expense(
         **{k: v for k, v in body.model_dump().items() if k != "expense_date"},
-        expense_date=datetime.fromisoformat(body.expense_date) if body.expense_date else None,
+        expense_date=parse_date(body.expense_date, "费用日期"),
         source_type="manual",
         is_confirmed=True,  # 手工录入即确认
     )
@@ -108,7 +109,7 @@ def update_expense(expense_id: str, body: ExpenseBody, db: Session = Depends(get
         raise HTTPException(status_code=400, detail="非法报销状态")
     for k, v in updates.items():
         if k == "expense_date":
-            x.expense_date = datetime.fromisoformat(v) if v else None
+            x.expense_date = parse_date(v, "费用日期")
         else:
             setattr(x, k, v)
     db.commit()

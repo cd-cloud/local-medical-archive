@@ -24,9 +24,10 @@ echo "校验备份完整性…"
 ( cd "$SRC" && shasum -a 256 -c checksums.txt --quiet ) || {
   echo "校验和不匹配,备份可能已损坏" >&2; exit 1; }
 
-# 检测现有数据:用一次性容器挂卷检测(容器停止时 exec 会失败并误判为全新)
-EXISTING=$($COMPOSE run --rm --no-deps paperless sh -c \
-  'ls /usr/src/paperless/media/documents/originals/ 2>/dev/null | head -1' 2>/dev/null || true)
+# 检测现有数据:用 alpine 小镜像直接挂 media 卷检查(不触发 paperless 初始化日志)
+PROJECT="${COMPOSE_PROJECT_NAME:-local-medical-archive}"
+EXISTING=$(docker run --rm -v "${PROJECT}_paperless-media:/data:ro" alpine \
+  sh -c 'ls /data/documents/originals/ 2>/dev/null | head -1' 2>/dev/null || true)
 if [ -n "$EXISTING" ] && [ "$WIPE" != "--wipe" ]; then
   echo "检测到目标环境已有数据。为避免半恢复状态,已中止。" >&2
   echo "如确认要覆盖,请先备份现有数据,再运行: scripts/restore.sh $SRC --wipe" >&2

@@ -62,7 +62,8 @@ async def upload(
     qp = request.query_params
     results = []
     for f in files:
-        assert isinstance(f, (UploadFile, StarletteUploadFile))
+        if not isinstance(f, (UploadFile, StarletteUploadFile)):
+            continue
         # 前置检查 Content-Length,避免大文件先读进内存
         declared = int(request.headers.get("content-length") or 0)
         limit = settings.max_upload_mb * 1024 * 1024

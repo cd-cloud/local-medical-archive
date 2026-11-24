@@ -109,9 +109,22 @@ def list_proposals(db: Session, *, target_type: str | None = None,
 
 def accept_proposal(db: Session, proposal: AIProposal,
                     overrides: dict | None = None) -> dict:
-    """接受提案:按任务类型写入正式记录,记录来源与确认时间。"""
-    if proposal.status != "pending":
+    """接受提案:按任务类型写入正式记录,记录来源与确认时间。
+
+    并发幂等:以条件 UPDATE 抢占 pending 状态,抢不到即已处理。
+    """
+    from sqlalchemy import update as sql_update
+
+    now = datetime.now(timezone.utc)
+    claimed = db.execute(
+        sql_update(AIProposal)
+        .where(AIProposal.id == proposal.id, AIProposal.status == "pending")
+        .values(status="accepted", reviewed_at=now)
+    ).rowcount
+    if not claimed:
+        db.rollback()
         raise ValueError("该提案已处理")
+    db.refresh(proposal)
     payload = {**(proposal.payload_json or {}), **(overrides or {})}
     now = datetime.now(timezone.utc)
 
@@ -156,9 +169,9 @@ def accept_proposal(db: Session, proposal: AIProposal,
             due = None
             if item.get("due_date"):
                 try:
-                    due = datetime.fromisoformat(item["due_date"])
-                except ValueError:
-                    due = None
+                    due = datetime.fromisoformat(str(item["due_date"]))
+                except (ValueError, TypeError):
+                    due = None  # AI 输出的非法日期不阻塞,留空由用户补
             t = ActionItem(
                 member_id=enc.member_id,  # 归属字段只能来自就诊,不取 AI 输出
                 encounter_id=enc.id,
@@ -177,8 +190,6 @@ def accept_proposal(db: Session, proposal: AIProposal,
     else:
         raise ValueError(f"未知任务类型: {proposal.task_type}")
 
-    proposal.status = "accepted"
-    proposal.reviewed_at = now
     db.commit()
     return result
 

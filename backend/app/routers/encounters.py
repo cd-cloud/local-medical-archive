@@ -41,8 +41,7 @@ def to_dict(e: Encounter, doc_count: int | None = None) -> dict:
     }
 
 
-def _parse_date(value: str | None) -> datetime | None:
-    return datetime.fromisoformat(value) if value else None
+from ..validation import parse_date as _parse_date
 
 
 def _list_encounters(db: Session, member_id: str | None = None) -> list[dict]:

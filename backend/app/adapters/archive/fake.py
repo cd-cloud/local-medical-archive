@@ -135,8 +135,6 @@ class FakeAdapter:
         text = self._ocr_texts.get(doc.archive_document_id)
         return text
 
-    _ocr_texts: dict[str, str]
-
     def set_ocr_text(self, document_id: str, text: str) -> None:
         """测试辅助:为已上传文档设置 OCR 文本。"""
         self._ocr_texts[document_id] = text

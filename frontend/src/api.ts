@@ -27,6 +27,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers["Content-Type"] = "application/json";
   }
   const resp = await fetch(path, { ...options, headers, credentials: "same-origin" });
+  if (resp.status === 401) {
+    // 会话过期:清 CSRF 并广播,App 监听后回到登录页
+    setCsrf(null);
+    window.dispatchEvent(new Event("lma:unauthorized"));
+  }
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
     try {

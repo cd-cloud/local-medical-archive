@@ -7,8 +7,10 @@ import asyncio
 import contextlib
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
+
+from .auth import require_auth
 
 from .adapters.ai import NullAIProvider
 from .adapters.analysis.rules import RuleBasedMedicalAnalysisAdapter
@@ -84,7 +86,7 @@ def health() -> dict:
 
 
 @app.get("/api/meta")
-def meta() -> dict:
+def meta(_=Depends(require_auth)) -> dict:
     """设置页所需的公开元信息;不包含任何密钥。"""
     settings = get_settings()
     from .adapters.ai import AIUnavailableError, get_ai_provider

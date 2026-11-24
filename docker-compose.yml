@@ -39,7 +39,7 @@ services:
       # 个人医疗文档量级下 CPU 开销可接受。详见 docs/adr/0003-ocr-path.md。
       PAPERLESS_OCR_MODE: force
       PAPERLESS_CONSUMER_POLLING: "30"
-      PAPERLESS_URL: http://localhost:${APP_PORT:-8088}
+      PAPERLESS_URL: http://localhost:${PAPERLESS_HOST_PORT:-8000}
     volumes:
       - paperless-data:/usr/src/paperless/data
       - paperless-media:/usr/src/paperless/media

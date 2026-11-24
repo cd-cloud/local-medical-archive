@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from ..auth import audit, require_auth
 from ..db import get_db
 from ..models import ActionItem, EncounterCondition
+from ..validation import parse_date
 
 router = APIRouter(prefix="/api/action-items", tags=["action-items"])
 
@@ -96,8 +97,8 @@ def create_item(body: ActionItemBody, db: Session = Depends(get_db), _=Depends(r
         raise HTTPException(status_code=400, detail="非法待办类型")
     t = ActionItem(
         **{k: v for k, v in body.model_dump().items() if k not in ("due_at", "due_end")},
-        due_at=datetime.fromisoformat(body.due_at) if body.due_at else None,
-        due_end=datetime.fromisoformat(body.due_end) if body.due_end else None,
+        due_at=parse_date(body.due_at, "截止日期"),
+        due_end=parse_date(body.due_end, "截止范围"),
         source_type="manual",
         is_confirmed=True,
     )
@@ -113,9 +114,11 @@ def update_item(item_id: str, body: ActionItemBody, db: Session = Depends(get_db
     t = db.get(ActionItem, item_id)
     if t is None:
         raise HTTPException(status_code=404, detail="待办不存在")
+    if body.action_type not in ACTION_TYPES:
+        raise HTTPException(status_code=400, detail="非法待办类型")
     for k, v in body.model_dump().items():
         if k in ("due_at", "due_end"):
-            setattr(t, k, datetime.fromisoformat(v) if v else None)
+            setattr(t, k, parse_date(v, "截止日期"))
         else:
             setattr(t, k, v)
     db.commit()

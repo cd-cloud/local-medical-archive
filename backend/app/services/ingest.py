@@ -19,6 +19,7 @@ from ..adapters.archive.base import (
     DocumentArchiveAdapter,
 )
 from ..models import DocumentRef
+from ..validation import parse_date
 
 CHUNK = 1024 * 1024
 
@@ -79,7 +80,7 @@ def ingest_file(
         encounter_id=encounter_id,
         title=meta.title,
         document_type=document_type,
-        document_date=datetime.fromisoformat(document_date) if document_date else None,
+        document_date=parse_date(document_date, "单据日期"),
         hospital=hospital,
         original_filename=filename,
         mime_type=mime_type,

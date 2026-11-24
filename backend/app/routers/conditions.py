@@ -78,16 +78,22 @@ class LinkBody(BaseModel):
 @router.post("/{condition_id}/link", status_code=201)
 def link_condition(condition_id: str, body: LinkBody, db: Session = Depends(get_db),
                    _=Depends(require_auth)):
-    """人工关联疾病到就诊或单据(人工关联即已确认)。"""
+    """人工关联疾病到就诊或单据(人工关联即已确认)。重复关联幂等返回已有记录。"""
     c = db.get(Condition, condition_id)
     if c is None:
         raise HTTPException(status_code=404, detail="疾病不存在")
+    if body.source_document_id and db.get(DocumentRef, body.source_document_id) is None:
+        raise HTTPException(status_code=400, detail="来源单据不存在")
     from datetime import datetime, timezone
 
     now = datetime.now(timezone.utc)
     if body.target == "encounter":
         if db.get(Encounter, body.target_id) is None:
             raise HTTPException(status_code=404, detail="就诊不存在")
+        existing = db.query(EncounterCondition).filter_by(
+            encounter_id=body.target_id, condition_id=condition_id).first()
+        if existing:
+            return {"id": existing.id, "duplicate": True}
         link = EncounterCondition(
             encounter_id=body.target_id, condition_id=condition_id,
             source_type=body.source_type, source_document_id=body.source_document_id,
@@ -96,6 +102,10 @@ def link_condition(condition_id: str, body: LinkBody, db: Session = Depends(get_
     else:
         if db.get(DocumentRef, body.target_id) is None:
             raise HTTPException(status_code=404, detail="单据不存在")
+        existing = db.query(DocumentCondition).filter_by(
+            document_id=body.target_id, condition_id=condition_id).first()
+        if existing:
+            return {"id": existing.id, "duplicate": True}
         link = DocumentCondition(
             document_id=body.target_id, condition_id=condition_id,
             source_type=body.source_type, source_document_id=body.source_document_id,
@@ -106,6 +116,37 @@ def link_condition(condition_id: str, body: LinkBody, db: Session = Depends(get_
     audit(db, "condition_link", "condition", condition_id,
           {"target": body.target, "target_id": body.target_id})
     return {"id": link.id}
+
+
+@router.post("/links/{link_id}/confirm")
+def confirm_link(link_id: str, target: str, db: Session = Depends(get_db),
+                 _=Depends(require_auth)):
+    """确认待确认的疾病关联(分析候选来源)。"""
+    from datetime import datetime, timezone
+
+    model = EncounterCondition if target == "encounter" else DocumentCondition
+    link = db.get(model, link_id)
+    if link is None:
+        raise HTTPException(status_code=404, detail="关联不存在")
+    link.is_confirmed = True
+    link.confirmed_at = datetime.now(timezone.utc)
+    db.commit()
+    audit(db, "condition_link_confirm", "condition", link.condition_id)
+    return {"ok": True}
+
+
+@router.delete("/links/{link_id}")
+def unlink(link_id: str, target: str, db: Session = Depends(get_db),
+           _=Depends(require_auth)):
+    """解除疾病关联(不删除疾病本体)。"""
+    model = EncounterCondition if target == "encounter" else DocumentCondition
+    link = db.get(model, link_id)
+    if link is None:
+        raise HTTPException(status_code=404, detail="关联不存在")
+    db.delete(link)
+    db.commit()
+    audit(db, "condition_unlink", "condition", link_id)
+    return {"ok": True}
 
 
 @router.get("/{condition_id}/archive")

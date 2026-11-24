@@ -45,9 +45,6 @@ _AMOUNT_RE = re.compile(r"(?:总费用|合计|金额|自付|自费)[:：]?\s*(?:
 class RuleBasedMedicalAnalysisAdapter:
     provider_name = "rule"
 
-    def __init__(self):
-        self._runs: dict[str, AnalysisResult] = {}
-
     def healthcheck(self) -> bool:
         return True
 
@@ -65,7 +62,6 @@ class RuleBasedMedicalAnalysisAdapter:
                 error_code="no_ocr_text",
                 warnings=["没有可用 OCR 文本,跳过规则分析;可手工整理或稍后重试。"],
             )
-            self._runs[run_id] = result
             return result
 
         candidates: list[Candidate] = []
@@ -142,29 +138,23 @@ class RuleBasedMedicalAnalysisAdapter:
                 )
             )
 
-        result = AnalysisResult(
+        return AnalysisResult(
             run_id=run_id,
             provider=self.provider_name,
             provider_version=PROVIDER_VERSION,
             status="success",
             candidates=candidates,
         )
-        self._runs[run_id] = result
-        return result
 
     def get_analysis_result(self, analysis_run_id: str) -> AnalysisResult:
-        try:
-            return self._runs[analysis_run_id]
-        except KeyError:
-            return AnalysisResult(
-                run_id=analysis_run_id,
-                provider=self.provider_name,
-                provider_version=PROVIDER_VERSION,
-                status="failed",
-                error_code="run_not_found",
-            )
+        # 规则分析是无状态纯函数,运行记录由业务层 analysis_runs 表持久化
+        return AnalysisResult(
+            run_id=analysis_run_id,
+            provider=self.provider_name,
+            provider_version=PROVIDER_VERSION,
+            status="failed",
+            error_code="use_analysis_runs_table",
+        )
 
     def retry_analysis(self, analysis_run_id: str) -> AnalysisResult:
-        # 规则分析是无状态纯函数,重试即重新执行由调用方发起;
-        # 此处返回原运行记录,业务层重新调用 analyze_document。
         return self.get_analysis_result(analysis_run_id)

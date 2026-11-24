@@ -28,8 +28,16 @@ from ..models import (
 router = APIRouter(prefix="/api/search", tags=["search"])
 
 
-def _parse_date(v: str | None) -> datetime | None:
-    return datetime.fromisoformat(v) if v else None
+def _escape_like(value: str) -> str:
+    """转义 LIKE 通配符,搜索"100%"不会变成全匹配。"""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _contains(column, value: str):
+    return column.contains(_escape_like(value), autoescape=True)
+
+
+from ..validation import parse_date as _parse_date
 
 
 @router.get("/structured")
@@ -59,9 +67,9 @@ def structured_search(
     if member_id:
         eq = eq.filter(Encounter.member_id == member_id)
     if hospital:
-        eq = eq.filter(Encounter.hospital.contains(hospital))
+        eq = eq.filter(_contains(Encounter.hospital, hospital))
     if department:
-        eq = eq.filter(Encounter.department.contains(department))
+        eq = eq.filter(_contains(Encounter.department, department))
     if encounter_type:
         eq = eq.filter(Encounter.encounter_type == encounter_type)
     if df:
@@ -74,9 +82,9 @@ def structured_search(
         eq = eq.filter(Encounter.id.in_(sub))
     if keyword:
         eq = eq.filter(
-            (Encounter.diagnosis_text.contains(keyword))
-            | (Encounter.summary_text.contains(keyword))
-            | (Encounter.hospital.contains(keyword))
+            _contains(Encounter.diagnosis_text, keyword)
+            | _contains(Encounter.summary_text, keyword)
+            | _contains(Encounter.hospital, keyword)
         )
     encounters = eq.order_by(Encounter.encounter_date.desc()).limit(100).all()
     enc_ids = [e.id for e in encounters]
@@ -88,15 +96,15 @@ def structured_search(
     if document_type:
         dq = dq.filter(DocumentRef.document_type == document_type)
     if hospital:
-        dq = dq.filter(DocumentRef.hospital.contains(hospital))
+        dq = dq.filter(_contains(DocumentRef.hospital, hospital))
     if condition_id:
         sub = db.query(DocumentCondition.document_id).filter(
             DocumentCondition.condition_id == condition_id)
         dq = dq.filter(DocumentRef.id.in_(sub))
     if keyword:
         dq = dq.filter(
-            (DocumentRef.title.contains(keyword))
-            | (DocumentRef.original_filename.contains(keyword))
+            _contains(DocumentRef.title, keyword)
+            | _contains(DocumentRef.original_filename, keyword)
         )
     documents = dq.order_by(DocumentRef.created_at.desc()).limit(100).all()
 
@@ -197,12 +205,22 @@ def unified_search(
     if q:
         try:
             result = archive.search_documents(q)
+            # 反查本地引用,全文结果可跳回受保护预览
+            local_refs = {
+                r.archive_document_id: r.id
+                for r in db.query(DocumentRef).filter(
+                    DocumentRef.archive_document_id.in_(
+                        [d.archive_document_id for d in result.items] or ["-"]
+                    )
+                )
+            }
             fulltext["items"] = [
                 {
                     "archive_backend": d.archive_backend,
                     "archive_document_id": d.archive_document_id,
                     "title": d.title,
                     "document_date": d.document_date,
+                    "local_document_id": local_refs.get(d.archive_document_id),
                 }
                 for d in result.items
             ]

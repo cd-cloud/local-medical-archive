@@ -149,8 +149,10 @@ def create_observation(body: ObservationBody, db: Session = Depends(get_db),
         raise HTTPException(status_code=400, detail="数值与文本结果至少需要一个")
     if db.get(Indicator, body.indicator_id) is None:
         raise HTTPException(status_code=400, detail="指标不存在")
+    from ..validation import parse_date
+
     o = Observation(
-        **{**body.model_dump(), "observed_at": datetime.fromisoformat(body.observed_at)},
+        **{**body.model_dump(), "observed_at": parse_date(body.observed_at, "检测日期")},
         source_type="manual",
         is_confirmed=True,  # 手工录入即用户确认
         confirmed_at=datetime.now(),

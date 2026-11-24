@@ -22,7 +22,7 @@ def get_analyzer() -> MedicalAnalysisAdapter:
     settings = get_settings()
     if settings.medical_analysis_provider == "medme" and settings.medme_analysis_enabled:
         adapter = MedMeAdapter(
-            bridge_path=settings.medme_analysis_url or None,  # 复用该字段存桥接路径
+            bridge_path=settings.medme_bridge_path or None,
             version=settings.medme_analysis_version,
         )
         if adapter.healthcheck():
@@ -85,6 +85,8 @@ def reject(run_id: str, body: ConfirmBody, db: Session = Depends(get_db),
     candidates = output.get("candidates", [])
     if body.candidate_index < 0 or body.candidate_index >= len(candidates):
         raise HTTPException(status_code=400, detail="候选序号越界")
+    if body.candidate_index in (output.get("confirmed_indices") or []):
+        raise HTTPException(status_code=400, detail="该候选已确认,不能驳回")
     rejected = set(output.get("rejected_indices", []))
     rejected.add(body.candidate_index)
     output["rejected_indices"] = sorted(rejected)

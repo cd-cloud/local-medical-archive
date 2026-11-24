@@ -173,6 +173,14 @@ function NewExpenseForm({ onSaved, onCancel }: { onSaved: () => void; onCancel: 
       setError("请选择关联就诊(费用需归属到就诊才能按成员汇总)");
       return;
     }
+    if (form.total && Number.isNaN(Number(form.total))) {
+      setError("总费用不是有效数字");
+      return;
+    }
+    if (form.self_pay && Number.isNaN(Number(form.self_pay))) {
+      setError("自付金额不是有效数字");
+      return;
+    }
     try {
       await api.post("/api/expenses", {
         encounter_id: form.encounter_id,

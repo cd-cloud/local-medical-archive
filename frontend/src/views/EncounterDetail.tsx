@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, DOC_TYPE_LABELS, STATUS_LABELS, type DocumentRef, type Encounter, type Member } from "../api";
 import { navigate } from "../router";
 import AIPanel from "../components/AIPanel";
-import { Badge, Button, Card, Field, inputCls, Modal, Spinner } from "../ui";
+import { Badge, Button, Card, Spinner } from "../ui";
 import { ENCOUNTER_TYPE_LABELS, EncounterForm } from "./Encounters";
 
 const SOURCE_LABELS: Record<string, string> = {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Badge, Button, Modal } from "../ui";
 
@@ -15,7 +15,12 @@ type Run = {
   provider: string;
   provider_version: string | null;
   status: string;
-  output: { candidates: Candidate[]; warnings: string[]; rejected_indices?: number[] } | null;
+  output: {
+    candidates: Candidate[];
+    warnings: string[];
+    rejected_indices?: number[];
+    confirmed_indices?: number[];
+  } | null;
   error_code: string | null;
 };
 
@@ -31,14 +36,27 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
   const [confirmed, setConfirmed] = useState<Set<number>>(new Set());
   const [rejected, setRejected] = useState<Set<number>>(new Set());
   const [error, setError] = useState<string | null>(null);
+  const [edits, setEdits] = useState<Record<number, { name?: string; value?: string }>>({});
+
+  function applyRun(r: Run) {
+    setRun(r);
+    // 用服务端持久化的确认/驳回状态初始化,关闭重开不丢
+    setConfirmed(new Set(r.output?.confirmed_indices ?? []));
+    setRejected(new Set(r.output?.rejected_indices ?? []));
+  }
+
+  // 打开面板时加载最近一次运行记录
+  useEffect(() => {
+    api.get<Run[]>(`/api/documents/${docId}/analysis`)
+      .then((runs) => runs[0] && applyRun(runs[0]))
+      .catch(() => {});
+  }, [docId]);
 
   async function analyze() {
     setBusy(true);
     setError(null);
     try {
-      setRun(await api.post<Run>(`/api/documents/${docId}/analyze`));
-      setConfirmed(new Set());
-      setRejected(new Set());
+      applyRun(await api.post<Run>(`/api/documents/${docId}/analyze`));
     } catch (e) {
       setError(e instanceof Error ? e.message : "分析失败");
     } finally {
@@ -49,7 +67,19 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
   async function confirm(idx: number) {
     if (!run) return;
     try {
-      await api.post(`/api/analysis-runs/${run.id}/confirm`, { candidate_index: idx });
+      // 确认前允许修正指标名/数值(overrides)
+      const edit = edits[idx];
+      const overrides =
+        edit && (edit.name !== undefined || edit.value !== undefined)
+          ? {
+              ...(edit.name !== undefined ? { name: edit.name } : {}),
+              ...(edit.value !== undefined && edit.value !== ""
+                ? { value_numeric: Number(edit.value) } : {}),
+            }
+          : null;
+      await api.post(`/api/analysis-runs/${run.id}/confirm`, {
+        candidate_index: idx, overrides,
+      });
       setConfirmed(new Set([...confirmed, idx]));
     } catch (e) {
       setError(e instanceof Error ? e.message : "确认失败");
@@ -58,8 +88,12 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
 
   async function reject(idx: number) {
     if (!run) return;
-    await api.post(`/api/analysis-runs/${run.id}/reject`, { candidate_index: idx });
-    setRejected(new Set([...rejected, idx]));
+    try {
+      await api.post(`/api/analysis-runs/${run.id}/reject`, { candidate_index: idx });
+      setRejected(new Set([...rejected, idx]));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "驳回失败");
+    }
   }
 
   function renderValue(c: Candidate): string {
@@ -106,6 +140,26 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
                   <span className="block truncate">{renderValue(c)}</span>
                   {c.source.snippet && (
                     <span className="block truncate text-xs text-gray-400">原文:{c.source.snippet}</span>
+                  )}
+                  {c.kind === "observation" && !confirmed.has(i) && !rejected.has(i) && (
+                    <span className="mt-1 flex gap-1">
+                      <input
+                        className="w-24 rounded border border-line px-1 py-0.5 text-xs"
+                        placeholder="修正名称"
+                        value={edits[i]?.name ?? ""}
+                        onChange={(e) =>
+                          setEdits({ ...edits, [i]: { ...edits[i], name: e.target.value || undefined } })
+                        }
+                      />
+                      <input
+                        className="w-20 rounded border border-line px-1 py-0.5 text-xs"
+                        placeholder="修正数值"
+                        value={edits[i]?.value ?? ""}
+                        onChange={(e) =>
+                          setEdits({ ...edits, [i]: { ...edits[i], value: e.target.value } })
+                        }
+                      />
+                    </span>
                   )}
                 </span>
                 {confirmed.has(i) ? (

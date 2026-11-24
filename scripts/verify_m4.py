@@ -184,8 +184,14 @@ def main() -> int:
 
     # ---- AC-10 / AC-16 ----
     meta = c2.get("/api/meta").json()
-    record("AC-10 AI 关闭且无远程", meta["ai"]["enabled"] is False
-           and meta["ai"]["remote_allowed"] is False, json.dumps(meta["ai"]))
+    ai_status = c2.get("/api/ai/status").json()
+    # ADR-0004 后:AI 可显式启用;隔离含义 = 状态可见、密钥不泄漏、远程需显式授权
+    leaked = "api_key" in str(ai_status).lower() or "api_key" in str(meta).lower()
+    record("AC-10 AI 状态可见且密钥不泄漏",
+           ai_status.get("enabled") == meta["ai"]["enabled"] and not leaked,
+           f"enabled={ai_status.get('enabled')} remote_allowed={ai_status.get('remote_allowed')}")
+    if ai_status.get("enabled") and ai_status.get("provider") not in ("none", ""):
+        record("AC-10 远程提供方已显式授权", ai_status.get("remote_allowed") is True, "")
     ps = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
                         capture_output=True, text=True, env=COMPOSE_ENV).stdout
     record("AC-10 无 AI/向量库容器",

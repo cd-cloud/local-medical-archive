@@ -7,10 +7,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    app_env: str = "production"
-    app_port: int = 8088
+    # app_port / allow_lan / bind_addr 由 compose 消费,后端代码不读取
     app_timezone: str = "Asia/Shanghai"
-    app_secret_key: str = "change-me"
     app_database_url: str = "sqlite:////data/assistant/app.db"
     app_data_dir: str = "/data"
 
@@ -20,12 +18,11 @@ class Settings(BaseSettings):
 
     medical_analysis_provider: str = "rules"
     medme_analysis_enabled: bool = False
-    medme_analysis_url: str = ""
+    medme_bridge_path: str = ""  # medme-parse-bridge 二进制路径
     medme_analysis_version: str = ""
 
     fhir_mapping_version: str = "r4-local-v1"
 
-    allow_lan: bool = False
     max_upload_mb: int = 25
 
     ai_enabled: bool = False
