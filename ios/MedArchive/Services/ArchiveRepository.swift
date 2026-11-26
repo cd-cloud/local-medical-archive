@@ -1,0 +1,330 @@
+import Foundation
+import SwiftData
+
+enum RepositoryError: Error, LocalizedError {
+    case memberRequired
+    case invalidAmount(String)
+    case missingValue
+    case duplicateDocument
+
+    var errorDescription: String? {
+        switch self {
+        case .memberRequired: "请先选择一位家庭成员"
+        case .invalidAmount(let raw): "金额格式不正确:\(raw)"
+        case .missingValue: "数值与文本结果至少需要一个"
+        case .duplicateDocument: "相同内容的原件已存在(单一原件库)"
+        }
+    }
+}
+
+struct OrganizeDraft: Sendable {
+    var encounterID: UUID? = nil
+    var date: Date?
+    var hospital: String?
+    var department: String?
+    var kind: EncounterKind = .outpatient
+    var diagnosis: String?
+}
+
+@MainActor
+struct ArchiveRepository {
+    let context: ModelContext
+    let store = DocumentStore()
+
+    init(context: ModelContext) {
+        self.context = context
+    }
+
+    // MARK: - 字典
+
+    func ensureSeedIndicators() {
+        let existing = (try? context.fetch(FetchDescriptor<IndicatorDefinition>())) ?? []
+        guard existing.isEmpty else { return }
+        for seed in IndicatorCatalog.defaults {
+            context.insert(IndicatorDefinition(
+                categoryName: seed.category, canonicalName: seed.canonical,
+                aliases: seed.aliases, commonUnits: seed.units, loinc: seed.loinc
+            ))
+        }
+        try? context.save()
+    }
+
+    func findOrCreateIndicator(name rawName: String) -> IndicatorDefinition {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let all = (try? context.fetch(FetchDescriptor<IndicatorDefinition>())) ?? []
+        let folded = name.lowercased()
+        if let exact = all.first(where: { $0.canonicalName.lowercased() == folded }) {
+            if !exact.isActive { exact.isActive = true }
+            return exact
+        }
+        let tokens = name.replacingOccurrences(of: "(", with: " ")
+            .replacingOccurrences(of: ")", with: " ")
+            .split(whereSeparator: \.isWhitespace)
+            .map { String($0).lowercased() }
+        for ind in all where ind.isActive {
+            let candidates = ([ind.canonicalName] + ind.aliases).map { $0.lowercased() }
+            if tokens.contains(where: { candidates.contains($0) }) {
+                return ind
+            }
+        }
+        let created = IndicatorDefinition(categoryName: "未分类", canonicalName: name)
+        context.insert(created)
+        return created
+    }
+
+    func findOrCreateCondition(name rawName: String) -> ConditionTag {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let all = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        if let existing = all.first(where: { $0.name.lowercased() == name.lowercased() }) {
+            existing.isActive = true
+            return existing
+        }
+        let tag = ConditionTag(name: name)
+        context.insert(tag)
+        return tag
+    }
+
+    // MARK: - 原件入库
+
+    func findDocumentBySHA256(_ digest: String) -> MedicalDocument? {
+        let all = (try? context.fetch(FetchDescriptor<MedicalDocument>())) ?? []
+        return all.first(where: { $0.sha256 == digest })
+    }
+
+    func ingest(data: Data, originalFileName: String, mimeType: String, member: FamilyMember) throws -> MedicalDocument {
+        let (storedName, digest) = try store.save(data: data, originalFileName: originalFileName)
+        if findDocumentBySHA256(digest) != nil {
+            throw RepositoryError.duplicateDocument
+        }
+        let title = (originalFileName as NSString).deletingPathExtension
+        let doc = MedicalDocument(
+            member: member, title: title, storedFileName: storedName,
+            originalFileName: originalFileName, mimeType: mimeType, sha256: digest
+        )
+        context.insert(doc)
+        try context.save()
+        return doc
+    }
+
+    func deleteDocument(_ doc: MedicalDocument) {
+        let digest = doc.sha256
+        let stored = doc.storedFileName
+        context.delete(doc)
+        try? context.save()
+        if findDocumentBySHA256(digest) == nil {
+            store.delete(storedFileName: stored)
+        }
+    }
+
+    // MARK: - 一键整理
+
+    func organize(documents: [MedicalDocument], member: FamilyMember, draft: OrganizeDraft) throws -> Encounter {
+        for doc in documents {
+            if let owner = doc.member, owner.id != member.id {
+                throw RepositoryError.memberRequired
+            }
+            doc.member = member
+        }
+
+        let target: Encounter
+        if let encID = draft.encounterID {
+            let all = (try? context.fetch(FetchDescriptor<Encounter>())) ?? []
+            guard let found = all.first(where: { $0.id == encID && $0.member?.id == member.id }) else {
+                throw RepositoryError.memberRequired
+            }
+            target = found
+        } else {
+            let inferredDate = draft.date ?? documents.compactMap(\.documentDate).first
+            let inferredHospital = draft.hospital?.trimmingCharacters(in: .whitespacesAndNewlines)
+                .nilIfEmpty ?? documents.compactMap(\.hospital).first
+            target = Encounter(
+                member: member, encounterDate: inferredDate, hospital: inferredHospital,
+                department: draft.department?.nilIfEmpty, kind: draft.kind,
+                diagnosisText: draft.diagnosis?.nilIfEmpty
+            )
+            context.insert(target)
+        }
+
+        let docIDs = Set(documents.map(\.id))
+        for doc in documents {
+            doc.encounter = target
+            if doc.documentDate == nil { doc.documentDate = target.encounterDate }
+            if doc.hospital == nil { doc.hospital = target.hospital }
+        }
+        let observations = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        for obs in observations where obs.document.map({ docIDs.contains($0.id) }) ?? false {
+            obs.encounter = target
+            obs.member = member
+        }
+        let expenses = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        for exp in expenses where exp.document.map({ docIDs.contains($0.id) }) ?? false {
+            exp.encounter = target
+        }
+        let todos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        for todo in todos where todo.sourceDocument.map({ docIDs.contains($0.id) }) ?? false {
+            todo.encounter = target
+            todo.member = member
+        }
+        try context.save()
+        return target
+    }
+
+    // MARK: - 候选确认
+
+    func saveCandidates(_ candidates: [ParsedCandidate], on doc: MedicalDocument) {
+        doc.candidatesData = try? JSONEncoder().encode(candidates)
+        doc.confirmedIndices = []
+        doc.rejectedIndices = []
+        try? context.save()
+    }
+
+    func candidates(of doc: MedicalDocument) -> [ParsedCandidate] {
+        guard let data = doc.candidatesData else { return [] }
+        return (try? JSONDecoder().decode([ParsedCandidate].self, from: data)) ?? []
+    }
+
+    func confirmCandidate(on doc: MedicalDocument, at index: Int, override updated: ParsedCandidate? = nil) throws {
+        let list = candidates(of: doc)
+        guard list.indices.contains(index) else { return }
+        if doc.confirmedIndices.contains(index) || doc.rejectedIndices.contains(index) { return }
+        let cand = updated ?? list[index]
+
+        switch cand.kind {
+        case .documentType:
+            guard let raw = cand.documentType, let kind = DocumentKind(rawValue: raw) else { return }
+            doc.kind = kind
+        case .date:
+            if let ds = cand.dateString, let d = Self.parseISODate(ds) {
+                doc.documentDate = d
+            }
+        case .hospital:
+            doc.hospital = cand.hospital
+        case .observation:
+            guard let member = doc.member else { throw RepositoryError.memberRequired }
+            guard cand.valueNumeric != nil || !(cand.valueText ?? "").isEmpty else {
+                throw RepositoryError.missingValue
+            }
+            let indicator = findOrCreateIndicator(name: cand.name ?? "未命名指标")
+            let allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+            let exists = allObs.contains {
+                $0.document?.id == doc.id && $0.indicator?.id == indicator.id
+                    && $0.valueNumeric == cand.valueNumeric && $0.valueText == cand.valueText && $0.isConfirmed
+            }
+            if !exists {
+                context.insert(ObservationRecord(
+                    member: member, indicator: indicator,
+                    observedAt: doc.documentDate ?? doc.createdAt,
+                    valueNumeric: cand.valueNumeric, valueText: cand.valueText, unit: cand.unit,
+                    referenceLow: cand.referenceLow, referenceHigh: cand.referenceHigh,
+                    referenceText: cand.referenceText, hospitalOrLab: doc.hospital,
+                    document: doc, encounter: doc.encounter, sourceSnippet: cand.snippet,
+                    sourceType: cand.provider, isConfirmed: true
+                ))
+            }
+        case .expense:
+            let total = try parseCentsStrict(cand.amountYuan)
+            let selfPay = try parseCentsStrict(cand.selfPayYuan)
+            let insurance = try parseCentsStrict(cand.insurancePaidYuan)
+            let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+            if let existing = allExp.first(where: {
+                $0.document?.id == doc.id && $0.totalCents == total && $0.isConfirmed
+            }) {
+                if existing.selfPayCents == nil { existing.selfPayCents = selfPay }
+                if existing.insurancePaidCents == nil { existing.insurancePaidCents = insurance }
+            } else {
+                context.insert(ExpenseRecord(
+                    encounter: doc.encounter, expenseDate: doc.documentDate,
+                    totalCents: total, selfPayCents: selfPay, insurancePaidCents: insurance,
+                    document: doc, sourceType: cand.provider, isConfirmed: true
+                ))
+            }
+        case .conditionLink:
+            guard let name = cand.name, !name.isEmpty else { return }
+            let tag = findOrCreateCondition(name: name)
+            if !tag.documentIDs.contains(doc.id) { tag.documentIDs.append(doc.id) }
+            if let encID = doc.encounter?.id, !tag.encounterIDs.contains(encID) {
+                tag.encounterIDs.append(encID)
+            }
+        }
+        doc.confirmedIndices.append(index)
+        doc.confirmedIndices.sort()
+        try context.save()
+    }
+
+    @discardableResult
+    func confirmAll(on doc: MedicalDocument, overrides: [Int: ParsedCandidate] = [:]) -> [Int: String] {
+        let list = candidates(of: doc)
+        var errors: [Int: String] = [:]
+        for idx in list.indices where !doc.confirmedIndices.contains(idx) && !doc.rejectedIndices.contains(idx) {
+            do {
+                try confirmCandidate(on: doc, at: idx, override: overrides[idx])
+            } catch {
+                errors[idx] = error.localizedDescription
+            }
+        }
+        return errors
+    }
+
+    private func parseCentsStrict(_ raw: String?) throws -> Int? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        guard let cents = MoneyParser.toCents(raw) else { throw RepositoryError.invalidAmount(raw) }
+        return cents
+    }
+
+    static func parseISODate(_ raw: String) -> Date? {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        return fmt.date(from: raw)
+    }
+
+    // MARK: - 虚构演示数据
+
+    func loadDemoIfNeeded() {
+        let members = (try? context.fetch(FetchDescriptor<FamilyMember>())) ?? []
+        guard members.isEmpty else { return }
+        let m = FamilyMember(displayName: "妈妈(演示)", birthYear: 1958, notes: "虚构演示数据")
+        context.insert(m)
+        let enc = Encounter(
+            member: m, encounterDate: Self.parseISODate("2026-11-20"),
+            hospital: "虚构市协和第一医院", department: "内分泌科",
+            diagnosisText: "2型糖尿病; 高血压2级", summaryText: "口干多饮 2 月余,规律服药,3 个月后复查糖化血红蛋白。"
+        )
+        context.insert(enc)
+        let hba1c = findOrCreateIndicator(name: "糖化血红蛋白")
+        let glu = findOrCreateIndicator(name: "空腹血糖")
+        context.insert(ObservationRecord(
+            member: m, indicator: hba1c, observedAt: Self.parseISODate("2026-05-12")!,
+            valueNumeric: 6.9, unit: "%", referenceLow: 4.0, referenceHigh: 6.0,
+            hospitalOrLab: "虚构市协和第一医院"
+        ))
+        context.insert(ObservationRecord(
+            member: m, indicator: hba1c, observedAt: Self.parseISODate("2026-11-20")!,
+            valueNumeric: 7.8, unit: "%", referenceLow: 4.0, referenceHigh: 6.0,
+            hospitalOrLab: "虚构市协和第一医院", encounter: enc, sourceType: "vision+rules"
+        ))
+        context.insert(ObservationRecord(
+            member: m, indicator: glu, observedAt: Self.parseISODate("2026-11-20")!,
+            valueNumeric: 8.72, unit: "mmol/L", referenceLow: 3.9, referenceHigh: 6.1,
+            hospitalOrLab: "虚构市协和第一医院", encounter: enc, sourceType: "vision+rules"
+        ))
+        context.insert(ExpenseRecord(
+            encounter: enc, expenseDate: Self.parseISODate("2026-11-20"),
+            totalCents: 48650, selfPayCents: 17450, insurancePaidCents: 31200,
+            reimbursedCents: 31200, status: .reimbursed
+        ))
+        context.insert(ActionItemRecord(
+            member: m, title: "3 个月后复查糖化血红蛋白与肾功能", kind: .exam,
+            dueDate: Self.parseISODate("2027-02-20"), encounter: enc
+        ))
+        let t1 = findOrCreateCondition(name: "2型糖尿病")
+        let t2 = findOrCreateCondition(name: "高血压")
+        t1.encounterIDs.append(enc.id)
+        t2.encounterIDs.append(enc.id)
+        try? context.save()
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

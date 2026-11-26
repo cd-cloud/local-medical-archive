@@ -1,0 +1,104 @@
+import PDFKit
+import SwiftUI
+import UIKit
+import VisionKit
+
+/// VisionKit 原生文档扫描相机:自动检测纸张边缘、透视矫正、去阴影、多页连拍,输出 JPEG 数据。
+@MainActor
+struct DocumentScannerView: UIViewControllerRepresentable {
+    var onFinish: @MainActor @Sendable ([Data]) -> Void
+    var onCancel: @MainActor @Sendable () -> Void
+
+    func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
+        let vc = VNDocumentCameraViewController()
+        vc.delegate = context.coordinator
+        return vc
+    }
+
+    nonisolated func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish, onCancel: onCancel) }
+
+    final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
+        let onFinish: @MainActor @Sendable ([Data]) -> Void
+        let onCancel: @MainActor @Sendable () -> Void
+
+        init(onFinish: @escaping @MainActor @Sendable ([Data]) -> Void, onCancel: @escaping @MainActor @Sendable () -> Void) {
+            self.onFinish = onFinish
+            self.onCancel = onCancel
+        }
+
+        nonisolated func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+            let pages: [Data] = (0..<scan.pageCount).compactMap {
+                scan.imageOfPage(at: $0).jpegData(compressionQuality: 0.85)
+            }
+            let finish = onFinish
+            Task { @MainActor in
+                controller.dismiss(animated: true)
+                finish(pages)
+            }
+        }
+
+        nonisolated func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+            let cancel = onCancel
+            Task { @MainActor in
+                controller.dismiss(animated: true)
+                cancel()
+            }
+        }
+
+        nonisolated func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
+            let cancel = onCancel
+            Task { @MainActor in
+                controller.dismiss(animated: true)
+                cancel()
+            }
+        }
+    }
+}
+
+struct PDFKitView: UIViewRepresentable {
+    let data: Data
+
+    func makeUIView(context: Context) -> PDFView {
+        let view = PDFView()
+        view.autoScales = true
+        view.document = PDFDocument(data: data)
+        return view
+    }
+
+    func updateUIView(_ uiView: PDFView, context: Context) {
+        if uiView.document?.dataRepresentation() != data {
+            uiView.document = PDFDocument(data: data)
+        }
+    }
+}
+
+struct DocumentPreview: View {
+    let data: Data?
+    let mimeType: String
+
+    var body: some View {
+        Group {
+            if let data {
+                if mimeType == "application/pdf" {
+                    PDFKitView(data: data)
+                } else if let img = UIImage(data: data) {
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 900)
+                    }
+                } else {
+                    ContentUnavailableView("暂不支持预览此格式", systemImage: "doc.questionmark")
+                }
+            } else {
+                ContentUnavailableView("原件读取失败", systemImage: "exclamationmark.triangle")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.gray.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}

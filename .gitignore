@@ -32,3 +32,11 @@ target/
 # Playwright
 test-results/
 playwright-report/
+
+# iOS / Xcode
+ios/**/xcuserdata/
+ios/**/DerivedData/
+ios/build/
+*.xcresult
+*.ipa
+*.dSYM.zip

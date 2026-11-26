@@ -1,0 +1,416 @@
+"""lma-portable-v1:与 iOS 独立版双向互通的备份包(.lma-backup)导出/导入。
+
+格式见 docs/portable-backup-format.md:
+- ZIP(Stored):manifest.json + (data.json | data.enc) + originals/<file> + checksums.txt;
+- 加密:100,000 轮 SHA-256 口令拉伸 + HKDF-SHA256(info="lma-backup-v1") → AES-256-GCM;
+- 导入按 UUID 与原件 SHA-256 幂等合并,新原件写入唯一活动归档后端(Paperless)。
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from sqlalchemy.orm import Session
+
+from .. import APP_VERSION
+from ..adapters.archive.base import ArchiveDocumentMeta, DocumentArchiveAdapter
+from ..models import (
+    ActionItem,
+    Condition,
+    DocumentCondition,
+    DocumentRef,
+    Encounter,
+    EncounterCondition,
+    Expense,
+    FamilyMember,
+    Indicator,
+    IndicatorCategory,
+    Observation,
+)
+
+FORMAT = "lma-portable-v1"
+KDF_INFO = b"lma-backup-v1"
+KDF_NAME = "HKDF-SHA256-128bit-info-lma-backup-v1"
+
+
+class PortableBackupError(ValueError):
+    pass
+
+
+def _iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _date(dt: datetime | None) -> str | None:
+    return dt.date().isoformat() if dt else None
+
+
+def _parse_dt(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _derive_key(password: str, salt: bytes) -> bytes:
+    material = hashlib.sha256(password.encode("utf-8")).digest()
+    for _ in range(100_000):
+        material = hashlib.sha256(material + salt).digest()
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=KDF_INFO).derive(material)
+
+
+def _safe_name(name: str) -> str:
+    return "".join(c if c.isalnum() or c in "._-" else "_" for c in name) or "document"
+
+
+def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str = "") -> bytes:
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    members = db.query(FamilyMember).all()
+    encounters = db.query(Encounter).all()
+    docs = db.query(DocumentRef).all()
+    conditions = db.query(Condition).all()
+    categories = {c.id: c.name for c in db.query(IndicatorCategory).all()}
+    indicators = db.query(Indicator).all()
+    observations = db.query(Observation).all()
+    todos = db.query(ActionItem).all()
+    expenses = db.query(Expense).all()
+
+    enc_cond = db.query(EncounterCondition).all()
+    doc_cond = db.query(DocumentCondition).all()
+
+    files: dict[str, bytes] = {}
+    doc_dtos = []
+    for d in docs:
+        ext = Path(d.original_filename or "").suffix.lstrip(".").lower() or "bin"
+        arc_rel = f"originals/{d.sha256}.{ext}"
+        if arc_rel not in files and d.archive_document_id:
+            try:
+                stream, _ = adapter.stream_original_or_archive(d.archive_document_id)
+                files[arc_rel] = stream.read()
+                stream.close()
+            except Exception:
+                arc_rel = ""
+        doc_dtos.append({
+            "id": d.id, "memberId": d.member_id, "encounterId": d.encounter_id,
+            "title": d.title or d.original_filename or "单据", "documentType": d.document_type,
+            "documentDate": _date(d.document_date), "hospital": d.hospital,
+            "archiveFile": arc_rel, "originalFilename": d.original_filename or "document",
+            "mimeType": d.mime_type or "application/octet-stream", "sha256": d.sha256 or "",
+            "ocrText": None, "ocrEngine": "paperless", "isReady": d.ingest_status == "consumed",
+            "confirmedIndices": [], "rejectedIndices": [], "createdAt": _iso(d.created_at),
+        })
+
+    payload = {
+        "format": FORMAT, "createdAt": now, "source": "desktop",
+        "members": [
+            {"id": m.id, "displayName": m.display_name, "birthYear": m.birth_year,
+             "notes": m.notes, "createdAt": _iso(m.created_at)} for m in members
+        ],
+        "encounters": [
+            {"id": e.id, "memberId": e.member_id, "encounterDate": _date(e.encounter_date),
+             "hospital": e.hospital, "department": e.department, "encounterType": e.encounter_type,
+             "diagnosisText": e.diagnosis_text, "summaryText": e.summary_text,
+             "sourceType": e.source_type, "createdAt": _iso(e.created_at)} for e in encounters
+        ],
+        "documents": doc_dtos,
+        "conditions": [
+            {"id": c.id, "name": c.name, "aliases": c.aliases or [], "isActive": bool(c.is_active),
+             "encounterIds": [l.encounter_id for l in enc_cond if l.condition_id == c.id],
+             "documentIds": [l.document_id for l in doc_cond if l.condition_id == c.id]}
+            for c in conditions
+        ],
+        "indicators": [
+            {"id": i.id, "categoryName": categories.get(i.category_id, "未分类"),
+             "canonicalName": i.canonical_name, "aliases": i.aliases or [],
+             "commonUnits": i.common_units or [], "loinc": None, "isActive": bool(i.is_active)}
+            for i in indicators
+        ],
+        "observations": [
+            {"id": o.id, "memberId": o.member_id, "encounterId": o.encounter_id,
+             "indicatorId": o.indicator_id, "documentId": o.document_id,
+             "observedAt": _iso(o.observed_at),
+             "valueNumeric": float(o.value_numeric) if o.value_numeric is not None else None,
+             "valueText": o.value_text, "unit": o.unit,
+             "referenceLow": o.reference_low, "referenceHigh": o.reference_high,
+             "referenceText": o.reference_text, "hospitalOrLab": o.hospital_or_lab,
+             "sourceSnippet": o.source_snippet, "sourceType": o.source_type,
+             "isConfirmed": bool(o.is_confirmed)} for o in observations
+        ],
+        "actionItems": [
+            {"id": t.id, "memberId": t.member_id, "encounterId": t.encounter_id,
+             "documentId": t.source_document_id, "actionType": t.action_type, "title": t.title,
+             "instructionsText": t.instructions_text, "dueAt": _date(t.due_at),
+             "status": t.status, "sourceSnippet": t.source_snippet, "sourceType": t.source_type}
+            for t in todos
+        ],
+        "expenses": [
+            {"id": x.id, "encounterId": x.encounter_id, "documentId": x.document_id,
+             "expenseDate": _date(x.expense_date), "totalAmountCents": x.total_amount_cents,
+             "selfPayAmountCents": x.self_pay_amount_cents,
+             "insurancePaidAmountCents": x.insurance_paid_amount_cents,
+             "reimbursedAmountCents": x.reimbursed_amount_cents,
+             "reimbursementStatus": x.reimbursement_status, "notes": x.notes,
+             "sourceType": x.source_type, "isConfirmed": bool(x.is_confirmed)}
+            for x in expenses
+        ],
+    }
+    json_bytes = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    encrypted = bool(password)
+    salt_hex = None
+    if encrypted:
+        salt = os.urandom(16)
+        key = _derive_key(password, salt)
+        nonce = os.urandom(12)
+        files["data.enc"] = nonce + AESGCM(key).encrypt(nonce, json_bytes, None)
+        salt_hex = salt.hex()
+    else:
+        files["data.json"] = json_bytes
+
+    manifest = {
+        "format": FORMAT, "createdAt": now, "appVersion": APP_VERSION,
+        "encrypted": encrypted, "kdf": KDF_NAME if encrypted else None,
+        "saltHex": salt_hex, "documentsCount": len(docs),
+    }
+    files["manifest.json"] = json.dumps(manifest, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    files["checksums.txt"] = (
+        "\n".join(f"{hashlib.sha256(b).hexdigest()}  {k}" for k, b in sorted(files.items())) + "\n"
+    ).encode("utf-8")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        for name, content in files.items():
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.flag_bits |= 0x800
+            zf.writestr(info, content)
+    return buf.getvalue()
+
+
+def import_portable(db: Session, adapter: DocumentArchiveAdapter,
+                    archive_bytes: bytes, password: str = "") -> dict:
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+            files = {n: zf.read(n) for n in zf.namelist() if not n.endswith("/")}
+    except zipfile.BadZipFile as exc:
+        raise PortableBackupError("备份包不是有效的 ZIP 文件") from exc
+
+    if "checksums.txt" in files:
+        for line in files["checksums.txt"].decode("utf-8").splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                rel = parts[-1]
+                if rel in files and hashlib.sha256(files[rel]).hexdigest() != parts[0]:
+                    raise PortableBackupError(f"校验和不匹配: {rel}")
+
+    if "data.enc" in files:
+        manifest = json.loads(files.get("manifest.json", b"{}"))
+        salt_hex = manifest.get("saltHex")
+        if not password or not salt_hex:
+            raise PortableBackupError("该备份包已加密,请输入正确的备份密码")
+        try:
+            key = _derive_key(password, bytes.fromhex(salt_hex))
+            blob = files["data.enc"]
+            json_bytes = AESGCM(key).decrypt(blob[:12], blob[12:], None)
+        except Exception as exc:
+            raise PortableBackupError("备份密码不正确或数据已损坏") from exc
+    elif "data.json" in files:
+        json_bytes = files["data.json"]
+    else:
+        raise PortableBackupError("备份包中缺少数据文件")
+
+    backup = json.loads(json_bytes)
+    if backup.get("format") != FORMAT:
+        raise PortableBackupError("不支持的备份包格式版本")
+
+    member_map = {m.id: m for m in db.query(FamilyMember).all()}
+    enc_map = {e.id: e for e in db.query(Encounter).all()}
+    doc_map = {d.id: d for d in db.query(DocumentRef).all()}
+    doc_by_hash = {d.sha256: d for d in doc_map.values() if d.sha256}
+    ind_map = {i.id: i for i in db.query(Indicator).all()}
+    cond_map = {c.id: c for c in db.query(Condition).all()}
+    cat_by_name = {c.name: c for c in db.query(IndicatorCategory).all()}
+    obs_ids = {o.id for o in db.query(Observation.id).all()}
+    todo_ids = {t.id for t in db.query(ActionItem.id).all()}
+    exp_ids = {x.id for x in db.query(Expense.id).all()}
+
+    for dto in backup.get("indicators", []):
+        iid = dto["id"]
+        existing = ind_map.get(iid) or next(
+            (i for i in ind_map.values() if i.canonical_name.lower() == dto["canonicalName"].lower()), None
+        )
+        if existing is None:
+            cat_name = dto.get("categoryName") or "未分类"
+            if cat_name not in cat_by_name:
+                cat = IndicatorCategory(name=cat_name)
+                db.add(cat)
+                db.flush()
+                cat_by_name[cat_name] = cat
+            existing = Indicator(
+                id=iid, category_id=cat_by_name[cat_name].id,
+                canonical_name=dto["canonicalName"], aliases=dto.get("aliases") or [],
+                common_units=dto.get("commonUnits") or [], is_active=dto.get("isActive", True),
+            )
+            db.add(existing)
+            db.flush()
+        ind_map[iid] = existing
+
+    for dto in backup.get("members", []):
+        if dto["id"] not in member_map:
+            m = FamilyMember(
+                id=dto["id"], display_name=dto["displayName"],
+                birth_year=dto.get("birthYear"), notes=dto.get("notes"),
+            )
+            db.add(m)
+            db.flush()
+            member_map[m.id] = m
+
+    for dto in backup.get("encounters", []):
+        if dto["id"] not in enc_map and dto["memberId"] in member_map:
+            e = Encounter(
+                id=dto["id"], member_id=dto["memberId"],
+                encounter_date=_parse_dt(dto.get("encounterDate")),
+                hospital=dto.get("hospital"), department=dto.get("department"),
+                encounter_type=dto.get("encounterType") or "outpatient",
+                diagnosis_text=dto.get("diagnosisText"), summary_text=dto.get("summaryText"),
+                source_type=dto.get("sourceType") or "manual",
+            )
+            db.add(e)
+            db.flush()
+            enc_map[e.id] = e
+
+    imported_docs = 0
+    for dto in backup.get("documents", []):
+        did = dto["id"]
+        if did in doc_map:
+            continue
+        sha = dto.get("sha256") or ""
+        if sha and sha in doc_by_hash:
+            doc_map[did] = doc_by_hash[sha]
+            continue
+        rel = dto.get("archiveFile") or ""
+        if rel and not rel.startswith("originals/"):
+            rel = f"originals/{rel}"
+        blob = files.get(rel)
+        if blob is None:
+            continue
+        if not sha:
+            sha = hashlib.sha256(blob).hexdigest()
+        archive_id = None
+        task_id = None
+        if adapter.backend_name != "fake" or hasattr(adapter, "upload_document"):
+            receipt = adapter.upload_document(
+                io.BytesIO(blob), dto.get("originalFilename") or "document",
+                dto.get("mimeType") or "application/octet-stream",
+                ArchiveDocumentMeta(
+                    title=dto.get("title"), document_date=dto.get("documentDate"),
+                    correspondent=dto.get("hospital"), document_type=dto.get("documentType"),
+                ),
+            )
+            archive_id = receipt.archive_document_id
+            task_id = receipt.task_id
+        doc = DocumentRef(
+            id=did, archive_backend=adapter.backend_name, archive_document_id=archive_id,
+            archive_task_id=task_id, member_id=dto.get("memberId"),
+            encounter_id=dto.get("encounterId"), title=dto.get("title"),
+            document_type=dto.get("documentType"), document_date=_parse_dt(dto.get("documentDate")),
+            hospital=dto.get("hospital"), original_filename=dto.get("originalFilename"),
+            mime_type=dto.get("mimeType"), sha256=sha,
+            ingest_status="uploaded" if task_id else "consumed",
+            ocr_status="done" if not task_id else "pending", analysis_status="pending",
+        )
+        db.add(doc)
+        db.flush()
+        doc_map[did] = doc
+        if sha:
+            doc_by_hash[sha] = doc
+        imported_docs += 1
+
+    for dto in backup.get("conditions", []):
+        cid = dto["id"]
+        cond = cond_map.get(cid) or next(
+            (c for c in cond_map.values() if c.name.lower() == dto["name"].lower()), None
+        )
+        if cond is None:
+            cond = Condition(id=cid, name=dto["name"], aliases=dto.get("aliases") or [],
+                             is_active=dto.get("isActive", True))
+            db.add(cond)
+            db.flush()
+        cond_map[cid] = cond
+        for eid in dto.get("encounterIds", []):
+            if eid in enc_map and not db.query(EncounterCondition).filter_by(
+                encounter_id=eid, condition_id=cond.id
+            ).first():
+                db.add(EncounterCondition(
+                    encounter_id=eid, condition_id=cond.id,
+                    source_type="portable_import", is_confirmed=True,
+                ))
+        for did in dto.get("documentIds", []):
+            if did in doc_map and not db.query(DocumentCondition).filter_by(
+                document_id=did, condition_id=cond.id
+            ).first():
+                db.add(DocumentCondition(
+                    document_id=did, condition_id=cond.id,
+                    source_type="portable_import", is_confirmed=True,
+                ))
+
+    imported_records = 0
+    for dto in backup.get("observations", []):
+        if dto["id"] in obs_ids or dto["memberId"] not in member_map or dto["indicatorId"] not in ind_map:
+            continue
+        db.add(Observation(
+            id=dto["id"], member_id=dto["memberId"], encounter_id=dto.get("encounterId"),
+            indicator_id=dto["indicatorId"], document_id=dto.get("documentId"),
+            observed_at=_parse_dt(dto.get("observedAt")) or datetime.now(),
+            value_numeric=dto.get("valueNumeric"), value_text=dto.get("valueText"),
+            unit=dto.get("unit"), reference_low=dto.get("referenceLow"),
+            reference_high=dto.get("referenceHigh"), reference_text=dto.get("referenceText"),
+            hospital_or_lab=dto.get("hospitalOrLab"), source_snippet=dto.get("sourceSnippet"),
+            source_type=dto.get("sourceType") or "ios_import", is_confirmed=dto.get("isConfirmed", True),
+        ))
+        imported_records += 1
+
+    for dto in backup.get("actionItems", []):
+        if dto["id"] in todo_ids or dto["memberId"] not in member_map:
+            continue
+        db.add(ActionItem(
+            id=dto["id"], member_id=dto["memberId"], encounter_id=dto.get("encounterId"),
+            source_document_id=dto.get("documentId"), action_type=dto.get("actionType") or "other",
+            title=dto["title"], instructions_text=dto.get("instructionsText"),
+            due_at=_parse_dt(dto.get("dueAt")), status=dto.get("status") or "pending",
+            source_snippet=dto.get("sourceSnippet"), source_type=dto.get("sourceType") or "ios_import",
+            is_confirmed=True,
+        ))
+        imported_records += 1
+
+    for dto in backup.get("expenses", []):
+        if dto["id"] in exp_ids:
+            continue
+        db.add(Expense(
+            id=dto["id"], encounter_id=dto.get("encounterId"), document_id=dto.get("documentId"),
+            expense_date=_parse_dt(dto.get("expenseDate")),
+            total_amount_cents=dto.get("totalAmountCents"),
+            self_pay_amount_cents=dto.get("selfPayAmountCents"),
+            insurance_paid_amount_cents=dto.get("insurancePaidAmountCents"),
+            reimbursed_amount_cents=dto.get("reimbursedAmountCents"),
+            reimbursement_status=dto.get("reimbursementStatus") or "not_submitted",
+            notes=dto.get("notes"), source_type=dto.get("sourceType") or "ios_import",
+            is_confirmed=dto.get("isConfirmed", True),
+        ))
+        imported_records += 1
+
+    db.commit()
+    return {"ok": True, "documents_imported": imported_docs, "records_imported": imported_records}

@@ -11,8 +11,8 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -171,6 +171,46 @@ def export_backup(background_tasks: BackgroundTasks,
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
+
+
+@router.get("/backup/export-portable")
+def export_portable_backup(password: str = "",
+                           db: Session = Depends(get_db),
+                           adapter: DocumentArchiveAdapter = Depends(get_archive_adapter),
+                           _=Depends(require_auth)):
+    """导出与 iOS 独立版互通的 .lma-backup 备份包(可通过 AirDrop/文件 App 发送到 iPhone)。"""
+    from ..services import portable_backup
+
+    content = portable_backup.export_portable(db, adapter, password=password)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    filename = f"local-medical-archive-{stamp}.lma-backup"
+    audit(db, "portable_backup_export", detail={"encrypted": bool(password)})
+    import io as _io
+
+    return StreamingResponse(
+        _io.BytesIO(content), media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=\"{filename}\""},
+    )
+
+
+@router.post("/backup/import-portable")
+async def import_portable_backup(file: UploadFile,
+                                 password: str = Form(""),
+                                 db: Session = Depends(get_db),
+                                 adapter: DocumentArchiveAdapter = Depends(get_archive_adapter),
+                                 _=Depends(require_auth)):
+    """导入 iOS 独立版导出的 .lma-backup 备份包(按 UUID 与原件哈希幂等合并)。"""
+    from ..services import portable_backup
+
+    data = await file.read()
+    if len(data) > 1024 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="备份包超过 1GB 大小限制")
+    try:
+        result = portable_backup.import_portable(db, adapter, data, password=password)
+    except portable_backup.PortableBackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    audit(db, "portable_backup_import", detail=result)
+    return result
 
 
 class DemoBody(BaseModel):

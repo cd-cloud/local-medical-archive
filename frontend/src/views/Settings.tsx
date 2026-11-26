@@ -419,6 +419,10 @@ function BackupCard({ info, onChanged }: {
   info: SystemInfo | null; onChanged: (members?: Member[]) => void;
 }) {
   const [exporting, setExporting] = useState(false);
+  const [portablePw, setPortablePw] = useState("");
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importPw, setImportPw] = useState("");
+  const [importing, setImporting] = useState(false);
 
   async function exportZip() {
     setExporting(true);
@@ -429,6 +433,35 @@ function BackupCard({ info, onChanged }: {
       toast(errorMessage(e, "备份导出失败"), "error");
     } finally {
       setExporting(false);
+    }
+  }
+
+  async function exportPortable() {
+    try {
+      const q = portablePw ? `?password=${encodeURIComponent(portablePw)}` : "";
+      await downloadFile(`/api/system/backup/export-portable${q}`, "local-medical-archive.lma-backup");
+      toast("互通备份包已导出,可通过 AirDrop / 文件发送到 iPhone");
+    } catch (e) {
+      toast(errorMessage(e, "导出失败"), "error");
+    }
+  }
+
+  async function importPortable() {
+    if (!importFile) return;
+    setImporting(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", importFile);
+      fd.append("password", importPw);
+      const r = await api.upload<{ documents_imported: number; records_imported: number }>(
+        "/api/system/backup/import-portable", fd);
+      toast(`导入完成:新增 ${r.documents_imported} 份单据、${r.records_imported} 条记录`);
+      setImportFile(null);
+      onChanged(await api.get<Member[]>("/api/members"));
+    } catch (e) {
+      toast(errorMessage(e, "导入失败"), "error");
+    } finally {
+      setImporting(false);
     }
   }
 
@@ -446,10 +479,10 @@ function BackupCard({ info, onChanged }: {
 
   return (
     <Card className="p-5 text-sm">
-      <h2 className="mb-2 text-sm font-semibold">备份、演示数据与安全</h2>
-      <div className="mb-3 flex flex-wrap gap-2">
+      <h2 className="mb-2 text-sm font-semibold">备份、手机互传与安全</h2>
+      <div className="mb-4 flex flex-wrap gap-2">
         <Button onClick={exportZip} disabled={exporting}>
-          {exporting ? "正在打包原件与数据库…" : "下载完整备份 (.zip)"}
+          {exporting ? "正在打包原件与数据库…" : "下载整机备份 (.zip)"}
         </Button>
         {info?.demo_loaded ? (
           <Button variant="ghost" onClick={() => toggleDemo("clear")}>清除演示数据</Button>
@@ -457,8 +490,28 @@ function BackupCard({ info, onChanged }: {
           <Button variant="ghost" onClick={() => toggleDemo("load")}>载入虚构演示数据</Button>
         )}
       </div>
-      <ul className="list-inside list-disc space-y-1 text-xs text-ink-secondary">
-        <li>备份 ZIP 包含 SQLite 一致性快照、全部原始单据、manifest 与 SHA-256 校验和,请保存到加密离线介质。</li>
+
+      <div className="space-y-3 rounded-xl border border-line bg-gray-50 p-4">
+        <h3 className="text-xs font-semibold">与 iPhone 独立版互传(.lma-backup)</h3>
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="password" className={inputCls + " !w-52"} placeholder="备份密码(可选,AES 加密)"
+            value={portablePw} onChange={(e) => setPortablePw(e.target.value)} />
+          <Button variant="ghost" onClick={exportPortable}>导出到 iPhone</Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="file" accept=".lma-backup,.zip" className="text-xs"
+            aria-label="选择 iPhone 备份包"
+            onChange={(e) => setImportFile(e.target.files?.[0] ?? null)} />
+          <input type="password" className={inputCls + " !w-40"} placeholder="备份密码(如有)"
+            value={importPw} onChange={(e) => setImportPw(e.target.value)} />
+          <Button variant="ghost" disabled={!importFile || importing} onClick={importPortable}>
+            {importing ? "导入中…" : "从 iPhone 导入"}
+          </Button>
+        </div>
+      </div>
+
+      <ul className="mt-3 list-inside list-disc space-y-1 text-xs text-ink-secondary">
+        <li>备份包包含全部档案数据与原始单据、manifest 与 SHA-256 校验和,请保存到加密离线介质。</li>
         <li>定时自动备份可在服务器上使用 <code className="rounded bg-gray-100 px-1">scripts/backup.sh</code>,整机恢复用 <code className="rounded bg-gray-100 px-1">scripts/restore.sh</code>。</li>
         <li>本地保存 ≠ 自动加密:建议启用 FileVault / BitLocker;密钥不纳入备份,请用密码管理器另行保管。</li>
         <li>第三方组件与许可证见仓库 <code className="rounded bg-gray-100 px-1">THIRD_PARTY.md</code>。</li>

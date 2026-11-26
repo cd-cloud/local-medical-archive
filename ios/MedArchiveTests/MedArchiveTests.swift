@@ -1,0 +1,205 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import MedArchive
+
+struct MedicalTextParserTests {
+    let parser = MedicalTextParser()
+
+    @Test func parsesMultiColumnLabReportWithAliasesAndFlags() {
+        let text = """
+        虚构市协和第一医院 检验报告单
+        报告日期:2026-11-20
+        序号 英文名称 中文名称 结果 提示 单位 参考范围
+        1 GLU 空腹血糖 8.72 ↑ mmol/L 3.9-6.1
+        2 HbA1c 糖化血红蛋白 7.8 ↑ % 4.0-6.0
+        9 Cr 肌酐 68.5 umol/L 41-81
+        14 Na 钠 140.2 mmol/L 137-147
+        """
+        let cands = parser.parse(text: text)
+        #expect(cands.contains { $0.kind == .documentType && $0.documentType == "lab_report" })
+        #expect(cands.contains { $0.kind == .date && $0.dateString == "2026-11-20" })
+        #expect(cands.contains { $0.kind == .hospital && $0.hospital == "虚构市协和第一医院" })
+
+        let obs = cands.filter { $0.kind == .observation }
+        let glu = obs.first { $0.name == "空腹血糖" }
+        #expect(glu?.valueNumeric == 8.72)
+        #expect(glu?.unit == "mmol/L")
+        #expect(glu?.referenceLow == 3.9)
+        #expect(glu?.referenceHigh == 6.1)
+        #expect(glu?.flag == "↑")
+
+        let hba1c = obs.first { $0.name == "糖化血红蛋白" }
+        #expect(hba1c?.valueNumeric == 7.8)
+        #expect(hba1c?.loinc == "4548-4")
+
+        let na = obs.first { $0.name == "钠" }
+        #expect(na?.valueNumeric == 140.2)
+        #expect(na?.unit == "mmol/L")
+    }
+
+    @Test func preservesInequalityAndNormalizesOCRUnits() {
+        let text = """
+        检验报告
+        白细胞计数 WBC 6.82 10°9/L 3.5-9.5
+        促甲状腺激素 TSH <0.01 mIU/L (0.27-4.20)
+        红细胞计数 RBC 4.32 LE 3.8-5.1
+        肌酐 Cr 87 umolML (57-97)
+        """
+        let obs = parser.parse(text: text).filter { $0.kind == .observation }
+        #expect(obs.first { $0.name == "白细胞计数" }?.unit == "10^9/L")
+        #expect(obs.first { $0.name == "促甲状腺激素" }?.valueText == "<0.01")
+        #expect(obs.first { $0.name == "红细胞计数" }?.unit == "10^12/L")
+        #expect(obs.first { $0.name == "肌酐" }?.unit == "umol/L")
+    }
+
+    @Test func inpatientInvoiceClassifiedFirstAndMergesAmounts() {
+        let text = "某某医院 住院收费票据\n开票日期:2026-11-21\n总费用:1200.00 元\n医保统筹支付:900.00 元\n个人自付:300.00 元"
+        let cands = parser.parse(text: text)
+        #expect(cands.first { $0.kind == .documentType }?.documentType == "invoice")
+        let expenses = cands.filter { $0.kind == .expense }
+        #expect(expenses.count == 1)
+        #expect(expenses[0].amountYuan == "1200.00")
+        #expect(expenses[0].selfPayYuan == "300.00")
+        #expect(expenses[0].insurancePaidYuan == "900.00")
+    }
+
+    @Test func excludesBloodPressureRatiosAndExtractsDiagnoses() {
+        let text = "门诊病历\n体格检查: BP 138/84mmHg, 血压 138/84mmHg\n初步诊断: 1. 2型糖尿病; 2. 高血压2级"
+        let cands = parser.parse(text: text)
+        #expect(cands.filter { $0.kind == .observation }.isEmpty)
+        let conds = cands.filter { $0.kind == .conditionLink }.compactMap(\.name)
+        #expect(conds.contains("2型糖尿病"))
+        #expect(conds.contains("高血压2级"))
+    }
+}
+
+struct OCRReconstructionTests {
+    @Test func reconstructsTableRowByRowFromVisionCoordinates() {
+        // Vision 输出顺序可能是按列的,坐标左下角为原点(midY 越大越靠上)
+        let blocks = [
+            OCRTextBlock(text: "3.9-6.1", minX: 0.80, midY: 0.70, height: 0.02),
+            OCRTextBlock(text: "mmol/L", minX: 0.60, midY: 0.701, height: 0.02),
+            OCRTextBlock(text: "8.72", minX: 0.42, midY: 0.699, height: 0.02),
+            OCRTextBlock(text: "空腹血糖", minX: 0.20, midY: 0.70, height: 0.02),
+            OCRTextBlock(text: "糖化血红蛋白", minX: 0.20, midY: 0.60, height: 0.02),
+            OCRTextBlock(text: "7.8", minX: 0.42, midY: 0.60, height: 0.02),
+            OCRTextBlock(text: "%", minX: 0.60, midY: 0.60, height: 0.02),
+            OCRTextBlock(text: "4.0-6.0", minX: 0.80, midY: 0.60, height: 0.02),
+        ]
+        let text = OCRService.reconstructLines(from: blocks)
+        let lines = text.components(separatedBy: .newlines)
+        #expect(lines.count == 2)
+        #expect(lines[0] == "空腹血糖 8.72 mmol/L 3.9-6.1")
+        #expect(lines[1] == "糖化血红蛋白 7.8 % 4.0-6.0")
+    }
+
+    @Test func reconstructsSkewedPhotoRowsWithoutSplittingRightColumns() {
+        // 模拟 -3.2° 斜拍:右侧列的 midY 比左侧高约 0.04(超过单行高度 0.02)
+        let slope: CGFloat = 0.055
+        let blocks = [
+            OCRTextBlock(text: "血红蛋白 Hb", minX: 0.10, midY: 0.70 + slope * 0.10, height: 0.018),
+            OCRTextBlock(text: "128", minX: 0.45, midY: 0.70 + slope * 0.45, height: 0.018),
+            OCRTextBlock(text: "g/L", minX: 0.65, midY: 0.70 + slope * 0.65, height: 0.018),
+            OCRTextBlock(text: "115-150", minX: 0.82, midY: 0.70 + slope * 0.82, height: 0.018),
+            OCRTextBlock(text: "血小板计数 PLT", minX: 0.10, midY: 0.65 + slope * 0.10, height: 0.018),
+            OCRTextBlock(text: "216", minX: 0.45, midY: 0.65 + slope * 0.45, height: 0.018),
+            OCRTextBlock(text: "1029/L", minX: 0.65, midY: 0.65 + slope * 0.65, height: 0.018),
+            OCRTextBlock(text: "125-350", minX: 0.82, midY: 0.65 + slope * 0.82, height: 0.018),
+        ]
+        let lines = OCRService.reconstructLines(from: blocks).components(separatedBy: .newlines)
+        #expect(lines.count == 2)
+        #expect(lines[0] == "血红蛋白 Hb 128 g/L 115-150")
+        #expect(lines[1] == "血小板计数 PLT 216 1029/L 125-350")
+        #expect(MedicalTextParser.normalizeUnit("1029/L", name: "血小板计数") == "10^9/L")
+    }
+}
+
+struct MoneyParserTests {
+    @Test func exactCentsConversion() {
+        #expect(MoneyParser.toCents("486.50") == 48650)
+        #expect(MoneyParser.toCents("0.1") == 10)
+        #expect(MoneyParser.toCents("¥12.345") == 1235)
+        #expect(MoneyParser.toCents("48,6") == nil)
+        #expect(MoneyParser.toCents("") == nil)
+    }
+}
+
+@MainActor
+struct ArchiveRepositoryTests {
+    private func makeRepo() throws -> (ModelContainer, ArchiveRepository) {
+        let schema = Schema([
+            FamilyMember.self, Encounter.self, MedicalDocument.self,
+            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
+            ActionItemRecord.self, ExpenseRecord.self,
+        ])
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        ])
+        let repo = ArchiveRepository(context: container.mainContext)
+        repo.ensureSeedIndicators()
+        return (container, repo)
+    }
+
+    @Test func confirmAllIsIdempotentAcrossReanalysis() throws {
+        // ModelContext 对 ModelContainer 为弱引用,必须持有 container 直至测试结束
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "妈妈")
+        repo.context.insert(m)
+        let doc = MedicalDocument(
+            member: m, title: "化验单", storedFileName: "t.pdf",
+            originalFileName: "t.pdf", mimeType: "application/pdf", sha256: "hash-1"
+        )
+        doc.documentDate = ArchiveRepository.parseISODate("2026-11-20")
+        repo.context.insert(doc)
+
+        let candidates = [
+            ParsedCandidate(kind: .documentType, provider: "swift_rules", documentType: "lab_report"),
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "肌酐", valueNumeric: 68.5, unit: "umol/L"),
+            ParsedCandidate(kind: .expense, provider: "swift_rules", amountYuan: "100.00", selfPayYuan: "30.00"),
+        ]
+        for _ in 0..<2 {
+            repo.saveCandidates(candidates, on: doc)
+            let errors = repo.confirmAll(on: doc)
+            #expect(errors.isEmpty)
+        }
+        let obs = try repo.context.fetch(FetchDescriptor<ObservationRecord>())
+        let exp = try repo.context.fetch(FetchDescriptor<ExpenseRecord>())
+        #expect(obs.count == 1)
+        #expect(obs[0].indicator?.canonicalName == "肌酐")
+        #expect(exp.count == 1)
+        #expect(exp[0].totalCents == 10000)
+        #expect(exp[0].selfPayCents == 3000)
+    }
+
+    @Test func oneClickOrganizeInfersMetadataAndMigratesDerivedRecords() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "妈妈")
+        repo.context.insert(m)
+        let d1 = MedicalDocument(member: m, title: "生化", storedFileName: "a.pdf",
+                                 originalFileName: "a.pdf", mimeType: "application/pdf", sha256: "h-a")
+        let d2 = MedicalDocument(member: m, title: "血常规", storedFileName: "b.jpg",
+                                 originalFileName: "b.jpg", mimeType: "image/jpeg", sha256: "h-b")
+        d1.documentDate = ArchiveRepository.parseISODate("2026-11-20")
+        d1.hospital = "虚构市协和第一医院"
+        repo.context.insert(d1)
+        repo.context.insert(d2)
+        let ind = repo.findOrCreateIndicator(name: "糖化血红蛋白")
+        repo.context.insert(ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 7.8, document: d2))
+        try repo.context.save()
+
+        let enc = try repo.organize(documents: [d1, d2], member: m, draft: OrganizeDraft(department: "内分泌科"))
+        #expect(enc.encounterDate?.medicalDateString == "2026-11-20")
+        #expect(enc.hospital == "虚构市协和第一医院")
+        #expect(enc.documents.count == 2)
+        let obs = try repo.context.fetch(FetchDescriptor<ObservationRecord>())
+        #expect(obs[0].encounter?.id == enc.id)
+
+        // 疾病同名去重
+        let c1 = repo.findOrCreateCondition(name: "高血压")
+        let c2 = repo.findOrCreateCondition(name: " 高血压 ")
+        #expect(c1.id == c2.id)
+    }
+}
