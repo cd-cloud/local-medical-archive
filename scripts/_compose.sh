@@ -7,6 +7,16 @@ if ! command -v docker >/dev/null 2>&1 && [ -f scripts/env.sh ]; then
 fi
 
 export APP_ENV_FILE="${APP_ENV_FILE:-.env}"
+if [ -f "$APP_ENV_FILE" ]; then
+  if [ -z "${APP_PORT:-}" ]; then
+    APP_PORT="$(grep -E '^APP_PORT=' "$APP_ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
+    export APP_PORT
+  fi
+  if [ -z "${PAPERLESS_HOST_PORT:-}" ]; then
+    PAPERLESS_HOST_PORT="$(grep -E '^PAPERLESS_HOST_PORT=' "$APP_ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
+    export PAPERLESS_HOST_PORT
+  fi
+fi
 if [ -z "${DEPLOY_MODE:-}" ] && [ -f "$APP_ENV_FILE" ]; then
   DEPLOY_MODE="$(grep -E '^DEPLOY_MODE=' "$APP_ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
 fi

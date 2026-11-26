@@ -35,17 +35,21 @@ _DOC_TYPE_RULES: list[tuple[str, str]] = [
 
 _DATE_RE = re.compile(r"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?")
 _HOSPITAL_RE = re.compile(r"([一-龥]{2,20}(?:医院|卫生院|社区卫生服务中心|妇幼保健院))")
-# 指标行:中文/英文指标名(支持 Na 钠 等英文+单字中文名) + 可选不等号 + 正负数值 + 单位 + (参考区间)
+# 指标行:中文/英文指标名(支持 Na 钠、C反应蛋白 等) + 可选不等号 + 数值 + 单位(含 OCR 误识字符) + (括号或尾随参考区间)
 _OBS_RE = re.compile(
-    r"(?P<name>[A-Za-z][A-Za-z0-9\-]{1,11}\s+[一-龥]{1,12}|[一-龥]{2,12}(?:\s*[A-Za-z][A-Za-z0-9%]{0,10})?|[A-Za-z][A-Za-z0-9\-]{1,11})\s*[:：]?\s+"
-    r"(?P<ineq>[<>≤≥])?\s*(?P<value>[-+]?\d+(?:\.\d+)?)\s*[↑↓]?\s*(?P<flag>[HLhl])?\s*"
-    r"(?P<unit>[a-zA-Zμ/%\.\^0-9]+)?\s*"
-    r"(?:[(（](?P<ref>[\d\.\s\-~～—]+)[)）])?"
+    r"(?P<name>[A-Za-z][A-Za-z0-9\-]{1,11}\s+[一-龥]{1,12}"
+    r"|[A-Za-z][一-龥]{1,12}(?:\s+[A-Za-z][A-Za-z0-9%]{0,10})?"
+    r"|[一-龥]{2,12}(?:\s*[A-Za-z][A-Za-z0-9%]{0,10})?"
+    r"|[A-Za-z][A-Za-z0-9\-]{1,11})\s*[:：]?\s+"
+    r"(?P<ineq>[<>≤≥])?\s*(?P<value>[-+]?\d+(?:[.,]\d+)?)\s*[↑↓]?\s*(?P<flag>[HLhl])?\s*"
+    r"(?P<unit>[a-zA-Zμµ/%\.\^0-9°*×²⁹\]“\"]+)?\s*"
+    r"(?:[(（](?P<ref>[\d\.,\s\-~～—]+)[)）]"
+    r"|(?P<ref_bare>[-+]?\d+(?:[.,]\d+)?\s*[\-~～—]\s*[-+]?\d+(?:[.,]\d+)?))?"
 )
 _TOTAL_RE = re.compile(r"(?:总费用|费用合计|合计金额|总计|合计)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
 _SELF_PAY_RE = re.compile(r"(?:个人自付|个人现金支付|自付金额|自付|自费)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
 _INSURANCE_RE = re.compile(r"(?:医保统筹支付|统筹支付|医保支付)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
-_REF_RANGE_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:\.\d+)?)\s*$")
+_REF_RANGE_RE = re.compile(r"^\s*([-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:[.,]\d+)?)\s*$")
 _NOISE_NAMES = {"结果", "提示", "项目", "单位"}
 _VITAL_NAMES = {"bp", "血压", "收缩压", "舒张压", "脉搏", "心率", "体温", "呼吸"}
 
@@ -57,7 +61,7 @@ def _parse_ref(ref: str | None) -> tuple[float | None, float | None]:
     if not m:
         return None, None
     try:
-        return float(m.group(1)), float(m.group(2))
+        return float(m.group(1).replace(",", ".")), float(m.group(2).replace(",", "."))
     except ValueError:
         return None, None
 
@@ -128,7 +132,7 @@ class RuleBasedMedicalAnalysisAdapter:
             )
 
         for m in _OBS_RE.finditer(text):
-            if m.group("ref") is None and m.group("unit") is None:
+            if m.group("ref") is None and m.group("ref_bare") is None and m.group("unit") is None:
                 continue  # 无单位也无参考区间的数字不视为指标候选
             name = m.group("name").strip()
             raw_unit = m.group("unit") or ""
@@ -137,12 +141,13 @@ class RuleBasedMedicalAnalysisAdapter:
             # 排除血压等比值(如 138/84mmHg)被误抓为 "/84mmHg" 单位
             if re.match(r"^/\d", raw_unit):
                 continue
-            ref_text = (m.group("ref") or "").strip() or None
-            ref_low, ref_high = _parse_ref(ref_text)
+            raw_ref = (m.group("ref") or m.group("ref_bare") or "").strip()
+            ref_low, ref_high = _parse_ref(raw_ref)
+            ref_text = raw_ref.replace(",", ".") if raw_ref else None
             ineq = m.group("ineq") or ""
             value: dict = {
                 "name": name,
-                "value_numeric": float(m.group("value")),
+                "value_numeric": float(m.group("value").replace(",", ".")),
                 "unit": normalize_ocr_unit(raw_unit or None, name),
                 "reference_low": ref_low,
                 "reference_high": ref_high,

@@ -46,7 +46,7 @@ struct RootTabView: View {
 
     var body: some View {
         TabView(selection: $state.selectedTab) {
-            NavigationStack { HomeView(member: currentMember) }
+            NavigationStack { HomeView(member: currentMember, onAddMember: { showOnboarding = true }) }
                 .tabItem { Label("首页", systemImage: "house") }
                 .tag(AppTab.home)
 
@@ -79,8 +79,10 @@ struct RootTabView: View {
             }
             .environment(\.modelContext, context)
         }
-        .onChange(of: members.isEmpty) { _, isEmpty in
-            if isEmpty { showOnboarding = true }
+        .onChange(of: members.isEmpty, initial: true) { _, isEmpty in
+            if isEmpty && !ProcessInfo.processInfo.arguments.contains("-DemoMode") {
+                showOnboarding = true
+            }
         }
     }
 }
@@ -90,6 +92,7 @@ struct OnboardingSheet: View {
     var onDone: () -> Void
     @State private var name = ""
     @State private var birthYear = ""
+    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -102,6 +105,9 @@ struct OnboardingSheet: View {
                 Section("家庭成员") {
                     TextField("姓名或称呼（如：本人 / 妈妈）", text: $name)
                     TextField("出生年份（可选，如：1958）", text: $birthYear).keyboardType(.numberPad)
+                    if let errorMessage {
+                        Text(errorMessage).font(.caption).foregroundStyle(.red)
+                    }
                 }
                 Section {
                     Button("创建并开始使用") { create() }
@@ -120,7 +126,16 @@ struct OnboardingSheet: View {
     }
 
     private func create() {
-        let year = Int(birthYear)
+        let trimmedYear = birthYear.trimmingCharacters(in: .whitespaces)
+        let currentYear = Calendar.current.component(.year, from: Date())
+        var year: Int?
+        if !trimmedYear.isEmpty {
+            guard let parsed = Int(trimmedYear), (1900...currentYear).contains(parsed) else {
+                errorMessage = "请输入有效的出生年份（1900–\(currentYear)），或留空"
+                return
+            }
+            year = parsed
+        }
         let member = FamilyMember(displayName: name.trimmingCharacters(in: .whitespaces), birthYear: year)
         context.insert(member)
         try? context.save()

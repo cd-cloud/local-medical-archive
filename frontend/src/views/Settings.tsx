@@ -438,8 +438,10 @@ function BackupCard({ info, onChanged }: {
 
   async function exportPortable() {
     try {
-      const q = portablePw ? `?password=${encodeURIComponent(portablePw)}` : "";
-      await downloadFile(`/api/system/backup/export-portable${q}`, "local-medical-archive.lma-backup");
+      await downloadFile("/api/system/backup/export-portable", "local-medical-archive.lma-backup", {
+        method: "POST",
+        body: { password: portablePw },
+      });
       toast("互通备份包已导出,可通过 AirDrop / 文件发送到 iPhone");
     } catch (e) {
       toast(errorMessage(e, "导出失败"), "error");

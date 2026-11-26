@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 _OCR_UNIT_FIXES: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"^(?:[O0]|\]O|10[4“\"°]?|1O)[\^⁹°]?9/L$", re.I), "10^9/L"),
-    (re.compile(r"^(?:10[\^°]?)?12/L$", re.I), "10^12/L"),
+    (re.compile(r"^(?:[O0]|\]O|10[4“\"°*]?|1O)[\^⁹°*]?9/L$", re.I), "10^9/L"),
+    (re.compile(r"^(?:10[\^°*x×]?)?12/L$", re.I), "10^12/L"),
     (re.compile(r"^(?:u|μ|µ)molML$", re.I), "umol/L"),
     (re.compile(r"^mmolML$", re.I), "mmol/L"),
     (re.compile(r"^mL/min/1\.73m[MAA]?[2²]$", re.I), "mL/min/1.73m^2"),
@@ -31,7 +31,7 @@ def normalize_ocr_unit(unit: str | None, name: str | None = None) -> str | None:
         if pat.match(u):
             return fixed
     if name and "红细胞" in name and "白细胞" not in name and (
-        u.upper() in ("LE", "1E") or _OCR_UNIT_FIXES[1].match(u)
+        u.upper() in ("LE", "1E") or _OCR_UNIT_FIXES[1][0].match(u)
     ):
         return "10^12/L"
     return u

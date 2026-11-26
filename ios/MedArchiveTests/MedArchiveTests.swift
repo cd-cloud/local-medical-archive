@@ -202,4 +202,30 @@ struct ArchiveRepositoryTests {
         let c2 = repo.findOrCreateCondition(name: " 高血压 ")
         #expect(c1.id == c2.id)
     }
+
+    @Test func demoDataCoexistsWithUserMembersAndClearsSelectively() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let mine = FamilyMember(displayName: "本人", birthYear: 1990, notes: "青霉素过敏")
+        repo.context.insert(mine)
+        try repo.context.save()
+
+        repo.loadDemoIfNeeded()
+        var members = try repo.context.fetch(FetchDescriptor<FamilyMember>())
+        #expect(members.count == 2)
+        #expect(members.contains { $0.displayName == "妈妈(演示)" })
+
+        // 重复载入幂等
+        repo.loadDemoIfNeeded()
+        members = try repo.context.fetch(FetchDescriptor<FamilyMember>())
+        #expect(members.count == 2)
+
+        repo.clearDemoData()
+        members = try repo.context.fetch(FetchDescriptor<FamilyMember>())
+        #expect(members.count == 1)
+        #expect(members.first?.displayName == "本人")
+        #expect(members.first?.notes == "青霉素过敏")
+        let encounters = try repo.context.fetch(FetchDescriptor<Encounter>())
+        #expect(encounters.isEmpty)
+    }
 }

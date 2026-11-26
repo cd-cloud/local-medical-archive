@@ -26,6 +26,13 @@
 			remoteGlobalIDString = AA000000000000000000B9;
 			remoteInfo = MedArchiveShare;
 		};
+		AA0000000000000000U1D1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA00000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA000000000000000000B1;
+			remoteInfo = MedArchive;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -47,6 +54,7 @@
 		AA000000000000000000C2 /* MedArchiveTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MedArchiveTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA000000000000000000E1 /* MedArchiveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MedArchiveTests.swift; sourceTree = "<group>"; };
 		AA000000000000000000C3 /* MedArchiveShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MedArchiveShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000U1C2 /* MedArchiveUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MedArchiveUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -79,6 +87,11 @@
 				AA00000000000000000SH04 /* Exceptions for "MedArchiveShare" folder in "MedArchiveShare" target */,
 			);
 			path = MedArchiveShare;
+			sourceTree = "<group>";
+		};
+		AA0000000000000000U1A3 /* MedArchiveUITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MedArchiveUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -115,6 +128,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000U1B6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -123,7 +143,8 @@
 			children = (
 				AA000000000000000000A1 /* MedArchive */,
 				AA00000000000000000SH05 /* MedArchiveShare */,
-				AA000000000000000000E0 /* MedArchiveTests */,
+				AA000000000000000000A3 /* MedArchiveTests */,
+				AA0000000000000000U1A3 /* MedArchiveUITests */,
 				AA000000000000000000C0 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -134,16 +155,9 @@
 				AA000000000000000000C1 /* MedArchive.app */,
 				AA000000000000000000C2 /* MedArchiveTests.xctest */,
 				AA000000000000000000C3 /* MedArchiveShare.appex */,
+				AA0000000000000000U1C2 /* MedArchiveUITests.xctest */,
 			);
 			name = Products;
-			sourceTree = "<group>";
-		};
-		AA000000000000000000E0 /* MedArchiveTests */ = {
-			isa = PBXGroup;
-			children = (
-				AA000000000000000000E1 /* MedArchiveTests.swift */,
-			);
-			path = MedArchiveTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -218,6 +232,29 @@
 			productReference = AA000000000000000000C3 /* MedArchiveShare.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		AA0000000000000000U1B5 /* MedArchiveUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000U102 /* Build configuration list for PBXNativeTarget "MedArchiveUITests" */;
+			buildPhases = (
+				AA0000000000000000U1B7 /* Sources */,
+				AA0000000000000000U1B6 /* Frameworks */,
+				AA0000000000000000U1B8 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AA0000000000000000U1D2 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				AA0000000000000000U1A3 /* MedArchiveUITests */,
+			);
+			name = MedArchiveUITests;
+			packageProductDependencies = (
+			);
+			productName = MedArchiveUITests;
+			productReference = AA0000000000000000U1C2 /* MedArchiveUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -237,6 +274,10 @@
 					};
 					AA000000000000000000B9 = {
 						CreatedOnToolsVersion = 27.2;
+					};
+					AA0000000000000000U1B5 = {
+						CreatedOnToolsVersion = 27.2;
+						TestTargetID = AA000000000000000000B1;
 					};
 				};
 			};
@@ -258,6 +299,7 @@
 			targets = (
 				AA000000000000000000B1 /* MedArchive */,
 				AA000000000000000000B5 /* MedArchiveTests */,
+				AA0000000000000000U1B5 /* MedArchiveUITests */,
 				AA000000000000000000B9 /* MedArchiveShare */,
 			);
 		};
@@ -285,6 +327,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000U1B8 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -299,11 +348,17 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AA000000000000000000F1 /* MedArchiveTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		AA000000000000000000B9S /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AA0000000000000000U1B7 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -322,6 +377,11 @@
 			isa = PBXTargetDependency;
 			target = AA000000000000000000B9 /* MedArchiveShare */;
 			targetProxy = AA00000000000000000SH02 /* PBXContainerItemProxy */;
+		};
+		AA0000000000000000U1D2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA000000000000000000B1 /* MedArchive */;
+			targetProxy = AA0000000000000000U1D1 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -420,7 +480,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cdcloud.localmedicalarchive;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -447,7 +507,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cdcloud.localmedicalarchive;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -509,7 +569,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cdcloud.localmedicalarchive.share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -534,12 +594,46 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.cdcloud.localmedicalarchive.share;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		AA0000000000000000U130 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cdcloud.localmedicalarchive.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = MedArchive;
+			};
+			name = Debug;
+		};
+		AA0000000000000000U131 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cdcloud.localmedicalarchive.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = MedArchive;
 			};
 			name = Release;
 		};
@@ -578,6 +672,15 @@
 			buildConfigurations = (
 				AA00000000000000000140 /* Debug */,
 				AA00000000000000000141 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AA0000000000000000U102 /* Build configuration list for PBXNativeTarget "MedArchiveUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA0000000000000000U130 /* Debug */,
+				AA0000000000000000U131 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -241,11 +241,14 @@ def unified_search(
                 ref = local_refs.get(d.archive_document_id)
                 if member_id and ref is None:
                     continue
-                if ref is not None and date_from and (not ref.document_date
-                                                      or ref.document_date.date().isoformat() < date_from):
+                eff_date = (
+                    ref.document_date.date().isoformat()
+                    if ref is not None and ref.document_date
+                    else ((d.document_date or "")[:10] or None)
+                )
+                if date_from and (not eff_date or eff_date < date_from):
                     continue
-                if ref is not None and date_to and (not ref.document_date
-                                                    or ref.document_date.date().isoformat() > date_to):
+                if date_to and (not eff_date or eff_date > date_to):
                     continue
                 if ref is not None and hospital and hospital not in (ref.hospital or ""):
                     continue
@@ -253,7 +256,7 @@ def unified_search(
                     "archive_backend": d.archive_backend,
                     "archive_document_id": d.archive_document_id,
                     "title": d.title,
-                    "document_date": d.document_date,
+                    "document_date": eff_date,
                     "local_document_id": ref.id if ref else None,
                 })
             fulltext["items"] = items

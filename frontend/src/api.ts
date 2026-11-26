@@ -56,8 +56,22 @@ async function readError(resp: Response): Promise<never> {
   throw new ApiError(resp.status, detail);
 }
 
-export async function downloadFile(path: string, fallbackName: string): Promise<void> {
-  const resp = await fetch(path, { credentials: "same-origin" });
+export async function downloadFile(
+  path: string,
+  fallbackName: string,
+  options?: { method?: "GET" | "POST"; body?: unknown },
+): Promise<void> {
+  const method = options?.method ?? "GET";
+  const headers: Record<string, string> = {};
+  let body: string | undefined;
+  if (method !== "GET") {
+    if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+    if (options?.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(options.body);
+    }
+  }
+  const resp = await fetch(path, { method, headers, body, credentials: "same-origin" });
   if (resp.status === 401) {
     setCsrf(null);
     window.dispatchEvent(new Event("lma:unauthorized"));

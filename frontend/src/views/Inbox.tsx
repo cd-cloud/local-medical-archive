@@ -49,6 +49,11 @@ export default function Inbox({ member, members }: { member: Member | null; memb
     try {
       const list = await api.get<DocumentRef[]>(`/api/documents?inbox=true&member_id=${memberId}`);
       setInbox(list);
+      setResults((prev) => {
+        if (!prev.some((r) => r.document)) return prev;
+        const byId = new Map(list.map((d) => [d.id, d]));
+        return prev.map((r) => r.document ? { ...r, document: byId.get(r.document.id) ?? r.document } : r);
+      });
       const alive = new Set(list.map((d) => d.id));
       setSelected((prev) => new Set([...prev].filter((id) => alive.has(id))));
       const encs = await api.get<{ id: string; encounter_date: string | null; hospital: string | null }[]>(
@@ -285,6 +290,12 @@ export default function Inbox({ member, members }: { member: Member | null; memb
         </Card>
       )}
 
+      {inbox.some((d) => d.ingest_status === "consumed" && d.analysis_status === "pending") && (
+        <p className="mb-3 rounded-lg bg-primary-soft/60 px-3 py-2 text-xs text-primary">
+          单据已归档:点击每行的「分析」可自动提取日期、医院、检验指标或发票金额;核对确认后再勾选「一键整理成新就诊」。
+        </p>
+      )}
+
       {inbox.length === 0 ? (
         <EmptyState title="收件箱已清空" hint="上传的单据在完成识别后会出现在这里;勾选多份单据可一键整理成一次就诊。" />
       ) : (
@@ -323,7 +334,10 @@ export default function Inbox({ member, members }: { member: Member | null; memb
                   重试
                 </Button>
               )}
-              <Button variant="ghost" className="!px-2.5 !py-1 text-xs" onClick={() => setAnalyzingDoc(d.id)}>
+              <Button
+                variant={d.ingest_status === "consumed" && d.analysis_status === "pending" ? "subtle" : "ghost"}
+                className={`!px-2.5 !py-1 text-xs ${d.ingest_status === "consumed" && d.analysis_status === "pending" ? "border-primary/50 text-primary" : ""}`}
+                onClick={() => setAnalyzingDoc(d.id)}>
                 分析
               </Button>
               {aiStatus?.enabled && (

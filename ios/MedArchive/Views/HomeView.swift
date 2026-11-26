@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HomeView: View {
     let member: FamilyMember?
+    var onAddMember: (() -> Void)? = nil
     @Environment(AppState.self) private var state
     @Query private var documents: [MedicalDocument]
     @Query private var encounters: [Encounter]
@@ -33,8 +34,22 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if member == nil {
-                    EmptyStateView(icon: "person.crop.circle.badge.plus", title: "先添加一位家庭成员",
-                                   hint: "所有病历资料都挂在成员名下，仅保存在本机。")
+                    VStack(spacing: 16) {
+                        EmptyStateView(icon: "person.crop.circle.badge.plus", title: "先添加一位家庭成员",
+                                       hint: "所有病历资料都挂在成员名下，仅保存在本机。")
+                        if let onAddMember {
+                            Button(action: onAddMember) {
+                                Label("添加家庭成员", systemImage: "person.badge.plus")
+                                    .font(.headline)
+                                    .padding(.horizontal, 20)
+                                    .padding(.vertical, 10)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 48)
                 } else {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {

@@ -230,6 +230,9 @@ struct SettingsView: View {
     @Environment(AppState.self) private var state
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @State private var name = ""
+    @State private var birthYear = ""
+    @State private var memberNotes = ""
+    @State private var showClearDemoConfirm = false
     @State private var backupPassword = ""
     @State private var exportURL: URL?
     @State private var showImporter = false
@@ -238,26 +241,29 @@ struct SettingsView: View {
     @State private var showImportPasswordAlert = false
     @State private var notifyEnabled = NotificationService.isEnabled
 
+    private var hasDemo: Bool { members.contains { $0.notes == "虚构演示数据" } }
+
     var body: some View {
         @Bindable var lock = lockService
         Form {
             Section("家庭成员") {
                 ForEach(members) { m in
-                    HStack {
-                        Text(m.displayName)
-                        Spacer()
-                        if let y = m.birthYear { Text("\(y) 年生").font(.caption).foregroundStyle(.secondary) }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(m.displayName)
+                            Spacer()
+                            if let y = m.birthYear { Text("\(y) 年生").font(.caption).foregroundStyle(.secondary) }
+                        }
+                        if let notes = m.notes, !notes.isEmpty {
+                            Text(notes).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }
-                HStack {
-                    TextField("姓名/称呼", text: $name)
-                    Button("添加") {
-                        guard !name.isEmpty else { return }
-                        context.insert(FamilyMember(displayName: name))
-                        name = ""
-                        try? context.save()
-                    }
-                }
+                TextField("姓名/称呼", text: $name)
+                TextField("出生年份(可选,如 1958)", text: $birthYear).keyboardType(.numberPad)
+                TextField("备注(过敏史、血型等,可选)", text: $memberNotes)
+                Button("添加") { addMember() }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             Section("安全与提醒") {
                 Toggle("启动时使用面容 / 密码锁定", isOn: $lock.isEnabled)
@@ -295,13 +301,17 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("演示数据") {
-                Button("载入虚构演示数据") {
-                    ArchiveRepository(context: context).loadDemoIfNeeded()
-                    state.toastMessage = "演示数据已载入"
+                if hasDemo {
+                    Button("清除虚构演示数据", role: .destructive) { showClearDemoConfirm = true }
+                } else {
+                    Button("载入虚构演示数据") {
+                        ArchiveRepository(context: context).loadDemoIfNeeded()
+                        state.toastMessage = "演示数据已载入"
+                    }
                 }
             }
             Section("关于") {
-                LabeledContent("版本", value: "0.1.0 (iOS 独立版)")
+                LabeledContent("版本", value: "0.1.1 (iOS 独立版)")
                 Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。字段级医疗信息请人工核对确认。")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -331,6 +341,35 @@ struct SettingsView: View {
                 pendingImportData = nil
             }
         }
+        .confirmationDialog("确定清除虚构演示数据吗？你自己的家庭成员与记录不受影响。",
+                            isPresented: $showClearDemoConfirm, titleVisibility: .visible) {
+            Button("清除演示数据", role: .destructive) {
+                ArchiveRepository(context: context).clearDemoData()
+                state.toastMessage = "演示数据已清除"
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func addMember() {
+        let trimmedName = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmedName.isEmpty else { return }
+        let trimmedYear = birthYear.trimmingCharacters(in: .whitespaces)
+        let currentYear = Calendar.current.component(.year, from: Date())
+        var year: Int?
+        if !trimmedYear.isEmpty {
+            guard let parsed = Int(trimmedYear), (1900...currentYear).contains(parsed) else {
+                state.toastMessage = "请输入有效的出生年份（1900–\(currentYear)），或留空"
+                return
+            }
+            year = parsed
+        }
+        let notes = memberNotes.trimmingCharacters(in: .whitespaces)
+        context.insert(FamilyMember(displayName: trimmedName, birthYear: year, notes: notes.isEmpty ? nil : notes))
+        name = ""
+        birthYear = ""
+        memberNotes = ""
+        try? context.save()
     }
 
     private func performImport(data: Data, password: String) {

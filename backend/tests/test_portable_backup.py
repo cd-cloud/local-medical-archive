@@ -54,7 +54,7 @@ def test_desktop_encrypted_export_and_ios_style_import_roundtrip(ctx):
                  files=[("files", ("a.pdf", io.BytesIO(b"%PDF-portable"), "application/pdf"))])
     assert r.json()["results"][0]["document"]
 
-    export_resp = ctx.get("/api/system/backup/export-portable", params={"password": "pw-2026"})
+    export_resp = ctx.post("/api/system/backup/export-portable", json={"password": "pw-2026"})
     assert export_resp.status_code == 200
     blob = export_resp.content
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:

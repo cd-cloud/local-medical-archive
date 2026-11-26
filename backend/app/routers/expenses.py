@@ -203,11 +203,13 @@ def summary(
     def add_to(bucket_id: str, label: str, x: Expense) -> None:
         g = groups.setdefault(bucket_id, {
             "key": label, "group_id": bucket_id, "count": 0,
-            "total_cents": 0, "self_pay_cents": 0, "reimbursed_cents": 0,
+            "total_cents": 0, "self_pay_cents": 0,
+            "insurance_paid_cents": 0, "reimbursed_cents": 0,
         })
         g["count"] += 1
         g["total_cents"] += x.total_amount_cents or 0
         g["self_pay_cents"] += x.self_pay_amount_cents or 0
+        g["insurance_paid_cents"] += x.insurance_paid_amount_cents or 0
         g["reimbursed_cents"] += x.reimbursed_amount_cents or 0
 
     for x in expenses:

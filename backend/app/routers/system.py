@@ -173,14 +173,19 @@ def export_backup(background_tasks: BackgroundTasks,
         raise
 
 
-@router.get("/backup/export-portable")
-def export_portable_backup(password: str = "",
+class PortableExportBody(BaseModel):
+    password: str = Field(default="", max_length=256)
+
+
+@router.post("/backup/export-portable")
+def export_portable_backup(body: PortableExportBody,
                            db: Session = Depends(get_db),
                            adapter: DocumentArchiveAdapter = Depends(get_archive_adapter),
                            _=Depends(require_auth)):
-    """导出与 iOS 独立版互通的 .lma-backup 备份包(可通过 AirDrop/文件 App 发送到 iPhone)。"""
+    """导出与 iOS 独立版互通的 .lma-backup 备份包(密码走 POST 请求体,避免落入访问日志)。"""
     from ..services import portable_backup
 
+    password = body.password
     content = portable_backup.export_portable(db, adapter, password=password)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     filename = f"local-medical-archive-{stamp}.lma-backup"

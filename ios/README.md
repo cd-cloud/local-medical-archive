@@ -32,7 +32,8 @@ ios/
 │   ├── Info.plist               # 中文权限说明与 .lma-backup 自定义文件类型
 │   └── PrivacyInfo.xcprivacy    # App Store 隐私清单(零数据收集、零追踪)
 ├── MedArchiveShare/             # iOS 分享扩展(微信/相册/文件直接分享入库)
-└── MedArchiveTests/             # Swift Testing 单元、真实 OCR 与跨平台加密互通测试
+├── MedArchiveTests/             # Swift Testing 单元、真实 OCR 与跨平台加密互通测试
+└── MedArchiveUITests/           # XCUITest 模拟器界面走查(首启引导、五大 Tab、成员与备份导出)
 ```
 
 ## 构建与测试

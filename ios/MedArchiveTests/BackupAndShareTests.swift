@@ -92,6 +92,32 @@ struct BackupAndShareTests {
         #expect(exp.first?.totalCents == 12345)
     }
 
+    @Test func importsLiveDesktopExportedBackupWhenProvided() throws {
+        let password = ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP_PW"] ?? "portable-audit-pw"
+        let path = ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP"]
+            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("Fixtures/live-desktop-audit.lma-backup").path
+        guard FileManager.default.fileExists(atPath: path) else { return }
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let container = try makeContainer()
+        let service = BackupService(context: container.mainContext)
+        #expect(throws: BackupError.self) {
+            _ = try service.importBackup(archiveData: data, password: "wrong-password")
+        }
+        _ = try service.importBackup(archiveData: data, password: password)
+        let members = try container.mainContext.fetch(FetchDescriptor<FamilyMember>())
+        let obs = try container.mainContext.fetch(FetchDescriptor<ObservationRecord>())
+        let exp = try container.mainContext.fetch(FetchDescriptor<ExpenseRecord>())
+        let todos = try container.mainContext.fetch(FetchDescriptor<ActionItemRecord>())
+        let docs = try container.mainContext.fetch(FetchDescriptor<MedicalDocument>())
+        #expect(members.contains { $0.displayName == "妈妈" && $0.birthYear == 1958 })
+        #expect(members.contains { $0.displayName == "爸爸" })
+        #expect(obs.contains { $0.valueNumeric == 69.0 })
+        #expect(exp.contains { $0.totalCents == 48650 && $0.selfPayCents == 17450 })
+        #expect(todos.contains { $0.title.contains("AI建议") })
+        #expect(docs.count == 5)
+    }
+
     @Test func shareExtensionDropBoxDrainsIntoInboxAndCleansUp() throws {
         let container = try makeContainer()
         let repo = ArchiveRepository(context: container.mainContext)

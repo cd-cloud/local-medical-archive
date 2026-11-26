@@ -15,7 +15,13 @@ struct MedArchiveApp: App {
         let inMemory = ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory)
         do {
-            return try ModelContainer(for: schema, configurations: [config])
+            let container = try ModelContainer(for: schema, configurations: [config])
+            if ProcessInfo.processInfo.arguments.contains("-DemoMode") {
+                Task { @MainActor in
+                    ArchiveRepository(context: container.mainContext).loadDemoIfNeeded()
+                }
+            }
+            return container
         } catch {
             fatalError("无法初始化本地数据库: \(error)")
         }
@@ -28,11 +34,7 @@ struct MedArchiveApp: App {
                 .environment(lockService)
                 .tint(AppTheme.primary)
                 .task { @MainActor in
-                    let repo = ArchiveRepository(context: container.mainContext)
-                    repo.ensureSeedIndicators()
-                    if ProcessInfo.processInfo.arguments.contains("-DemoMode") {
-                        repo.loadDemoIfNeeded()
-                    }
+                    ArchiveRepository(context: container.mainContext).ensureSeedIndicators()
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {

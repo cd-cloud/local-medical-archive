@@ -16,6 +16,9 @@ if ! command -v docker >/dev/null 2>&1 && [ ! -x .tools/bin/limactl ]; then
     read -r -p "按回车键退出…" _
     exit 1
   fi
+elif [ -x .tools/bin/limactl ] && [ ! -x .tools/docker-config/cli-plugins/docker-buildx ]; then
+  echo "正在补齐镜像缓存构建插件(仅需一次)…"
+  bash scripts/setup_docker_env.sh >/dev/null 2>&1 || true
 fi
 
 # shellcheck disable=SC1091

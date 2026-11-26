@@ -14,8 +14,13 @@ const PASSWORD = process.env.E2E_PASSWORD ?? "m1-verify-password";
 
 // headless-shell 下 rAF 可能被节流,Playwright 稳定性检查会挂起;
 // 仅固定侧边栏导航保留 force 点击,其余交互一律走真实可点击性检查。
+const ROUTE_HASH: Record<string, string> = {
+  首页: "home", 收件箱: "inbox", 就诊: "encounters", 指标: "indicators",
+  疾病: "conditions", 待办: "todos", 费用: "expenses", 搜索: "search", 设置: "settings",
+};
 async function nav(page: import("@playwright/test").Page, name: string) {
-  await page.getByRole("button", { name, exact: true }).click({ force: true });
+  await page.locator("aside").getByRole("button", { name, exact: true }).click({ force: true });
+  if (ROUTE_HASH[name]) await page.waitForURL(new RegExp(`#/${ROUTE_HASH[name]}$`));
 }
 const SAMPLES = path.resolve(__dirname, "../../samples/generated");
 
@@ -62,7 +67,7 @@ test("黄金流程:从上传到检索", async ({ page }) => {
     Buffer.concat([fs.readFileSync(path.join(SAMPLES, "检验报告-虚构演示.pdf")),
                    Buffer.from(`\n% e2e-${stamp}\n`)]));
   await nav(page, "收件箱");
-  await page.locator('input[type="file"]').first().setInputFiles(uniqueSample);
+  await page.locator('input[type="file"][multiple]').setInputFiles(uniqueSample);
   await expect(page.getByText(`e2e-检验报告-${stamp}`).first()).toBeVisible({ timeout: 15000 });
   await expect(page.getByText("已归档").first()).toBeVisible({ timeout: 300000 });
 
@@ -128,6 +133,6 @@ test("黄金流程:从上传到检索", async ({ page }) => {
   // 9. 设置页 AI 配置区与在线备份入口可见
   await nav(page, "设置");
   await expect(page.getByRole("heading", { name: "AI 接入", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "测试连接" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /下载完整备份/ })).toBeVisible();
+  await expect(page.getByLabel("提供方")).toBeVisible();
+  await expect(page.getByRole("button", { name: /下载整机备份/ })).toBeVisible();
 });

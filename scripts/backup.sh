@@ -19,8 +19,18 @@ mkdir -p "$DEST/paperless-export" "$DEST/postgres" "$DEST/assistant"
 # shellcheck disable=SC1091
 source scripts/_compose.sh
 
+assistant_stopped=0
+cleanup() {
+  if [ "$assistant_stopped" = "1" ]; then
+    echo "== 恢复助手运行"
+    $COMPOSE start assistant >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
 echo "== 0/4 暂停助手写入(保证备份时间点一致)…"
 $COMPOSE stop assistant >/dev/null
+assistant_stopped=1
 
 echo "== 1/4 Paperless 文档导出(document_exporter)"
 $COMPOSE exec -T paperless document_exporter /usr/src/paperless/export --no-progress-bar >/dev/null
@@ -53,8 +63,9 @@ $COMPOSE run --rm --no-deps assistant rm -f /data/assistant/backup-snapshot.db
 echo "== 4/4 备份清单"
 ASSISTANT_VERSION=$($COMPOSE run --rm --no-deps assistant python -c "import app.main; print(app.main.app.version)" 2>/dev/null || echo unknown)
 PAPERLESS_VERSION=$($COMPOSE exec -T paperless python -c "import paperless.version; print(paperless.version.__version__)" 2>/dev/null || echo unknown)
-MEDME_VERSION=$(grep '^MEDME_ANALYSIS_VERSION=' .env 2>/dev/null | cut -d= -f2 || true)
-FHIR_VERSION=$(grep '^FHIR_MAPPING_VERSION=' .env 2>/dev/null | cut -d= -f2 || echo r4-local-v1)
+MEDME_VERSION=$(grep '^MEDME_ANALYSIS_VERSION=' "$APP_ENV_FILE" 2>/dev/null | cut -d= -f2 || true)
+FHIR_VERSION=$(grep '^FHIR_MAPPING_VERSION=' "$APP_ENV_FILE" 2>/dev/null | cut -d= -f2 || true)
+FHIR_VERSION="${FHIR_VERSION:-r4-local-v1}"
 
 # 校验和(不含量纲信息,仅完整性校验;排除自身,manifest 先生成)
 cat > "$DEST/manifest.json" <<EOF
@@ -81,6 +92,7 @@ fi
 
 echo "== 恢复助手运行"
 $COMPOSE start assistant >/dev/null
+assistant_stopped=0
 
 echo "备份完成: $DEST"
 echo "提示: 建议将备份目录复制到加密离线介质;本地保存不等于自动加密。"

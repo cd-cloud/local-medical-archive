@@ -5,14 +5,18 @@ import { Badge, Button, Card, Field, inputCls, Modal, PageHeader, TableWrap, toa
 type Expense = {
   id: string; encounter_id: string | null; document_id: string | null;
   expense_date: string | null; total_amount_cents: number | null;
-  self_pay_amount_cents: number | null; reimbursed_amount_cents: number | null;
+  self_pay_amount_cents: number | null; insurance_paid_amount_cents: number | null;
+  reimbursed_amount_cents: number | null;
   reimbursement_status: string; notes: string | null; is_confirmed: boolean;
   source_type: string;
 };
 
 type Summary = {
   group_by: string;
-  groups: { key: string; count: number; total_cents: number; self_pay_cents: number; reimbursed_cents: number }[];
+  groups: {
+    key: string; count: number; total_cents: number; self_pay_cents: number;
+    insurance_paid_cents: number; reimbursed_cents: number;
+  }[];
   note: string;
 };
 
@@ -102,13 +106,14 @@ export default function Expenses({ member }: { member: Member | null }) {
             ))}
           </div>
           <TableWrap>
-            <table className="w-full min-w-105 text-sm">
+            <table className="w-full min-w-125 text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs text-ink-secondary">
                   <th className="py-1.5 font-medium">分组</th>
                   <th className="font-medium">笔数</th>
                   <th className="font-medium">总费用</th>
                   <th className="font-medium">自付</th>
+                  <th className="font-medium">医保支付</th>
                   <th className="font-medium">已报销</th>
                 </tr>
               </thead>
@@ -119,6 +124,7 @@ export default function Expenses({ member }: { member: Member | null }) {
                     <td className="tnum">{g.count}</td>
                     <td className="tnum font-medium">{yuan(g.total_cents)}</td>
                     <td className="tnum">{yuan(g.self_pay_cents)}</td>
+                    <td className="tnum">{yuan(g.insurance_paid_cents)}</td>
                     <td className="tnum">{yuan(g.reimbursed_cents)}</td>
                   </tr>
                 ))}
@@ -133,52 +139,57 @@ export default function Expenses({ member }: { member: Member | null }) {
         {items.length === 0 ? (
           <p className="py-4 text-center text-sm text-ink-secondary">暂无费用记录。</p>
         ) : (
-          <TableWrap>
-            <table className="w-full min-w-175 text-sm">
-              <thead>
-                <tr className="border-b border-line text-left text-xs text-ink-secondary">
-                  <th className="py-1.5 font-medium">日期</th>
-                  <th className="font-medium">总费用</th>
-                  <th className="font-medium">自付</th>
-                  <th className="font-medium">已报销</th>
-                  <th className="font-medium">报销状态</th>
-                  <th className="font-medium">发票</th>
-                  <th className="font-medium">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((x) => (
-                  <tr key={x.id} className="border-b border-line last:border-0">
-                    <td className="tnum whitespace-nowrap py-2">{x.expense_date ?? "—"}</td>
-                    <td className="tnum whitespace-nowrap font-medium">
-                      {yuan(x.total_amount_cents)}
-                      {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
-                    </td>
-                    <td className="tnum">{yuan(x.self_pay_amount_cents)}</td>
-                    <td className="tnum">{yuan(x.reimbursed_amount_cents)}</td>
-                    <td>
-                      <select aria-label={`更新${x.expense_date ?? ""}报销状态`}
-                        className="rounded-md border border-line px-1.5 py-1 text-xs"
-                        value={x.reimbursement_status}
-                        onChange={(e) => quickStatus(x, e.target.value)}>
-                        {Object.entries(REIMBURSE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-                      </select>
-                    </td>
-                    <td>
-                      {x.document_id ? (
-                        <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
-                          href={`/api/documents/${x.document_id}/preview`}>查看</a>
-                      ) : <span className="text-xs text-gray-400">—</span>}
-                    </td>
-                    <td className="whitespace-nowrap">
-                      <button className="mr-2 text-xs text-primary hover:underline" onClick={() => setEditing(x)}>编辑</button>
-                      <button className="text-xs text-red-600 hover:underline" onClick={() => remove(x)}>删除</button>
-                    </td>
+          <>
+            <TableWrap>
+              <table className="w-full min-w-190 text-sm">
+                <thead>
+                  <tr className="border-b border-line text-left text-xs text-ink-secondary">
+                    <th className="py-1.5 font-medium">日期</th>
+                    <th className="font-medium">总费用</th>
+                    <th className="font-medium">自付</th>
+                    <th className="font-medium">医保支付</th>
+                    <th className="font-medium">已报销</th>
+                    <th className="font-medium">报销状态</th>
+                    <th className="font-medium">发票</th>
+                    <th className="font-medium">操作</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </TableWrap>
+                </thead>
+                <tbody>
+                  {items.map((x) => (
+                    <tr key={x.id} className="border-b border-line last:border-0">
+                      <td className="tnum whitespace-nowrap py-2">{x.expense_date ?? "—"}</td>
+                      <td className="tnum whitespace-nowrap font-medium">
+                        {yuan(x.total_amount_cents)}
+                        {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
+                      </td>
+                      <td className="tnum whitespace-nowrap">{yuan(x.self_pay_amount_cents)}</td>
+                      <td className="tnum whitespace-nowrap">{yuan(x.insurance_paid_amount_cents)}</td>
+                      <td className="tnum whitespace-nowrap">{yuan(x.reimbursed_amount_cents)}</td>
+                      <td>
+                        <select aria-label={`更新${x.expense_date ?? ""}报销状态`}
+                          className="rounded-md border border-line px-1.5 py-1 text-xs"
+                          value={x.reimbursement_status}
+                          onChange={(e) => quickStatus(x, e.target.value)}>
+                          {Object.entries(REIMBURSE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                        </select>
+                      </td>
+                      <td>
+                        {x.document_id ? (
+                          <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
+                            href={`/api/documents/${x.document_id}/preview`}>查看</a>
+                        ) : <span className="text-xs text-gray-400">—</span>}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <button className="mr-2 text-xs text-primary hover:underline" onClick={() => setEditing(x)}>编辑</button>
+                        <button className="text-xs text-red-600 hover:underline" onClick={() => remove(x)}>删除</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableWrap>
+            <p className="mt-2 text-right text-xs text-gray-400 sm:hidden">左右滑动查看报销状态与操作 →</p>
+          </>
         )}
       </Card>
 
@@ -208,6 +219,7 @@ function ExpenseForm({ memberId, expense, onSaved, onCancel }: {
     expense_date: expense?.expense_date ?? "",
     total: expense?.total_amount_cents != null ? (expense.total_amount_cents / 100).toFixed(2) : "",
     self_pay: expense?.self_pay_amount_cents != null ? (expense.self_pay_amount_cents / 100).toFixed(2) : "",
+    insurance: expense?.insurance_paid_amount_cents != null ? (expense.insurance_paid_amount_cents / 100).toFixed(2) : "",
     reimbursed: expense?.reimbursed_amount_cents != null ? (expense.reimbursed_amount_cents / 100).toFixed(2) : "",
     reimbursement_status: expense?.reimbursement_status ?? "not_submitted",
     notes: expense?.notes ?? "",
@@ -244,6 +256,7 @@ function ExpenseForm({ memberId, expense, onSaved, onCancel }: {
         expense_date: form.expense_date || null,
         total_amount_cents: parseYuan(form.total, "总费用"),
         self_pay_amount_cents: parseYuan(form.self_pay, "自付金额"),
+        insurance_paid_amount_cents: parseYuan(form.insurance, "医保支付金额"),
         reimbursed_amount_cents: parseYuan(form.reimbursed, "已报销金额"),
         reimbursement_status: form.reimbursement_status,
         notes: form.notes || null,
@@ -286,6 +299,10 @@ function ExpenseForm({ memberId, expense, onSaved, onCancel }: {
         <Field label="自付(元)">
           <input className={inputCls} inputMode="decimal" value={form.self_pay}
             onChange={(e) => setForm({ ...form, self_pay: e.target.value })} />
+        </Field>
+        <Field label="医保支付(元)">
+          <input className={inputCls} inputMode="decimal" placeholder="医保统筹/个账已付" value={form.insurance}
+            onChange={(e) => setForm({ ...form, insurance: e.target.value })} />
         </Field>
         <Field label="已报销(元)">
           <input className={inputCls} inputMode="decimal" placeholder="报销到账后填写" value={form.reimbursed}

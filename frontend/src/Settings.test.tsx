@@ -58,4 +58,59 @@ describe("Settings", () => {
     await waitFor(() =>
       expect(calls.some((c) => c.url === "/api/ai/config" && c.method === "PUT")).toBe(true));
   });
+
+  it("导出到 iPhone 使用 POST 请求体传递备份密码,不拼入 URL", async () => {
+    const exportCalls: { url: string; method: string; body?: string; csrf?: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/system/backup/export-portable") {
+        exportCalls.push({
+          url, method, body: String(init?.body),
+          csrf: (init?.headers as Record<string, string>)?.["X-CSRF-Token"],
+        });
+        return new Response(new Blob(["PK-backup"]), {
+          status: 200,
+          headers: { "Content-Disposition": 'attachment; filename="test.lma-backup"' },
+        });
+      }
+      if (url === "/api/ai/config") {
+        return new Response(JSON.stringify({
+          enabled: false, provider: "none", base_url: "", model: "",
+          allow_remote: false, has_api_key: false, api_key_masked: "", source: "env",
+        }));
+      }
+      if (url === "/api/meta") {
+        return new Response(JSON.stringify({
+          archive_backend: "paperless", medical_analysis_provider: "medme",
+          fhir_mapping_version: "r4-local-v1", ai: { enabled: false, provider: "none", remote_allowed: false },
+        }));
+      }
+      if (url === "/api/system/info") {
+        return new Response(JSON.stringify({
+          version: "0.2.1", archive: { backend: "paperless", ok: true, detail: null },
+          analysis: { active_provider: "medme+rules", medme_available: true },
+          storage: { db_size_bytes: 1024, disk_free_bytes: 1024 ** 3, documents: 0, encounters: 0, observations: 0 },
+          demo_loaded: false,
+        }));
+      }
+      return new Response(JSON.stringify([]));
+    }));
+    vi.stubGlobal("URL", Object.assign(URL, {
+      createObjectURL: vi.fn(() => "blob:mock"),
+      revokeObjectURL: vi.fn(),
+    }));
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<Settings members={[]} onMembersChange={() => {}} />);
+    const user = userEvent.setup();
+    const pwInput = await screen.findByPlaceholderText("备份密码(可选,AES 加密)");
+    await user.type(pwInput, "portable-secret-1");
+    await user.click(screen.getByRole("button", { name: "导出到 iPhone" }));
+    await waitFor(() => expect(exportCalls.length).toBe(1));
+    expect(exportCalls[0].method).toBe("POST");
+    expect(exportCalls[0].url).not.toContain("portable-secret-1");
+    expect(exportCalls[0].csrf).toBe("t");
+    expect(JSON.parse(exportCalls[0].body!)).toEqual({ password: "portable-secret-1" });
+    clickSpy.mockRestore();
+  });
 });

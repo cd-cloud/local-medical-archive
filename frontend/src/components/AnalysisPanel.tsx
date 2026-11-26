@@ -26,7 +26,7 @@ type Run = {
 
 type CandidateEdit = {
   name?: string; value?: string; unit?: string;
-  ref_low?: string; ref_high?: string; amount?: string; self_pay?: string;
+  ref_low?: string; ref_high?: string; amount?: string; self_pay?: string; insurance?: string;
 };
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -102,7 +102,7 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
     if (!edit) return overrides;
     const numFields: [string | undefined, string][] = [
       [edit.value, "数值"], [edit.ref_low, "参考下限"], [edit.ref_high, "参考上限"],
-      [edit.amount, "金额"], [edit.self_pay, "自付金额"],
+      [edit.amount, "金额"], [edit.self_pay, "自付金额"], [edit.insurance, "医保金额"],
     ];
     for (const [raw, label] of numFields) {
       if (raw !== undefined && raw.trim() !== "" && !Number.isFinite(Number(raw))) {
@@ -118,6 +118,7 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
     } else if (cand.kind === "expense") {
       if (edit.amount !== undefined && edit.amount !== "") overrides.amount_yuan = edit.amount;
       if (edit.self_pay !== undefined) overrides.self_pay_yuan = edit.self_pay || null;
+      if (edit.insurance !== undefined) overrides.insurance_paid_yuan = edit.insurance || null;
     }
     return overrides;
   }
@@ -191,7 +192,8 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
       case "condition_link": return String(v.name ?? "");
       case "expense":
         return `总费用 ${v.amount_yuan ?? "?"} 元` +
-          (v.self_pay_yuan != null ? `(自付 ${v.self_pay_yuan} 元)` : "");
+          (v.self_pay_yuan != null ? ` · 自付 ${v.self_pay_yuan} 元` : "") +
+          (v.insurance_paid_yuan != null ? ` · 医保 ${v.insurance_paid_yuan} 元` : "");
       default: return JSON.stringify(v);
     }
   }
@@ -281,7 +283,9 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
           {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
           {run && run.status === "failed" && (
             <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              分析未完成({run.error_code})。可对照左侧原件手工整理,或稍后重试。
+              {run.error_code === "no_ocr_text" || run.error_code === "no_input"
+                ? "未能从原件识别出文字。若是照片或扫描件,可点击上方「重新识别原文」后再点「重新分析」,或对照左侧原件手工录入。"
+                : "本次自动分析未完成,已确认的正式记录不受影响。可点击「重新分析」重试,或对照左侧原件手工录入。"}
               {run.output?.warnings?.map((w, i) => <p key={i} className="mt-1 text-xs">{w}</p>)}
             </div>
           )}
@@ -309,7 +313,7 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
                     )}
                   </div>
                   {c.kind === "observation" && !confirmed.has(i) && !rejected.has(i) && (
-                    <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+                    <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-6">
                       <input className="col-span-2 rounded border border-line px-1.5 py-1 text-xs sm:col-span-2"
                         placeholder="指标名称" aria-label={`候选${i + 1}名称`}
                         value={edits[i]?.name ?? String(c.value.name ?? "")}
@@ -326,6 +330,10 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
                         placeholder="参考下限" aria-label={`候选${i + 1}参考下限`}
                         value={edits[i]?.ref_low ?? (c.value.reference_low != null ? String(c.value.reference_low) : "")}
                         onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], ref_low: e.target.value } })} />
+                      <input className="rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="参考上限" aria-label={`候选${i + 1}参考上限`}
+                        value={edits[i]?.ref_high ?? (c.value.reference_high != null ? String(c.value.reference_high) : "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], ref_high: e.target.value } })} />
                     </div>
                   )}
                   {c.kind === "expense" && !confirmed.has(i) && !rejected.has(i) && (
@@ -346,6 +354,14 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
                           onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], self_pay: e.target.value } })} />
                         元
                       </label>
+                      <label className="flex items-center gap-1 text-xs text-ink-secondary">
+                        医保
+                        <input className="w-24 rounded border border-line px-1.5 py-1 text-xs"
+                          placeholder="可选" aria-label={`候选${i + 1}医保金额`}
+                          value={edits[i]?.insurance ?? (c.value.insurance_paid_yuan != null ? String(c.value.insurance_paid_yuan) : "")}
+                          onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], insurance: e.target.value } })} />
+                        元
+                      </label>
                     </div>
                   )}
                 </li>
@@ -357,6 +373,9 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
               没有提取到候选,可在「指标 / 费用」页对照左侧原件手工录入。
             </p>
           )}
+          <div className="flex justify-end pt-1">
+            <Button variant="ghost" onClick={onClose}>关闭</Button>
+          </div>
         </div>
       </div>
     </Modal>

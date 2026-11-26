@@ -8,14 +8,15 @@ TOOLS="$ROOT/.tools"
 LIMA_VERSION="2.3.0"
 DOCKER_VERSION="28.5.1"
 COMPOSE_VERSION="5.8.0"
+BUILDX_VERSION="0.29.1"
 
 mkdir -p "$TOOLS"
 cd "$TOOLS"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
-  arm64|aarch64) LIMA_ARCH="arm64"; DOCKER_ARCH="aarch64" ;;
-  x86_64) LIMA_ARCH="x86_64"; DOCKER_ARCH="x86_64" ;;
+  arm64|aarch64) LIMA_ARCH="arm64"; DOCKER_ARCH="aarch64"; BUILDX_ARCH="arm64" ;;
+  x86_64) LIMA_ARCH="x86_64"; DOCKER_ARCH="x86_64"; BUILDX_ARCH="amd64" ;;
   *) echo "不支持的 macOS 架构: $ARCH" >&2; exit 1 ;;
 esac
 
@@ -39,6 +40,14 @@ if [ ! -x docker-config/cli-plugins/docker-compose ]; then
   curl -sSfL -o docker-config/cli-plugins/docker-compose \
     "https://github.com/docker/compose/releases/download/v$COMPOSE_VERSION/docker-compose-darwin-$DOCKER_ARCH"
   chmod +x docker-config/cli-plugins/docker-compose
+fi
+
+if [ ! -x docker-config/cli-plugins/docker-buildx ]; then
+  echo "下载 Buildx 构建插件 $BUILDX_VERSION(启用镜像缓存,大幅缩短后续启动耗时)…"
+  mkdir -p docker-config/cli-plugins
+  curl -sSfL -o docker-config/cli-plugins/docker-buildx \
+    "https://github.com/docker/buildx/releases/download/v$BUILDX_VERSION/buildx-v$BUILDX_VERSION.darwin-$BUILDX_ARCH"
+  chmod +x docker-config/cli-plugins/docker-buildx
 fi
 
 export LIMA_HOME="$TOOLS/lima"

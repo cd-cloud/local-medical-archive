@@ -40,6 +40,16 @@
                ReferencedContainer = "container:MedArchive.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "AA0000000000000000U1B5"
+               BuildableName = "MedArchiveUITests.xctest"
+               BlueprintName = "MedArchiveUITests"
+               ReferencedContainer = "container:MedArchive.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

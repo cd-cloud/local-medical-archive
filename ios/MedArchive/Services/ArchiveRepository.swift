@@ -282,7 +282,7 @@ struct ArchiveRepository {
 
     func loadDemoIfNeeded() {
         let members = (try? context.fetch(FetchDescriptor<FamilyMember>())) ?? []
-        guard members.isEmpty else { return }
+        guard !members.contains(where: { $0.notes == "虚构演示数据" }) else { return }
         let m = FamilyMember(displayName: "妈妈(演示)", birthYear: 1958, notes: "虚构演示数据")
         context.insert(m)
         let enc = Encounter(
@@ -321,6 +321,29 @@ struct ArchiveRepository {
         let t2 = findOrCreateCondition(name: "高血压")
         t1.encounterIDs.append(enc.id)
         t2.encounterIDs.append(enc.id)
+        try? context.save()
+    }
+
+    func clearDemoData() {
+        let members = (try? context.fetch(FetchDescriptor<FamilyMember>())) ?? []
+        let demoMembers = members.filter { $0.notes == "虚构演示数据" }
+        guard !demoMembers.isEmpty else { return }
+        let demoEncIDs = Set(demoMembers.flatMap { $0.encounters.map(\.id) })
+        let demoDocs = demoMembers.flatMap { $0.documents }
+        let demoDocIDs = Set(demoDocs.map(\.id))
+        let store = DocumentStore()
+        for doc in demoDocs {
+            store.delete(storedFileName: doc.storedFileName)
+            context.delete(doc)
+        }
+        for m in demoMembers {
+            context.delete(m)
+        }
+        let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        for tag in tags {
+            tag.encounterIDs.removeAll { demoEncIDs.contains($0) }
+            tag.documentIDs.removeAll { demoDocIDs.contains($0) }
+        }
         try? context.save()
     }
 }
