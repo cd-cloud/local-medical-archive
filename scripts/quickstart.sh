@@ -50,12 +50,24 @@ echo "== 1/5 检查 $APP_ENV_FILE 密钥(仅替换空值或 change-me)"
 replace_secret APP_SECRET_KEY
 replace_secret PAPERLESS_ADMIN_PASSWORD
 replace_secret PAPERLESS_SECRET_KEY
-# 记录部署模式,供备份/恢复/双击启动器自动沿用同一 Compose 文件
-if grep -qE '^DEPLOY_MODE=' "$APP_ENV_FILE"; then
-  sed "s|^DEPLOY_MODE=.*|DEPLOY_MODE=${DEPLOY_MODE}|" "$APP_ENV_FILE" > "$APP_ENV_FILE.tmp" && mv "$APP_ENV_FILE.tmp" "$APP_ENV_FILE"
-else
-  printf '\nDEPLOY_MODE=%s\n' "$DEPLOY_MODE" >> "$APP_ENV_FILE"
-fi
+persist_setting() {
+  local key="$1"
+  local val="${!key:-}"
+  [ -z "$val" ] && return 0
+  if grep -qE "^${key}=" "$APP_ENV_FILE"; then
+    sed "s|^${key}=.*|${key}=${val}|" "$APP_ENV_FILE" > "$APP_ENV_FILE.tmp" && mv "$APP_ENV_FILE.tmp" "$APP_ENV_FILE"
+  else
+    printf '\n%s=%s\n' "$key" "$val" >> "$APP_ENV_FILE"
+  fi
+}
+
+# 记录部署模式与显式传入的端口/镜像配置,供备份/恢复/双击启动器自动沿用
+persist_setting DEPLOY_MODE
+persist_setting APP_PORT
+persist_setting PAPERLESS_HOST_PORT
+persist_setting GHCR_IMAGE_PREFIX
+persist_setting IMAGE_TAG
+persist_setting BIND_ADDR
 chmod 600 "$APP_ENV_FILE" 2>/dev/null || true
 
 if [ "$DEPLOY_MODE" = "prebuilt" ]; then

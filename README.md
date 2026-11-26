@@ -61,11 +61,15 @@ scripts/quickstart.sh
 
 ```bash
 PREBUILT=1 scripts/quickstart.sh
+# 如需锁定指定版本而非 latest,可执行: PREBUILT=1 IMAGE_TAG=v0.2.2 scripts/quickstart.sh
+# 如 8088 端口被占用,可执行: APP_PORT=9090 PAPERLESS_HOST_PORT=9000 scripts/quickstart.sh
 ```
 
 脚本自动完成:创建 `.env` 并生成随机密钥 → 构建/拉取并启动全栈 → 等待 Paperless 就绪 →
 自动换取 API Token → 重载助手,并**同时验证助手与原件库带 Token 连通**后才宣告完成。
-可重复执行,不会覆盖已有有效密钥。启动后访问 `http://localhost:8088`,按引导创建密码与第一位家庭成员。
+可重复执行,不会覆盖已有有效密钥;首次传入的 `APP_PORT` / `PAPERLESS_HOST_PORT` / `IMAGE_TAG` / `DEPLOY_MODE`
+会自动写入 `.env`,后续双击启动器或重跑脚本无需重复指定。启动后按终端提示的地址(默认 `http://localhost:8088`)访问,
+按引导创建密码与第一位家庭成员。
 
 ### 3. 手动分步启动(可选)
 
