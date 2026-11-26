@@ -117,6 +117,7 @@ export type DocumentRef = {
   ingest_status: string;
   ocr_status: string;
   analysis_status: string;
+  duplicate_of_ref_id?: string | null;
   created_at: string | null;
 };
 

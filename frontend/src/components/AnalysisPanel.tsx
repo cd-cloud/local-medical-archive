@@ -26,7 +26,13 @@ type Run = {
 
 type CandidateEdit = {
   name?: string; value?: string; unit?: string;
-  ref_low?: string; ref_high?: string; amount?: string;
+  ref_low?: string; ref_high?: string; amount?: string; self_pay?: string;
+};
+
+const PROVIDER_LABELS: Record<string, string> = {
+  "medme+rules": "本地智能解析(MedMe + 规则)",
+  medme: "本地智能解析(MedMe)",
+  rule: "本地规则解析",
 };
 
 const KIND_LABELS: Record<string, string> = {
@@ -43,7 +49,10 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
   const [rejected, setRejected] = useState<Set<number>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [edits, setEdits] = useState<Record<number, CandidateEdit>>({});
-  const [leftTab, setLeftTab] = useState<"preview" | "ocr">("preview");
+  const [leftTab, setLeftTab] = useState<"preview" | "ocr">(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      && window.matchMedia("(max-width: 639px)").matches ? "ocr" : "preview"
+  );
   const [ocrText, setOcrText] = useState<string | null>(null);
   const [ocrLoading, setOcrLoading] = useState(false);
 
@@ -88,24 +97,38 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
     }
   }
 
+  function buildOverrides(cand: Candidate, edit?: CandidateEdit): Record<string, unknown> {
+    const overrides: Record<string, unknown> = {};
+    if (!edit) return overrides;
+    const numFields: [string | undefined, string][] = [
+      [edit.value, "数值"], [edit.ref_low, "参考下限"], [edit.ref_high, "参考上限"],
+      [edit.amount, "金额"], [edit.self_pay, "自付金额"],
+    ];
+    for (const [raw, label] of numFields) {
+      if (raw !== undefined && raw.trim() !== "" && !Number.isFinite(Number(raw))) {
+        throw new Error(`${label}格式不正确,请输入数字`);
+      }
+    }
+    if (cand.kind === "observation") {
+      if (edit.name !== undefined) overrides.name = edit.name;
+      if (edit.value !== undefined && edit.value !== "") overrides.value_numeric = Number(edit.value);
+      if (edit.unit !== undefined) overrides.unit = edit.unit || null;
+      if (edit.ref_low !== undefined) overrides.reference_low = edit.ref_low === "" ? null : Number(edit.ref_low);
+      if (edit.ref_high !== undefined) overrides.reference_high = edit.ref_high === "" ? null : Number(edit.ref_high);
+    } else if (cand.kind === "expense") {
+      if (edit.amount !== undefined && edit.amount !== "") overrides.amount_yuan = edit.amount;
+      if (edit.self_pay !== undefined) overrides.self_pay_yuan = edit.self_pay || null;
+    }
+    return overrides;
+  }
+
   async function confirm(idx: number) {
     if (!run) return;
     const cand = run.output?.candidates[idx];
     if (!cand) return;
     try {
-      const edit = edits[idx];
-      const overrides: Record<string, unknown> = {};
-      if (edit) {
-        if (cand.kind === "observation") {
-          if (edit.name !== undefined) overrides.name = edit.name;
-          if (edit.value !== undefined && edit.value !== "") overrides.value_numeric = Number(edit.value);
-          if (edit.unit !== undefined) overrides.unit = edit.unit || null;
-          if (edit.ref_low !== undefined) overrides.reference_low = edit.ref_low === "" ? null : Number(edit.ref_low);
-          if (edit.ref_high !== undefined) overrides.reference_high = edit.ref_high === "" ? null : Number(edit.ref_high);
-        } else if (cand.kind === "expense" && edit.amount !== undefined && edit.amount !== "") {
-          overrides.amount_yuan = edit.amount;
-        }
-      }
+      setError(null);
+      const overrides = buildOverrides(cand, edits[idx]);
       await api.post(`/api/analysis-runs/${run.id}/confirm`, {
         candidate_index: idx, overrides: Object.keys(overrides).length ? overrides : null,
       });
@@ -126,6 +149,34 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
     }
   }
 
+  async function confirmAll() {
+    if (!run) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const overridesByIndex: Record<number, Record<string, unknown>> = {};
+      (run.output?.candidates ?? []).forEach((cand, idx) => {
+        if (confirmed.has(idx) || rejected.has(idx)) return;
+        const ov = buildOverrides(cand, edits[idx]);
+        if (Object.keys(ov).length) overridesByIndex[idx] = ov;
+      });
+      const r = await api.post<{
+        ok: boolean; confirmed_count: number; confirmed_indices: number[];
+        errors: { index: number; reason: string }[];
+      }>(`/api/analysis-runs/${run.id}/confirm-all`, { overrides_by_index: overridesByIndex });
+      setConfirmed(new Set(r.confirmed_indices));
+      if (r.errors.length) {
+        setError(`已确认 ${r.confirmed_count} 项;${r.errors.length} 项需处理:${r.errors[0].reason}`);
+      } else {
+        toast(`已全部确认 ${r.confirmed_count} 项候选`);
+      }
+    } catch (e) {
+      setError(errorMessage(e, "批量确认失败"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function renderValue(c: Candidate): string {
     const v = c.value;
     switch (c.kind) {
@@ -138,12 +189,17 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
           (v.reference_low != null || v.reference_text
             ? ` (参考 ${v.reference_low ?? ""}–${v.reference_high ?? v.reference_text ?? ""})` : "");
       case "condition_link": return String(v.name ?? "");
-      case "expense": return `${v.amount_yuan ?? "?"} 元`;
+      case "expense":
+        return `总费用 ${v.amount_yuan ?? "?"} 元` +
+          (v.self_pay_yuan != null ? `(自付 ${v.self_pay_yuan} 元)` : "");
       default: return JSON.stringify(v);
     }
   }
 
   const isImage = doc?.mime_type?.startsWith("image/");
+  const previewReady = doc?.ingest_status === "consumed";
+  const candidates = run?.output?.candidates ?? [];
+  const pendingCount = candidates.filter((_, i) => !confirmed.has(i) && !rejected.has(i)).length;
 
   return (
     <Modal title={`医疗分析对照 · ${doc?.title ?? doc?.original_filename ?? ""}`} onClose={onClose} size="xl">
@@ -162,12 +218,19 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
               OCR 全文
             </button>
             <span className="flex-1" />
-            <a className="text-xs text-primary hover:underline" target="_blank" rel="noreferrer"
-              href={`/api/documents/${docId}/preview`}>新窗口打开 ↗</a>
+            {previewReady && (
+              <a className="text-xs text-primary hover:underline" target="_blank" rel="noreferrer"
+                href={`/api/documents/${docId}/preview`}>新窗口打开 ↗</a>
+            )}
           </div>
           <div className="relative flex-1 overflow-auto p-2">
             {leftTab === "preview" ? (
-              isImage ? (
+              !previewReady ? (
+                <div className="flex h-64 flex-col items-center justify-center gap-2 px-6 text-center text-xs text-ink-secondary">
+                  <p>单据正在归档与 OCR 识别中,原件就绪后可在此并排对照。</p>
+                  <p className="text-gray-400">可点击「开始分析」或稍后关闭重开本面板。</p>
+                </div>
+              ) : isImage ? (
                 <img src={`/api/documents/${docId}/preview`} alt="单据原件" className="mx-auto max-h-[65vh] object-contain" />
               ) : (
                 <iframe title="单据原件预览" src={`/api/documents/${docId}/preview`}
@@ -186,12 +249,31 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
         {/* 右栏:分析候选 */}
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={analyze} disabled={busy}>
-              {busy ? "分析中…" : run ? "重新分析" : "开始分析"}
+            <Button variant={pendingCount > 0 ? "ghost" : "primary"} onClick={analyze} disabled={busy}>
+              {busy ? "处理中…" : run ? "重新分析" : "开始分析"}
             </Button>
+            {pendingCount > 0 && (
+              <Button onClick={confirmAll} disabled={busy}>
+                全部确认({pendingCount})
+              </Button>
+            )}
+            {previewReady && (
+              <Button variant="subtle" className="!px-2 !py-1.5 text-xs" disabled={busy}
+                title="若单据是早期上传或识别效果不佳,可让原件库重新提取文字"
+                onClick={async () => {
+                  try {
+                    const r = await api.post<{ message: string }>(`/api/documents/${docId}/reprocess-ocr`);
+                    toast(r.message, "info");
+                  } catch (e) {
+                    setError(errorMessage(e));
+                  }
+                }}>
+                重新识别原文
+              </Button>
+            )}
             {run && (
               <span className="text-xs text-ink-secondary">
-                提供方:{run.provider} {run.provider_version}
+                {PROVIDER_LABELS[run.provider] ?? run.provider}
               </span>
             )}
           </div>
@@ -247,12 +329,23 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
                     </div>
                   )}
                   {c.kind === "expense" && !confirmed.has(i) && !rejected.has(i) && (
-                    <div className="mt-2 flex items-center gap-1">
-                      <input className="w-32 rounded border border-line px-1.5 py-1 text-xs"
-                        placeholder="金额(元)" aria-label={`候选${i + 1}金额`}
-                        value={edits[i]?.amount ?? String(c.value.amount_yuan ?? "")}
-                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], amount: e.target.value } })} />
-                      <span className="text-xs text-ink-secondary">元</span>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <label className="flex items-center gap-1 text-xs text-ink-secondary">
+                        总费用
+                        <input className="w-24 rounded border border-line px-1.5 py-1 text-xs"
+                          placeholder="0.00" aria-label={`候选${i + 1}金额`}
+                          value={edits[i]?.amount ?? String(c.value.amount_yuan ?? "")}
+                          onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], amount: e.target.value } })} />
+                        元
+                      </label>
+                      <label className="flex items-center gap-1 text-xs text-ink-secondary">
+                        自付
+                        <input className="w-24 rounded border border-line px-1.5 py-1 text-xs"
+                          placeholder="可选" aria-label={`候选${i + 1}自付金额`}
+                          value={edits[i]?.self_pay ?? (c.value.self_pay_yuan != null ? String(c.value.self_pay_yuan) : "")}
+                          onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], self_pay: e.target.value } })} />
+                        元
+                      </label>
                     </div>
                   )}
                 </li>

@@ -10,6 +10,8 @@ services:
       # ALLOW_LAN=false(默认)仅本机;ALLOW_LAN=true 时设 BIND_ADDR=0.0.0.0
       - "${BIND_ADDR:-127.0.0.1}:${APP_PORT:-8088}:8088"
     env_file: ${APP_ENV_FILE:-.env}
+    environment:
+      TZ: ${APP_TIMEZONE:-Asia/Shanghai}
     volumes:
       - assistant-data:/data
     depends_on:
@@ -34,10 +36,12 @@ services:
       # 默认 OCR 语言(单数变量才是默认语言;复数变量只是可选列表)
       PAPERLESS_OCR_LANGUAGE: chi_sim+eng
       PAPERLESS_OCR_LANGUAGES: chi_sim eng
-      # M0 实测:skip 模式下 ghostscript 重编码可能破坏子集化中文字体的
-      # ToUnicode 映射,导致归档文本层乱码;force 对所有页做 OCR,保证可检索。
-      # 个人医疗文档量级下 CPU 开销可接受。详见 docs/adr/0003-ocr-path.md。
-      PAPERLESS_OCR_MODE: force
+      # 高仿真样本实测(见 docs/adr/0003-ocr-path.md):
+      # - skip_no_archive:带文字层的电子 PDF 直接用原生 pdftotext -layout(不经过
+      #   ghostscript,既避免子集化中文字体乱码,又完整保留表格行结构);扫描件/照片仍走 OCR;
+      # - tesseract_pagesegmode=6:按整块逐行识别,避免默认 psm 3 把多列化验单按列拆散。
+      PAPERLESS_OCR_MODE: skip_noarchive
+      PAPERLESS_OCR_USER_ARGS: '{"tesseract_pagesegmode": 6}'
       PAPERLESS_CONSUMER_POLLING: "30"
       PAPERLESS_URL: http://localhost:${PAPERLESS_HOST_PORT:-8000}
     volumes:

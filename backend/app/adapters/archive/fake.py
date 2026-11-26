@@ -105,6 +105,7 @@ class FakeAdapter:
             task_id=task_id,
             state=task["state"],
             archive_document_id=task["doc"] if task["state"] == "success" else None,
+            duplicate_of=task["doc"] if task.get("duplicate") else None,
         )
 
     def search_documents(self, query: str, filters: dict | None = None) -> SearchResult:

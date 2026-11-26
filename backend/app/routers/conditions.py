@@ -48,7 +48,17 @@ def list_conditions(include_inactive: bool = False, db: Session = Depends(get_db
 @router.post("", status_code=201)
 def create_condition(body: ConditionBody, db: Session = Depends(get_db),
                      _=Depends(require_auth)):
-    c = Condition(**body.model_dump())
+    name = body.name.strip()
+    existing = next(
+        (c for c in db.query(Condition).all() if c.name.strip().casefold() == name.casefold()),
+        None,
+    )
+    if existing is not None:
+        if not existing.is_active:
+            existing.is_active = True
+            db.commit()
+        return to_dict(existing)
+    c = Condition(**{**body.model_dump(), "name": name})
     db.add(c)
     db.commit()
     audit(db, "condition_create", "condition", c.id)

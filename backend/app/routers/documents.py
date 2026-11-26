@@ -39,6 +39,7 @@ def to_dict(d: DocumentRef) -> dict:
         "ingest_status": d.ingest_status,
         "ocr_status": d.ocr_status,
         "analysis_status": d.analysis_status,
+        "duplicate_of_ref_id": (d.backend_metadata_json or {}).get("duplicate_of_ref_id"),
         "created_at": d.created_at.isoformat() if d.created_at else None,
     }
 
@@ -103,7 +104,9 @@ async def upload(
                 "filename": f.filename,
                 "duplicate": True,
                 "existing_id": ref.id,
-                "message": "相同内容的文件已存在,可选择跳过、关联或保留副本",
+                "existing_encounter_id": ref.encounter_id,
+                "existing_member_id": ref.member_id,
+                "message": "相同内容的原件已归档(单一原件库),可直接查看或归入当前成员",
             })
         else:
             audit(db, "document_upload", "document_ref", ref.id,
@@ -144,6 +147,26 @@ def sync_now(db: Session = Depends(get_db),
     except ArchiveUnavailableError:
         raise HTTPException(status_code=503, detail="归档后端暂不可用") from None
     return {"updated": updated}
+
+
+@router.post("/{doc_id}/reprocess-ocr")
+def reprocess_ocr(doc_id: str, db: Session = Depends(get_db),
+                  adapter: DocumentArchiveAdapter = Depends(get_archive_adapter),
+                  _=Depends(require_auth)):
+    """让归档后端按当前 OCR 配置重新识别原文(不删除原件,不影响已确认结构化记录)。"""
+    ref = db.get(DocumentRef, doc_id)
+    if ref is None or not ref.archive_document_id:
+        raise HTTPException(status_code=404, detail="单据尚未归档")
+    if not hasattr(adapter, "reprocess_document"):
+        raise HTTPException(status_code=400, detail="当前归档后端不支持重新识别")
+    try:
+        adapter.reprocess_document(ref.archive_document_id)  # type: ignore[attr-defined]
+    except ArchiveUnavailableError:
+        raise HTTPException(status_code=503, detail="归档后端暂不可用") from None
+    ref.ocr_status = "reprocessing"
+    db.commit()
+    audit(db, "document_reprocess_ocr", "document_ref", ref.id)
+    return {"ok": True, "message": "已提交重新识别,约 15-30 秒后点击「重新分析」即可看到新结果"}
 
 
 @router.post("/{doc_id}/retry")
@@ -209,6 +232,7 @@ def update_document(doc_id: str, body: AssignBody, db: Session = Depends(get_db)
         raise HTTPException(status_code=404, detail="单据不存在")
     updates = body.model_dump(exclude_unset=True)
 
+    encounter_changed = False
     if "encounter_id" in updates and updates["encounter_id"] is not None:
         enc = db.get(Encounter, updates["encounter_id"])
         if enc is None:
@@ -217,9 +241,20 @@ def update_document(doc_id: str, body: AssignBody, db: Session = Depends(get_db)
             raise HTTPException(status_code=400, detail="单据与就诊属于不同家庭成员")
         if ref.member_id is None:
             ref.member_id = enc.member_id
+        encounter_changed = ref.encounter_id != enc.id
         ref.encounter_id = enc.id
     elif "encounter_id" in updates:
+        encounter_changed = ref.encounter_id is not None
         ref.encounter_id = None
+    if encounter_changed:
+        from ..models import ActionItem, Expense
+
+        db.query(Observation).filter(Observation.document_id == ref.id).update(
+            {"encounter_id": ref.encounter_id})
+        db.query(Expense).filter(Expense.document_id == ref.id).update(
+            {"encounter_id": ref.encounter_id})
+        db.query(ActionItem).filter(ActionItem.source_document_id == ref.id).update(
+            {"encounter_id": ref.encounter_id})
 
     if "member_id" in updates and updates["member_id"] is not None:
         if db.get(FamilyMember, updates["member_id"]) is None:
@@ -261,6 +296,7 @@ def delete_document(doc_id: str, db: Session = Depends(get_db), _=Depends(requir
         ActionItem,
         AnalysisRun,
         DocumentCondition,
+        EncounterCondition,
         Expense,
         Observation,
     )
@@ -270,6 +306,12 @@ def delete_document(doc_id: str, db: Session = Depends(get_db), _=Depends(requir
         raise HTTPException(status_code=404, detail="单据不存在")
     db.query(DocumentCondition).filter(DocumentCondition.document_id == doc_id).delete()
     db.query(AnalysisRun).filter(AnalysisRun.document_id == doc_id).delete()
+    db.query(EncounterCondition).filter(
+        EncounterCondition.source_document_id == doc_id
+    ).update({"source_document_id": None})
+    db.query(DocumentCondition).filter(
+        DocumentCondition.source_document_id == doc_id
+    ).update({"source_document_id": None})
     db.query(Observation).filter(Observation.document_id == doc_id).update({"document_id": None})
     db.query(ActionItem).filter(ActionItem.source_document_id == doc_id).update(
         {"source_document_id": None})

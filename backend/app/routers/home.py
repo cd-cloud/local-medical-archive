@@ -1,11 +1,12 @@
 """首页聚合与就诊摘要(FR-03 / §11.2-A)。"""
-from datetime import datetime, timezone
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from ..auth import require_auth
 from ..db import get_db
+from ..validation import local_now
 from ..models import (
     ActionItem,
     Condition,
@@ -28,7 +29,7 @@ router = APIRouter(prefix="/api", tags=["home"])
 @router.get("/home")
 def home(member_id: str | None = None, db: Session = Depends(get_db), _=Depends(require_auth)):
     """首页:近期就诊、近期与逾期待办、待整理单据、待确认记录、本年费用概览。"""
-    now = datetime.now(timezone.utc)
+    now = local_now()
     year_start = datetime(now.year, 1, 1)
 
     enc_q = db.query(Encounter)

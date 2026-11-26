@@ -1,6 +1,6 @@
 # 第三方组件声明
 
-本项目作为独立程序/服务使用以下组件,**不复制其源代码进本仓库**。
+本项目作为独立程序/服务使用以下组件,**不把第三方组件源码复制进本仓库**(容器构建时按固定版本拉取编译)。
 详细义务分析见 `docs/license-review.md`。
 
 ## 运行时服务(独立容器,HTTP API 通信)
@@ -11,15 +11,16 @@
 | PostgreSQL | 16 | PostgreSQL License | Paperless 元数据 | https://www.postgresql.org |
 | Redis | 7 | RSALv2/SSPLv1(7.4 起)/ 此前 BSD-3 | Paperless 消息代理 | https://redis.io |
 
-## 可选医疗分析模块(桥接子进程)
+## 内置医疗分析模块(桥接子进程,随 assistant 镜像分发)
 
 | 组件 | 版本 | 许可证 | 用途 | 源码 |
 | --- | --- | --- | --- | --- |
 | MedMe parser | 提交 9c9251d(2026-10-16) | AGPL-3.0 | 医疗文档确定性解析(候选提取) | https://github.com/Chesterguan/medme |
 
 `bridge/medme-parse`(本仓库)链接 MedMe parser,以 AGPL-3.0 发布;
-就诊助手主程序不链接它,仅以子进程方式调用。不启动 MedMe 保险箱,
-不产生第二份原件存储。
+就诊助手主程序不链接它,仅以子进程方式调用。不启动 MedMe 保险箱,不产生第二份原件存储。
+assistant 镜像在 `/opt/medme/` 中同时分发该二进制、`LICENSE`(AGPL-3.0 全文)、
+`SOURCE.md`(对应源码声明)及 `bridge-src/`(桥接程序完整源码)。
 
 ## 直接依赖(宽松许可证)
 

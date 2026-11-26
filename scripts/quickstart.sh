@@ -7,23 +7,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-if ! command -v docker >/dev/null 2>&1; then
-  if [ -f scripts/env.sh ]; then
-    # shellcheck disable=SC1091
-    source scripts/env.sh
-  fi
-fi
+# shellcheck disable=SC1091
+source scripts/_compose.sh
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
-  echo "未检测到可用的 Docker Compose。macOS(Apple Silicon)可先运行:" >&2
+  echo "未检测到可用的 Docker Compose。macOS 可先运行:" >&2
   echo "  scripts/setup_docker_env.sh && source scripts/env.sh" >&2
   echo "或安装 Docker Desktop / OrbStack 后重试。" >&2
   exit 1
-fi
-
-export APP_ENV_FILE="${APP_ENV_FILE:-.env}"
-COMPOSE="docker compose --env-file $APP_ENV_FILE"
-if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
-  COMPOSE="$COMPOSE -p $COMPOSE_PROJECT_NAME"
 fi
 
 rand_hex() {
@@ -60,10 +50,22 @@ echo "== 1/5 检查 $APP_ENV_FILE 密钥(仅替换空值或 change-me)"
 replace_secret APP_SECRET_KEY
 replace_secret PAPERLESS_ADMIN_PASSWORD
 replace_secret PAPERLESS_SECRET_KEY
+# 记录部署模式,供备份/恢复/双击启动器自动沿用同一 Compose 文件
+if grep -qE '^DEPLOY_MODE=' "$APP_ENV_FILE"; then
+  sed "s|^DEPLOY_MODE=.*|DEPLOY_MODE=${DEPLOY_MODE}|" "$APP_ENV_FILE" > "$APP_ENV_FILE.tmp" && mv "$APP_ENV_FILE.tmp" "$APP_ENV_FILE"
+else
+  printf '\nDEPLOY_MODE=%s\n' "$DEPLOY_MODE" >> "$APP_ENV_FILE"
+fi
 chmod 600 "$APP_ENV_FILE" 2>/dev/null || true
 
-echo "== 2/5 构建并启动容器(首次构建包含中文 OCR 与 MedMe 解析器,耗时较长)"
-$COMPOSE up -d --build
+if [ "$DEPLOY_MODE" = "prebuilt" ]; then
+  echo "== 2/5 拉取预构建镜像并启动容器(免本地编译)"
+  $COMPOSE pull
+  $COMPOSE up -d
+else
+  echo "== 2/5 构建并启动容器(首次构建包含中文 OCR 与 MedMe 解析器,耗时较长)"
+  $COMPOSE up -d --build
+fi
 
 echo "== 3/5 等待 Paperless 就绪…"
 ready=0
@@ -127,21 +129,32 @@ print(json.loads(urllib.request.urlopen(req, timeout=10).read())["token"])
   $COMPOSE up -d assistant >/dev/null
 fi
 
-echo "== 5/5 等待就诊助手就绪…"
+echo "== 5/5 等待就诊助手与原件库全部就绪…"
 app_port="$(grep -E '^APP_PORT=' "$APP_ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
 app_port="${app_port:-8088}"
-health_ok=0
-for _ in $(seq 1 40); do
-  if $COMPOSE exec -T assistant python -c \
-    "import urllib.request; urllib.request.urlopen('http://localhost:8088/api/health', timeout=3)" \
-    >/dev/null 2>&1; then
-    health_ok=1
-    break
+consecutive_ok=0
+for _ in $(seq 1 100); do
+  paperless_cid="$($COMPOSE ps -q paperless 2>/dev/null || true)"
+  paperless_running="$(docker inspect -f '{{.State.Running}}' "$paperless_cid" 2>/dev/null || echo false)"
+  # 连续 3 次同时满足:Paperless 容器运行中 + 助手 HTTP 就绪 + 助手带 Token 访问归档库正常
+  # (防止 Paperless 启动自检失败退出前的短暂响应被误判为就绪)
+  if [ "$paperless_running" = "true" ] && $COMPOSE exec -T assistant python -c '
+import urllib.request
+from app.deps import get_archive_adapter
+urllib.request.urlopen("http://localhost:8088/api/health", timeout=3)
+h = get_archive_adapter().healthcheck()
+if not h.ok:
+    raise SystemExit(h.detail or "archive not ready")
+' >/dev/null 2>&1; then
+    consecutive_ok=$((consecutive_ok + 1))
+    [ "$consecutive_ok" -ge 3 ] && break
+  else
+    consecutive_ok=0
   fi
-  sleep 2
+  sleep 3
 done
-if [ "$health_ok" != "1" ]; then
-  echo "就诊助手未就绪,请查看日志: $COMPOSE logs assistant" >&2
+if [ "$consecutive_ok" -lt 3 ]; then
+  echo "服务未完全就绪,请查看日志: $COMPOSE logs assistant paperless" >&2
   exit 1
 fi
 

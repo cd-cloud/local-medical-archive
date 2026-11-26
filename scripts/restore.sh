@@ -15,10 +15,8 @@ SRC="${1:?用法: scripts/restore.sh <备份目录> [--wipe]}"
 WIPE="${2:-}"
 [ -f "$SRC/manifest.json" ] || { echo "缺少 manifest.json,不是有效备份目录" >&2; exit 2; }
 
-COMPOSE="docker compose --env-file ${APP_ENV_FILE:-.env}"
-if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
-  COMPOSE="$COMPOSE -p $COMPOSE_PROJECT_NAME"
-fi
+# shellcheck disable=SC1091
+source scripts/_compose.sh
 
 echo "校验备份完整性…"
 if command -v shasum >/dev/null 2>&1; then

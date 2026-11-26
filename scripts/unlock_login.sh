@@ -6,10 +6,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-COMPOSE="docker compose --env-file ${APP_ENV_FILE:-.env}"
-if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
-  COMPOSE="$COMPOSE -p $COMPOSE_PROJECT_NAME"
-fi
+# shellcheck disable=SC1091
+source scripts/_compose.sh
 
 $COMPOSE exec -T assistant python - <<'PY'
 from datetime import datetime, timedelta, timezone

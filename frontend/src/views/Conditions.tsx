@@ -171,9 +171,12 @@ function ConditionForm({ condition, onClose, onSaved }: {
   const [aliases, setAliases] = useState(condition?.aliases.join(", ") ?? "");
   const [active, setActive] = useState(condition?.is_active ?? true);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   async function save() {
     if (!name.trim()) { setError("名称不能为空"); return; }
+    setBusy(true);
+    setError(null);
     try {
       const payload = {
         name: name.trim(),
@@ -186,6 +189,7 @@ function ConditionForm({ condition, onClose, onSaved }: {
       onSaved();
     } catch (e) {
       setError(errorMessage(e));
+      setBusy(false);
     }
   }
 
@@ -208,8 +212,8 @@ function ConditionForm({ condition, onClose, onSaved }: {
         )}
         {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
         <div className="flex justify-end gap-2 pt-1">
-          <Button variant="ghost" onClick={onClose}>取消</Button>
-          <Button onClick={save}>保存</Button>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>取消</Button>
+          <Button onClick={save} disabled={busy}>{busy ? "保存中…" : "保存"}</Button>
         </div>
       </div>
     </Modal>

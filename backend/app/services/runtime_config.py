@@ -75,6 +75,32 @@ def get_ai_provider_for_db(db: Session) -> AIProvider:
     return build_provider_from_config(get_effective_ai_config(db))
 
 
+def _effective_url(provider: str, base_url: str) -> str:
+    preset = PROVIDER_PRESETS.get(provider, {})
+    return (base_url or preset.get("base_url", "")).strip().rstrip("/")
+
+
+def resolve_api_key(
+    current: dict,
+    *,
+    provider: str,
+    base_url: str,
+    api_key: str | None,
+    clear_api_key: bool = False,
+) -> str:
+    """密钥不跨提供方/端点复用:切换端点且未显式输入新 Key 时清空旧 Key。"""
+    if clear_api_key:
+        return ""
+    if api_key and api_key.strip():
+        return api_key.strip()
+    endpoint_changed = (
+        current.get("provider") != provider
+        or _effective_url(current.get("provider", ""), current.get("base_url") or "")
+        != _effective_url(provider, base_url)
+    )
+    return "" if endpoint_changed else (current.get("api_key") or "")
+
+
 def save_ai_config(
     db: Session,
     *,
@@ -89,11 +115,15 @@ def save_ai_config(
     if provider not in _VALID_PROVIDERS:
         raise ValueError("不支持的 AI 提供方")
     current = get_effective_ai_config(db)
-    key = current["api_key"]
-    if clear_api_key:
-        key = ""
-    elif api_key:
-        key = api_key.strip()
+    key = resolve_api_key(
+        current, provider=provider, base_url=base_url,
+        api_key=api_key, clear_api_key=clear_api_key,
+    )
+    if enabled and provider != "none" and not key and current.get("api_key") and not clear_api_key:
+        from ..adapters.ai.openai_compat import is_local_endpoint
+
+        if not is_local_endpoint(_effective_url(provider, base_url)):
+            raise ValueError("已切换 AI 提供方或地址,请填写该服务对应的 API Key(旧密钥不会跨服务复用)")
 
     candidate = {
         **current,

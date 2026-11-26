@@ -27,24 +27,37 @@ Paperless-ngx + PostgreSQL + Redis(容器)
 
 ## 安装与启动
 
-### 1. 容器环境(二选一)
+### 1. macOS 双击启动(适合不熟悉命令行的用户)
 
-- **自带环境(免 Docker Desktop、免 sudo,macOS Apple Silicon)**:`scripts/setup_docker_env.sh`
-  (Lima + Docker 客户端,全部在项目 `.tools/` 内),之后 `source scripts/env.sh`;
-- 或安装 Docker Desktop / OrbStack(macOS/Windows)或系统 Docker Engine + Compose 插件(Linux/NAS)。
+在项目文件夹中直接双击 **`启动就诊档案.command`**:
+- 首次运行会自动在项目内准备容器环境(免 Docker Desktop、免 sudo,支持 Apple Silicon 与 Intel Mac),
+  完成构建与密钥引导后**自动在浏览器打开** `http://localhost:8088`;
+- **日常双击**直接唤醒已有容器,不重复构建镜像,几秒内打开;
+- 需要暂停时双击 **`停止就诊档案.command`**(数据完整保留,下次双击启动即可继续)。
 
-### 2. 一键启动(推荐)
+> **首次双击被 macOS 拦截时**:如果是从 GitHub 下载 ZIP 解压得到项目,macOS 首次可能提示
+> "无法验证开发者"。请在 `启动就诊档案.command` 上**右键 → 打开 → 打开**(仅需操作一次),
+> 或在项目目录执行一次 `xattr -dr com.apple.quarantine .`。
+
+### 2. 命令行一键启动(macOS / Linux / NAS)
+
+- **容器环境**:安装 Docker Desktop / OrbStack / Docker Engine + Compose 插件;
+  macOS 也可运行 `scripts/setup_docker_env.sh && source scripts/env.sh` 使用项目内置环境;
+- **一键启动(本地构建)**:
 
 ```bash
 scripts/quickstart.sh
 ```
 
-脚本自动完成:创建 `.env` 并生成随机密钥 → 构建并启动全栈 → 等待 Paperless 就绪 →
-自动换取 API Token 并写入 `.env` → 重载助手并做健康检查。可重复执行,不会覆盖已有有效密钥。
+- **免编译启动(拉取 GHCR 预构建多架构镜像,无需 Rust/Node 构建)**:
 
-首次构建需下载镜像并编译内置 MedMe 解析器,耗时较长;之后增量启动很快。
-启动完成后访问 `http://localhost:8088`,创建本地管理员密码(至少 8 位),
-按引导添加第一位家庭成员(或一键载入虚构演示数据体验)。
+```bash
+PREBUILT=1 scripts/quickstart.sh
+```
+
+脚本自动完成:创建 `.env` 并生成随机密钥 → 构建/拉取并启动全栈 → 等待 Paperless 就绪 →
+自动换取 API Token → 重载助手,并**同时验证助手与原件库带 Token 连通**后才宣告完成。
+可重复执行,不会覆盖已有有效密钥。启动后访问 `http://localhost:8088`,按引导创建密码与第一位家庭成员。
 
 ### 3. 手动分步启动(可选)
 
@@ -98,15 +111,15 @@ scripts/restore.sh backups/<时间戳>   # 校验完整性后恢复(已有数据
 
 ## 中文 OCR 与医疗分析
 
-- OCR:Paperless + Tesseract `chi_sim+eng`(语言包由 `deploy/paperless/Dockerfile`
-  安装);`PAPERLESS_OCR_MODE=force`——实测 skip 模式下部分中文 PDF 归档后文本层
-  乱码,原因见 `docs/adr/0003-ocr-path.md`;
-- 已知限制:tesseract 对罕用字可能误识(如"肌酐"→"肌梧"),扫描件清晰度直接影响
-  识别率;**OCR 文本用于检索,字段级医疗信息必须人工确认**;
-- 医疗分析:助手镜像已内置 `medme-parse-bridge`(`/opt/medme/medme-parse-bridge`),
-  默认启用 `MEDICAL_ANALYSIS_PROVIDER=medme` + `MEDME_ANALYSIS_ENABLED=true`;
-  桥接不可用或设为 `rules` 时自动使用正则规则兜底。配置键为 `MEDME_BRIDGE_PATH`
-  (兼容旧版文档写法 `MEDME_ANALYSIS_URL`);
+- OCR:Paperless + Tesseract `chi_sim+eng`。默认 `PAPERLESS_OCR_MODE=skip_noarchive`:
+  电子 PDF 直接读取原生文字层(保留表格行与药名,不经 Ghostscript 重编码);
+  手机照片/扫描件走 Tesseract `--psm 6` 逐行识别(避免多列表格按列拆散),
+  详见 `docs/adr/0003-ocr-path.md`;
+- 已知限制:tesseract 对罕用字可能误识,扫描件清晰度直接影响识别率;
+  **OCR 文本用于检索与候选提取,字段级医疗信息必须人工确认**;
+- 医疗分析:镜像内置 `medme-parse-bridge`,默认启用 **MedMe + 规则组合解析**
+  (MedMe 负责指标标准名/LOINC,规则补全医院、发票总费用/自付/医保金额与漏提指标);
+  桥接不可用时自动回退纯规则解析。配置键为 `MEDME_BRIDGE_PATH`(兼容 `MEDME_ANALYSIS_URL`);
 - 单据分析面板支持**左侧原件预览 / OCR 全文与右侧候选并排对照**,可修正指标名、数值、
   单位、参考区间后再确认;重新分析不会覆盖已确认数据。
 

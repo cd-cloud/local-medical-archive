@@ -1,0 +1,71 @@
+# 免编译部署:直接拉取 GHCR 预构建多架构镜像(amd64 / arm64),无需本地 Rust/Node 构建。
+# 用法: docker compose -f docker-compose.prebuilt.yml pull && docker compose -f docker-compose.prebuilt.yml up -d
+# 注意:拉取后仍需运行一次 Token 引导(或直接执行 APP_ENV_FILE=.env PREBUILT=1 scripts/quickstart.sh)。
+services:
+  assistant:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/cd-cloud/local-medical-archive}/assistant:${IMAGE_TAG:-latest}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${APP_PORT:-8088}:8088"
+    env_file: ${APP_ENV_FILE:-.env}
+    environment:
+      TZ: ${APP_TIMEZONE:-Asia/Shanghai}
+      MEDME_BRIDGE_PATH: /opt/medme/medme-parse-bridge
+    volumes:
+      - assistant-data:/data
+    depends_on:
+      paperless:
+        condition: service_started
+    restart: unless-stopped
+
+  paperless:
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/cd-cloud/local-medical-archive}/paperless:${IMAGE_TAG:-latest}
+    env_file: ${APP_ENV_FILE:-.env}
+    ports:
+      - "127.0.0.1:${PAPERLESS_HOST_PORT:-8000}:8000"
+    environment:
+      PAPERLESS_REDIS: redis://broker:6379
+      PAPERLESS_DBHOST: db
+      PAPERLESS_DBNAME: paperless
+      PAPERLESS_DBUSER: paperless
+      PAPERLESS_DBPASS: paperless
+      PAPERLESS_TIME_ZONE: ${APP_TIMEZONE:-Asia/Shanghai}
+      PAPERLESS_OCR_LANGUAGE: chi_sim+eng
+      PAPERLESS_OCR_LANGUAGES: chi_sim eng
+      PAPERLESS_OCR_MODE: skip_noarchive
+      PAPERLESS_OCR_USER_ARGS: '{"tesseract_pagesegmode": 6}'
+      PAPERLESS_CONSUMER_POLLING: "30"
+      PAPERLESS_URL: http://localhost:${PAPERLESS_HOST_PORT:-8000}
+    volumes:
+      - paperless-data:/usr/src/paperless/data
+      - paperless-media:/usr/src/paperless/media
+      - paperless-export:/usr/src/paperless/export
+      - paperless-consume:/usr/src/paperless/consume
+    depends_on:
+      - db
+      - broker
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: paperless
+      POSTGRES_USER: paperless
+      POSTGRES_PASSWORD: paperless
+    volumes:
+      - paperless-db:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  broker:
+    image: redis:7-alpine
+    volumes:
+      - paperless-redis:/data
+    restart: unless-stopped
+
+volumes:
+  assistant-data:
+  paperless-data:
+  paperless-media:
+  paperless-export:
+  paperless-consume:
+  paperless-db:
+  paperless-redis:

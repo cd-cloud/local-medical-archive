@@ -35,7 +35,7 @@ def _contains(column, value: str):
     return column.contains(_escape_like(value), autoescape=True)
 
 
-from ..validation import parse_date as _parse_date
+from ..validation import inclusive_end, parse_date as _parse_date
 
 
 @router.get("/structured")
@@ -58,7 +58,8 @@ def structured_search(
     _=Depends(require_auth),
 ):
     """组合筛选。结果按实体分组:encounters / documents / observations / action_items / expenses。"""
-    df, dt = _parse_date(date_from), _parse_date(date_to)
+    df = _parse_date(date_from)
+    dt = inclusive_end(_parse_date(date_to))
 
     # 就诊
     eq = db.query(Encounter)
@@ -73,7 +74,7 @@ def structured_search(
     if df:
         eq = eq.filter(Encounter.encounter_date >= df)
     if dt:
-        eq = eq.filter(Encounter.encounter_date <= dt)
+        eq = eq.filter(Encounter.encounter_date < dt)
     if condition_id:
         sub = db.query(EncounterCondition.encounter_id).filter(
             EncounterCondition.condition_id == condition_id)
@@ -95,6 +96,10 @@ def structured_search(
         dq = dq.filter(DocumentRef.document_type == document_type)
     if hospital:
         dq = dq.filter(_contains(DocumentRef.hospital, hospital))
+    if df:
+        dq = dq.filter(DocumentRef.document_date >= df)
+    if dt:
+        dq = dq.filter(DocumentRef.document_date < dt)
     if condition_id:
         sub = db.query(DocumentCondition.document_id).filter(
             DocumentCondition.condition_id == condition_id)
@@ -120,7 +125,7 @@ def structured_search(
     if df:
         oq = oq.filter(Observation.observed_at >= df)
     if dt:
-        oq = oq.filter(Observation.observed_at <= dt)
+        oq = oq.filter(Observation.observed_at < dt)
     observations = oq.order_by(Observation.observed_at.desc()).limit(100).all()
     indicator_names = {
         i.id: i.canonical_name
@@ -205,37 +210,54 @@ def structured_search(
 def unified_search(
     q: str = Query("", max_length=200),
     member_id: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    hospital: str | None = None,
     db: Session = Depends(get_db),
     archive: DocumentArchiveAdapter = Depends(get_archive_adapter),
     _=Depends(require_auth),
 ):
     """统一搜索:结构化 + 归档后端全文,分组展示,后端不可用时明确降级。"""
-    structured = structured_search(member_id=member_id, keyword=q or None, db=db, _=_)
+    structured = structured_search(
+        member_id=member_id, date_from=date_from, date_to=date_to,
+        hospital=hospital or None, keyword=q or None, db=db, _=_,
+    )
 
     fulltext: dict = {"available": True, "items": []}
     if q:
         try:
             result = archive.search_documents(q)
-            # 反查本地引用,全文结果可跳回受保护预览
-            local_refs = {
-                r.archive_document_id: r.id
-                for r in db.query(DocumentRef).filter(
-                    DocumentRef.archive_document_id.in_(
-                        [d.archive_document_id for d in result.items] or ["-"]
-                    )
+            # 反查本地引用(按成员隔离),全文结果可跳回受保护预览
+            ref_q = db.query(DocumentRef).filter(
+                DocumentRef.archive_document_id.in_(
+                    [d.archive_document_id for d in result.items] or ["-"]
                 )
-            }
-            fulltext["items"] = [
-                {
+            )
+            if member_id:
+                ref_q = ref_q.filter(DocumentRef.member_id == member_id)
+            local_refs = {r.archive_document_id: r for r in ref_q}
+            items = []
+            for d in result.items:
+                ref = local_refs.get(d.archive_document_id)
+                if member_id and ref is None:
+                    continue
+                if ref is not None and date_from and (not ref.document_date
+                                                      or ref.document_date.date().isoformat() < date_from):
+                    continue
+                if ref is not None and date_to and (not ref.document_date
+                                                    or ref.document_date.date().isoformat() > date_to):
+                    continue
+                if ref is not None and hospital and hospital not in (ref.hospital or ""):
+                    continue
+                items.append({
                     "archive_backend": d.archive_backend,
                     "archive_document_id": d.archive_document_id,
                     "title": d.title,
                     "document_date": d.document_date,
-                    "local_document_id": local_refs.get(d.archive_document_id),
-                }
-                for d in result.items
-            ]
+                    "local_document_id": ref.id if ref else None,
+                })
+            fulltext["items"] = items
         except ArchiveUnavailableError:
             fulltext = {"available": False, "items": [],
-                        "message": "归档后端暂不可用,全文搜索暂不可用;结构化搜索不受影响。"}
+                        "message": "归档后端暂不可用或查询失败,全文搜索已降级;结构化搜索不受影响。"}
     return {"keyword": q, "structured": structured, "fulltext": fulltext}

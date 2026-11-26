@@ -11,7 +11,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .base import AnalysisResult, Candidate, DocumentReference, SourceSpan
+from .base import (
+    AnalysisResult,
+    Candidate,
+    DocumentReference,
+    SourceSpan,
+    is_noise_lab_name,
+    normalize_ocr_unit,
+)
 
 # MedMe doc_type → 本项目单据类型
 _DOC_TYPE_MAP = {
@@ -122,20 +129,25 @@ class MedMeAdapter:
             # 有 LOINC 或参考区间的才是检验指标候选
             if not (lab.get("loinc") or lab.get("ref_low") is not None):
                 continue
+            name = lab.get("canonical_name") or lab.get("raw_name")
+            if is_noise_lab_name(name) or lab.get("value_num") is None:
+                continue
             candidates.append(
                 Candidate(
                     kind="observation",
                     value={
-                        "name": lab.get("canonical_name") or lab.get("raw_name"),
+                        "name": name,
                         "raw_name": lab.get("raw_name"),
                         "value_numeric": lab.get("value_num"),
-                        "unit": lab.get("unit_raw"),
+                        "unit": normalize_ocr_unit(
+                            lab.get("unit_raw") or lab.get("unit_canonical"), str(name)
+                        ),
                         "reference_low": lab.get("ref_low"),
                         "reference_high": lab.get("ref_high"),
                         "loinc": lab.get("loinc"),
                     },
                     provider=self.provider_name,
-                    provider_version=self._version,
+                    provider_version=self._version or "bundled",
                     confidence=lab.get("confidence"),
                     source=SourceSpan(snippet=lab.get("raw_name")),
                 )

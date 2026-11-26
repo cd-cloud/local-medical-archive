@@ -57,6 +57,7 @@ class TaskStatus:
     state: str  # pending / running / success / failure / unknown
     archive_document_id: str | None = None
     message: str | None = None
+    duplicate_of: str | None = None  # 归档后端判定重复时,已存在的原件 ID
 
 
 @dataclass

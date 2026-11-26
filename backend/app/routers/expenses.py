@@ -159,7 +159,10 @@ def summary(
     db: Session = Depends(get_db),
     _=Depends(require_auth),
 ):
-    """费用汇总(仅已确认)。返回分组键 + 笔数 + 总额/自付/已报销(整数分)。"""
+    """费用汇总(仅已确认)。返回可读分组键 + 笔数 + 总额/自付/已报销(整数分)。"""
+    valid_dims = {"month", "year", "member", "hospital", "condition", "encounter"}
+    if group_by not in valid_dims:
+        raise HTTPException(status_code=400, detail="非法汇总维度")
     q = db.query(Expense).filter(Expense.is_confirmed.is_(True))
     if member_id:
         sub = db.query(Encounter.id).filter(Encounter.member_id == member_id)
@@ -168,47 +171,74 @@ def summary(
         q = q.filter(func.strftime("%Y", Expense.expense_date) == str(year))
     expenses = q.all()
 
-    def key_of(x: Expense) -> str:
-        if group_by == "month":
-            return x.expense_date.strftime("%Y-%m") if x.expense_date else "(无日期)"
-        if group_by == "year":
-            return x.expense_date.strftime("%Y") if x.expense_date else "(无日期)"
-        if group_by == "encounter":
-            return x.encounter_id or "(无就诊)"
-        if group_by == "hospital":
-            enc = db.get(Encounter, x.encounter_id) if x.encounter_id else None
-            return (enc.hospital if enc else None) or "(未知医院)"
-        if group_by == "member":
-            enc = db.get(Encounter, x.encounter_id) if x.encounter_id else None
-            return (enc.member_id if enc else None) or "(未知成员)"
-        if group_by == "condition":
-            if not x.encounter_id:
-                return "(无疾病关联)"
-            links = db.query(EncounterCondition).filter(
-                EncounterCondition.encounter_id == x.encounter_id).all()
-            if not links:
-                return "(无疾病关联)"
-            from ..models import Condition
+    from ..models import Condition, FamilyMember
 
-            names = []
-            for link in links:
-                c = db.get(Condition, link.condition_id)
-                if c:
-                    names.append(c.name)
-            return "、".join(names) if names else "(无疾病关联)"
-        raise HTTPException(status_code=400, detail="非法汇总维度")
+    enc_ids = [x.encounter_id for x in expenses if x.encounter_id]
+    encounters = {
+        e.id: e for e in db.query(Encounter).filter(Encounter.id.in_(enc_ids or ["-"]))
+    }
+    members = {m.id: m for m in db.query(FamilyMember).all()}
+
+    def encounter_label(enc: Encounter | None) -> str:
+        if enc is None:
+            return "(无就诊)"
+        d = enc.encounter_date.date().isoformat() if enc.encounter_date else "未定日期"
+        parts = [d, enc.hospital or "未知医院"]
+        if enc.department:
+            parts.append(enc.department)
+        return " ".join(parts)
+
+    cond_by_enc: dict[str, list[str]] = {}
+    if group_by == "condition" and enc_ids:
+        cond_names = {c.id: c.name for c in db.query(Condition).all()}
+        for link in db.query(EncounterCondition).filter(
+            EncounterCondition.encounter_id.in_(enc_ids)
+        ):
+            name = cond_names.get(link.condition_id)
+            if name:
+                cond_by_enc.setdefault(link.encounter_id, []).append(name)
 
     groups: dict[str, dict] = {}
-    for x in expenses:
-        k = key_of(x)
-        g = groups.setdefault(k, {"key": k, "count": 0, "total_cents": 0,
-                                  "self_pay_cents": 0, "reimbursed_cents": 0})
+
+    def add_to(bucket_id: str, label: str, x: Expense) -> None:
+        g = groups.setdefault(bucket_id, {
+            "key": label, "group_id": bucket_id, "count": 0,
+            "total_cents": 0, "self_pay_cents": 0, "reimbursed_cents": 0,
+        })
         g["count"] += 1
         g["total_cents"] += x.total_amount_cents or 0
         g["self_pay_cents"] += x.self_pay_amount_cents or 0
         g["reimbursed_cents"] += x.reimbursed_amount_cents or 0
+
+    for x in expenses:
+        enc = encounters.get(x.encounter_id) if x.encounter_id else None
+        if group_by == "month":
+            k = x.expense_date.strftime("%Y-%m") if x.expense_date else "(无日期)"
+            add_to(k, k, x)
+        elif group_by == "year":
+            k = x.expense_date.strftime("%Y") if x.expense_date else "(无日期)"
+            add_to(k, k, x)
+        elif group_by == "encounter":
+            add_to(x.encounter_id or "-", encounter_label(enc), x)
+        elif group_by == "hospital":
+            k = (enc.hospital if enc else None) or "(未知医院)"
+            add_to(k, k, x)
+        elif group_by == "member":
+            mid = enc.member_id if enc else "-"
+            label = members[mid].display_name if mid in members else "(未知成员)"
+            add_to(mid, label, x)
+        elif group_by == "condition":
+            names = sorted(set(cond_by_enc.get(x.encounter_id or "", [])))
+            if not names:
+                add_to("-", "(无疾病关联)", x)
+            for name in names:
+                add_to(name, name, x)
+
+    note = "仅含已确认费用。"
+    if group_by == "condition":
+        note += "一次就诊关联多个疾病时,费用分别计入各疾病分组。"
     return {
         "group_by": group_by,
         "groups": sorted(groups.values(), key=lambda g: g["key"], reverse=True),
-        "note": "仅含已确认费用;金额单位为分。",
+        "note": note,
     }

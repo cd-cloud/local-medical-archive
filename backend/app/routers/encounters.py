@@ -208,15 +208,26 @@ def split_encounter(encounter_id: str, body: SplitBody, db: Session = Depends(ge
     )
     db.add(new)
     db.flush()
-    moved = 0
+    moved_ids: list[str] = []
     for doc_id in body.document_ids:
         doc = db.get(DocumentRef, doc_id)
         if doc and doc.encounter_id == encounter_id:
             doc.encounter_id = new.id
-            moved += 1
-    if moved == 0:
+            moved_ids.append(doc.id)
+    if not moved_ids:
         db.rollback()
         raise HTTPException(status_code=400, detail="没有属于该就诊的单据被移动")
+    # 随单据一并迁移其派生的指标、费用与待办,避免滞留在旧就诊
+    db.query(Observation).filter(Observation.document_id.in_(moved_ids)).update(
+        {"encounter_id": new.id}, synchronize_session=False
+    )
+    db.query(Expense).filter(Expense.document_id.in_(moved_ids)).update(
+        {"encounter_id": new.id}, synchronize_session=False
+    )
+    db.query(ActionItem).filter(ActionItem.source_document_id.in_(moved_ids)).update(
+        {"encounter_id": new.id}, synchronize_session=False
+    )
+    moved = len(moved_ids)
     db.commit()
     audit(db, "encounter_split", "encounter", encounter_id, {"new_id": new.id, "moved": moved})
     return {"new_encounter": to_dict(new, moved), "moved": moved}
@@ -263,6 +274,80 @@ def merge_encounter(encounter_id: str, body: MergeBody, db: Session = Depends(ge
     audit(db, "encounter_merge", "encounter", target.id,
           {"source_id": body.source_encounter_id, "moved": moved})
     return {"merged_into": target.id, "documents_moved": moved}
+
+
+class OrganizeBody(BaseModel):
+    member_id: str
+    document_ids: list[str] = Field(min_length=1)
+    encounter_id: str | None = None
+    encounter_date: str | None = None
+    hospital: str | None = None
+    department: str | None = None
+    encounter_type: str = "outpatient"
+    diagnosis_text: str | None = None
+
+
+@router.post("/encounters/organize", status_code=201)
+def organize_documents(body: OrganizeBody, db: Session = Depends(get_db),
+                       _=Depends(require_auth)):
+    """一键整理:把多份单据原子化归入已有就诊,或新建就诊并自动带出单据日期/医院。"""
+    from ..models import FamilyMember
+
+    if db.get(FamilyMember, body.member_id) is None:
+        raise HTTPException(status_code=400, detail="家庭成员不存在")
+    if body.encounter_type not in ENCOUNTER_TYPES:
+        raise HTTPException(status_code=400, detail="非法就诊类型")
+
+    docs = db.query(DocumentRef).filter(DocumentRef.id.in_(body.document_ids)).all()
+    if len(docs) != len(set(body.document_ids)):
+        raise HTTPException(status_code=400, detail="部分单据不存在")
+    for d in docs:
+        if d.member_id is not None and d.member_id != body.member_id:
+            raise HTTPException(status_code=400, detail="所选单据包含其他家庭成员的资料")
+        d.member_id = body.member_id
+
+    if body.encounter_id:
+        enc = db.get(Encounter, body.encounter_id)
+        if enc is None or enc.member_id != body.member_id:
+            raise HTTPException(status_code=400, detail="目标就诊不存在或不属于该成员")
+    else:
+        inferred_date = _parse_date(body.encounter_date) or next(
+            (d.document_date for d in docs if d.document_date), None
+        )
+        inferred_hospital = (body.hospital or "").strip() or next(
+            (d.hospital for d in docs if d.hospital), None
+        )
+        enc = Encounter(
+            member_id=body.member_id,
+            encounter_date=inferred_date,
+            hospital=inferred_hospital,
+            department=(body.department or "").strip() or None,
+            encounter_type=body.encounter_type,
+            diagnosis_text=(body.diagnosis_text or "").strip() or None,
+            source_type="manual",
+        )
+        db.add(enc)
+        db.flush()
+
+    doc_ids = [d.id for d in docs]
+    for d in docs:
+        d.encounter_id = enc.id
+        if d.document_date is None and enc.encounter_date is not None:
+            d.document_date = enc.encounter_date
+        if not d.hospital and enc.hospital:
+            d.hospital = enc.hospital
+    db.query(Observation).filter(Observation.document_id.in_(doc_ids)).update(
+        {"encounter_id": enc.id, "member_id": body.member_id}, synchronize_session=False
+    )
+    db.query(Expense).filter(Expense.document_id.in_(doc_ids)).update(
+        {"encounter_id": enc.id}, synchronize_session=False
+    )
+    db.query(ActionItem).filter(ActionItem.source_document_id.in_(doc_ids)).update(
+        {"encounter_id": enc.id, "member_id": body.member_id}, synchronize_session=False
+    )
+    db.commit()
+    audit(db, "encounter_organize", "encounter", enc.id, {"documents_moved": len(doc_ids)})
+    return {"encounter": to_dict(enc, len(doc_ids)), "documents_moved": len(doc_ids)}
 
 
 @router.get("/timeline")

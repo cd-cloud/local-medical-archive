@@ -130,8 +130,24 @@ class TestArchiveAdapterContract:
     def test_duplicate_upload_does_not_corrupt(self, adapter):
         content = _unique(b"identical synthetic bytes")
         r1 = _upload(adapter, content)
+        id1 = _wait_doc_id(adapter, r1)
+        assert id1 is not None
         r2 = _upload(adapter, content)
-        assert r1.accepted and r2.accepted  # 重复检测语义由集成层提示用户决定
+        assert r2.accepted
+        if r2.task_id:
+            import time
+
+            deadline = time.time() + 120
+            while time.time() < deadline:
+                st = adapter.get_task_status(r2.task_id)
+                if st.state in ("success", "failure"):
+                    break
+                time.sleep(3)
+            # 后端若按原件唯一判重,必须能给出已存在的原件 ID 或失败状态,不得静默损坏
+            if st.state == "failure":
+                assert st.duplicate_of is None or st.duplicate_of == str(id1)
+            elif st.state == "success":
+                assert st.archive_document_id is not None
 
     def test_unavailable_raises_domain_error(self):
         fake = FakeAdapter(available=False)

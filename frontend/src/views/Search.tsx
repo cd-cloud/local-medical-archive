@@ -42,7 +42,6 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
   const [dateTo, setDateTo] = useState("");
   const [hospital, setHospital] = useState("");
   const [result, setResult] = useState<Unified | null>(null);
-  const [structured, setStructured] = useState<Structured | null>(null);
   const [searching, setSearching] = useState(false);
 
   useEffect(() => { setMemberId(defaultMemberId ?? ""); }, [defaultMemberId]);
@@ -53,14 +52,10 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
       const params = new URLSearchParams();
       if (q) params.set("q", q);
       if (memberId) params.set("member_id", memberId);
-      const r = await api.get<Unified>(`/api/search?${params}`);
-      setResult(r);
-      const sp = new URLSearchParams(params);
-      if (dateFrom) sp.set("date_from", dateFrom);
-      if (dateTo) sp.set("date_to", dateTo);
-      if (hospital) sp.set("hospital", hospital);
-      sp.set("keyword", q);
-      setStructured(await api.get<Structured>(`/api/search/structured?${sp}`));
+      if (dateFrom) params.set("date_from", dateFrom);
+      if (dateTo) params.set("date_to", dateTo);
+      if (hospital) params.set("hospital", hospital);
+      setResult(await api.get<Unified>(`/api/search?${params}`));
     } catch (e) {
       toast(errorMessage(e, "搜索失败"), "error");
     } finally {
@@ -68,7 +63,7 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
     }
   }
 
-  const s = structured ?? result?.structured;
+  const s = result?.structured;
 
   return (
     <div>

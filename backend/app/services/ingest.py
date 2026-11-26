@@ -1,14 +1,15 @@
 """上传与归档状态同步。
 
 规则(PRD FR-01 / §9.3):
-- 上传即计算 SHA-256;本地已存在同哈希文档时返回重复提示,由用户决定;
+- 上传即计算 SHA-256;原件唯一:本地或归档后端已有同哈希原件时复用/提示已有记录,
+  不制造第二份原件,也不会产生无法重试的死任务;
 - 归档后端异步消费:本地保存任务状态,后台轮询,重启后恢复;
-- 重试依赖本地导入记录与哈希,不得制造重复档案;
 - 归档后端不可用时抛出 ArchiveUnavailableError,由路由层降级处理。
 """
 from __future__ import annotations
 
 import hashlib
+import io
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -20,8 +21,6 @@ from ..adapters.archive.base import (
 )
 from ..models import DocumentRef
 from ..validation import parse_date
-
-CHUNK = 1024 * 1024
 
 
 def sha256_of(data: bytes) -> str:
@@ -53,12 +52,12 @@ def ingest_file(
 ) -> tuple[DocumentRef, bool]:
     """上传一份文件。返回 (document_ref, is_duplicate)。
 
-    is_duplicate=True 且 allow_duplicate=False 时不创建新记录,
-    由调用方提示用户决定(跳过/关联已有/保留副本)。
+    原件唯一约束:本地已存在同哈希单据时直接返回已有引用(is_duplicate=True),
+    由前端引导查看或认领;归档后端侧判重则由 sync_pending 复用已有原件 ID。
     """
     digest = sha256_of(data)
     existing = find_by_sha256(db, digest)
-    if existing is not None and not allow_duplicate:
+    if existing is not None:
         return existing, True
 
     meta = ArchiveDocumentMeta(
@@ -68,8 +67,6 @@ def ingest_file(
         document_type=document_type,
         tags=[t for t in [member_id and f"member:{member_id}"] if t],
     )
-    import io
-
     receipt = adapter.upload_document(io.BytesIO(data), filename, mime_type, meta)
 
     ref = DocumentRef(
@@ -98,6 +95,35 @@ def ingest_file(
     return ref, False
 
 
+def _resolve_duplicate(db: Session, adapter: DocumentArchiveAdapter, ref: DocumentRef,
+                       duplicate_of: str | None) -> bool:
+    """归档后端判重时,关联到已有唯一原件;返回是否已处理。"""
+    archive_id = duplicate_of
+    if not archive_id and ref.sha256 and hasattr(adapter, "find_by_checksum"):
+        found = adapter.find_by_checksum(ref.sha256)  # type: ignore[attr-defined]
+        if found:
+            archive_id = found.archive_document_id
+    if not archive_id:
+        return False
+    other = db.query(DocumentRef).filter(
+        DocumentRef.archive_backend == ref.archive_backend,
+        DocumentRef.archive_document_id == archive_id,
+        DocumentRef.id != ref.id,
+    ).first()
+    if other is not None:
+        ref.ingest_status = "duplicate"
+        ref.backend_metadata_json = {
+            **(ref.backend_metadata_json or {}),
+            "duplicate_of_ref_id": other.id,
+        }
+    else:
+        ref.archive_document_id = archive_id
+        ref.ingest_status = "consumed"
+        ref.ocr_status = "done"
+        ref.last_synced_at = datetime.now(timezone.utc)
+    return True
+
+
 def sync_pending(db: Session, adapter: DocumentArchiveAdapter) -> int:
     """轮询所有未完成的导入任务,返回更新条数。启动时与后台定时调用。"""
     pending = (
@@ -109,17 +135,27 @@ def sync_pending(db: Session, adapter: DocumentArchiveAdapter) -> int:
     for ref in pending:
         if not ref.archive_task_id:
             continue
-        # 后端不可用时 ArchiveUnavailableError 直接上抛,由调用方降级处理
         status = adapter.get_task_status(ref.archive_task_id)
         if status.state == "success" and status.archive_document_id:
-            ref.archive_document_id = status.archive_document_id
-            ref.ingest_status = "consumed"
-            ref.ocr_status = "done"
-            ref.last_synced_at = datetime.now(timezone.utc)
+            other = db.query(DocumentRef).filter(
+                DocumentRef.archive_backend == ref.archive_backend,
+                DocumentRef.archive_document_id == status.archive_document_id,
+                DocumentRef.id != ref.id,
+            ).first()
+            if other is not None:
+                _resolve_duplicate(db, adapter, ref, status.archive_document_id)
+            else:
+                ref.archive_document_id = status.archive_document_id
+                ref.ingest_status = "consumed"
+                ref.ocr_status = "done"
+                ref.last_synced_at = datetime.now(timezone.utc)
             updated += 1
         elif status.state == "failure":
-            ref.ingest_status = "failed"
-            updated += 1
+            if _resolve_duplicate(db, adapter, ref, status.duplicate_of):
+                updated += 1
+            elif ref.ingest_status != "failed":
+                ref.ingest_status = "failed"
+                updated += 1
     if updated:
         db.commit()
     return updated
@@ -129,6 +165,8 @@ def retry_ingest(
     db: Session, adapter: DocumentArchiveAdapter, ref: DocumentRef
 ) -> DocumentRef:
     """重试失败任务。已有归档文档 ID 时只重新同步状态,不重复上传。"""
+    if ref.ingest_status == "duplicate":
+        return ref
     if ref.archive_document_id:
         doc = adapter.reconcile_document(ref.archive_document_id)
         ref.ingest_status = "consumed"
@@ -138,8 +176,10 @@ def retry_ingest(
         return ref
     if ref.ingest_status != "failed":
         return ref
-    # 无归档文档 ID 的失败:需要原件重新上传;原件在归档后端消费前不落地本地,
-    # 因此提示用户重新上传文件(不静默伪造)。
+    # 再查一次归档后端是否其实已存在同哈希原件
+    if _resolve_duplicate(db, adapter, ref, None):
+        db.commit()
+        return ref
     ref.ingest_status = "failed_needs_reupload"
     db.commit()
     return ref

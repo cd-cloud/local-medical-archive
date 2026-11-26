@@ -18,17 +18,18 @@ router = APIRouter(prefix="/api", tags=["analysis"])
 
 
 def get_analyzer() -> MedicalAnalysisAdapter:
-    """按配置返回分析提供方;MedMe 未启用/不可用时回退规则兜底。"""
+    """MedMe 可用时返回 MedMe+规则组合解析器(互补提取指标/医院/费用),否则规则兜底。"""
+    from ..adapters.analysis.combined import CombinedMedicalAnalysisAdapter
     from ..config import resolve_medme_bridge_path
 
     settings = get_settings()
     if settings.medical_analysis_provider == "medme" and settings.medme_analysis_enabled:
         adapter = MedMeAdapter(
             bridge_path=resolve_medme_bridge_path(settings) or None,
-            version=settings.medme_analysis_version,
+            version=settings.medme_analysis_version or "bundled",
         )
         if adapter.healthcheck():
-            return adapter
+            return CombinedMedicalAnalysisAdapter(adapter)
     return RuleBasedMedicalAnalysisAdapter()
 
 
@@ -114,3 +115,39 @@ def confirm(run_id: str, body: ConfirmBody, db: Session = Depends(get_db),
     audit(db, "candidate_confirm", "analysis_run", run_id,
           {"kind": result.get("created") or result.get("updated")})
     return result
+
+
+class ConfirmAllBody(BaseModel):
+    # JSON 对象的字符串键由 Pydantic 自动转为 int(候选序号)
+    overrides_by_index: dict[int, dict] = {}
+
+
+@router.post("/analysis-runs/{run_id}/confirm-all")
+def confirm_all(run_id: str, body: ConfirmAllBody | None = None,
+                db: Session = Depends(get_db), _=Depends(require_auth)):
+    """一键确认全部未处理候选(支持携带前端修正值):单条失败不阻塞其他候选。"""
+    run = db.get(AnalysisRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="分析记录不存在")
+    overrides_map = body.overrides_by_index if body else {}
+    candidates = (run.output_json or {}).get("candidates", [])
+    confirmed_now = 0
+    errors: list[dict] = []
+    for idx, cand in enumerate(candidates):
+        try:
+            analysis_svc.confirm_candidate(db, run, idx, overrides_map.get(idx))
+            confirmed_now += 1
+        except (ValueError, ArithmeticError, TypeError) as exc:
+            db.rollback()
+            if "已确认过" in str(exc) or "已被驳回" in str(exc):
+                continue
+            errors.append({"index": idx, "kind": cand.get("kind"), "reason": str(exc)})
+    confirmed_indices = (run.output_json or {}).get("confirmed_indices") or []
+    audit(db, "candidate_confirm_all", "analysis_run", run_id,
+          {"confirmed": confirmed_now, "failed": len(errors)})
+    return {
+        "ok": len(errors) == 0,
+        "confirmed_count": confirmed_now,
+        "confirmed_indices": confirmed_indices,
+        "errors": errors,
+    }

@@ -41,7 +41,14 @@ def list_categories(db: Session = Depends(get_db), _=Depends(require_auth)):
 
 @router.post("/indicator-categories", status_code=201)
 def create_category(body: CategoryBody, db: Session = Depends(get_db), _=Depends(require_auth)):
-    c = IndicatorCategory(**body.model_dump())
+    name = body.name.strip()
+    existing = next(
+        (c for c in db.query(IndicatorCategory).all() if c.name.strip().casefold() == name.casefold()),
+        None,
+    )
+    if existing is not None:
+        return {"id": existing.id, "name": existing.name, "sort_order": existing.sort_order}
+    c = IndicatorCategory(**{**body.model_dump(), "name": name})
     db.add(c)
     db.commit()
     return {"id": c.id, "name": c.name, "sort_order": c.sort_order}
@@ -88,7 +95,21 @@ def list_indicators(category_id: str | None = None, db: Session = Depends(get_db
 
 @router.post("/indicators", status_code=201)
 def create_indicator(body: IndicatorBody, db: Session = Depends(get_db), _=Depends(require_auth)):
-    i = Indicator(**body.model_dump())
+    name = body.canonical_name.strip()
+    existing = next(
+        (i for i in db.query(Indicator).all() if i.canonical_name.strip().casefold() == name.casefold()),
+        None,
+    )
+    if existing is not None:
+        merged_aliases = list(dict.fromkeys([*(existing.aliases or []), *body.aliases]))
+        if not existing.is_active or merged_aliases != (existing.aliases or []):
+            existing.is_active = True
+            existing.aliases = merged_aliases
+            if body.category_id and not existing.category_id:
+                existing.category_id = body.category_id
+            db.commit()
+        return {"id": existing.id, "canonical_name": existing.canonical_name}
+    i = Indicator(**{**body.model_dump(), "canonical_name": name})
     db.add(i)
     db.commit()
     audit(db, "indicator_create", "indicator", i.id)

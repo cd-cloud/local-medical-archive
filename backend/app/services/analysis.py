@@ -148,7 +148,10 @@ def _apply_candidate(
     source = cand.get("source") or {}
 
     if cand["kind"] == "document_type":
-        doc.document_type = value.get("document_type")
+        doc_type = value.get("document_type")
+        if doc_type not in DOC_TYPES_VALID:
+            raise ValueError(f"非法单据类型: {doc_type}")
+        doc.document_type = doc_type
         db.commit()
         return {"updated": "document", "field": "document_type", "value": doc.document_type}
 
@@ -194,6 +197,16 @@ def _apply_candidate(
         )
         if obs.value_numeric is None and not obs.value_text:
             raise ValueError("数值与文本结果至少需要一个")
+        # 幂等去重:同一单据、同一指标、同一数值已确认过时直接复用,避免"重新分析→全部确认"翻倍
+        existing_obs = db.query(Observation).filter(
+            Observation.document_id == doc.id,
+            Observation.indicator_id == indicator.id,
+            Observation.value_numeric == obs.value_numeric,
+            Observation.value_text == obs.value_text,
+            Observation.is_confirmed.is_(True),
+        ).first()
+        if existing_obs is not None:
+            return {"created": "observation", "id": existing_obs.id, "duplicate": True}
         db.add(obs)
         db.commit()
         return {"created": "observation", "id": obs.id}
@@ -216,21 +229,51 @@ def _apply_candidate(
             is_confirmed=True,
             confirmed_at=now,
         )
+        existing_link = db.query(DocumentCondition).filter_by(
+            document_id=doc.id, condition_id=condition.id
+        ).first()
+        if existing_link is not None:
+            return {"created": "document_condition", "id": existing_link.id,
+                    "condition_id": condition.id, "duplicate": True}
         db.add(link)
         db.commit()
         return {"created": "document_condition", "id": link.id, "condition_id": condition.id}
 
     if cand["kind"] == "expense":
-        from decimal import Decimal
+        from decimal import Decimal, InvalidOperation
 
-        amount = value.get("amount_yuan")
-        # 元→分用 Decimal,禁止二进制浮点
-        cents = int((Decimal(str(amount)) * 100).quantize(Decimal("1"))) if amount is not None else None
+        def to_cents(v) -> int | None:
+            if v is None or str(v).strip() == "":
+                return None
+            try:
+                return int((Decimal(str(v).strip()) * 100).quantize(Decimal("1")))
+            except (InvalidOperation, ValueError, TypeError):
+                raise ValueError(f"金额格式不正确: {v}") from None
+
+        # 元→分用 Decimal,禁止二进制浮点;总费用/自付/医保合并为单条费用记录
+        total_cents = to_cents(value.get("amount_yuan"))
+        self_pay_cents = to_cents(value.get("self_pay_yuan"))
+        insurance_cents = to_cents(value.get("insurance_paid_yuan"))
+        existing_exp = db.query(Expense).filter(
+            Expense.document_id == doc.id,
+            Expense.total_amount_cents == total_cents,
+            Expense.is_confirmed.is_(True),
+        ).first()
+        if existing_exp is not None:
+            # 同一单据同额费用已存在:仅补全空缺字段,不重复计入汇总
+            if existing_exp.self_pay_amount_cents is None and self_pay_cents is not None:
+                existing_exp.self_pay_amount_cents = self_pay_cents
+            if existing_exp.insurance_paid_amount_cents is None and insurance_cents is not None:
+                existing_exp.insurance_paid_amount_cents = insurance_cents
+            db.commit()
+            return {"created": "expense", "id": existing_exp.id, "duplicate": True}
         expense = Expense(
             encounter_id=doc.encounter_id,
             document_id=doc.id,
             expense_date=doc.document_date,
-            total_amount_cents=cents,
+            total_amount_cents=total_cents,
+            self_pay_amount_cents=self_pay_cents,
+            insurance_paid_amount_cents=insurance_cents,
             source_page=source.get("page"),
             source_snippet=source.get("snippet"),
             source_type=cand.get("provider", "rule"),

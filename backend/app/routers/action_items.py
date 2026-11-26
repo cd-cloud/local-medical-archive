@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..auth import audit, require_auth
 from ..db import get_db
 from ..models import ActionItem, EncounterCondition
-from ..validation import parse_date
+from ..validation import local_today, parse_date
 
 router = APIRouter(prefix="/api/action-items", tags=["action-items"])
 
@@ -35,8 +35,8 @@ class ActionItemBody(BaseModel):
 
 
 def to_dict(t: ActionItem) -> dict:
-    # 逾期按本地日期判断:到期日当天不算逾期,次日零点和状态仍为待处理才算
-    today = datetime.now().date()
+    # 逾期按配置的本地时区日期判断:到期日当天不算逾期,次日和状态仍为待处理才算
+    today = local_today()
     due_date = t.due_at.date() if t.due_at else None
     return {
         "id": t.id,

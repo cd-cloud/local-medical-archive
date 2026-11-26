@@ -15,12 +15,12 @@
 
 MedMe 采用 AGPL-3.0,其意图(README 明示)是防止他人将其改为托管服务而闭源。对本项目的影响按接入方式区分:
 
-1. **CLI 子进程调用(推荐)**:就诊助手通过 `medme-cli` 子进程获取结构化解析结果。
-   两个程序独立分发、进程间以命令行/文件交互,属于"arm's length"通信,
-   就诊助手本体不构成 MedMe 的衍生作品。义务:
-   - 分发时保留 MedMe 的 LICENSE 与版权声明(本项目不分发 MedMe 本体,仅记录获取方式与固定提交哈希);
-   - 若未来把 MedMe 二进制随安装包分发,必须同时提供 MedMe 对应源码获取方式;
-   - 本项目仅本地运行,不向网络用户提供 MedMe 功能,AGPL §13 网络条款不被触发。
+1. **CLI 子进程调用(已采用,v0.2 起随 assistant 镜像分发)**:就诊助手通过独立桥接
+   `medme-parse-bridge` 子进程获取结构化解析结果。
+   两程序进程间以命令行/stdout JSON 交互,属于"arm's length"通信,就诊助手本体不构成 MedMe 的衍生作品。义务落实:
+   - 镜像 `/opt/medme/` 同时包含 `medme-parse-bridge` 二进制、AGPL-3.0 `LICENSE` 全文、
+     `SOURCE.md`(MedMe 固定提交哈希与源码 URL)以及 `bridge-src/`(桥接源码);
+   - 本项目仅个人本地运行,不向公众提供网络托管服务,AGPL §13 网络条款不被触发。
 2. **本地库链接(不推荐)**:将 MedMe Rust crate 直接链接进就诊助手后端,
    会形成单一衍生作品,若分发则整个后端须以 AGPL-3.0 提供源码。
    本项目为个人本地部署,法律风险低,但会不必要地改变本项目许可证安排,**M0 决定不采用**。
@@ -45,6 +45,6 @@ pydantic(MIT)、httpx(BSD-3)、uvicorn(BSD-3)、python-multipart(Apache-2.0)。
 ## 义务落实清单
 
 - [x] 本文件记录各组件许可证与使用方式;
-- [x] 不复制 AGPL 组件源码进仓库;
-- [ ] M1 起在 README"第三方组件"一节维护本表(随依赖变更更新);
-- [ ] 若分发包含 MedMe/Paperless 的安装包,提供对应源码获取说明(当前不分发)。
+- [x] 不把第三方 AGPL 组件源码复制进仓库(构建时按固定 commit 拉取);
+- [x] `THIRD_PARTY.md` 维护第三方组件表(随依赖变更更新);
+- [x] assistant 镜像内置 MedMe 桥接时,同目录附带 AGPL LICENSE 与对应源码声明(`bridge/medme-parse/SOURCE.md`)。

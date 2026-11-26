@@ -7,15 +7,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-if ! command -v docker >/dev/null 2>&1 && [ -f scripts/env.sh ]; then
-  # shellcheck disable=SC1091
-  source scripts/env.sh
-fi
-
-COMPOSE="docker compose --env-file ${APP_ENV_FILE:-.env}"
-if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
-  COMPOSE="$COMPOSE -p $COMPOSE_PROJECT_NAME"
-fi
+# shellcheck disable=SC1091
+source scripts/_compose.sh
 
 if [ $# -ge 1 ]; then
   NEW_PW="$1"

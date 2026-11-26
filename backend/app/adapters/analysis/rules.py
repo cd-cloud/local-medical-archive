@@ -15,31 +15,51 @@ from .base import (
     Candidate,
     DocumentReference,
     SourceSpan,
+    is_noise_lab_name,
+    normalize_ocr_unit,
 )
 
-PROVIDER_VERSION = "rules-0.1.0"
+PROVIDER_VERSION = "rules-0.2.0"
 
 _DOC_TYPE_RULES: list[tuple[str, str]] = [
+    # 票据必须优先于"住院"关键词,否则"住院收费票据"会被误判为出院资料
+    (r"发票|收费票据|门诊收费|住院收费|费用清单|收费明细", "invoice"),
     (r"检验报告|化验单|检验单", "lab_report"),
     (r"门诊病历|门诊记录", "outpatient_record"),
     (r"急诊病历|急诊记录", "emergency_record"),
-    (r"出院小结|出院记录|住院", "discharge_summary"),
+    (r"出院小结|出院记录|住院病历|入院记录|住院病案", "discharge_summary"),
     (r"处方|医嘱", "prescription"),
     (r"影像|CT|MRI|超声|X线|DR报告", "imaging_report"),
     (r"病理", "pathology_report"),
-    (r"发票|费用清单|收费明细", "invoice"),
 ]
 
 _DATE_RE = re.compile(r"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?")
 _HOSPITAL_RE = re.compile(r"([一-龥]{2,20}(?:医院|卫生院|社区卫生服务中心|妇幼保健院))")
-# 指标行:名称 数值 单位 (参考区间)—— 只作候选,允许漏报
+# 指标行:中文/英文指标名(支持 Na 钠 等英文+单字中文名) + 可选不等号 + 正负数值 + 单位 + (参考区间)
 _OBS_RE = re.compile(
-    r"(?P<name>[一-龥]{2,12}(?:\s*[A-Za-z]{1,10})?)\s+"
-    r"(?P<value>\d+(?:\.\d+)?)\s*"
+    r"(?P<name>[A-Za-z][A-Za-z0-9\-]{1,11}\s+[一-龥]{1,12}|[一-龥]{2,12}(?:\s*[A-Za-z][A-Za-z0-9%]{0,10})?|[A-Za-z][A-Za-z0-9\-]{1,11})\s*[:：]?\s+"
+    r"(?P<ineq>[<>≤≥])?\s*(?P<value>[-+]?\d+(?:\.\d+)?)\s*[↑↓]?\s*(?P<flag>[HLhl])?\s*"
     r"(?P<unit>[a-zA-Zμ/%\.\^0-9]+)?\s*"
-    r"(?:[(（](?P<ref>[\d\.\s\-~]+)[)）])?"
+    r"(?:[(（](?P<ref>[\d\.\s\-~～—]+)[)）])?"
 )
-_AMOUNT_RE = re.compile(r"(?:总费用|合计|金额|自付|自费)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
+_TOTAL_RE = re.compile(r"(?:总费用|费用合计|合计金额|总计|合计)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
+_SELF_PAY_RE = re.compile(r"(?:个人自付|个人现金支付|自付金额|自付|自费)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
+_INSURANCE_RE = re.compile(r"(?:医保统筹支付|统筹支付|医保支付)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
+_REF_RANGE_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:\.\d+)?)\s*$")
+_NOISE_NAMES = {"结果", "提示", "项目", "单位"}
+_VITAL_NAMES = {"bp", "血压", "收缩压", "舒张压", "脉搏", "心率", "体温", "呼吸"}
+
+
+def _parse_ref(ref: str | None) -> tuple[float | None, float | None]:
+    if not ref:
+        return None, None
+    m = _REF_RANGE_RE.match(ref)
+    if not m:
+        return None, None
+    try:
+        return float(m.group(1)), float(m.group(2))
+    except ValueError:
+        return None, None
 
 
 class RuleBasedMedicalAnalysisAdapter:
@@ -110,31 +130,58 @@ class RuleBasedMedicalAnalysisAdapter:
         for m in _OBS_RE.finditer(text):
             if m.group("ref") is None and m.group("unit") is None:
                 continue  # 无单位也无参考区间的数字不视为指标候选
+            name = m.group("name").strip()
+            raw_unit = m.group("unit") or ""
+            if name in _NOISE_NAMES or name.lower() in _VITAL_NAMES or is_noise_lab_name(name):
+                continue
+            # 排除血压等比值(如 138/84mmHg)被误抓为 "/84mmHg" 单位
+            if re.match(r"^/\d", raw_unit):
+                continue
+            ref_text = (m.group("ref") or "").strip() or None
+            ref_low, ref_high = _parse_ref(ref_text)
+            ineq = m.group("ineq") or ""
+            value: dict = {
+                "name": name,
+                "value_numeric": float(m.group("value")),
+                "unit": normalize_ocr_unit(raw_unit or None, name),
+                "reference_low": ref_low,
+                "reference_high": ref_high,
+                "reference_text": ref_text,
+            }
+            if ineq:
+                # 保留 "<0.5" 等阈值方向,不静默丢失不等号
+                value["value_text"] = f"{ineq}{m.group('value')}"
             candidates.append(
                 Candidate(
                     kind="observation",
-                    value={
-                        "name": m.group("name").strip(),
-                        "value_numeric": float(m.group("value")),
-                        "unit": (m.group("unit") or "").strip() or None,
-                        "reference_text": (m.group("ref") or "").strip() or None,
-                    },
+                    value=value,
                     provider=self.provider_name,
                     provider_version=PROVIDER_VERSION,
-                    confidence=0.4,
+                    confidence=0.45,
                     source=SourceSpan(snippet=m.group(0)),
                 )
             )
 
-        for m in _AMOUNT_RE.finditer(text):
+        total_m = _TOTAL_RE.search(text)
+        if total_m:
+            expense_value: dict = {"amount_yuan": total_m.group(1)}
+            snippet_parts = [total_m.group(0)]
+            self_m = _SELF_PAY_RE.search(text)
+            ins_m = _INSURANCE_RE.search(text)
+            if self_m:
+                expense_value["self_pay_yuan"] = self_m.group(1)
+                snippet_parts.append(self_m.group(0))
+            if ins_m:
+                expense_value["insurance_paid_yuan"] = ins_m.group(1)
+                snippet_parts.append(ins_m.group(0))
             candidates.append(
                 Candidate(
                     kind="expense",
-                    value={"amount_yuan": m.group(1)},
+                    value=expense_value,
                     provider=self.provider_name,
                     provider_version=PROVIDER_VERSION,
-                    confidence=0.5,
-                    source=SourceSpan(snippet=m.group(0)),
+                    confidence=0.6,
+                    source=SourceSpan(snippet="; ".join(snippet_parts)),
                 )
             )
 

@@ -1,24 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { api, DOC_TYPE_LABELS, errorMessage, STATUS_LABELS, type DocumentRef, type Member } from "../api";
+import { navigate } from "../router";
 import { useAIStatus } from "../components/AIPanel";
 import AnalysisPanel from "../components/AnalysisPanel";
 import AIPanel from "../components/AIPanel";
 import DocumentEditModal from "../components/DocumentEditModal";
-import { Badge, Button, Card, EmptyState, Field, inputCls, PageHeader, toast } from "../ui";
+import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, PageHeader, toast } from "../ui";
 import { EncounterForm } from "./Encounters";
 
 type UploadResult = {
   filename: string;
-  file?: File;
   document?: DocumentRef;
   duplicate?: boolean;
   existing_id?: string;
+  existing_encounter_id?: string | null;
+  existing_member_id?: string | null;
   error?: string;
 };
 
 const STATUS_TONE: Record<string, "gray" | "blue" | "green" | "red" | "amber"> = {
   pending: "gray", uploaded: "blue", consumed: "green",
-  failed: "red", failed_needs_reupload: "red", done: "green",
+  failed: "red", failed_needs_reupload: "red", done: "green", duplicate: "amber",
 };
 
 /** 收件箱:上传 → 识别 → 整理 三步工作流。 */
@@ -35,6 +37,9 @@ export default function Inbox({ member, members }: { member: Member | null; memb
   const [editingDoc, setEditingDoc] = useState<DocumentRef | null>(null);
   const [aiDoc, setAiDoc] = useState<string | null>(null);
   const [showNewEncounter, setShowNewEncounter] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [showOrganize, setShowOrganize] = useState(false);
+  const [organizeBusy, setOrganizeBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const aiStatus = useAIStatus();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -42,7 +47,10 @@ export default function Inbox({ member, members }: { member: Member | null; memb
 
   async function refresh() {
     try {
-      setInbox(await api.get<DocumentRef[]>(`/api/documents?inbox=true&member_id=${memberId}`));
+      const list = await api.get<DocumentRef[]>(`/api/documents?inbox=true&member_id=${memberId}`);
+      setInbox(list);
+      const alive = new Set(list.map((d) => d.id));
+      setSelected((prev) => new Set([...prev].filter((id) => alive.has(id))));
       const encs = await api.get<{ id: string; encounter_date: string | null; hospital: string | null }[]>(
         `/api/encounters?member_id=${memberId}`);
       setEncounters(encs.map((e) => ({
@@ -60,7 +68,7 @@ export default function Inbox({ member, members }: { member: Member | null; memb
     return () => clearInterval(t);
   }, [memberId]);
 
-  async function uploadFiles(files: File[], allowDuplicate = false) {
+  async function uploadFiles(files: File[]) {
     if (!files.length) return;
     if (!memberId) {
       toast("请先添加并选择一位家庭成员再上传单据", "error");
@@ -73,20 +81,25 @@ export default function Inbox({ member, members }: { member: Member | null; memb
     params.set("member_id", memberId);
     if (docDate) params.set("document_date", docDate);
     if (hospital) params.set("hospital", hospital);
-    if (allowDuplicate) params.set("allow_duplicate", "true");
     try {
-      const r = await api.upload<{ results: Omit<UploadResult, "file">[] }>(
+      const r = await api.upload<{ results: UploadResult[] }>(
         `/api/documents/upload?${params}`, form);
-      const mapped = r.results.map((item, idx) => ({ ...item, file: files[idx] }));
-      setResults((prev) => [
-        ...mapped,
-        ...(allowDuplicate ? prev.filter((p) => !mapped.some((m) => m.filename === p.filename)) : prev),
-      ]);
+      setResults((prev) => [...r.results, ...prev]);
       refresh();
     } catch (e) {
       toast(errorMessage(e, "上传失败"), "error");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function claimExisting(docId: string) {
+    try {
+      await api.patch(`/api/documents/${docId}`, { member_id: memberId, encounter_id: null });
+      toast("已归入当前成员收件箱");
+      refresh();
+    } catch (e) {
+      toast(errorMessage(e), "error");
     }
   }
 
@@ -194,15 +207,22 @@ export default function Inbox({ member, members }: { member: Member | null; memb
                 {r.error && <Badge tone="red">{r.error}</Badge>}
                 {r.duplicate && (
                   <>
-                    <Badge tone="amber">内容已存在</Badge>
+                    <Badge tone="amber">原件已归档(唯一原件)</Badge>
                     {r.existing_id && (
                       <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
-                        href={`/api/documents/${r.existing_id}/preview`}>查看已有</a>
+                        href={`/api/documents/${r.existing_id}/preview`}>查看原件</a>
                     )}
-                    {r.file && (
-                      <Button variant="ghost" className="!px-2 !py-1 text-xs" disabled={busy}
-                        onClick={() => uploadFiles([r.file!], true)}>仍保留副本</Button>
-                    )}
+                    {r.existing_encounter_id ? (
+                      <Button variant="ghost" className="!px-2 !py-1 text-xs"
+                        onClick={() => navigate("encounter", r.existing_encounter_id!)}>
+                        查看所属就诊
+                      </Button>
+                    ) : r.existing_id && r.existing_member_id !== memberId ? (
+                      <Button variant="ghost" className="!px-2 !py-1 text-xs"
+                        onClick={() => claimExisting(r.existing_id!)}>
+                        归入当前成员
+                      </Button>
+                    ) : null}
                   </>
                 )}
                 {r.document && (
@@ -216,16 +236,69 @@ export default function Inbox({ member, members }: { member: Member | null; memb
         </Card>
       )}
 
-      <div className="mt-6 mb-3 flex items-center justify-between">
-        <h2 className="text-sm font-semibold">待整理({inbox.length})</h2>
+      <div className="mt-6 mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          <h2 className="text-sm font-semibold">待整理({inbox.length})</h2>
+          {inbox.length > 0 && (
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary">
+              <input type="checkbox" className="accent-primary"
+                checked={inbox.length > 0 && selected.size === inbox.length}
+                onChange={(e) => setSelected(e.target.checked ? new Set(inbox.map((d) => d.id)) : new Set())} />
+              全选
+            </label>
+          )}
+        </div>
         <Button variant="subtle" className="!px-2 !py-1 text-xs" onClick={refresh}>刷新状态</Button>
       </div>
+
+      {selected.size > 0 && (
+        <Card className="mb-3 flex flex-wrap items-center gap-2 border-primary/40 bg-primary-soft/50 px-4 py-3">
+          <span className="text-sm font-medium text-primary">已选 {selected.size} 份单据</span>
+          <span className="flex-1" />
+          <Button className="!px-3 !py-1.5 text-xs" onClick={() => setShowOrganize(true)}>
+            一键整理成新就诊
+          </Button>
+          {encounters.length > 0 && (
+            <select aria-label="批量移入已有就诊" className="rounded-lg border border-line bg-surface px-2 py-1.5 text-xs"
+              value="" disabled={organizeBusy}
+              onChange={async (e) => {
+                if (!e.target.value || !memberId) return;
+                setOrganizeBusy(true);
+                try {
+                  await api.post("/api/encounters/organize", {
+                    member_id: memberId, document_ids: [...selected], encounter_id: e.target.value,
+                  });
+                  toast(`已将 ${selected.size} 份单据归入就诊`);
+                  setSelected(new Set());
+                  refresh();
+                } catch (err) {
+                  toast(errorMessage(err), "error");
+                } finally {
+                  setOrganizeBusy(false);
+                }
+              }}>
+              <option value="">移入已有就诊…</option>
+              {encounters.map((enc) => <option key={enc.id} value={enc.id}>{enc.label}</option>)}
+            </select>
+          )}
+          <Button variant="ghost" className="!px-2 !py-1 text-xs" onClick={() => setSelected(new Set())}>取消</Button>
+        </Card>
+      )}
+
       {inbox.length === 0 ? (
-        <EmptyState title="收件箱已清空" hint="上传的单据在完成识别后会出现在这里,整理归并到就诊。" />
+        <EmptyState title="收件箱已清空" hint="上传的单据在完成识别后会出现在这里;勾选多份单据可一键整理成一次就诊。" />
       ) : (
         <div className="space-y-2">
           {inbox.map((d) => (
-            <Card key={d.id} className="flex flex-wrap items-center gap-2 px-4 py-3">
+            <Card key={d.id} className={`flex flex-wrap items-center gap-2 px-4 py-3 ${selected.has(d.id) ? "border-primary bg-primary-soft/30" : ""}`}>
+              <input type="checkbox" aria-label={`选择${d.title ?? d.original_filename}`}
+                className="h-4 w-4 shrink-0 accent-primary" checked={selected.has(d.id)}
+                onChange={(e) => {
+                  const next = new Set(selected);
+                  if (e.target.checked) next.add(d.id);
+                  else next.delete(d.id);
+                  setSelected(next);
+                }} />
               <div className="min-w-40 flex-1">
                 <p className="truncate text-sm font-medium">{d.title ?? d.original_filename}</p>
                 <p className="mt-0.5 text-xs text-ink-secondary">
@@ -235,8 +308,12 @@ export default function Inbox({ member, members }: { member: Member | null; memb
                 </p>
               </div>
               <Badge tone={STATUS_TONE[d.ingest_status] ?? "gray"}>
-                {STATUS_LABELS[d.ingest_status] ?? d.ingest_status}
+                {d.ingest_status === "duplicate" ? "重复原件" : STATUS_LABELS[d.ingest_status] ?? d.ingest_status}
               </Badge>
+              {d.ingest_status === "duplicate" && d.duplicate_of_ref_id && (
+                <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
+                  href={`/api/documents/${d.duplicate_of_ref_id}/preview`}>查看已归档原件</a>
+              )}
               {d.ingest_status.startsWith("failed") && (
                 <Button variant="danger" className="!px-2 !py-1 text-xs"
                   onClick={async () => {
@@ -292,6 +369,91 @@ export default function Inbox({ member, members }: { member: Member | null; memb
           onClose={() => setShowNewEncounter(false)}
           onSaved={() => { setShowNewEncounter(false); refresh(); }} />
       )}
+      {showOrganize && member && (
+        <OrganizeModal member={member} docs={inbox.filter((d) => selected.has(d.id))}
+          onClose={() => setShowOrganize(false)}
+          onDone={(encounterId) => {
+            setShowOrganize(false);
+            setSelected(new Set());
+            navigate("encounter", encounterId);
+          }} />
+      )}
     </div>
+  );
+}
+
+function OrganizeModal({ member, docs, onClose, onDone }: {
+  member: Member; docs: DocumentRef[]; onClose: () => void; onDone: (id: string) => void;
+}) {
+  const inferredDate = docs.find((d) => d.document_date)?.document_date ?? "";
+  const inferredHospital = docs.find((d) => d.hospital)?.hospital ?? "";
+  const distinctDates = [...new Set(docs.map((d) => d.document_date).filter(Boolean))];
+  const distinctHospitals = [...new Set(docs.map((d) => d.hospital).filter(Boolean))];
+  const hasMixedMeta = distinctDates.length > 1 || distinctHospitals.length > 1;
+  const [date, setDate] = useState(inferredDate);
+  const [hospital, setHospital] = useState(inferredHospital);
+  const [department, setDepartment] = useState("");
+  const [diagnosis, setDiagnosis] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function submit() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.post<{ encounter: { id: string } }>("/api/encounters/organize", {
+        member_id: member.id,
+        document_ids: docs.map((d) => d.id),
+        encounter_date: date || null,
+        hospital: hospital || null,
+        department: department || null,
+        diagnosis_text: diagnosis || null,
+      });
+      toast(`已把 ${docs.length} 份单据整理成一次就诊`);
+      onDone(r.encounter.id);
+    } catch (e) {
+      setError(errorMessage(e, "整理失败"));
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title={`整理成一次就诊(${docs.length} 份单据)`} onClose={onClose}>
+      <div className="space-y-3">
+        <p className="rounded-lg bg-gray-50 px-3 py-2 text-xs text-ink-secondary">
+          {member.display_name} · {docs.map((d) => d.title ?? d.original_filename).join("、")}
+        </p>
+        {hasMixedMeta && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            提醒:所选单据包含不同的日期或医院
+            {distinctDates.length > 1 && `(日期:${distinctDates.join("、")})`}
+            {distinctHospitals.length > 1 && `(医院:${distinctHospitals.join("、")})`}。
+            如非同一次就诊,建议取消后分批整理。
+          </p>
+        )}
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="就诊日期">
+            <input type="date" className={inputCls} value={date} onChange={(e) => setDate(e.target.value)} />
+          </Field>
+          <Field label="科室(可选)">
+            <input className={inputCls} placeholder="如:内分泌科" value={department}
+              onChange={(e) => setDepartment(e.target.value)} />
+          </Field>
+        </div>
+        <Field label="医院">
+          <input className={inputCls} placeholder="如:市第一人民医院" value={hospital}
+            onChange={(e) => setHospital(e.target.value)} />
+        </Field>
+        <Field label="诊断(可选)">
+          <input className={inputCls} placeholder="如:2型糖尿病; 高血压" value={diagnosis}
+            onChange={(e) => setDiagnosis(e.target.value)} />
+        </Field>
+        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button variant="ghost" onClick={onClose} disabled={busy}>取消</Button>
+          <Button onClick={submit} disabled={busy}>{busy ? "整理中…" : "确认整理"}</Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

@@ -45,4 +45,41 @@ describe("AnalysisPanel", () => {
     await user.click(screen.getByRole("button", { name: "确认" }));
     await waitFor(() => expect(calls.some((u) => u.includes("/api/analysis-runs/r1/confirm"))).toBe(true));
   });
+
+  it("全部确认会携带输入框中的修改值", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/confirm-all")) {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ ok: true, confirmed_count: 1, confirmed_indices: [0], errors: [] }));
+      }
+      if (url.endsWith("/api/documents/d1/analysis")) {
+        return new Response(JSON.stringify([{
+          id: "r1", provider: "medme+rules", provider_version: "1", status: "success", error_code: null,
+          output: {
+            warnings: [],
+            candidates: [{
+              kind: "observation", provider: "medme", confidence: 0.8,
+              value: { name: "肌酐", value_numeric: 87, unit: "umol/L" },
+              source: { page: null, snippet: "肌酐 87" },
+            }],
+          },
+        }]));
+      }
+      if (url.endsWith("/api/documents/d1/ocr")) return new Response(JSON.stringify({ ocr_text: "x" }));
+      if (url.endsWith("/api/documents/d1")) {
+        return new Response(JSON.stringify({ id: "d1", title: "报告", mime_type: "application/pdf", ingest_status: "consumed" }));
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    render(<AnalysisPanel docId="d1" onClose={() => {}} />);
+    const valInput = await screen.findByLabelText("候选1数值");
+    const user = userEvent.setup();
+    await user.clear(valInput);
+    await user.type(valInput, "90.5");
+    await user.click(screen.getByRole("button", { name: /全部确认/ }));
+    await waitFor(() => expect(bodies.length).toBe(1));
+    expect(bodies[0]).toEqual({ overrides_by_index: { "0": { value_numeric: 90.5 } } });
+  });
 });

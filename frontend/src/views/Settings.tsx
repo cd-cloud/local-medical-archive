@@ -39,6 +39,22 @@ function formatBytes(n: number | null): string {
   return `${(n / 1024).toFixed(1)} KB`;
 }
 
+export function isRemoteEndpoint(rawUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(rawUrl).hostname.toLowerCase();
+  } catch {
+    return true;
+  }
+  if (["localhost", "127.0.0.1", "::1", "[::1]", "ollama", "host.docker.internal"].includes(host)
+    || host.endsWith(".internal")) return false;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+  if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return false;
+  return true;
+}
+
 export default function Settings({ members, onMembersChange }: {
   members: Member[]; onMembersChange: (m: Member[]) => void;
 }) {
@@ -211,8 +227,11 @@ function AICard({ onSaved }: { onSaved: () => void }) {
       enabled: p !== "none",
       base_url: p === "none" ? "" : preset.base_url,
       model: p === "none" ? "" : preset.model,
+      api_key: "",
     });
-    setResultMsg(null);
+    setResultMsg(p !== saved?.provider && p !== "none"
+      ? { ok: true, text: "已切换提供方,请填写该服务对应的 API Key(旧密钥不会跨服务复用)。" }
+      : null);
   }
 
   function payload() {
@@ -256,8 +275,7 @@ function AICard({ onSaved }: { onSaved: () => void }) {
   }
 
   if (!loaded) return null;
-  const isRemote = /^https?:\/\//.test(form.base_url) &&
-    !/(localhost|127\.0\.0\.1|host\.docker\.internal|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(form.base_url);
+  const isRemote = isRemoteEndpoint(form.base_url);
 
   return (
     <Card className="p-5">
@@ -362,25 +380,37 @@ function PasswordCard() {
 }
 
 function SystemCard({ meta, info }: { meta: Meta; info: SystemInfo | null }) {
+  const analyzerLabel = !info
+    ? "检测中…"
+    : info.analysis.active_provider === "medme+rules"
+      ? "智能增强模式(本地医疗解析 + 规则)"
+      : "基础模式(本地规则识别)";
   return (
     <Card className="p-5">
-      <h2 className="mb-3 text-sm font-semibold">系统状态</h2>
+      <h2 className="mb-3 text-sm font-semibold">运行状态</h2>
       <dl className="space-y-2.5 text-sm">
-        <Row label="应用版本" value={info?.version ?? "—"} />
         <div className="flex items-center justify-between">
-          <dt className="text-ink-secondary">归档后端({meta.archive_backend})</dt>
+          <dt className="text-ink-secondary">原件存储与全文检索</dt>
           <dd className="flex items-center gap-1.5">
             <StatusDot ok={info ? info.archive.ok : null} />
-            {info ? (info.archive.ok ? "运行正常" : info.archive.detail ?? "不可用") : "检测中…"}
+            {info ? (info.archive.ok ? "运行正常" : "连接异常,请重跑启动脚本") : "检测中…"}
           </dd>
         </div>
-        <Row label="医疗分析"
-          value={info ? `${info.analysis.active_provider}${info.analysis.medme_available ? "(MedMe 已就绪)" : "(规则兜底)"}` : meta.medical_analysis_provider} />
-        <Row label="数据规模"
+        <Row label="单据自动识别" value={analyzerLabel} />
+        <Row label="已保存资料"
           value={info ? `${info.storage.documents} 份单据 · ${info.storage.encounters} 次就诊 · ${info.storage.observations} 条指标` : "—"} />
         <Row label="磁盘剩余空间" value={info ? formatBytes(info.storage.disk_free_bytes) : "—"} />
-        <Row label="FHIR 映射版本" value={meta.fhir_mapping_version} />
       </dl>
+      <details className="mt-3 border-t border-line pt-2 text-xs text-ink-secondary">
+        <summary className="cursor-pointer select-none">技术信息(供排查问题时查看)</summary>
+        <dl className="mt-2 space-y-1.5">
+          <Row label="应用版本" value={info?.version ?? "—"} />
+          <Row label="归档后端" value={meta.archive_backend} />
+          <Row label="分析提供方" value={info?.analysis.active_provider ?? meta.medical_analysis_provider} />
+          <Row label="FHIR 映射版本" value={meta.fhir_mapping_version} />
+          {info?.archive.detail && <Row label="后端详情" value={info.archive.detail} />}
+        </dl>
+      </details>
     </Card>
   );
 }

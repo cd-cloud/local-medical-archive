@@ -88,7 +88,10 @@ def test_connection(body: AIConfigBody, db: Session = Depends(get_db), _=Depends
         "base_url": body.base_url,
         "model": body.model,
         "allow_remote": body.allow_remote,
-        "api_key": "" if body.clear_api_key else (body.api_key or current["api_key"]),
+        "api_key": runtime_config.resolve_api_key(
+            current, provider=body.provider, base_url=body.base_url,
+            api_key=body.api_key, clear_api_key=body.clear_api_key,
+        ),
     }
     try:
         return runtime_config.test_ai_connection(candidate)

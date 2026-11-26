@@ -12,17 +12,24 @@ COMPOSE_VERSION="5.8.0"
 mkdir -p "$TOOLS"
 cd "$TOOLS"
 
+ARCH="$(uname -m)"
+case "$ARCH" in
+  arm64|aarch64) LIMA_ARCH="arm64"; DOCKER_ARCH="aarch64" ;;
+  x86_64) LIMA_ARCH="x86_64"; DOCKER_ARCH="x86_64" ;;
+  *) echo "不支持的 macOS 架构: $ARCH" >&2; exit 1 ;;
+esac
+
 if [ ! -x bin/limactl ]; then
-  echo "下载 Lima $LIMA_VERSION…"
+  echo "下载 Lima $LIMA_VERSION($LIMA_ARCH)…"
   curl -sSfL -o lima.tar.gz \
-    "https://github.com/lima-vm/lima/releases/download/v$LIMA_VERSION/lima-$LIMA_VERSION-Darwin-arm64.tar.gz"
+    "https://github.com/lima-vm/lima/releases/download/v$LIMA_VERSION/lima-$LIMA_VERSION-Darwin-$LIMA_ARCH.tar.gz"
   tar xzf lima.tar.gz && rm lima.tar.gz
 fi
 
 if [ ! -x docker/docker ]; then
   echo "下载 Docker 客户端 $DOCKER_VERSION…"
   curl -sSfL -o docker-client.tgz \
-    "https://download.docker.com/mac/static/stable/aarch64/docker-$DOCKER_VERSION.tgz"
+    "https://download.docker.com/mac/static/stable/$DOCKER_ARCH/docker-$DOCKER_VERSION.tgz"
   tar xzf docker-client.tgz && rm docker-client.tgz
 fi
 
@@ -30,7 +37,7 @@ if [ ! -x docker-config/cli-plugins/docker-compose ]; then
   echo "下载 Compose 插件 $COMPOSE_VERSION…"
   mkdir -p docker-config/cli-plugins
   curl -sSfL -o docker-config/cli-plugins/docker-compose \
-    "https://github.com/docker/compose/releases/download/v$COMPOSE_VERSION/docker-compose-darwin-aarch64"
+    "https://github.com/docker/compose/releases/download/v$COMPOSE_VERSION/docker-compose-darwin-$DOCKER_ARCH"
   chmod +x docker-config/cli-plugins/docker-compose
 fi
 

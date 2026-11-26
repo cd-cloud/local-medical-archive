@@ -112,16 +112,17 @@ class TestUploadFlow:
         assert docs[0]["archive_backend"] == "fake"
         assert docs[0]["archive_document_id"]
 
-    def test_duplicate_detection_and_keep_copy(self, client):
+    def test_duplicate_detection_reuses_single_original(self, client):
         headers = setup_and_login(client)
         member_id = make_member(client, headers)
         r1 = upload_one(client, headers, member_id)
         r2 = upload_one(client, headers, member_id)
         assert r2.get("duplicate") is True
         assert r2["existing_id"] == r1["document"]["id"]
-        # 用户明确保留副本
+        # 单一原件库约束:即使传 allow_duplicate 也复用已有原件,不制造重复归档任务
         r3 = upload_one(client, headers, member_id, allow_duplicate="true")
-        assert "document" in r3
+        assert r3.get("duplicate") is True
+        assert r3["existing_id"] == r1["document"]["id"]
 
     def test_upload_rejects_bad_type(self, client):
         headers = setup_and_login(client)
