@@ -171,11 +171,47 @@ struct ArchiveRepository {
 
     // MARK: - 候选确认
 
+    /// 保存新解析出的候选;若该单据此前已核对过,按内容指纹继承已确认与已忽略状态,
+    /// 避免「重新识别」把人工驳回的错误项或已确认项重新丢回待办。
     func saveCandidates(_ candidates: [ParsedCandidate], on doc: MedicalDocument) {
+        let previous = self.candidates(of: doc)
+        if !previous.isEmpty && (!doc.confirmedIndices.isEmpty || !doc.rejectedIndices.isEmpty) {
+            let confirmedFPs = Set(doc.confirmedIndices.compactMap { i in previous.indices.contains(i) ? previous[i].fingerprint : nil })
+            let rejectedFPs = Set(doc.rejectedIndices.compactMap { i in previous.indices.contains(i) ? previous[i].fingerprint : nil })
+            var usedConfirmed = Set<String>()
+            var usedRejected = Set<String>()
+            var newConfirmed: [Int] = []
+            var newRejected: [Int] = []
+            for (idx, cand) in candidates.enumerated() {
+                let fp = cand.fingerprint
+                if confirmedFPs.contains(fp) && !usedConfirmed.contains(fp) {
+                    newConfirmed.append(idx)
+                    usedConfirmed.insert(fp)
+                } else if rejectedFPs.contains(fp) && !usedRejected.contains(fp) {
+                    newRejected.append(idx)
+                    usedRejected.insert(fp)
+                }
+            }
+            doc.confirmedIndices = newConfirmed
+            doc.rejectedIndices = newRejected
+        } else {
+            doc.confirmedIndices = []
+            doc.rejectedIndices = []
+        }
         doc.candidatesData = try? JSONEncoder().encode(candidates)
-        doc.confirmedIndices = []
-        doc.rejectedIndices = []
         try? context.save()
+    }
+
+    /// 仅保存用户在界面上手动修改后的候选草稿,不改变已确认/已忽略下标
+    func saveCandidateDrafts(_ candidates: [ParsedCandidate], on doc: MedicalDocument) {
+        doc.candidatesData = try? JSONEncoder().encode(candidates)
+        try? context.save()
+    }
+
+    func isReviewComplete(_ doc: MedicalDocument) -> Bool {
+        let list = candidates(of: doc)
+        guard !list.isEmpty else { return doc.isReady }
+        return list.indices.allSatisfy { doc.confirmedIndices.contains($0) || doc.rejectedIndices.contains($0) }
     }
 
     func candidates(of doc: MedicalDocument) -> [ParsedCandidate] {
@@ -245,6 +281,11 @@ struct ArchiveRepository {
             if let encID = doc.encounter?.id, !tag.encounterIDs.contains(encID) {
                 tag.encounterIDs.append(encID)
             }
+        }
+        if updated != nil {
+            var mutableList = list
+            mutableList[index] = cand
+            doc.candidatesData = try? JSONEncoder().encode(mutableList)
         }
         doc.confirmedIndices.append(index)
         doc.confirmedIndices.sort()

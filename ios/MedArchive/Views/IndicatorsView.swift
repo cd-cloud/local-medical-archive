@@ -16,7 +16,7 @@ struct IndicatorsView: View {
         return indicators.filter { usedIDs.contains($0.id) && $0.isActive }
     }
     private var selected: IndicatorDefinition? {
-        indicators.first(where: { $0.id == selectedIndicatorID }) ?? memberIndicators.first
+        memberIndicators.first(where: { $0.id == selectedIndicatorID }) ?? memberIndicators.first
     }
     private var points: [ObservationRecord] {
         guard let ind = selected else { return [] }
@@ -36,7 +36,7 @@ struct IndicatorsView: View {
                 }
                 .pickerStyle(.menu)
                 .padding(12)
-                .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                .appCardBackground(cornerRadius: 12)
 
                 if let ind = selected {
                     SectionCard(title: "\(ind.canonicalName) 趋势", actionTitle: "仅含已确认记录") {
@@ -101,7 +101,10 @@ struct IndicatorsView: View {
             if selectedIndicatorID == nil { selectedIndicatorID = memberIndicators.first?.id }
         }
         .toolbar {
-            Button { showEntry = true } label: { Image(systemName: "plus") }
+            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showEntry = true } label: { Image(systemName: "plus") }
+            }
         }
         .sheet(isPresented: $showEntry) {
             if let member {
@@ -157,6 +160,7 @@ struct ObservationEntrySheet: View {
                 }
                 .disabled(indicatorID == nil || Double(value) == nil)
             }
+            .appListBackground()
             .navigationTitle("录入指标")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
         }

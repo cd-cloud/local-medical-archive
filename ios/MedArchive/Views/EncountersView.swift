@@ -42,10 +42,13 @@ struct EncountersView: View {
                 }
             }
         }
-        .background(AppTheme.bg)
+        .appListBackground()
         .navigationTitle("\(member?.displayName ?? "") 的就诊")
         .toolbar {
-            Button { showNew = true } label: { Image(systemName: "plus") }
+            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showNew = true } label: { Image(systemName: "plus") }
+            }
         }
         .sheet(isPresented: $showNew) {
             if let member {
@@ -164,6 +167,7 @@ struct EncounterDetailView: View {
                 }
             }
         }
+        .appListBackground()
         .navigationTitle("\(encounter.encounterDate?.medicalDateString ?? "未定") \(encounter.hospital ?? "")")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -227,6 +231,7 @@ struct EncounterEditSheet: View {
                     onDone()
                 }
             }
+            .appListBackground()
             .navigationTitle(existing == nil ? "新建就诊" : "编辑就诊")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
             .onAppear {

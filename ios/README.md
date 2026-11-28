@@ -55,12 +55,19 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 ## 当前进度(M1 + M2 核心)
 
 - [x] 原生工程、SwiftData 全实体模型、加密原件存储、Face ID 锁、App Icon(1024×1024)
-- [x] 首页总览、收件箱(扫描/相册/PDF 导入、后台 OCR、候选确认/全部确认、多选一键整理成就诊)
+- [x] 首页总览、收件箱三步引导(拍照导入 → 核对确认 → 归入就诊)、单张直接归入就诊、多张合并为一次就诊
+- [x] 校对页全字段可修改(单据类型/日期/医院/指标/费用/疾病)并实时保存草稿;忽略项可折叠恢复;
+  重新识别按内容指纹继承已确认与已忽略状态;全部确认后自动进入下一张待核对单据
+- [x] **全局家庭成员切换**:首页与各 Tab 工具栏均可切换/添加就诊人,选择持久化保存,各模块按成员独立过滤
+- [x] **浅色/深色模式一致适配**:动态语义色 + 隐藏系统 List/Form 默认底色,跨 Tab 切换不再明暗跳变
+- [x] 单据识别覆盖门诊病历、急诊病历、住院/出院资料、医嘱/处方、检验报告、检查/影像报告、病理报告、
+  发票/费用清单/缴费凭条、报销材料、其他共 10 类
 - [x] 就诊时间线与详情、Swift Charts 指标趋势(参考区间带)、疾病/待办/费用报销/全文搜索/设置
 - [x] **iOS Share Extension(`MedArchiveShare`)**:微信/相册/文件直接「分享 → 存入就诊档案」,
   经 App Group 投递箱由主 App 前台自动完成本机识别
 - [x] **`.lma-backup` 加密备份包导出/导入**:零依赖 ZIP 读写器 + 10 万轮 SHA-256 拉伸 +
   HKDF-SHA256 + AES-256-GCM,支持 AirDrop/文件 App,并与电脑端 `lma-portable-v1` 双向互通
 - [x] **本地复诊通知**(`UserNotifications`):待办截止当天上午 9 点纯本地提醒
-- [x] 15 项单元、真实 Apple Vision / PDFKit 集成与跨平台(Python ↔ CryptoKit)加密互通测试通过
+- [x] 20 项 Swift Testing(含真实 Apple Vision / PDFKit 集成、跨平台加密互通、缴费凭条分类、重识别状态保留)
+  + 4 项 XCUITest 界面走查全部通过
 - [ ] 可选自填 Key 的 AI 整理、App Store 截图与上架文案、TestFlight 内测

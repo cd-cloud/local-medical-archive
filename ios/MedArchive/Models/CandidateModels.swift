@@ -67,6 +67,21 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
             return name ?? ""
         }
     }
+
+    /// 用于重新识别后继承人工确认/忽略状态的稳定指纹(按语义内容而非数组下标)
+    var fingerprint: String {
+        switch kind {
+        case .documentType: return "type:\(documentType ?? "")"
+        case .date: return "date:\(dateString ?? "")"
+        case .hospital: return "hospital:\(hospital ?? "")"
+        case .observation:
+            let val = valueText ?? valueNumeric?.cleanNumberString ?? ""
+            return "obs:\(name ?? "")|\(val)|\(unit ?? "")"
+        case .expense:
+            return "exp:\(amountYuan ?? "")|\(selfPayYuan ?? "")|\(insurancePaidYuan ?? "")"
+        case .conditionLink: return "cond:\(name ?? "")"
+        }
+    }
 }
 
 extension Double {

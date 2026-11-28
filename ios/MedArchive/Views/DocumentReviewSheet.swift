@@ -3,6 +3,7 @@ import SwiftUI
 
 struct DocumentReviewSheet: View {
     @Bindable var doc: MedicalDocument
+    var onConfirmedAll: (() -> Void)? = nil
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
@@ -10,6 +11,8 @@ struct DocumentReviewSheet: View {
     @State private var tab = 0
     @State private var analyzing = false
     @State private var candidates: [ParsedCandidate] = []
+    @State private var showIgnored = false
+    @State private var confirmError: String?
 
     private var pendingIndices: [Int] {
         candidates.indices.filter { !doc.confirmedIndices.contains($0) && !doc.rejectedIndices.contains($0) }
@@ -19,7 +22,7 @@ struct DocumentReviewSheet: View {
         NavigationStack {
             VStack(spacing: 0) {
                 Picker("查看方式", selection: $tab) {
-                    Text("识别候选(\(candidates.count))").tag(0)
+                    Text("识别候选(\(pendingIndices.count))").tag(0)
                     Text("原件预览").tag(1)
                     Text("识别原文").tag(2)
                 }
@@ -40,22 +43,59 @@ struct DocumentReviewSheet: View {
                                 }
                             }
                         } footer: {
-                            Text("识别引擎:\(engineLabel) · 候选确认后才写入正式档案，重新识别不会重复计入已确认记录。")
+                            Text("识别有误可点「修改」直接改正；无关项点「忽略」。确认后自动进入下一张待核对单据。")
+                        }
+
+                        if let confirmError {
+                            Text(confirmError).font(.caption).foregroundStyle(.red)
+                        }
+
+                        if candidates.isEmpty && doc.isReady {
+                            Text("未能自动提取到字段。原件已保存在收件箱，关闭后可直接点「归入就诊」存档。")
+                                .font(.subheadline).foregroundStyle(AppTheme.secondary)
                         }
 
                         ForEach(candidates.indices, id: \.self) { idx in
-                            CandidateRow(
-                                candidate: $candidates[idx],
-                                isConfirmed: doc.confirmedIndices.contains(idx),
-                                isRejected: doc.rejectedIndices.contains(idx),
-                                onConfirm: { confirm(at: idx) },
-                                onReject: {
-                                    doc.rejectedIndices.append(idx)
-                                    try? context.save()
+                            if !doc.rejectedIndices.contains(idx) {
+                                CandidateRow(
+                                    candidate: $candidates[idx],
+                                    isConfirmed: doc.confirmedIndices.contains(idx),
+                                    isRejected: false,
+                                    onSaveDraft: saveDrafts,
+                                    onConfirm: { confirm(at: idx) },
+                                    onReject: { setIgnored(idx, true) },
+                                    onRestore: {}
+                                )
+                            }
+                        }
+
+                        if !doc.rejectedIndices.isEmpty {
+                            Section {
+                                Button {
+                                    withAnimation { showIgnored.toggle() }
+                                } label: {
+                                    HStack {
+                                        Text("已忽略 \(doc.rejectedIndices.count) 项")
+                                        Spacer()
+                                        Image(systemName: showIgnored ? "chevron.up" : "chevron.down")
+                                    }
                                 }
-                            )
+                                if showIgnored {
+                                    ForEach(doc.rejectedIndices.sorted(), id: \.self) { idx in
+                                        if candidates.indices.contains(idx) {
+                                            HStack {
+                                                Text(candidates[idx].displaySummary)
+                                                    .font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                                                Spacer()
+                                                Button("恢复") { setIgnored(idx, false) }.font(.caption)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
+                    .appListBackground()
                 } else if tab == 1 {
                     DocumentPreview(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
                         .padding(12)
@@ -68,11 +108,15 @@ struct DocumentReviewSheet: View {
                     }
                 }
             }
+            .background(AppTheme.bg)
             .navigationTitle(doc.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    Button("关闭") {
+                        saveDrafts()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .destructiveAction) {
                     Button("删除", role: .destructive) {
@@ -85,18 +129,29 @@ struct DocumentReviewSheet: View {
         }
     }
 
-    private var engineLabel: String {
-        switch doc.ocrEngine {
-        case "apple_vision": "Apple Vision 本机识别"
-        case "pdfkit_native": "PDF 原生文字层"
-        case "none": "尚未识别"
-        default: doc.ocrEngine
+    private func saveDrafts() {
+        ArchiveRepository(context: context).saveCandidateDrafts(candidates, on: doc)
+    }
+
+    private func setIgnored(_ idx: Int, _ ignored: Bool) {
+        saveDrafts()
+        if ignored {
+            if !doc.rejectedIndices.contains(idx) { doc.rejectedIndices.append(idx) }
+        } else {
+            doc.rejectedIndices.removeAll { $0 == idx }
+        }
+        try? context.save()
+        if pendingIndices.isEmpty {
+            dismiss()
+            onConfirmedAll?()
         }
     }
 
     private func runAnalysis() {
         guard let data = DocumentStore().data(for: doc.storedFileName) else { return }
+        saveDrafts()
         analyzing = true
+        confirmError = nil
         let mime = doc.mimeType
         let service = OCRService()
         let parser = MedicalTextParser()
@@ -114,24 +169,38 @@ struct DocumentReviewSheet: View {
                 ArchiveRepository(context: context).saveCandidates(result.2, on: doc)
                 candidates = result.2
                 analyzing = false
-                state.toastMessage = "识别完成，共 \(result.2.count) 项候选"
+                state.toastMessage = "识别完成，待核对 \(pendingIndices.count) 项（已保留此前的确认与忽略）"
             }
         }
     }
 
     private func confirm(at idx: Int) {
         do {
+            confirmError = nil
             try ArchiveRepository(context: context).confirmCandidate(on: doc, at: idx, override: candidates[idx])
+            if pendingIndices.isEmpty {
+                state.toastMessage = "本张单据已核对完成"
+                dismiss()
+                onConfirmedAll?()
+            }
         } catch {
-            state.toastMessage = error.localizedDescription
+            confirmError = error.localizedDescription
         }
     }
 
     private func confirmAll() {
+        saveDrafts()
         var overrides: [Int: ParsedCandidate] = [:]
         for idx in pendingIndices { overrides[idx] = candidates[idx] }
         let errors = ArchiveRepository(context: context).confirmAll(on: doc, overrides: overrides)
-        state.toastMessage = errors.isEmpty ? "已全部确认" : "\(errors.count) 项确认失败，请检查字段"
+        if errors.isEmpty {
+            confirmError = nil
+            state.toastMessage = "已全部确认"
+            dismiss()
+            onConfirmedAll?()
+        } else {
+            confirmError = "\(errors.count) 项确认失败：\(errors.values.first ?? "请检查字段")"
+        }
     }
 }
 
@@ -139,8 +208,10 @@ struct CandidateRow: View {
     @Binding var candidate: ParsedCandidate
     let isConfirmed: Bool
     let isRejected: Bool
+    let onSaveDraft: () -> Void
     let onConfirm: () -> Void
     let onReject: () -> Void
+    let onRestore: () -> Void
 
     @State private var editing = false
 
@@ -163,8 +234,6 @@ struct CandidateRow: View {
                 Spacer()
                 if isConfirmed {
                     BadgeView(text: "已确认", tint: .green)
-                } else if isRejected {
-                    BadgeView(text: "已驳回", tint: .gray)
                 }
             }
             if !isConfirmed && !isRejected {
@@ -172,13 +241,18 @@ struct CandidateRow: View {
                     editFields
                 }
                 HStack {
-                    if candidate.kind == .observation || candidate.kind == .expense || candidate.kind == .hospital {
-                        Button(editing ? "完成修改" : "修改") { withAnimation { editing.toggle() } }
-                            .font(.caption)
+                    Button(editing ? "完成修改" : "修改") {
+                        if editing { onSaveDraft() }
+                        withAnimation { editing.toggle() }
                     }
+                    .font(.caption)
                     Spacer()
-                    Button("驳回", action: onReject).font(.caption).foregroundStyle(.secondary)
-                    Button("确认", action: onConfirm).buttonStyle(.borderedProminent).controlSize(.small)
+                    Button("忽略", action: onReject).font(.caption).foregroundStyle(.secondary)
+                    Button("确认") {
+                        onSaveDraft()
+                        onConfirm()
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
                 }
             }
         }
@@ -188,6 +262,15 @@ struct CandidateRow: View {
     @ViewBuilder
     private var editFields: some View {
         switch candidate.kind {
+        case .documentType:
+            Picker("单据类型", selection: Binding(
+                get: { DocumentKind(rawValue: candidate.documentType ?? "") ?? .other },
+                set: { candidate.documentType = $0.rawValue }
+            )) {
+                ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
+            }
+        case .date:
+            TextField("日期(YYYY-MM-DD)", text: binding(\.dateString)).keyboardType(.numbersAndPunctuation)
         case .observation:
             TextField("指标名称", text: binding(\.name))
             HStack {
@@ -200,11 +283,14 @@ struct CandidateRow: View {
             }
         case .expense:
             TextField("总费用(元)", text: binding(\.amountYuan)).keyboardType(.decimalPad)
-            TextField("自付(元)", text: binding(\.selfPayYuan)).keyboardType(.decimalPad)
+            HStack {
+                TextField("自付(元)", text: binding(\.selfPayYuan)).keyboardType(.decimalPad)
+                TextField("医保(元)", text: binding(\.insurancePaidYuan)).keyboardType(.decimalPad)
+            }
         case .hospital:
             TextField("医院", text: binding(\.hospital))
-        default:
-            EmptyView()
+        case .conditionLink:
+            TextField("疾病名称", text: binding(\.name))
         }
     }
 

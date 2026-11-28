@@ -175,3 +175,19 @@ def test_expense_summary_includes_insurance_paid_cents(ctx):
     s = ctx.get("/api/expenses/summary", params={"group_by": "month"}).json()
     assert s["groups"][0]["insurance_paid_cents"] == 31200
     assert s["groups"][0]["total_cents"] == 48650
+
+
+def test_payment_receipt_with_prescription_number_classified_as_invoice():
+    text = (
+        "虚构市协和第一医院 门诊缴费凭条\n"
+        "处方号:2603118921 医嘱执行\n"
+        "实收金额:128.50 元\n个人账户支付:100.00 元\n医保基金支付:28.50 元"
+    )
+    res = RuleBasedMedicalAnalysisAdapter().analyze_document(
+        DocumentReference(document_id="d-receipt", ocr_text=text))
+    doc_type = next(c.value["document_type"] for c in res.candidates if c.kind == "document_type")
+    assert doc_type == "invoice"
+    exp = next(c.value for c in res.candidates if c.kind == "expense")
+    assert exp["amount_yuan"] == "128.50"
+    assert exp["self_pay_yuan"] == "100.00"
+    assert exp["insurance_paid_yuan"] == "28.50"

@@ -64,4 +64,29 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5)
                       || app.collectionViews.firstMatch.waitForExistence(timeout: 3))
     }
+
+    func testAddAndSwitchMemberAcrossTabsInDarkMode() {
+        let app = launchApp(extraArgs: ["-DemoMode", "-uiStyleDark"])
+        XCTAssertTrue(app.staticTexts["妈妈(演示) 的档案"].waitForExistence(timeout: 3))
+
+        let switcher = app.buttons["切换家庭成员"].firstMatch
+        XCTAssertTrue(switcher.waitForExistence(timeout: 3))
+        switcher.tap()
+        app.buttons["添加家庭成员"].tap()
+        XCTAssertTrue(app.navigationBars["添加家庭成员"].waitForExistence(timeout: 3))
+
+        let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
+        nameField.tap()
+        nameField.typeText("爸爸")
+        app.buttons["保存成员"].tap()
+
+        XCTAssertTrue(app.staticTexts["爸爸 的档案"].waitForExistence(timeout: 3))
+        app.tabBars.buttons["收件箱"].tap()
+        XCTAssertTrue(app.navigationBars["收件箱"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["3 归入就诊"].waitForExistence(timeout: 2)
+                      || app.staticTexts["3 归入就诊"].exists)
+
+        app.tabBars.buttons["就诊"].tap()
+        XCTAssertTrue(app.navigationBars["爸爸 的就诊"].waitForExistence(timeout: 3))
+    }
 }

@@ -17,7 +17,11 @@ struct MoreView: View {
                 Text("数据仅保存在本机 · 本系统不提供诊断、治疗或用药建议")
             }
         }
+        .appListBackground()
         .navigationTitle("全部功能")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+        }
     }
 }
 
@@ -52,6 +56,7 @@ struct ConditionsView: View {
                 try? context.save()
             }
         }
+        .appListBackground()
         .navigationTitle("疾病档案")
     }
 }
@@ -103,6 +108,7 @@ struct TodosView: View {
                 }
             }
         }
+        .appListBackground()
         .navigationTitle("待办事项")
     }
 }
@@ -164,6 +170,7 @@ struct ExpensesView: View {
                 }
             }
         }
+        .appListBackground()
         .navigationTitle("费用与报销")
     }
 }
@@ -219,6 +226,7 @@ struct GlobalSearchView: View {
                 ContentUnavailableView.search(text: query)
             }
         }
+        .appListBackground()
         .navigationTitle("统一搜索")
         .searchable(text: $query, prompt: "医院、药名、检查项目、关键词")
     }
@@ -311,11 +319,12 @@ struct SettingsView: View {
                 }
             }
             Section("关于") {
-                LabeledContent("版本", value: "0.1.1 (iOS 独立版)")
+                LabeledContent("版本", value: "0.1.2 (iOS 独立版)")
                 Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。字段级医疗信息请人工核对确认。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .appListBackground()
         .navigationTitle("设置")
         .sheet(item: $exportURL) { url in
             ShareSheet(items: [url])

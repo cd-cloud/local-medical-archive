@@ -1,11 +1,38 @@
 import SwiftUI
+import UIKit
+
+private extension Color {
+    static func adaptive(light: UIColor, dark: UIColor) -> Color {
+        Color(UIColor { trait in trait.userInterfaceStyle == .dark ? dark : light })
+    }
+}
 
 enum AppTheme {
-    static let primary = Color(red: 0.059, green: 0.463, blue: 0.412)
-    static let primarySoft = Color(red: 0.941, green: 0.992, blue: 0.980)
-    static let bg = Color(red: 0.965, green: 0.969, blue: 0.972)
-    static let ink = Color(red: 0.122, green: 0.161, blue: 0.216)
-    static let secondary = Color(red: 0.420, green: 0.451, blue: 0.502)
+    static let primary = Color.adaptive(
+        light: UIColor(red: 0.059, green: 0.463, blue: 0.412, alpha: 1),
+        dark: UIColor(red: 0.200, green: 0.780, blue: 0.690, alpha: 1)
+    )
+    static let primarySoft = Color.adaptive(
+        light: UIColor(red: 0.941, green: 0.992, blue: 0.980, alpha: 1),
+        dark: UIColor(red: 0.059, green: 0.463, blue: 0.412, alpha: 0.24)
+    )
+    static let bg = Color(UIColor.systemGroupedBackground)
+    static let surface = Color(UIColor.secondarySystemGroupedBackground)
+    static let ink = Color(UIColor.label)
+    static let secondary = Color(UIColor.secondaryLabel)
+    static let line = Color(UIColor.separator)
+}
+
+struct AdaptiveListBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content
+                .scrollContentBackground(.hidden)
+                .background(AppTheme.bg)
+        } else {
+            content.background(AppTheme.bg)
+        }
+    }
 }
 
 extension Date {
@@ -45,8 +72,8 @@ struct StatCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
-            .background(.white, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.gray.opacity(0.15)))
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.line.opacity(0.5)))
         }
         .buttonStyle(.plain)
     }
@@ -76,8 +103,8 @@ struct EmptyStateView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 32)
         .padding(.horizontal, 20)
-        .background(.white, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(style: StrokeStyle(lineWidth: 1, dash: [5])).foregroundStyle(Color.gray.opacity(0.3)))
+        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(style: StrokeStyle(lineWidth: 1, dash: [5])).foregroundStyle(AppTheme.line.opacity(0.6)))
     }
 }
 
@@ -110,5 +137,14 @@ struct ToastModifier: ViewModifier {
 extension View {
     func toast(_ message: Binding<String?>) -> some View {
         modifier(ToastModifier(message: message))
+    }
+
+    func appListBackground() -> some View {
+        modifier(AdaptiveListBackground())
+    }
+
+    func appCardBackground(cornerRadius: CGFloat = 14) -> some View {
+        background(AppTheme.surface, in: RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(AppTheme.line.opacity(0.4)))
     }
 }

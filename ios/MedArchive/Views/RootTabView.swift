@@ -4,9 +4,26 @@ import SwiftUI
 @MainActor
 @Observable
 final class AppState {
-    var selectedMemberID: UUID?
+    private static let memberKey = "lma_selected_member_id"
+
+    var selectedMemberID: UUID? {
+        didSet {
+            if let id = selectedMemberID {
+                UserDefaults.standard.set(id.uuidString, forKey: Self.memberKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.memberKey)
+            }
+        }
+    }
     var selectedTab: AppTab = .home
     var toastMessage: String?
+    var showAddMember = false
+
+    init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.memberKey) {
+            selectedMemberID = UUID(uuidString: raw)
+        }
+    }
 
     func selectMember(from members: [FamilyMember]) {
         if let id = selectedMemberID, members.contains(where: { $0.id == id }) { return }
@@ -46,7 +63,7 @@ struct RootTabView: View {
 
     var body: some View {
         TabView(selection: $state.selectedTab) {
-            NavigationStack { HomeView(member: currentMember, onAddMember: { showOnboarding = true }) }
+            NavigationStack { HomeView(member: currentMember, onAddMember: { state.showAddMember = true }) }
                 .tabItem { Label("首页", systemImage: "house") }
                 .tag(AppTab.home)
 
@@ -73,10 +90,17 @@ struct RootTabView: View {
             state.selectMember(from: members)
         }
         .sheet(isPresented: $showOnboarding) {
-            OnboardingSheet {
-                state.selectMember(from: members)
+            OnboardingSheet(isInitial: true, onCreated: { m in
+                state.selectedMemberID = m.id
                 showOnboarding = false
-            }
+            }, onDone: { showOnboarding = false })
+            .environment(\.modelContext, context)
+        }
+        .sheet(isPresented: $state.showAddMember) {
+            OnboardingSheet(isInitial: false, onCreated: { m in
+                state.selectedMemberID = m.id
+                state.showAddMember = false
+            }, onDone: { state.showAddMember = false })
             .environment(\.modelContext, context)
         }
         .onChange(of: members.isEmpty, initial: true) { _, isEmpty in
@@ -87,41 +111,100 @@ struct RootTabView: View {
     }
 }
 
+/// 全局成员切换菜单:可在首页、收件箱、就诊、指标、更多任一页面直接切换就诊人
+struct MemberSwitcher: View {
+    let current: FamilyMember?
+    @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        Menu {
+            ForEach(members) { m in
+                Button {
+                    state.selectedMemberID = m.id
+                } label: {
+                    if m.id == current?.id {
+                        Label(m.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(m.displayName)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                state.showAddMember = true
+            } label: {
+                Label("添加家庭成员", systemImage: "person.badge.plus")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "person.crop.circle")
+                Text(current?.displayName ?? "选择成员").lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(AppTheme.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(AppTheme.primarySoft, in: Capsule())
+        }
+        .accessibilityLabel("切换家庭成员")
+    }
+}
+
 struct OnboardingSheet: View {
-    @Environment(\.modelContext) private var context
+    var isInitial: Bool = true
+    var onCreated: (FamilyMember) -> Void
     var onDone: () -> Void
+    @Environment(\.modelContext) private var context
     @State private var name = ""
     @State private var birthYear = ""
+    @State private var notes = ""
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Text("先添加一位家庭成员（自己或家人），所有病历资料都会按成员独立归档，仅保存在本机。")
+                    Text(isInitial
+                         ? "先添加一位家庭成员（自己或家人），所有病历资料都会按成员独立归档，仅保存在本机。"
+                         : "为家人建立独立档案，添加后将自动切换到该成员。")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
                 }
                 Section("家庭成员") {
                     TextField("姓名或称呼（如：本人 / 妈妈）", text: $name)
                     TextField("出生年份（可选，如：1958）", text: $birthYear).keyboardType(.numberPad)
+                    if !isInitial {
+                        TextField("备注（过敏史、血型等，可选）", text: $notes)
+                    }
                     if let errorMessage {
                         Text(errorMessage).font(.caption).foregroundStyle(.red)
                     }
                 }
                 Section {
-                    Button("创建并开始使用") { create() }
+                    Button(isInitial ? "创建并开始使用" : "保存成员") { create() }
                         .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-                    Button("先载入虚构演示数据看看效果") {
-                        ArchiveRepository(context: context).loadDemoIfNeeded()
-                        onDone()
+                    if isInitial {
+                        Button("先载入虚构演示数据看看效果") {
+                            ArchiveRepository(context: context).loadDemoIfNeeded()
+                            onDone()
+                        }
                     }
                 } footer: {
                     Text("本系统仅用于个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。演示数据均为虚构。")
                 }
             }
-            .navigationTitle("欢迎使用就诊档案")
-            .interactiveDismissDisabled()
+            .appListBackground()
+            .navigationTitle(isInitial ? "欢迎使用就诊档案" : "添加家庭成员")
+            .interactiveDismissDisabled(isInitial)
+            .toolbar {
+                if !isInitial {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消", action: onDone)
+                    }
+                }
+            }
         }
     }
 
@@ -136,9 +219,14 @@ struct OnboardingSheet: View {
             }
             year = parsed
         }
-        let member = FamilyMember(displayName: name.trimmingCharacters(in: .whitespaces), birthYear: year)
+        let trimmedNotes = notes.trimmingCharacters(in: .whitespaces)
+        let member = FamilyMember(
+            displayName: name.trimmingCharacters(in: .whitespaces),
+            birthYear: year,
+            notes: trimmedNotes.isEmpty ? nil : trimmedNotes
+        )
         context.insert(member)
         try? context.save()
-        onDone()
+        onCreated(member)
     }
 }

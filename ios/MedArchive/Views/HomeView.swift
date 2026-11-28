@@ -52,12 +52,10 @@ struct HomeView: View {
                     .padding(.top, 48)
                 } else {
                     HStack {
-                        VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 6) {
                             Text("\(member!.displayName) 的档案")
                                 .font(.title2.weight(.bold))
-                            Text("就诊资料总览 · 数据仅保存在本机")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.secondary)
+                            MemberSwitcher(current: member)
                         }
                         Spacer()
                         Button {
@@ -142,7 +140,6 @@ struct SectionCard<Content: View>: View {
             content
         }
         .padding(16)
-        .background(.white, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.gray.opacity(0.12)))
+        .appCardBackground(cornerRadius: 16)
     }
 }

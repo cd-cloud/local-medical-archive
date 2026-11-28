@@ -72,6 +72,48 @@ struct MedicalTextParserTests {
         #expect(conds.contains("2型糖尿病"))
         #expect(conds.contains("高血压2级"))
     }
+
+    @Test func paymentReceiptWithPrescriptionNumberClassifiedAsInvoiceNotPrescription() {
+        let text = """
+        虚构市协和第一医院 门诊缴费凭条
+        处方号:2603118921 医嘱执行
+        实收金额:128.50 元
+        个人账户支付:100.00 元
+        医保基金支付:28.50 元
+        """
+        let cands = parser.parse(text: text)
+        #expect(cands.first { $0.kind == .documentType }?.documentType == "invoice")
+        let exp = cands.first { $0.kind == .expense }
+        #expect(exp?.amountYuan == "128.50")
+        #expect(exp?.selfPayYuan == "100.00")
+        #expect(exp?.insurancePaidYuan == "28.50")
+    }
+}
+
+@MainActor
+struct AppStateTests {
+    @Test func selectedMemberPersistsAndFallsBackWhenDeleted() {
+        let key = "lma_selected_member_id"
+        let saved = UserDefaults.standard.string(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        let m1 = FamilyMember(displayName: "妈妈")
+        let m2 = FamilyMember(displayName: "爸爸")
+        let s1 = AppState()
+        s1.selectMember(from: [m1, m2])
+        #expect(s1.selectedMemberID == m1.id)
+        s1.selectedMemberID = m2.id
+
+        let s2 = AppState()
+        #expect(s2.selectedMemberID == m2.id)
+        s2.selectMember(from: [m1, m2])
+        #expect(s2.selectedMemberID == m2.id)
+        // 成员被删除后自动回退到第一位
+        s2.selectMember(from: [m1])
+        #expect(s2.selectedMemberID == m1.id)
+    }
 }
 
 struct OCRReconstructionTests {
@@ -227,5 +269,42 @@ struct ArchiveRepositoryTests {
         #expect(members.first?.notes == "青霉素过敏")
         let encounters = try repo.context.fetch(FetchDescriptor<Encounter>())
         #expect(encounters.isEmpty)
+    }
+
+    @Test func reanalysisPreservesConfirmedAndIgnoredCandidatesWithoutDuplicates() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "妈妈")
+        repo.context.insert(m)
+        let doc = MedicalDocument(member: m, title: "化验单", storedFileName: "r.pdf",
+                                  originalFileName: "r.pdf", mimeType: "application/pdf", sha256: "hash-re")
+        repo.context.insert(doc)
+        doc.isReady = true
+
+        let c0 = ParsedCandidate(kind: .observation, provider: "swift_rules", name: "肌酐", valueNumeric: 68.5, unit: "umol/L")
+        let c1 = ParsedCandidate(kind: .observation, provider: "swift_rules", name: "误识别项", valueNumeric: 999, unit: "x")
+        repo.saveCandidates([c0, c1], on: doc)
+        try repo.confirmCandidate(on: doc, at: 0)
+        doc.rejectedIndices = [1]
+        try repo.context.save()
+        #expect(repo.isReviewComplete(doc))
+
+        // 重新识别:顺序颠倒,已忽略项不应复活,已确认项保持已确认
+        repo.saveCandidates([c1, c0], on: doc)
+        #expect(doc.rejectedIndices == [0])
+        #expect(doc.confirmedIndices == [1])
+        #expect(repo.isReviewComplete(doc))
+
+        let errors = repo.confirmAll(on: doc)
+        #expect(errors.isEmpty)
+        let obs = try repo.context.fetch(FetchDescriptor<ObservationRecord>())
+        #expect(obs.count == 1)
+        #expect(obs.first?.valueNumeric == 68.5)
+
+        // 手动修改草稿保存后不丢失
+        var drafts = repo.candidates(of: doc)
+        drafts[1].valueNumeric = 69.0
+        repo.saveCandidateDrafts(drafts, on: doc)
+        #expect(repo.candidates(of: doc)[1].valueNumeric == 69.0)
     }
 }
