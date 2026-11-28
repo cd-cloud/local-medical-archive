@@ -52,6 +52,7 @@ struct PortableBackup: Codable, Sendable {
         var ocrText: String?
         var ocrEngine: String
         var isReady: Bool
+        var candidates: [ParsedCandidate]? = nil
         var confirmedIndices: [Int]
         var rejectedIndices: [Int]
         var createdAt: String

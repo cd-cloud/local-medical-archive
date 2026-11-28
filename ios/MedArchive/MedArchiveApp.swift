@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct MedArchiveApp: App {
     @State private var lockService = AppLockService()
+    @State private var appState = AppState()
     @Environment(\.scenePhase) private var scenePhase
 
     let container: ModelContainer = {
@@ -32,6 +33,7 @@ struct MedArchiveApp: App {
             RootTabView()
                 .modelContainer(container)
                 .environment(lockService)
+                .environment(appState)
                 .tint(AppTheme.primary)
                 .task { @MainActor in
                     ArchiveRepository(context: container.mainContext).ensureSeedIndicators()
@@ -40,7 +42,11 @@ struct MedArchiveApp: App {
                     if newPhase == .background {
                         lockService.lock()
                     } else if newPhase == .active {
-                        SharedInboxService.processPendingOnForeground(context: container.mainContext)
+                        let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext)
+                        if sharedCount > 0 {
+                            let name = SharedInboxService.lastTargetMemberName ?? "当前成员"
+                            appState.toastMessage = "已接收 \(sharedCount) 份分享单据，正在归入「\(name)」并本机识别"
+                        }
                         NotificationService.rescheduleAll(context: container.mainContext)
                     }
                 }

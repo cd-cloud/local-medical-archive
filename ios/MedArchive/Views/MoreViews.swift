@@ -107,6 +107,14 @@ struct TodosView: View {
                     }
                 }
             }
+            .onDelete { indexSet in
+                for idx in indexSet {
+                    let todo = items[idx]
+                    NotificationService.cancel(for: todo.id)
+                    context.delete(todo)
+                }
+                try? context.save()
+            }
         }
         .appListBackground()
         .navigationTitle("待办事项")
@@ -319,7 +327,7 @@ struct SettingsView: View {
                 }
             }
             Section("关于") {
-                LabeledContent("版本", value: "0.1.2 (iOS 独立版)")
+                LabeledContent("版本", value: "0.1.3 (iOS 独立版)")
                 Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。字段级医疗信息请人工核对确认。")
                     .font(.caption).foregroundStyle(.secondary)
             }

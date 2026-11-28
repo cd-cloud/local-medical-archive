@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -100,25 +101,46 @@ final class ShareViewController: UIViewController {
     }
 
     private func loadImageData(from provider: NSItemProvider) async throws -> Data {
-        try await withCheckedThrowingContinuation { cont in
-            if provider.canLoadObject(ofClass: UIImage.self) {
-                provider.loadObject(ofClass: UIImage.self) { object, error in
-                    if let img = object as? UIImage, let data = img.jpegData(compressionQuality: 0.85) {
-                        cont.resume(returning: data)
-                        return
-                    }
-                    cont.resume(throwing: error ?? ShareError.readFailed)
-                }
-            } else {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, error in
-                    if let data {
-                        cont.resume(returning: data)
-                    } else {
-                        cont.resume(throwing: error ?? ShareError.readFailed)
-                    }
-                }
+        // 优先直接读取压缩文件流并用 ImageIO 缩略图降采样,避免在扩展进程内全尺寸解码 24MP/48MP 照片触发内存上限
+        if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+            let raw = try await loadData(from: provider, type: UTType.image)
+            if let jpeg = Self.downsampledJPEG(from: raw, maxPixelSize: 3200) {
+                return jpeg
+            }
+            return raw
+        }
+        let img: UIImage = try await withCheckedThrowingContinuation { cont in
+            provider.loadObject(ofClass: UIImage.self) { object, error in
+                if let img = object as? UIImage { cont.resume(returning: img) }
+                else { cont.resume(throwing: error ?? ShareError.readFailed) }
             }
         }
+        let maxDim = max(img.size.width, img.size.height)
+        let scale = maxDim > 3200 ? 3200 / maxDim : 1
+        let target = CGSize(width: img.size.width * scale, height: img.size.height * scale)
+        let resized = UIGraphicsImageRenderer(size: target).image { _ in
+            img.draw(in: CGRect(origin: .zero, size: target))
+        }
+        guard let data = resized.jpegData(compressionQuality: 0.88) else { throw ShareError.readFailed }
+        return data
+    }
+
+    static func downsampledJPEG(from data: Data, maxPixelSize: Int) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: false,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     private func cancel() {

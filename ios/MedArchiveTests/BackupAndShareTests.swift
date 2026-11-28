@@ -143,4 +143,116 @@ struct BackupAndShareTests {
         let remaining = try FileManager.default.contentsOfDirectory(atPath: tmpDir.path)
         #expect(remaining.isEmpty)
     }
+
+    @Test func sharedInboxPrefersCurrentlySelectedMember() throws {
+        let key = "lma_selected_member_id"
+        let saved = UserDefaults.standard.string(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        let container = try makeContainer()
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        container.mainContext.insert(mom)
+        container.mainContext.insert(dad)
+        try container.mainContext.save()
+        UserDefaults.standard.set(dad.id.uuidString, forKey: key)
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("share-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let id = UUID().uuidString
+        try Data([0x01, 0x02, 0x03]).write(to: tmpDir.appendingPathComponent("\(id).bin"))
+        let meta = SharedInboxItem(id: id, originalFileName: "爸爸的单据.jpg", mimeType: "image/jpeg", createdAt: "")
+        try JSONEncoder().encode(meta).write(to: tmpDir.appendingPathComponent("\(id).json"))
+
+        let docs = SharedInboxService.drain(inboxDirectory: tmpDir, into: container.mainContext)
+        #expect(docs.count == 1)
+        #expect(docs[0].member?.id == dad.id)
+    }
+
+    @Test func importMergesSameNameMemberAndRemapsSameHashDocument() throws {
+        let payload = Data("shared-original-\(UUID().uuidString)".utf8)
+        let src = try makeContainer()
+        let srcRepo = ArchiveRepository(context: src.mainContext)
+        srcRepo.ensureSeedIndicators()
+        let srcMember = FamilyMember(displayName: "妈妈", birthYear: 1958, notes: "青霉素过敏")
+        src.mainContext.insert(srcMember)
+        let srcDoc = try srcRepo.ingest(data: payload, originalFileName: "lab.pdf", mimeType: "application/pdf", member: srcMember)
+        let ind = srcRepo.findOrCreateIndicator(name: "肌酐")
+        src.mainContext.insert(ObservationRecord(
+            member: srcMember, indicator: ind, observedAt: ArchiveRepository.parseISODate("2026-11-20")!,
+            valueNumeric: 68.5, unit: "umol/L", document: srcDoc, isConfirmed: true
+        ))
+        try src.mainContext.save()
+
+        let dst = try makeContainer()
+        let dstRepo = ArchiveRepository(context: dst.mainContext)
+        let dstMember = FamilyMember(displayName: " 妈妈 ")
+        dst.mainContext.insert(dstMember)
+        let dstDoc = try dstRepo.ingest(data: payload, originalFileName: "copy.pdf", mimeType: "application/pdf", member: dstMember)
+        try dst.mainContext.save()
+
+        let url = try BackupService(context: src.mainContext).exportBackup(password: "pw-remap")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let archiveData = try Data(contentsOf: url)
+        let imported = try BackupService(context: dst.mainContext).importBackup(archiveData: archiveData, password: "pw-remap")
+        #expect(imported == 1)
+
+        let members = try dst.mainContext.fetch(FetchDescriptor<FamilyMember>())
+        let docs = try dst.mainContext.fetch(FetchDescriptor<MedicalDocument>())
+        let obs = try dst.mainContext.fetch(FetchDescriptor<ObservationRecord>())
+        #expect(members.count == 1)
+        #expect(members[0].id == dstMember.id && members[0].birthYear == 1958 && members[0].notes == "青霉素过敏")
+        #expect(docs.count == 1 && docs[0].id == dstDoc.id)
+        #expect(obs.count == 1)
+        #expect(obs[0].document?.id == dstDoc.id)
+        #expect(obs[0].member?.id == dstMember.id)
+
+        // 再次导入按内容去重不翻倍
+        let again = try BackupService(context: dst.mainContext).importBackup(archiveData: archiveData, password: "pw-remap")
+        #expect(again == 0)
+    }
+
+    @Test func desktopCandidatesWithoutIdDecodeAndRestore() throws {
+        let json = """
+        {"kind":"observation","provider":"rule","name":"肌酐","valueNumeric":68.5,"unit":"umol/L","snippet":"肌酐 68.5"}
+        """.data(using: .utf8)!
+        let cand = try JSONDecoder().decode(ParsedCandidate.self, from: json)
+        #expect(cand.name == "肌酐" && cand.valueNumeric == 68.5)
+
+        let container = try makeContainer()
+        let m = FamilyMember(displayName: "妈妈")
+        container.mainContext.insert(m)
+        try container.mainContext.save()
+        let docPayload = Data("desktop-doc-\(UUID().uuidString)".utf8)
+        let digest = DocumentStore().sha256(of: docPayload)
+        let dto = PortableBackup.DocumentDTO(
+            id: UUID().uuidString, memberId: m.id.uuidString, encounterId: nil, title: "化验单",
+            documentType: "lab_report", documentDate: "2026-11-20", hospital: "市一医院",
+            archiveFile: "originals/\(digest).pdf", originalFilename: "lab.pdf", mimeType: "application/pdf",
+            sha256: digest, ocrText: nil, ocrEngine: "none", isReady: true,
+            candidates: [cand], confirmedIndices: [], rejectedIndices: [], createdAt: "2026-11-20T00:00:00Z"
+        )
+        let backup = PortableBackup(
+            createdAt: "2026-11-28T00:00:00Z", source: "desktop", members: [], encounters: [],
+            documents: [dto], conditions: [], indicators: [], observations: [], actionItems: [], expenses: []
+        )
+        let jsonData = try JSONEncoder().encode(backup)
+        let manifest = try JSONEncoder().encode(BackupManifest(
+            format: "lma-portable-v1", createdAt: "2026-11-28T00:00:00Z", appVersion: "0.2.4",
+            encrypted: false, kdf: nil, saltHex: nil, documentsCount: 1
+        ))
+        let zip = try ZipArchive.write(entries: [
+            ("manifest.json", manifest), ("data.json", jsonData), ("originals/\(digest).pdf", docPayload),
+        ])
+        _ = try BackupService(context: container.mainContext).importBackup(archiveData: zip, password: "")
+        let docs = try container.mainContext.fetch(FetchDescriptor<MedicalDocument>())
+        let repo = ArchiveRepository(context: container.mainContext)
+        #expect(docs.count == 1)
+        #expect(repo.candidates(of: docs[0]).count == 1)
+        #expect(!repo.isReviewComplete(docs[0]))
+    }
 }

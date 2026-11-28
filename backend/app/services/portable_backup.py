@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +25,7 @@ from .. import APP_VERSION
 from ..adapters.archive.base import ArchiveDocumentMeta, DocumentArchiveAdapter
 from ..models import (
     ActionItem,
+    AnalysisRun,
     Condition,
     DocumentCondition,
     DocumentRef,
@@ -39,6 +41,8 @@ from ..models import (
 FORMAT = "lma-portable-v1"
 KDF_INFO = b"lma-backup-v1"
 KDF_NAME = "HKDF-SHA256-128bit-info-lma-backup-v1"
+MAX_ZIP_ENTRIES = 5000
+MAX_BACKUP_BYTES = 2 * 1024 * 1024 * 1024
 
 
 class PortableBackupError(ValueError):
@@ -77,6 +81,38 @@ def _safe_name(name: str) -> str:
     return "".join(c if c.isalnum() or c in "._-" else "_" for c in name) or "document"
 
 
+def _opt_str(v) -> str | None:
+    return None if v is None else str(v)
+
+
+def _to_portable_candidate(cand: dict) -> dict:
+    """把桌面 AnalysisRun 候选(snake_case value)转换为 iOS ParsedCandidate 兼容结构。"""
+    v = cand.get("value") or {}
+    src = cand.get("source") or {}
+    return {
+        "id": str(uuid.uuid4()),
+        "kind": cand.get("kind"),
+        "provider": cand.get("provider") or "rule",
+        "documentType": v.get("document_type"),
+        "dateString": v.get("date"),
+        "hospital": v.get("hospital"),
+        "name": v.get("name"),
+        "rawName": v.get("raw_name"),
+        "valueNumeric": v.get("value_numeric"),
+        "valueText": v.get("value_text"),
+        "unit": v.get("unit"),
+        "referenceLow": v.get("reference_low"),
+        "referenceHigh": v.get("reference_high"),
+        "referenceText": v.get("reference_text"),
+        "loinc": v.get("loinc"),
+        "flag": v.get("flag"),
+        "amountYuan": _opt_str(v.get("amount_yuan")),
+        "selfPayYuan": _opt_str(v.get("self_pay_yuan")),
+        "insurancePaidYuan": _opt_str(v.get("insurance_paid_yuan")),
+        "snippet": src.get("snippet"),
+    }
+
+
 def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str = "") -> bytes:
     now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     members = db.query(FamilyMember).all()
@@ -92,6 +128,11 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
     enc_cond = db.query(EncounterCondition).all()
     doc_cond = db.query(DocumentCondition).all()
 
+    latest_runs: dict[str, AnalysisRun] = {}
+    for r in db.query(AnalysisRun).order_by(AnalysisRun.created_at.desc()).all():
+        if r.document_id not in latest_runs and r.status == "success" and r.output_json:
+            latest_runs[r.document_id] = r
+
     files: dict[str, bytes] = {}
     doc_dtos = []
     for d in docs:
@@ -104,14 +145,26 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
                 stream.close()
             except Exception:
                 arc_rel = ""
+        ocr_text = None
+        if d.archive_document_id and hasattr(adapter, "get_ocr_text"):
+            try:
+                ocr_text = adapter.get_ocr_text(d.archive_document_id)
+            except Exception:
+                ocr_text = None
+        run = latest_runs.get(d.id)
+        out_json = run.output_json if run is not None else {}
+        candidates = [_to_portable_candidate(c) for c in out_json.get("candidates", [])]
         doc_dtos.append({
             "id": d.id, "memberId": d.member_id, "encounterId": d.encounter_id,
             "title": d.title or d.original_filename or "单据", "documentType": d.document_type,
             "documentDate": _date(d.document_date), "hospital": d.hospital,
             "archiveFile": arc_rel, "originalFilename": d.original_filename or "document",
             "mimeType": d.mime_type or "application/octet-stream", "sha256": d.sha256 or "",
-            "ocrText": None, "ocrEngine": "paperless", "isReady": d.ingest_status == "consumed",
-            "confirmedIndices": [], "rejectedIndices": [], "createdAt": _iso(d.created_at),
+            "ocrText": ocr_text, "ocrEngine": "paperless" if ocr_text else "none",
+            "isReady": d.ingest_status == "consumed", "candidates": candidates,
+            "confirmedIndices": out_json.get("confirmed_indices") or [],
+            "rejectedIndices": out_json.get("rejected_indices") or [],
+            "createdAt": _iso(d.created_at),
         })
 
     payload = {
@@ -204,7 +257,12 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
                     archive_bytes: bytes, password: str = "") -> dict:
     try:
         with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
-            files = {n: zf.read(n) for n in zf.namelist() if not n.endswith("/")}
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            if len(infos) > MAX_ZIP_ENTRIES:
+                raise PortableBackupError("备份包内文件数量异常")
+            if sum(i.file_size for i in infos) > MAX_BACKUP_BYTES:
+                raise PortableBackupError("备份包超过大小限制")
+            files = {i.filename: zf.read(i) for i in infos}
     except zipfile.BadZipFile as exc:
         raise PortableBackupError("备份包不是有效的 ZIP 文件") from exc
 
@@ -237,15 +295,37 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         raise PortableBackupError("不支持的备份包格式版本")
 
     member_map = {m.id: m for m in db.query(FamilyMember).all()}
+    member_by_name = {m.display_name.strip().lower(): m for m in member_map.values()}
     enc_map = {e.id: e for e in db.query(Encounter).all()}
     doc_map = {d.id: d for d in db.query(DocumentRef).all()}
     doc_by_hash = {d.sha256: d for d in doc_map.values() if d.sha256}
     ind_map = {i.id: i for i in db.query(Indicator).all()}
     cond_map = {c.id: c for c in db.query(Condition).all()}
     cat_by_name = {c.name: c for c in db.query(IndicatorCategory).all()}
-    obs_ids = {o.id for o in db.query(Observation.id).all()}
-    todo_ids = {t.id for t in db.query(ActionItem.id).all()}
-    exp_ids = {x.id for x in db.query(Expense.id).all()}
+    obs_rows = db.query(Observation).all()
+    todo_rows = db.query(ActionItem).all()
+    exp_rows = db.query(Expense).all()
+    obs_ids = {o.id for o in obs_rows}
+    todo_ids = {t.id for t in todo_rows}
+    exp_ids = {x.id for x in exp_rows}
+    obs_fp = {
+        (o.member_id, o.indicator_id, o.value_numeric, o.value_text, _date(o.observed_at))
+        for o in obs_rows
+    }
+    todo_fp = {(t.member_id, t.title.strip(), _date(t.due_at)) for t in todo_rows}
+    exp_fp = {(x.encounter_id, x.total_amount_cents, _date(x.expense_date)) for x in exp_rows}
+
+    def _mid(raw: str | None) -> str | None:
+        m = member_map.get(raw) if raw else None
+        return m.id if m else None
+
+    def _eid(raw: str | None) -> str | None:
+        e = enc_map.get(raw) if raw else None
+        return e.id if e else None
+
+    def _did(raw: str | None) -> str | None:
+        d = doc_map.get(raw) if raw else None
+        return d.id if d else None
 
     for dto in backup.get("indicators", []):
         iid = dto["id"]
@@ -266,22 +346,36 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             )
             db.add(existing)
             db.flush()
+        else:
+            merged = sorted({*(existing.aliases or []), *(dto.get("aliases") or [])})
+            existing.aliases = merged
         ind_map[iid] = existing
 
     for dto in backup.get("members", []):
-        if dto["id"] not in member_map:
-            m = FamilyMember(
-                id=dto["id"], display_name=dto["displayName"],
+        mid = dto["id"]
+        name_key = (dto.get("displayName") or "").strip().lower()
+        existing = member_map.get(mid) or (member_by_name.get(name_key) if name_key else None)
+        if existing is None:
+            existing = FamilyMember(
+                id=mid, display_name=dto["displayName"],
                 birth_year=dto.get("birthYear"), notes=dto.get("notes"),
             )
-            db.add(m)
+            db.add(existing)
             db.flush()
-            member_map[m.id] = m
+        else:
+            if existing.birth_year is None and dto.get("birthYear") is not None:
+                existing.birth_year = dto["birthYear"]
+            if not existing.notes and dto.get("notes"):
+                existing.notes = dto["notes"]
+        member_map[mid] = existing
+        if name_key:
+            member_by_name[name_key] = existing
 
     for dto in backup.get("encounters", []):
-        if dto["id"] not in enc_map and dto["memberId"] in member_map:
+        mapped_mid = _mid(dto.get("memberId"))
+        if dto["id"] not in enc_map and mapped_mid is not None:
             e = Encounter(
-                id=dto["id"], member_id=dto["memberId"],
+                id=dto["id"], member_id=mapped_mid,
                 encounter_date=_parse_dt(dto.get("encounterDate")),
                 hospital=dto.get("hospital"), department=dto.get("department"),
                 encounter_type=dto.get("encounterType") or "outpatient",
@@ -299,7 +393,12 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             continue
         sha = dto.get("sha256") or ""
         if sha and sha in doc_by_hash:
-            doc_map[did] = doc_by_hash[sha]
+            existing_doc = doc_by_hash[sha]
+            if existing_doc.encounter_id is None:
+                existing_doc.encounter_id = _eid(dto.get("encounterId"))
+            if existing_doc.member_id is None:
+                existing_doc.member_id = _mid(dto.get("memberId"))
+            doc_map[did] = existing_doc
             continue
         rel = dto.get("archiveFile") or ""
         if rel and not rel.startswith("originals/"):
@@ -309,28 +408,27 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             continue
         if not sha:
             sha = hashlib.sha256(blob).hexdigest()
-        archive_id = None
-        task_id = None
-        if adapter.backend_name != "fake" or hasattr(adapter, "upload_document"):
-            receipt = adapter.upload_document(
-                io.BytesIO(blob), dto.get("originalFilename") or "document",
-                dto.get("mimeType") or "application/octet-stream",
-                ArchiveDocumentMeta(
-                    title=dto.get("title"), document_date=dto.get("documentDate"),
-                    correspondent=dto.get("hospital"), document_type=dto.get("documentType"),
-                ),
-            )
-            archive_id = receipt.archive_document_id
-            task_id = receipt.task_id
+        receipt = adapter.upload_document(
+            io.BytesIO(blob), dto.get("originalFilename") or "document",
+            dto.get("mimeType") or "application/octet-stream",
+            ArchiveDocumentMeta(
+                title=dto.get("title"), document_date=dto.get("documentDate"),
+                correspondent=dto.get("hospital"), document_type=dto.get("documentType"),
+            ),
+        )
+        archive_id = receipt.archive_document_id
+        task_id = receipt.task_id
+        has_ocr = bool(dto.get("ocrText"))
         doc = DocumentRef(
             id=did, archive_backend=adapter.backend_name, archive_document_id=archive_id,
-            archive_task_id=task_id, member_id=dto.get("memberId"),
-            encounter_id=dto.get("encounterId"), title=dto.get("title"),
+            archive_task_id=task_id, member_id=_mid(dto.get("memberId")),
+            encounter_id=_eid(dto.get("encounterId")), title=dto.get("title"),
             document_type=dto.get("documentType"), document_date=_parse_dt(dto.get("documentDate")),
             hospital=dto.get("hospital"), original_filename=dto.get("originalFilename"),
             mime_type=dto.get("mimeType"), sha256=sha,
             ingest_status="uploaded" if task_id else "consumed",
-            ocr_status="done" if not task_id else "pending", analysis_status="pending",
+            ocr_status="done" if (not task_id or has_ocr) else "pending",
+            analysis_status="done" if dto.get("candidates") else "pending",
         )
         db.add(doc)
         db.flush()
@@ -350,16 +448,18 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             db.add(cond)
             db.flush()
         cond_map[cid] = cond
-        for eid in dto.get("encounterIds", []):
-            if eid in enc_map and not db.query(EncounterCondition).filter_by(
+        for raw_eid in dto.get("encounterIds", []):
+            eid = _eid(raw_eid)
+            if eid and not db.query(EncounterCondition).filter_by(
                 encounter_id=eid, condition_id=cond.id
             ).first():
                 db.add(EncounterCondition(
                     encounter_id=eid, condition_id=cond.id,
                     source_type="portable_import", is_confirmed=True,
                 ))
-        for did in dto.get("documentIds", []):
-            if did in doc_map and not db.query(DocumentCondition).filter_by(
+        for raw_did in dto.get("documentIds", []):
+            did = _did(raw_did)
+            if did and not db.query(DocumentCondition).filter_by(
                 document_id=did, condition_id=cond.id
             ).first():
                 db.add(DocumentCondition(
@@ -369,12 +469,19 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
 
     imported_records = 0
     for dto in backup.get("observations", []):
-        if dto["id"] in obs_ids or dto["memberId"] not in member_map or dto["indicatorId"] not in ind_map:
+        mapped_mid = _mid(dto.get("memberId"))
+        ind = ind_map.get(dto.get("indicatorId") or "")
+        if dto["id"] in obs_ids or mapped_mid is None or ind is None:
             continue
+        observed = _parse_dt(dto.get("observedAt")) or datetime.now()
+        fp = (mapped_mid, ind.id, dto.get("valueNumeric"), dto.get("valueText"), _date(observed))
+        if fp in obs_fp:
+            continue
+        obs_fp.add(fp)
         db.add(Observation(
-            id=dto["id"], member_id=dto["memberId"], encounter_id=dto.get("encounterId"),
-            indicator_id=dto["indicatorId"], document_id=dto.get("documentId"),
-            observed_at=_parse_dt(dto.get("observedAt")) or datetime.now(),
+            id=dto["id"], member_id=mapped_mid, encounter_id=_eid(dto.get("encounterId")),
+            indicator_id=ind.id, document_id=_did(dto.get("documentId")),
+            observed_at=observed,
             value_numeric=dto.get("valueNumeric"), value_text=dto.get("valueText"),
             unit=dto.get("unit"), reference_low=dto.get("referenceLow"),
             reference_high=dto.get("referenceHigh"), reference_text=dto.get("referenceText"),
@@ -384,13 +491,22 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         imported_records += 1
 
     for dto in backup.get("actionItems", []):
-        if dto["id"] in todo_ids or dto["memberId"] not in member_map:
+        mapped_mid = _mid(dto.get("memberId"))
+        if dto["id"] in todo_ids or mapped_mid is None:
             continue
+        due = _parse_dt(dto.get("dueAt"))
+        title = (dto.get("title") or "").strip()
+        if not title:
+            continue
+        fp = (mapped_mid, title, _date(due))
+        if fp in todo_fp:
+            continue
+        todo_fp.add(fp)
         db.add(ActionItem(
-            id=dto["id"], member_id=dto["memberId"], encounter_id=dto.get("encounterId"),
-            source_document_id=dto.get("documentId"), action_type=dto.get("actionType") or "other",
-            title=dto["title"], instructions_text=dto.get("instructionsText"),
-            due_at=_parse_dt(dto.get("dueAt")), status=dto.get("status") or "pending",
+            id=dto["id"], member_id=mapped_mid, encounter_id=_eid(dto.get("encounterId")),
+            source_document_id=_did(dto.get("documentId")), action_type=dto.get("actionType") or "other",
+            title=title, instructions_text=dto.get("instructionsText"),
+            due_at=due, status=dto.get("status") or "pending",
             source_snippet=dto.get("sourceSnippet"), source_type=dto.get("sourceType") or "ios_import",
             is_confirmed=True,
         ))
@@ -399,9 +515,15 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
     for dto in backup.get("expenses", []):
         if dto["id"] in exp_ids:
             continue
+        mapped_eid = _eid(dto.get("encounterId"))
+        exp_date = _parse_dt(dto.get("expenseDate"))
+        fp = (mapped_eid, dto.get("totalAmountCents"), _date(exp_date))
+        if mapped_eid is not None and fp in exp_fp:
+            continue
+        exp_fp.add(fp)
         db.add(Expense(
-            id=dto["id"], encounter_id=dto.get("encounterId"), document_id=dto.get("documentId"),
-            expense_date=_parse_dt(dto.get("expenseDate")),
+            id=dto["id"], encounter_id=mapped_eid, document_id=_did(dto.get("documentId")),
+            expense_date=exp_date,
             total_amount_cents=dto.get("totalAmountCents"),
             self_pay_amount_cents=dto.get("selfPayAmountCents"),
             insurance_paid_amount_cents=dto.get("insurancePaidAmountCents"),

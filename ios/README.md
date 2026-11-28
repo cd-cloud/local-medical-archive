@@ -68,6 +68,6 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - [x] **`.lma-backup` 加密备份包导出/导入**:零依赖 ZIP 读写器 + 10 万轮 SHA-256 拉伸 +
   HKDF-SHA256 + AES-256-GCM,支持 AirDrop/文件 App,并与电脑端 `lma-portable-v1` 双向互通
 - [x] **本地复诊通知**(`UserNotifications`):待办截止当天上午 9 点纯本地提醒
-- [x] 20 项 Swift Testing(含真实 Apple Vision / PDFKit 集成、跨平台加密互通、缴费凭条分类、重识别状态保留)
-  + 4 项 XCUITest 界面走查全部通过
+- [x] 23 项 Swift Testing(含真实 Apple Vision / PDFKit 集成、跨平台加密互通、缴费凭条分类、重识别状态保留、
+  同名成员合并与同哈希外键重映射、分享投递箱跟随当前成员) + 4 项 XCUITest 界面走查全部通过
 - [ ] 可选自填 Key 的 AI 整理、App Store 截图与上架文案、TestFlight 内测

@@ -191,3 +191,132 @@ def test_payment_receipt_with_prescription_number_classified_as_invoice():
     assert exp["amount_yuan"] == "128.50"
     assert exp["self_pay_yuan"] == "100.00"
     assert exp["insurance_paid_yuan"] == "28.50"
+
+
+
+def test_member_birth_year_validated_on_server(ctx):
+    assert ctx.post("/api/members", json={"display_name": "甲", "birth_year": 1850}).status_code == 400
+    assert ctx.post("/api/members", json={"display_name": "甲", "birth_year": 2999}).status_code == 400
+    assert ctx.post("/api/members", json={"display_name": "   "}).status_code in (400, 422)
+    ok = ctx.post("/api/members", json={"display_name": " 妈妈 ", "birth_year": 1958})
+    assert ok.status_code == 201
+    assert ok.json()["display_name"] == "妈妈"
+    assert ctx.patch(f"/api/members/{ok.json()['id']}", json={
+        "display_name": "妈妈", "birth_year": 1800}).status_code == 400
+
+
+def test_verify_password_handles_corrupted_hash_without_500():
+    from app.auth import verify_password
+    assert verify_password("corrupted-hash", "pw") is False
+    assert verify_password("", "pw") is False
+
+
+def test_split_encounter_copies_diagnosis_and_condition_links(ctx):
+    m = ctx.post("/api/members", json={"display_name": "妈妈"}).json()
+    enc = ctx.post("/api/encounters", json={
+        "member_id": m["id"], "encounter_date": "2026-11-20", "diagnosis_text": "2型糖尿病"}).json()
+    cond = ctx.post("/api/conditions", json={"name": "2型糖尿病"}).json()
+    link = ctx.post(f"/api/conditions/{cond['id']}/link", json={
+        "target": "encounter", "target_id": enc["id"]})
+    assert link.status_code == 201
+    d1 = ctx.post("/api/documents/upload", params={"member_id": m["id"], "encounter_id": enc["id"]},
+                  files=[("files", ("1.pdf", io.BytesIO(b"1"), "application/pdf"))]).json()["results"][0]["document"]
+    ctx.post("/api/documents/upload", params={"member_id": m["id"], "encounter_id": enc["id"]},
+             files=[("files", ("2.pdf", io.BytesIO(b"2"), "application/pdf"))])
+    r = ctx.post(f"/api/encounters/{enc['id']}/split", json={"document_ids": [d1["id"]]})
+    assert r.status_code == 201
+    new_enc = r.json()["new_encounter"]
+    assert new_enc["diagnosis_text"] == "2型糖尿病"
+    from app.models import EncounterCondition
+    db = next(ctx.app.dependency_overrides[get_db]())
+    links = db.query(EncounterCondition).filter_by(encounter_id=new_enc["id"]).all()
+    assert any(x.condition_id == cond["id"] for x in links)
+
+
+def test_portable_export_includes_ocr_text_and_candidates(ctx):
+    import zipfile
+    import json as _json
+    m = ctx.post("/api/members", json={"display_name": "妈妈"}).json()
+    doc = ctx.post("/api/documents/upload", params={"member_id": m["id"]},
+                   files=[("files", ("lab.pdf", io.BytesIO(b"%PDF-lab"), "application/pdf"))]).json()["results"][0]["document"]
+    ctx.fake_adapter.set_ocr_text(doc["archive_document_id"], "肌酐 Cr 68.5 umol/L (41-81)")
+    run = ctx.post(f"/api/documents/{doc['id']}/analyze").json()
+    ctx.post(f"/api/analysis-runs/{run['id']}/confirm-all")
+
+    blob = ctx.post("/api/system/backup/export-portable", json={"password": ""}).content
+    with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+        payload = _json.loads(zf.read("data.json"))
+    d = payload["documents"][0]
+    assert "肌酐" in d["ocrText"]
+    assert len(d["candidates"]) >= 1
+    obs_c = next(c for c in d["candidates"] if c["kind"] == "observation")
+    assert obs_c["valueNumeric"] == 68.5 and "id" in obs_c
+    assert len(d["confirmedIndices"]) >= 1
+
+
+def test_portable_import_remaps_same_hash_doc_merges_member_and_dedups(ctx):
+    import uuid
+    from app.db import make_engine, Base
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.services import portable_backup as pb
+
+    # 目标库:已有同名「妈妈」(无出生年)与同哈希单据
+    m_local = ctx.post("/api/members", json={"display_name": "妈妈"}).json()
+    payload_bytes = b"%PDF-shared-original"
+    d_local = ctx.post("/api/documents/upload", params={"member_id": m_local["id"]},
+                       files=[("files", ("a.pdf", io.BytesIO(payload_bytes), "application/pdf"))]).json()["results"][0]["document"]
+
+    # 源库:不同 UUID 的「妈妈」(带出生年) + 同一文件 + 指标与疾病关联
+    src_engine = make_engine("sqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(src_engine)
+    S_src = sessionmaker(bind=src_engine, autoflush=False, expire_on_commit=False)
+    sdb = S_src()
+    fake_src = FakeAdapter()
+    mid_src = str(uuid.uuid4())
+    did_src = str(uuid.uuid4())
+    sdb.add(pb.FamilyMember(id=mid_src, display_name="妈妈", birth_year=1958, notes="青霉素过敏"))
+    sdb.commit()
+    receipt = fake_src.upload_document(io.BytesIO(payload_bytes), "a.pdf", "application/pdf",
+                                       pb.ArchiveDocumentMeta(title="化验单"))
+    fake_src.get_task_status(receipt.task_id)
+    sdb.add(pb.DocumentRef(
+        id=did_src, archive_backend="fake", archive_document_id=receipt.archive_document_id,
+        member_id=mid_src, title="化验单", original_filename="a.pdf",
+        mime_type="application/pdf", sha256=__import__("hashlib").sha256(payload_bytes).hexdigest(),
+        ingest_status="consumed"))
+    ind_src = pb.Indicator(id=str(uuid.uuid4()), canonical_name="肌酐", aliases=[], common_units=[])
+    sdb.add(ind_src)
+    sdb.flush()
+    from datetime import datetime as _dt
+    sdb.add(pb.Observation(
+        id=str(uuid.uuid4()), member_id=mid_src, indicator_id=ind_src.id, document_id=did_src,
+        observed_at=_dt(2026, 11, 20), value_numeric=68.5, unit="umol/L", is_confirmed=True))
+    sdb.commit()
+    archive = pb.export_portable(sdb, fake_src, password="pw-x")
+
+    tgt_engine = make_engine("sqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(tgt_engine)
+    S_tgt = sessionmaker(bind=tgt_engine, autoflush=False, expire_on_commit=False)
+    tdb = S_tgt()
+    # 复制目标库已有成员与单据状态到独立会话验证
+    db_real = next(ctx.app.dependency_overrides[get_db]())
+    res1 = pb.import_portable(db_real, ctx.fake_adapter, archive, password="pw-x")
+    assert res1["documents_imported"] == 0
+    assert res1["records_imported"] == 1
+
+    members = db_real.query(pb.FamilyMember).all()
+    assert len(members) == 1 and members[0].id == m_local["id"]
+    assert members[0].birth_year == 1958 and members[0].notes == "青霉素过敏"
+    docs = db_real.query(pb.DocumentRef).all()
+    assert len(docs) == 1 and docs[0].id == d_local["id"]
+    obs = db_real.query(pb.Observation).all()
+    assert len(obs) == 1
+    # 关键:外键必须重映射到本地真实单据与成员,不得悬空指向备份里的 UUID
+    assert obs[0].document_id == d_local["id"]
+    assert obs[0].member_id == m_local["id"]
+
+    # 再次导入(即使 ID 不同,按内容去重也不翻倍)
+    res2 = pb.import_portable(db_real, ctx.fake_adapter, archive, password="pw-x")
+    assert res2["records_imported"] == 0
+    assert db_real.query(pb.Observation).count() == 1

@@ -1,4 +1,6 @@
 """家庭成员路由(档案主体,非登录账号)。"""
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -14,6 +16,18 @@ class MemberBody(BaseModel):
     display_name: str = Field(min_length=1, max_length=100)
     birth_year: int | None = None
     notes: str | None = None
+
+
+def _validate(body: MemberBody) -> dict:
+    name = body.display_name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="姓名/称呼不能为空")
+    if body.birth_year is not None:
+        current_year = datetime.now().year
+        if not (1900 <= body.birth_year <= current_year):
+            raise HTTPException(status_code=400, detail=f"请输入有效的出生年份(1900-{current_year})")
+    notes = body.notes.strip() if body.notes else None
+    return {"display_name": name, "birth_year": body.birth_year, "notes": notes or None}
 
 
 def to_dict(m: FamilyMember) -> dict:
@@ -33,7 +47,7 @@ def list_members(db: Session = Depends(get_db), _=Depends(require_auth)):
 
 @router.post("", status_code=201)
 def create_member(body: MemberBody, db: Session = Depends(get_db), _=Depends(require_auth)):
-    m = FamilyMember(**body.model_dump())
+    m = FamilyMember(**_validate(body))
     db.add(m)
     db.commit()
     audit(db, "member_create", "family_member", m.id)
@@ -46,7 +60,7 @@ def update_member(member_id: str, body: MemberBody, db: Session = Depends(get_db
     m = db.get(FamilyMember, member_id)
     if m is None:
         raise HTTPException(status_code=404, detail="成员不存在")
-    for k, v in body.model_dump().items():
+    for k, v in _validate(body).items():
         setattr(m, k, v)
     db.commit()
     return to_dict(m)

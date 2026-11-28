@@ -104,7 +104,9 @@ enum ZipArchive {
     // MARK: - Read
 
     static func read(data: Data) throws -> [String: Data] {
-        guard data.count >= 22 else { throw ZipArchiveError.invalidArchive }
+        let maxEntries = 5000
+        let maxTotalBytes = 2 * 1024 * 1024 * 1024
+        guard data.count >= 22, data.count <= maxTotalBytes else { throw ZipArchiveError.invalidArchive }
         // 从尾部查找 EOCD
         let searchStart = max(0, data.count - 22 - 65535)
         var eocdOffset: Int?
@@ -118,11 +120,13 @@ enum ZipArchive {
         }
         guard let eocd = eocdOffset,
               let count: UInt16 = data.readLE(UInt16.self, at: eocd + 10),
-              let centralOffset: UInt32 = data.readLE(UInt32.self, at: eocd + 16) else {
+              let centralOffset: UInt32 = data.readLE(UInt32.self, at: eocd + 16),
+              Int(count) <= maxEntries else {
             throw ZipArchiveError.invalidArchive
         }
 
         var result: [String: Data] = [:]
+        var totalRaw = 0
         var ptr = Int(centralOffset)
         for _ in 0..<count {
             guard data.readLE(UInt32.self, at: ptr) == centralHeaderSig,
@@ -137,6 +141,8 @@ enum ZipArchive {
                   method == 0, compSize == rawSize else {
                 throw ZipArchiveError.invalidArchive
             }
+            totalRaw += Int(rawSize)
+            guard totalRaw <= maxTotalBytes else { throw ZipArchiveError.invalidArchive }
             let nameStart = ptr + 46
             let nameEnd = nameStart + Int(nameLen)
             guard nameEnd <= data.count,

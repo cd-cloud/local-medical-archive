@@ -79,7 +79,9 @@ struct OCRService: Sendable {
         if mimeType == "application/pdf" {
             if let pdf = PDFDocument(data: data) {
                 let native = (pdf.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if native.count > 50 {
+                let nativeLines = native.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                // 扫描版 PDF 可能只带有少量页眉/水印文字层,过短则仍需走 Vision OCR 以免漏掉正文
+                if native.count >= 150 && nativeLines.count >= 3 {
                     return (native, "pdfkit_native")
                 }
                 var pages: [String] = []
@@ -88,7 +90,11 @@ struct OCRService: Sendable {
                     let text = try await recognizeCGImage(image)
                     pages.append(text)
                 }
-                return (pages.joined(separator: "\n\n"), "apple_vision")
+                let visionText = pages.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if visionText.count >= native.count {
+                    return (visionText, "apple_vision")
+                }
+                return (native, "pdfkit_native")
             }
         }
         guard let uiImage = UIImage(data: data) else { throw OCRServiceError.unsupportedImage }

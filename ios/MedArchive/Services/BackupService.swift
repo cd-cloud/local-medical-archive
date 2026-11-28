@@ -67,11 +67,13 @@ struct BackupService {
                              sourceType: e.sourceType, createdAt: Self.iso.string(from: e.createdAt))
             },
             documents: documents.map { d in
-                .init(id: d.id.uuidString, memberId: d.member?.id.uuidString, encounterId: d.encounter?.id.uuidString,
+                let cands = d.candidatesData.flatMap { try? JSONDecoder().decode([ParsedCandidate].self, from: $0) }
+                return .init(id: d.id.uuidString, memberId: d.member?.id.uuidString, encounterId: d.encounter?.id.uuidString,
                       title: d.title, documentType: d.kindRaw, documentDate: Self.dateString(d.documentDate),
                       hospital: d.hospital, archiveFile: "originals/\(d.storedFileName)",
                       originalFilename: d.originalFileName, mimeType: d.mimeType, sha256: d.sha256,
                       ocrText: d.ocrText, ocrEngine: d.ocrEngine, isReady: d.isReady,
+                      candidates: cands,
                       confirmedIndices: d.confirmedIndices, rejectedIndices: d.rejectedIndices,
                       createdAt: Self.iso.string(from: d.createdAt))
             },
@@ -137,8 +139,9 @@ struct BackupService {
             }
         }
 
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.2"
         let manifest = BackupManifest(
-            format: PortableBackup.currentFormat, createdAt: now, appVersion: "0.1.0",
+            format: PortableBackup.currentFormat, createdAt: now, appVersion: appVersion,
             encrypted: isEncrypted, kdf: isEncrypted ? "HKDF-SHA256-128bit-info-lma-backup-v1" : nil,
             saltHex: saltHex, documentsCount: documents.count
         )
@@ -151,7 +154,9 @@ struct BackupService {
         entries.append(("checksums.txt", Data(checksumLines.utf8)))
 
         let zipData = try ZipArchive.write(entries: entries)
-        let stamp = Date().medicalDateString
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = fmt.string(from: Date())
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent("就诊档案备份-\(stamp).lma-backup")
         try zipData.write(to: dest, options: [.atomic, .completeFileProtection])
         return dest
@@ -217,14 +222,29 @@ struct BackupService {
         let existingExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
 
         var memberMap: [UUID: FamilyMember] = Dictionary(uniqueKeysWithValues: existingMembers.map { ($0.id, $0) })
+        var memberByName: [String: FamilyMember] = existingMembers.reduce(into: [:]) {
+            $0[$1.displayName.trimmingCharacters(in: .whitespaces).lowercased()] = $1
+        }
         var encMap: [UUID: Encounter] = Dictionary(uniqueKeysWithValues: existingEncounters.map { ($0.id, $0) })
         var docMap: [UUID: MedicalDocument] = Dictionary(uniqueKeysWithValues: existingDocs.map { ($0.id, $0) })
-        var docByHash = Dictionary(uniqueKeysWithValues: existingDocs.map { ($0.sha256, $0) })
+        var docByHash: [String: MedicalDocument] = existingDocs.reduce(into: [:]) {
+            if $0[$1.sha256] == nil { $0[$1.sha256] = $1 }
+        }
         var indMap: [UUID: IndicatorDefinition] = Dictionary(uniqueKeysWithValues: existingIndicators.map { ($0.id, $0) })
         var condMap: [UUID: ConditionTag] = Dictionary(uniqueKeysWithValues: existingConditions.map { ($0.id, $0) })
         let obsIDs = Set(existingObs.map(\.id))
         let todoIDs = Set(existingTodos.map(\.id))
         let expIDs = Set(existingExpenses.map(\.id))
+        var obsFP = Set(existingObs.map {
+            "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.observedAt.medicalDateString)"
+        })
+        var todoFP = Set(existingTodos.map {
+            "\($0.member?.id.uuidString ?? "")|\($0.title.trimmingCharacters(in: .whitespaces))|\($0.dueDate?.medicalDateString ?? "")"
+        })
+        var expFP = Set(existingExpenses.compactMap { x -> String? in
+            guard let eid = x.encounter?.id else { return nil }
+            return "\(eid.uuidString)|\(x.totalCents ?? -1)|\(x.expenseDate?.medicalDateString ?? "")"
+        })
 
         func uuid(_ s: String) -> UUID { UUID(uuidString: s) ?? UUID() }
 
@@ -247,12 +267,18 @@ struct BackupService {
 
         for dto in backup.members {
             let id = uuid(dto.id)
-            if memberMap[id] == nil {
+            let nameKey = dto.displayName.trimmingCharacters(in: .whitespaces).lowercased()
+            if let existing = memberMap[id] ?? (nameKey.isEmpty ? nil : memberByName[nameKey]) {
+                if existing.birthYear == nil { existing.birthYear = dto.birthYear }
+                if existing.notes?.isEmpty != false { existing.notes = dto.notes }
+                memberMap[id] = existing
+            } else {
                 let m = FamilyMember(displayName: dto.displayName, birthYear: dto.birthYear, notes: dto.notes)
                 m.id = id
                 m.createdAt = Self.parseDate(dto.createdAt) ?? Date()
                 context.insert(m)
                 memberMap[id] = m
+                if !nameKey.isEmpty { memberByName[nameKey] = m }
             }
         }
 
@@ -274,16 +300,24 @@ struct BackupService {
         }
 
         try store.ensureDirectory()
+        let parser = MedicalTextParser()
         for dto in backup.documents {
             let id = uuid(dto.id)
             if docMap[id] != nil { continue }
-            // 单一原件库:若本地已有同哈希单据,映射到已有记录,不重复存原件
+            // 单一原件库:若本地已有同哈希单据,映射到已有记录并补全归属,不重复存原件
             if let sameHash = docByHash[dto.sha256] {
+                if sameHash.encounter == nil, let eid = dto.encounterId {
+                    sameHash.encounter = encMap[uuid(eid)]
+                }
+                if sameHash.member == nil, let mid = dto.memberId {
+                    sameHash.member = memberMap[uuid(mid)]
+                }
                 docMap[id] = sameHash
                 continue
             }
             let fileKey = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
             guard let fileData = files[fileKey] else { continue }
+            let digest = dto.sha256.isEmpty ? store.sha256(of: fileData) : dto.sha256
             let stored = (fileKey as NSString).lastPathComponent
             let dest = store.url(for: stored)
             if !FileManager.default.fileExists(atPath: dest.path) {
@@ -292,7 +326,7 @@ struct BackupService {
             let doc = MedicalDocument(
                 member: dto.memberId.flatMap { memberMap[uuid($0)] }, title: dto.title,
                 storedFileName: stored, originalFileName: dto.originalFilename,
-                mimeType: dto.mimeType, sha256: dto.sha256, ocrEngine: dto.ocrEngine
+                mimeType: dto.mimeType, sha256: digest, ocrEngine: dto.ocrEngine
             )
             doc.id = id
             doc.encounter = dto.encounterId.flatMap { encMap[uuid($0)] }
@@ -300,13 +334,28 @@ struct BackupService {
             doc.documentDate = Self.parseDate(dto.documentDate)
             doc.hospital = dto.hospital
             doc.ocrText = dto.ocrText
-            doc.isReady = dto.isReady
-            doc.confirmedIndices = dto.confirmedIndices
-            doc.rejectedIndices = dto.rejectedIndices
+            if let cands = dto.candidates {
+                doc.candidatesData = try? JSONEncoder().encode(cands)
+                doc.isReady = dto.isReady
+                doc.confirmedIndices = dto.confirmedIndices
+                doc.rejectedIndices = dto.rejectedIndices
+            } else if let text = dto.ocrText, !text.isEmpty {
+                // 旧版桌面备份只带 OCR 文本时,在本地重新解析出候选供核对
+                let cands = parser.parse(text: text)
+                doc.candidatesData = try? JSONEncoder().encode(cands)
+                doc.isReady = true
+                doc.confirmedIndices = []
+                doc.rejectedIndices = []
+            } else {
+                // 无候选也无 OCR 文本:标记为待识别,避免未核对单据被误判为「已核对」
+                doc.isReady = false
+                doc.confirmedIndices = []
+                doc.rejectedIndices = []
+            }
             doc.createdAt = Self.parseDate(dto.createdAt) ?? Date()
             context.insert(doc)
             docMap[id] = doc
-            docByHash[dto.sha256] = doc
+            docByHash[digest] = doc
         }
 
         for dto in backup.conditions {
@@ -319,11 +368,15 @@ struct BackupService {
             }()
             condMap[id] = tag
             tag.isActive = tag.isActive || dto.isActive
-            for eid in dto.encounterIds.map(uuid) where !tag.encounterIDs.contains(eid) {
-                tag.encounterIDs.append(eid)
+            for rawEid in dto.encounterIds {
+                if let enc = encMap[uuid(rawEid)], !tag.encounterIDs.contains(enc.id) {
+                    tag.encounterIDs.append(enc.id)
+                }
             }
-            for did in dto.documentIds.map(uuid) where !tag.documentIDs.contains(did) {
-                tag.documentIDs.append(did)
+            for rawDid in dto.documentIds {
+                if let d = docMap[uuid(rawDid)], !tag.documentIDs.contains(d.id) {
+                    tag.documentIDs.append(d.id)
+                }
             }
         }
 
@@ -332,8 +385,12 @@ struct BackupService {
             let id = uuid(dto.id)
             guard !obsIDs.contains(id), let member = memberMap[uuid(dto.memberId)],
                   let ind = indMap[uuid(dto.indicatorId)] else { continue }
+            let observedAt = Self.parseDate(dto.observedAt) ?? Date()
+            let fp = "\(member.id.uuidString)|\(ind.id.uuidString)|\(dto.valueNumeric?.cleanNumberString ?? dto.valueText ?? "")|\(observedAt.medicalDateString)"
+            if obsFP.contains(fp) { continue }
+            obsFP.insert(fp)
             let obs = ObservationRecord(
-                member: member, indicator: ind, observedAt: Self.parseDate(dto.observedAt) ?? Date(),
+                member: member, indicator: ind, observedAt: observedAt,
                 valueNumeric: dto.valueNumeric, valueText: dto.valueText, unit: dto.unit,
                 referenceLow: dto.referenceLow, referenceHigh: dto.referenceHigh,
                 referenceText: dto.referenceText, hospitalOrLab: dto.hospitalOrLab,
@@ -349,9 +406,15 @@ struct BackupService {
         for dto in backup.actionItems {
             let id = uuid(dto.id)
             guard !todoIDs.contains(id), let member = memberMap[uuid(dto.memberId)] else { continue }
+            let title = dto.title.trimmingCharacters(in: .whitespaces)
+            guard !title.isEmpty else { continue }
+            let due = Self.parseDate(dto.dueAt)
+            let fp = "\(member.id.uuidString)|\(title)|\(due?.medicalDateString ?? "")"
+            if todoFP.contains(fp) { continue }
+            todoFP.insert(fp)
             let todo = ActionItemRecord(
-                member: member, title: dto.title, kind: ActionKind(rawValue: dto.actionType) ?? .other,
-                dueDate: Self.parseDate(dto.dueAt), encounter: dto.encounterId.flatMap { encMap[uuid($0)] },
+                member: member, title: title, kind: ActionKind(rawValue: dto.actionType) ?? .other,
+                dueDate: due, encounter: dto.encounterId.flatMap { encMap[uuid($0)] },
                 instructionsText: dto.instructionsText,
                 sourceDocument: dto.documentId.flatMap { docMap[uuid($0)] },
                 sourceSnippet: dto.sourceSnippet, sourceType: dto.sourceType
@@ -360,15 +423,22 @@ struct BackupService {
             todo.isDone = dto.status == "done"
             todo.isCancelled = dto.status == "cancelled"
             context.insert(todo)
+            NotificationService.schedule(for: todo)
             imported += 1
         }
 
         for dto in backup.expenses {
             let id = uuid(dto.id)
             guard !expIDs.contains(id) else { continue }
+            let enc = dto.encounterId.flatMap { encMap[uuid($0)] }
+            let expDate = Self.parseDate(dto.expenseDate)
+            if let enc {
+                let fp = "\(enc.id.uuidString)|\(dto.totalAmountCents ?? -1)|\(expDate?.medicalDateString ?? "")"
+                if expFP.contains(fp) { continue }
+                expFP.insert(fp)
+            }
             let exp = ExpenseRecord(
-                encounter: dto.encounterId.flatMap { encMap[uuid($0)] },
-                expenseDate: Self.parseDate(dto.expenseDate),
+                encounter: enc, expenseDate: expDate,
                 totalCents: dto.totalAmountCents, selfPayCents: dto.selfPayAmountCents,
                 insurancePaidCents: dto.insurancePaidAmountCents, reimbursedCents: dto.reimbursedAmountCents,
                 status: ReimbursementStatus(rawValue: dto.reimbursementStatus) ?? .notSubmitted,

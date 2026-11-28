@@ -23,6 +23,13 @@ final class AppState {
         if let raw = UserDefaults.standard.string(forKey: Self.memberKey) {
             selectedMemberID = UUID(uuidString: raw)
         }
+        #if DEBUG
+        if let idx = ProcessInfo.processInfo.arguments.firstIndex(of: "-InitialTab"),
+           let raw = ProcessInfo.processInfo.arguments[safe: idx + 1],
+           let tab = AppTab(rawValue: raw) {
+            selectedTab = tab
+        }
+        #endif
     }
 
     func selectMember(from members: [FamilyMember]) {
@@ -43,18 +50,8 @@ private extension Array {
 
 struct RootTabView: View {
     @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
-    @State private var state: AppState = {
-        let s = AppState()
-        #if DEBUG
-        if let idx = ProcessInfo.processInfo.arguments.firstIndex(of: "-InitialTab"),
-           let raw = ProcessInfo.processInfo.arguments[safe: idx + 1],
-           let tab = AppTab(rawValue: raw) {
-            s.selectedTab = tab
-        }
-        #endif
-        return s
-    }()
     @State private var showOnboarding = false
 
     private var currentMember: FamilyMember? {
@@ -62,6 +59,7 @@ struct RootTabView: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         TabView(selection: $state.selectedTab) {
             NavigationStack { HomeView(member: currentMember, onAddMember: { state.showAddMember = true }) }
                 .tabItem { Label("首页", systemImage: "house") }

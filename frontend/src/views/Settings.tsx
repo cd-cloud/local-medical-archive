@@ -482,7 +482,7 @@ function BackupCard({ info, onChanged }: {
   return (
     <Card className="p-5 text-sm">
       <h2 className="mb-2 text-sm font-semibold">备份、手机互传与安全</h2>
-      <div className="mb-4 flex flex-wrap gap-2">
+      <div className="mb-1 flex flex-wrap gap-2">
         <Button onClick={exportZip} disabled={exporting}>
           {exporting ? "正在打包原件与数据库…" : "下载整机备份 (.zip)"}
         </Button>
@@ -492,6 +492,9 @@ function BackupCard({ info, onChanged }: {
           <Button variant="ghost" onClick={() => toggleDemo("load")}>载入虚构演示数据</Button>
         )}
       </div>
+      <p className="mb-4 text-xs text-amber-700">
+        注意:整机 ZIP 未加密且包含本机保存的 AI Key 与全部病历,仅用于离线存档;跨设备传输请使用下方带密码的 .lma-backup(不含 AI Key)。
+      </p>
 
       <div className="space-y-3 rounded-xl border border-line bg-gray-50 p-4">
         <h3 className="text-xs font-semibold">与 iPhone 独立版互传(.lma-backup)</h3>

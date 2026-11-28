@@ -194,7 +194,9 @@ class SplitBody(BaseModel):
 @router.post("/encounters/{encounter_id}/split", status_code=201)
 def split_encounter(encounter_id: str, body: SplitBody, db: Session = Depends(get_db),
                     _=Depends(require_auth)):
-    """把选定单据拆分为新就诊(复制原就诊基本信息)。"""
+    """把选定单据拆分为新就诊(复制原就诊基本信息与疾病关联)。"""
+    from ..models import DocumentCondition, EncounterCondition
+
     src = db.get(Encounter, encounter_id)
     if src is None:
         raise HTTPException(status_code=404, detail="就诊不存在")
@@ -204,6 +206,7 @@ def split_encounter(encounter_id: str, body: SplitBody, db: Session = Depends(ge
         hospital=src.hospital,
         department=src.department,
         encounter_type=src.encounter_type,
+        diagnosis_text=src.diagnosis_text,
         source_type=src.source_type,
     )
     db.add(new)
@@ -227,6 +230,19 @@ def split_encounter(encounter_id: str, body: SplitBody, db: Session = Depends(ge
     db.query(ActionItem).filter(ActionItem.source_document_id.in_(moved_ids)).update(
         {"encounter_id": new.id}, synchronize_session=False
     )
+    # 复制原就诊疾病关联 + 被拆分单据上确认过的疾病关联(去重)
+    cond_ids = {
+        row.condition_id
+        for row in db.query(EncounterCondition).filter(EncounterCondition.encounter_id == src.id).all()
+    }
+    cond_ids.update(
+        row.condition_id
+        for row in db.query(DocumentCondition).filter(DocumentCondition.document_id.in_(moved_ids)).all()
+    )
+    for cid in cond_ids:
+        db.add(EncounterCondition(
+            encounter_id=new.id, condition_id=cid, source_type="split", is_confirmed=True
+        ))
     moved = len(moved_ids)
     db.commit()
     audit(db, "encounter_split", "encounter", encounter_id, {"new_id": new.id, "moved": moved})

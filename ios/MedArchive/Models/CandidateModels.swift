@@ -35,6 +35,58 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
 
     var snippet: String?
 
+    init(id: UUID = UUID(), kind: CandidateKind, provider: String, documentType: String? = nil,
+         dateString: String? = nil, hospital: String? = nil, name: String? = nil, rawName: String? = nil,
+         valueNumeric: Double? = nil, valueText: String? = nil, unit: String? = nil,
+         referenceLow: Double? = nil, referenceHigh: Double? = nil, referenceText: String? = nil,
+         loinc: String? = nil, flag: String? = nil, amountYuan: String? = nil,
+         selfPayYuan: String? = nil, insurancePaidYuan: String? = nil, snippet: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.provider = provider
+        self.documentType = documentType
+        self.dateString = dateString
+        self.hospital = hospital
+        self.name = name
+        self.rawName = rawName
+        self.valueNumeric = valueNumeric
+        self.valueText = valueText
+        self.unit = unit
+        self.referenceLow = referenceLow
+        self.referenceHigh = referenceHigh
+        self.referenceText = referenceText
+        self.loinc = loinc
+        self.flag = flag
+        self.amountYuan = amountYuan
+        self.selfPayYuan = selfPayYuan
+        self.insurancePaidYuan = insurancePaidYuan
+        self.snippet = snippet
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        kind = try c.decode(CandidateKind.self, forKey: .kind)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? "desktop"
+        documentType = try c.decodeIfPresent(String.self, forKey: .documentType)
+        dateString = try c.decodeIfPresent(String.self, forKey: .dateString)
+        hospital = try c.decodeIfPresent(String.self, forKey: .hospital)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        rawName = try c.decodeIfPresent(String.self, forKey: .rawName)
+        valueNumeric = try c.decodeIfPresent(Double.self, forKey: .valueNumeric)
+        valueText = try c.decodeIfPresent(String.self, forKey: .valueText)
+        unit = try c.decodeIfPresent(String.self, forKey: .unit)
+        referenceLow = try c.decodeIfPresent(Double.self, forKey: .referenceLow)
+        referenceHigh = try c.decodeIfPresent(Double.self, forKey: .referenceHigh)
+        referenceText = try c.decodeIfPresent(String.self, forKey: .referenceText)
+        loinc = try c.decodeIfPresent(String.self, forKey: .loinc)
+        flag = try c.decodeIfPresent(String.self, forKey: .flag)
+        amountYuan = try c.decodeIfPresent(String.self, forKey: .amountYuan)
+        selfPayYuan = try c.decodeIfPresent(String.self, forKey: .selfPayYuan)
+        insurancePaidYuan = try c.decodeIfPresent(String.self, forKey: .insurancePaidYuan)
+        snippet = try c.decodeIfPresent(String.self, forKey: .snippet)
+    }
+
     var displaySummary: String {
         switch kind {
         case .documentType:

@@ -27,7 +27,7 @@ services:
       PAPERLESS_DBHOST: db
       PAPERLESS_DBNAME: paperless
       PAPERLESS_DBUSER: paperless
-      PAPERLESS_DBPASS: paperless
+      PAPERLESS_DBPASS: ${POSTGRES_PASSWORD:-paperless}
       PAPERLESS_TIME_ZONE: ${APP_TIMEZONE:-Asia/Shanghai}
       PAPERLESS_OCR_LANGUAGE: chi_sim+eng
       PAPERLESS_OCR_LANGUAGES: chi_sim eng
@@ -50,7 +50,7 @@ services:
     environment:
       POSTGRES_DB: paperless
       POSTGRES_USER: paperless
-      POSTGRES_PASSWORD: paperless
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-paperless}
     volumes:
       - paperless-db:/var/lib/postgresql/data
     restart: unless-stopped

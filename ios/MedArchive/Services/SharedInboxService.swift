@@ -19,8 +19,11 @@ enum SharedInboxService {
             .appendingPathComponent("SharedInbox", isDirectory: true)
     }
 
+    static var lastTargetMemberName: String?
+
     @discardableResult
     static func drain(inboxDirectory: URL?, into context: ModelContext) -> [MedicalDocument] {
+        lastTargetMemberName = nil
         guard let dir = inboxDirectory else { return [] }
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
@@ -29,7 +32,9 @@ enum SharedInboxService {
         guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
         let repo = ArchiveRepository(context: context)
         let members = (try? context.fetch(FetchDescriptor<FamilyMember>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
-        guard let defaultMember = members.first else { return [] }
+        let selectedID = UserDefaults.standard.string(forKey: "lma_selected_member_id").flatMap(UUID.init(uuidString:))
+        guard let defaultMember = members.first(where: { $0.id == selectedID }) ?? members.first else { return [] }
+        lastTargetMemberName = defaultMember.displayName
 
         var imported: [MedicalDocument] = []
         for metaURL in files where metaURL.pathExtension == "json" {
@@ -49,7 +54,8 @@ enum SharedInboxService {
         return imported
     }
 
-    static func processPendingOnForeground(context: ModelContext) {
+    @discardableResult
+    static func processPendingOnForeground(context: ModelContext) -> Int {
         let docs = drain(inboxDirectory: defaultInboxDirectory, into: context)
         let repo = ArchiveRepository(context: context)
         for doc in docs {
@@ -72,5 +78,6 @@ enum SharedInboxService {
                 }
             }
         }
+        return docs.count
     }
 }

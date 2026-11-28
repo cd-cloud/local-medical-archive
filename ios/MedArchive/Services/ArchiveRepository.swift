@@ -378,6 +378,9 @@ struct ArchiveRepository {
             context.delete(doc)
         }
         for m in demoMembers {
+            for todo in m.actionItems {
+                NotificationService.cancel(for: todo.id)
+            }
             context.delete(m)
         }
         let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []

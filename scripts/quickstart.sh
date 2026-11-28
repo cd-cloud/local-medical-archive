@@ -47,9 +47,15 @@ replace_secret() {
 }
 
 echo "== 1/5 检查 $APP_ENV_FILE 密钥(仅替换空值或 change-me)"
+existing_pg_pw="$(grep -E '^POSTGRES_PASSWORD=' "$APP_ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+pg_pw_rotated=0
+if [ -z "$existing_pg_pw" ] || [ "$existing_pg_pw" = "change-me" ]; then
+  pg_pw_rotated=1
+fi
 replace_secret APP_SECRET_KEY
 replace_secret PAPERLESS_ADMIN_PASSWORD
 replace_secret PAPERLESS_SECRET_KEY
+replace_secret POSTGRES_PASSWORD
 persist_setting() {
   local key="$1"
   local val="${!key:-}"
@@ -69,6 +75,29 @@ persist_setting GHCR_IMAGE_PREFIX
 persist_setting IMAGE_TAG
 persist_setting BIND_ADDR
 chmod 600 "$APP_ENV_FILE" 2>/dev/null || true
+
+# 老环境升级:若已有初始化过的 PostgreSQL 容器,先同步库内密码再启动 Paperless,避免认证失败
+# 注意:psql -c 不会对 :'pw' 做变量插值,必须通过标准输入传入 SQL 以安全引用密码
+if [ "$pg_pw_rotated" = "1" ] && [ -n "$($COMPOSE ps -aq db 2>/dev/null || true)" ]; then
+  echo "== 同步已有 PostgreSQL 数据库密码…"
+  $COMPOSE up -d db >/dev/null 2>&1 || true
+  new_pg_pw="$(grep -E '^POSTGRES_PASSWORD=' "$APP_ENV_FILE" | tail -n 1 | cut -d= -f2-)"
+  pg_synced=0
+  for _ in $(seq 1 30); do
+    if $COMPOSE exec -T db pg_isready -U paperless >/dev/null 2>&1; then
+      if printf "ALTER USER paperless WITH PASSWORD :'pw'\n" | $COMPOSE exec -T db \
+        psql -U paperless -d paperless -v ON_ERROR_STOP=1 --set=pw="$new_pg_pw" >/dev/null 2>&1; then
+        pg_synced=1
+        break
+      fi
+    fi
+    sleep 2
+  done
+  if [ "$pg_synced" != "1" ]; then
+    echo "PostgreSQL 密码同步失败,请检查 db 容器日志: $COMPOSE logs db" >&2
+    exit 1
+  fi
+fi
 
 if [ "$DEPLOY_MODE" = "prebuilt" ]; then
   echo "== 2/5 拉取预构建镜像并启动容器(免本地编译)"
