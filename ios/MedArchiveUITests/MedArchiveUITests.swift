@@ -89,4 +89,40 @@ final class MedArchiveUITests: XCTestCase {
         app.tabBars.buttons["就诊"].tap()
         XCTAssertTrue(app.navigationBars["爸爸 的就诊"].waitForExistence(timeout: 3))
     }
+
+    func testConditionDetailTodoAndExpenseEditFlows() {
+        let app = launchApp(extraArgs: ["-DemoMode"])
+        app.tabBars.buttons["更多"].tap()
+        XCTAssertTrue(app.navigationBars["全部功能"].waitForExistence(timeout: 3))
+
+        // 1. 疾病详情页可点进关联就诊
+        app.buttons["疾病档案"].tap()
+        XCTAssertTrue(app.navigationBars["疾病档案"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '2型糖尿病'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["2型糖尿病"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["关联就诊(1)"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3)
+                      || app.staticTexts["医保支付"].exists)
+        app.navigationBars.buttons["2型糖尿病"].tap()
+        app.navigationBars.buttons["疾病档案"].tap()
+        app.navigationBars.buttons["全部功能"].tap()
+
+        // 2. 待办点击可编辑
+        app.buttons["待办事项"].tap()
+        XCTAssertTrue(app.navigationBars["待办事项"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '3 个月后复查糖化血红蛋白'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["编辑待办"].waitForExistence(timeout: 3))
+        app.buttons["取消"].tap()
+        app.navigationBars.buttons["全部功能"].tap()
+
+        // 3. 费用汇总与编辑医保/报销
+        app.buttons["费用与报销"].tap()
+        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["合计汇总"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '486.50'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["编辑费用记录"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.textFields["医保支付"].exists)
+        app.buttons["取消"].tap()
+    }
 }

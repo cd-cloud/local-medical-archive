@@ -55,28 +55,15 @@ enum SharedInboxService {
     }
 
     @discardableResult
-    static func processPendingOnForeground(context: ModelContext) -> Int {
+    static func processPendingOnForeground(
+        context: ModelContext,
+        onReady: ((MedicalDocument) -> Void)? = nil
+    ) -> Int {
         let docs = drain(inboxDirectory: defaultInboxDirectory, into: context)
-        let repo = ArchiveRepository(context: context)
-        for doc in docs {
-            guard let payload = DocumentStore().data(for: doc.storedFileName) else { continue }
-            let mime = doc.mimeType
-            let service = OCRService()
-            let parser = MedicalTextParser()
-            Task {
-                let result = await Task.detached { () -> (String, String, [ParsedCandidate]) in
-                    if let (text, engine) = try? await service.recognize(data: payload, mimeType: mime) {
-                        return (text, engine, parser.parse(text: text))
-                    }
-                    return ("", "failed", [])
-                }.value
-                await MainActor.run {
-                    doc.ocrText = result.0
-                    doc.ocrEngine = result.1
-                    doc.isReady = true
-                    repo.saveCandidates(result.2, on: doc)
-                }
-            }
+        for (idx, doc) in docs.enumerated() {
+            DocumentIngestService.recognizeExisting(doc, context: context, onReady: { readyDoc in
+                if idx == 0 { onReady?(readyDoc) }
+            })
         }
         return docs.count
     }

@@ -126,15 +126,16 @@ struct EncounterDetailView: View {
                 }
             }
 
-            Section("费用汇总") {
+            Section("费用汇总(\(encExpenses.count) 笔)") {
                 let total = encExpenses.reduce(0) { $0 + ($1.totalCents ?? 0) }
                 let selfPay = encExpenses.reduce(0) { $0 + ($1.selfPayCents ?? 0) }
-                HStack {
-                    VStack { Text(MoneyParser.formatYuan(total)).font(.headline); Text("总费用").font(.caption).foregroundStyle(.secondary) }
-                    Spacer()
-                    VStack { Text(MoneyParser.formatYuan(selfPay)).font(.headline); Text("个人自付").font(.caption).foregroundStyle(.secondary) }
-                    Spacer()
-                    VStack { Text("\(encExpenses.count) 笔").font(.headline); Text("已确认").font(.caption).foregroundStyle(.secondary) }
+                let insurance = encExpenses.reduce(0) { $0 + ($1.insurancePaidCents ?? 0) }
+                let reimbursed = encExpenses.reduce(0) { $0 + ($1.reimbursedCents ?? 0) }
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    VStack(alignment: .leading) { Text("总费用").font(.caption).foregroundStyle(.secondary); Text(MoneyParser.formatYuan(total)).font(.headline) }
+                    VStack(alignment: .leading) { Text("个人自付").font(.caption).foregroundStyle(.secondary); Text(MoneyParser.formatYuan(selfPay)).font(.headline) }
+                    VStack(alignment: .leading) { Text("医保支付").font(.caption).foregroundStyle(.secondary); Text(MoneyParser.formatYuan(insurance)).font(.headline) }
+                    VStack(alignment: .leading) { Text("已报销").font(.caption).foregroundStyle(.secondary); Text(MoneyParser.formatYuan(reimbursed)).font(.headline) }
                 }
             }
 

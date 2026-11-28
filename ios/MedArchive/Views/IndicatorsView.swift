@@ -10,6 +10,7 @@ struct IndicatorsView: View {
     @Query(sort: \ObservationRecord.observedAt) private var allObservations: [ObservationRecord]
     @State private var selectedIndicatorID: UUID?
     @State private var showEntry = false
+    @State private var editingObs: ObservationRecord?
 
     private var memberIndicators: [IndicatorDefinition] {
         let usedIDs = Set(allObservations.filter { $0.member?.id == member?.id && $0.isConfirmed }.compactMap(\.indicator?.id))
@@ -79,13 +80,20 @@ struct IndicatorsView: View {
                         }
 
                         ForEach(points.reversed()) { p in
-                            HStack {
-                                Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
-                                Spacer()
-                                Text("\(p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")").font(.subheadline.weight(.semibold))
-                                Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
+                            Button {
+                                editingObs = p
+                            } label: {
+                                HStack {
+                                    Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
+                                    Spacer()
+                                    Text("\(p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")").font(.subheadline.weight(.semibold))
+                                    Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
+                                    Image(systemName: "pencil.circle").font(.caption).foregroundStyle(AppTheme.primary)
+                                }
+                                .foregroundStyle(AppTheme.ink)
+                                .padding(.vertical, 4)
                             }
-                            .padding(.vertical, 4)
+                            .buttonStyle(.plain)
                         }
                     }
                 } else {
@@ -112,6 +120,9 @@ struct IndicatorsView: View {
                     showEntry = false
                 }
             }
+        }
+        .sheet(item: $editingObs) { obs in
+            ObservationEditSheet(obs: obs) { editingObs = nil }
         }
     }
 
@@ -163,6 +174,78 @@ struct ObservationEntrySheet: View {
             .appListBackground()
             .navigationTitle("录入指标")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+        }
+    }
+}
+
+
+struct ObservationEditSheet: View {
+    @Bindable var obs: ObservationRecord
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+
+    @State private var date: Date
+    @State private var value: String
+    @State private var unit: String
+    @State private var refLow: String
+    @State private var refHigh: String
+    @State private var showDeleteConfirm = false
+
+    init(obs: ObservationRecord, onDone: @escaping () -> Void) {
+        self.obs = obs
+        self.onDone = onDone
+        _date = State(initialValue: obs.observedAt)
+        _value = State(initialValue: obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "")
+        _unit = State(initialValue: obs.unit ?? "")
+        _refLow = State(initialValue: obs.referenceLow?.cleanNumberString ?? "")
+        _refHigh = State(initialValue: obs.referenceHigh?.cleanNumberString ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(obs.indicator?.canonicalName ?? "指标记录") {
+                    DatePicker("检测日期", selection: $date, displayedComponents: .date)
+                    TextField("数值", text: $value).keyboardType(.decimalPad)
+                    TextField("单位", text: $unit)
+                    TextField("参考下限", text: $refLow).keyboardType(.decimalPad)
+                    TextField("参考上限", text: $refHigh).keyboardType(.decimalPad)
+                }
+                Section {
+                    Button("保存修改") {
+                        let trimmed = value.trimmingCharacters(in: .whitespaces)
+                        if let num = Double(trimmed) {
+                            obs.valueNumeric = num
+                            obs.valueText = nil
+                        } else {
+                            obs.valueNumeric = nil
+                            obs.valueText = trimmed.isEmpty ? nil : trimmed
+                        }
+                        obs.observedAt = date
+                        obs.unit = unit.trimmingCharacters(in: .whitespaces).isEmpty ? nil : unit.trimmingCharacters(in: .whitespaces)
+                        obs.referenceLow = Double(refLow)
+                        obs.referenceHigh = Double(refHigh)
+                        try? context.save()
+                        state.toastMessage = "指标记录已更新"
+                        onDone()
+                    }
+                    .disabled(value.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("删除此记录", role: .destructive) { showDeleteConfirm = true }
+                }
+            }
+            .appListBackground()
+            .navigationTitle("编辑指标记录")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .confirmationDialog("确定删除这条指标记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    context.delete(obs)
+                    try? context.save()
+                    state.toastMessage = "记录已删除"
+                    onDone()
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
     }
 }

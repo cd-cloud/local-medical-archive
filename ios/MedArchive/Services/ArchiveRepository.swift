@@ -116,6 +116,41 @@ struct ArchiveRepository {
         }
     }
 
+    /// 删除家庭成员并级联清理其单据、就诊、指标、待办与本地通知(单一原件库中仍被引用的原件保留)
+    func deleteMember(_ member: FamilyMember) {
+        let encIDs = Set(member.encounters.map(\.id))
+        let docIDs = Set(member.documents.map(\.id))
+        for todo in member.actionItems {
+            NotificationService.cancel(for: todo.id)
+        }
+        for doc in member.documents {
+            deleteDocument(doc)
+        }
+        for enc in member.encounters {
+            let linkedObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+            for obs in linkedObs where obs.encounter?.id == enc.id {
+                context.delete(obs)
+            }
+            let linkedExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+            for exp in linkedExp where exp.encounter?.id == enc.id {
+                context.delete(exp)
+            }
+            let linkedTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+            for t in linkedTodos where t.encounter?.id == enc.id {
+                NotificationService.cancel(for: t.id)
+                context.delete(t)
+            }
+            context.delete(enc)
+        }
+        let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        for tag in tags {
+            tag.encounterIDs.removeAll { encIDs.contains($0) }
+            tag.documentIDs.removeAll { docIDs.contains($0) }
+        }
+        context.delete(member)
+        try? context.save()
+    }
+
     // MARK: - 一键整理
 
     func organize(documents: [MedicalDocument], member: FamilyMember, draft: OrganizeDraft) throws -> Encounter {

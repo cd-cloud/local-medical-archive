@@ -12,6 +12,7 @@ struct DocumentReviewSheet: View {
     @State private var analyzing = false
     @State private var candidates: [ParsedCandidate] = []
     @State private var showIgnored = false
+    @State private var showInlinePreview = true
     @State private var confirmError: String?
 
     private var pendingIndices: [Int] {
@@ -31,6 +32,19 @@ struct DocumentReviewSheet: View {
 
                 if tab == 0 {
                     List {
+                        Section {
+                            DisclosureGroup("原件对照（点这里展开/收起）", isExpanded: $showInlinePreview) {
+                                VStack(spacing: 6) {
+                                    DocumentPreview(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
+                                        .frame(height: 210)
+                                    Button("全屏查看原件 ↗") { tab = 1 }
+                                        .font(.caption)
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            .font(.caption)
+                        }
+
                         Section {
                             HStack {
                                 Button(analyzing ? "识别中…" : "重新识别") { runAnalysis() }

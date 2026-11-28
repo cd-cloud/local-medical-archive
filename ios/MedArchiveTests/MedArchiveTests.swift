@@ -307,4 +307,40 @@ struct ArchiveRepositoryTests {
         repo.saveCandidateDrafts(drafts, on: doc)
         #expect(repo.candidates(of: doc)[1].valueNumeric == 69.0)
     }
+
+    @Test func deleteMemberCascadesRecordsAndCleansConditionLinks() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "妈妈")
+        let other = FamilyMember(displayName: "爸爸")
+        repo.context.insert(m)
+        repo.context.insert(other)
+        let doc = MedicalDocument(member: m, title: "化验单", storedFileName: "del.pdf",
+                                  originalFileName: "del.pdf", mimeType: "application/pdf", sha256: "hash-del")
+        repo.context.insert(doc)
+        let enc = Encounter(member: m, encounterDate: Date(), hospital: "市一医院")
+        repo.context.insert(enc)
+        doc.encounter = enc
+        let ind = repo.findOrCreateIndicator(name: "肌酐")
+        repo.context.insert(ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 80, encounter: enc))
+        repo.context.insert(ExpenseRecord(encounter: enc, totalCents: 1000))
+        repo.context.insert(ActionItemRecord(member: m, title: "复查", encounter: enc))
+        let tag = repo.findOrCreateCondition(name: "高血压")
+        tag.encounterIDs.append(enc.id)
+        tag.documentIDs.append(doc.id)
+        // 其他成员的独立记录应保留
+        let otherInd = repo.findOrCreateIndicator(name: "血糖")
+        repo.context.insert(ObservationRecord(member: other, indicator: otherInd, observedAt: Date(), valueNumeric: 5.5))
+        try repo.context.save()
+
+        repo.deleteMember(m)
+        #expect(try repo.context.fetch(FetchDescriptor<FamilyMember>()).map(\.displayName) == ["爸爸"])
+        #expect(try repo.context.fetch(FetchDescriptor<Encounter>()).isEmpty)
+        #expect(try repo.context.fetch(FetchDescriptor<MedicalDocument>()).isEmpty)
+        #expect(try repo.context.fetch(FetchDescriptor<ExpenseRecord>()).isEmpty)
+        #expect(try repo.context.fetch(FetchDescriptor<ActionItemRecord>()).isEmpty)
+        let remainingObs = try repo.context.fetch(FetchDescriptor<ObservationRecord>())
+        #expect(remainingObs.count == 1 && remainingObs[0].member?.id == other.id)
+        #expect(tag.encounterIDs.isEmpty && tag.documentIDs.isEmpty)
+    }
 }

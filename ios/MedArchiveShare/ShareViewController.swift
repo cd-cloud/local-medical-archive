@@ -12,7 +12,7 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 0.965, green: 0.969, blue: 0.972, alpha: 1)
-        let acceptView = ShareAcceptView(onCancel: { [weak self] in self?.cancel() })
+        let acceptView = ShareAcceptView(onClose: { [weak self] in self?.complete() })
         let hc = UIHostingController(rootView: acceptView)
         addChild(hc)
         hc.view.translatesAutoresizingMaskIntoConstraints = false
@@ -168,7 +168,7 @@ struct ShareAcceptView: View {
         case loading, saved(Int), failed(String)
     }
     var status: Status = .loading
-    var onCancel: () -> Void
+    var onClose: () -> Void
 
     var body: some View {
         NavigationStack {
@@ -180,7 +180,7 @@ struct ShareAcceptView: View {
                 case .saved(let count):
                     Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(Color(red: 0.059, green: 0.463, blue: 0.412))
                     Text("已存入 \(count) 份单据").font(.title3.weight(.semibold))
-                    Text("打开「就诊档案」后将自动在本机识别文字与检验指标，数据不会上传云端。")
+                    Text("打开「就诊档案」后将自动在本机识别并进入核对，数据不会上传云端。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
                 case .failed(let msg):
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 48)).foregroundStyle(.orange)
@@ -194,7 +194,13 @@ struct ShareAcceptView: View {
             .navigationTitle("存入就诊档案")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭", action: onCancel) }
+                ToolbarItem(placement: .cancellationAction) { Button("关闭", action: onClose) }
+            }
+            .task(id: status) {
+                if case .saved = status {
+                    try? await Task.sleep(for: .seconds(1.2))
+                    onClose()
+                }
             }
         }
     }

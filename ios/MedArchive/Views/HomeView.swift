@@ -1,10 +1,14 @@
 import SwiftData
 import SwiftUI
+import VisionKit
 
 struct HomeView: View {
     let member: FamilyMember?
     var onAddMember: (() -> Void)? = nil
+    @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @State private var showScanner = false
+    @State private var scanningCount = 0
     @Query private var documents: [MedicalDocument]
     @Query private var encounters: [Encounter]
     @Query private var todos: [ActionItemRecord]
@@ -59,11 +63,16 @@ struct HomeView: View {
                         }
                         Spacer()
                         Button {
-                            state.selectedTab = .inbox
+                            if VNDocumentCameraViewController.isSupported {
+                                showScanner = true
+                            } else {
+                                state.selectedTab = .inbox
+                            }
                         } label: {
-                            Label("扫描单据", systemImage: "doc.viewfinder")
+                            Label(scanningCount > 0 ? "识别中…" : "扫描单据", systemImage: "doc.viewfinder")
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(scanningCount > 0)
                     }
 
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
@@ -120,6 +129,25 @@ struct HomeView: View {
         }
         .background(AppTheme.bg)
         .navigationBarHidden(true)
+        .sheet(isPresented: $showScanner) {
+            DocumentScannerView(onFinish: { pages in
+                guard let member else { return }
+                for (idx, data) in pages.enumerated() {
+                    DocumentIngestService.importAndRecognize(
+                        data: data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg",
+                        member: member, context: context,
+                        onStart: { scanningCount += 1 },
+                        onFinish: { scanningCount = max(0, scanningCount - 1) },
+                        onReady: { doc in
+                            state.selectedTab = .inbox
+                            state.autoReviewDocID = doc.id
+                        },
+                        onError: { state.toastMessage = $0 }
+                    )
+                }
+            }, onCancel: {})
+            .ignoresSafeArea()
+        }
     }
 }
 

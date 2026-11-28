@@ -38,11 +38,17 @@ struct MedArchiveApp: App {
                 .task { @MainActor in
                     ArchiveRepository(context: container.mainContext).ensureSeedIndicators()
                 }
+                .onOpenURL { url in
+                    appState.pendingBackupURL = url
+                }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
                         lockService.lock()
                     } else if newPhase == .active {
-                        let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext)
+                        let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { doc in
+                            appState.selectedTab = .inbox
+                            appState.autoReviewDocID = doc.id
+                        }
                         if sharedCount > 0 {
                             let name = SharedInboxService.lastTargetMemberName ?? "当前成员"
                             appState.toastMessage = "已接收 \(sharedCount) 份分享单据，正在归入「\(name)」并本机识别"

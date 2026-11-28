@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MoreView: View {
     let member: FamilyMember?
@@ -44,10 +45,12 @@ struct ConditionsView: View {
                 }
             }
             ForEach(conditions.filter(\.isActive)) { tag in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(tag.name).font(.headline)
-                    Text("关联 \(tag.encounterIDs.count) 次就诊 · \(tag.documentIDs.count) 份单据")
-                        .font(.caption).foregroundStyle(.secondary)
+                NavigationLink(destination: ConditionDetailView(tag: tag)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(tag.name).font(.headline)
+                        Text("关联 \(tag.encounterIDs.count) 次就诊 · \(tag.documentIDs.count) 份单据")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             .onDelete { idxSet in
@@ -61,15 +64,69 @@ struct ConditionsView: View {
     }
 }
 
+/// 疾病详情:查看该疾病关联的历次就诊与原始单据
+struct ConditionDetailView: View {
+    @Bindable var tag: ConditionTag
+    @Query private var encounters: [Encounter]
+    @Query private var documents: [MedicalDocument]
+    @State private var reviewDoc: MedicalDocument?
+
+    private var linkedEncounters: [Encounter] {
+        encounters.filter { tag.encounterIDs.contains($0.id) }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+    }
+    private var linkedDocs: [MedicalDocument] {
+        documents.filter { tag.documentIDs.contains($0.id) }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var body: some View {
+        List {
+            Section("关联就诊(\(linkedEncounters.count))") {
+                if linkedEncounters.isEmpty {
+                    Text("在就诊详情页点击「+ 关联」可将就诊归入此疾病").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(linkedEncounters) { enc in
+                    NavigationLink(destination: EncounterDetailView(encounter: enc)) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
+                                .font(.subheadline.weight(.medium))
+                            Text("\(enc.member?.displayName ?? "") \(enc.diagnosisText ?? "")")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            Section("关联单据(\(linkedDocs.count))") {
+                ForEach(linkedDocs) { doc in
+                    Button { reviewDoc = doc } label: {
+                        HStack {
+                            Text(doc.title).font(.subheadline).foregroundStyle(AppTheme.ink)
+                            Spacer()
+                            Text(doc.documentDate?.medicalDateString ?? "").font(.caption).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .appListBackground()
+        .navigationTitle(tag.name)
+        .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
+    }
+}
+
 struct TodosView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
     @Query(sort: \ActionItemRecord.dueDate) private var allTodos: [ActionItemRecord]
     @State private var title = ""
     @State private var dueDate = Date()
+    @State private var editingTodo: ActionItemRecord?
 
     private var items: [ActionItemRecord] {
-        allTodos.filter { $0.member?.id == member?.id }
+        allTodos.filter { $0.member?.id == member?.id && !$0.isCancelled }
+            .sorted { ($0.isDone ? 1 : 0) < ($1.isDone ? 1 : 0) }
     }
 
     var body: some View {
@@ -78,66 +135,168 @@ struct TodosView: View {
                 TextField("如：3个月后复查糖化血红蛋白", text: $title)
                 DatePicker("截止日期", selection: $dueDate, displayedComponents: .date)
                 Button("添加") {
-                    guard let member, !title.isEmpty else { return }
-                    let todo = ActionItemRecord(member: member, title: title, dueDate: dueDate)
+                    guard let member, !title.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                    let todo = ActionItemRecord(member: member, title: title.trimmingCharacters(in: .whitespaces), dueDate: dueDate)
                     context.insert(todo)
                     title = ""
                     try? context.save()
                     NotificationService.schedule(for: todo)
                 }
-                .disabled(member == nil || title.isEmpty)
+                .disabled(member == nil || title.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            ForEach(items) { t in
-                HStack {
-                    Button {
-                        t.isDone.toggle()
-                        try? context.save()
-                        NotificationService.schedule(for: t)
-                    } label: {
-                        Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(t.isDone ? .green : AppTheme.primary)
-                    }
-                    .buttonStyle(.plain)
-                    VStack(alignment: .leading) {
-                        Text(t.title).strikethrough(t.isDone)
-                        if let due = t.dueDate {
-                            Text(t.isOverdue ? "已逾期 · \(due.medicalDateString)" : "截止 \(due.medicalDateString)")
-                                .font(.caption).foregroundStyle(t.isOverdue ? .red : .secondary)
+            Section("点击可编辑，左滑可删除") {
+                ForEach(items) { t in
+                    HStack {
+                        Button {
+                            t.isDone.toggle()
+                            try? context.save()
+                            NotificationService.schedule(for: t)
+                        } label: {
+                            Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(t.isDone ? .green : AppTheme.primary)
                         }
+                        .buttonStyle(.plain)
+                        Button { editingTodo = t } label: {
+                            VStack(alignment: .leading) {
+                                Text(t.title).strikethrough(t.isDone).foregroundStyle(AppTheme.ink)
+                                HStack(spacing: 6) {
+                                    BadgeView(text: t.kind.label, tint: AppTheme.secondary)
+                                    if let due = t.dueDate {
+                                        Text(t.isOverdue ? "已逾期 · \(due.medicalDateString)" : "截止 \(due.medicalDateString)")
+                                            .font(.caption).foregroundStyle(t.isOverdue ? .red : .secondary)
+                                    }
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-            }
-            .onDelete { indexSet in
-                for idx in indexSet {
-                    let todo = items[idx]
-                    NotificationService.cancel(for: todo.id)
-                    context.delete(todo)
+                .onDelete { indexSet in
+                    for idx in indexSet {
+                        let todo = items[idx]
+                        NotificationService.cancel(for: todo.id)
+                        context.delete(todo)
+                    }
+                    try? context.save()
                 }
-                try? context.save()
             }
         }
         .appListBackground()
         .navigationTitle("待办事项")
+        .sheet(item: $editingTodo) { todo in
+            TodoEditSheet(todo: todo) { editingTodo = nil }
+        }
+    }
+}
+
+struct TodoEditSheet: View {
+    @Bindable var todo: ActionItemRecord
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @State private var title: String
+    @State private var dueDate: Date
+    @State private var hasDue: Bool
+    @State private var kind: ActionKind
+    @State private var status: String
+    @State private var instructions: String
+
+    init(todo: ActionItemRecord, onDone: @escaping () -> Void) {
+        self.todo = todo
+        self.onDone = onDone
+        _title = State(initialValue: todo.title)
+        _dueDate = State(initialValue: todo.dueDate ?? Date())
+        _hasDue = State(initialValue: todo.dueDate != nil)
+        _kind = State(initialValue: todo.kind)
+        _status = State(initialValue: todo.isDone ? "done" : (todo.isCancelled ? "cancelled" : "pending"))
+        _instructions = State(initialValue: todo.instructionsText ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("待办内容") {
+                    TextField("标题", text: $title)
+                    Picker("类型", selection: $kind) {
+                        ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
+                    }
+                    Picker("状态", selection: $status) {
+                        Text("待处理").tag("pending")
+                        Text("已完成").tag("done")
+                        Text("已取消").tag("cancelled")
+                    }
+                    Toggle("设置截止日期", isOn: $hasDue)
+                    if hasDue {
+                        DatePicker("截止日期", selection: $dueDate, displayedComponents: .date)
+                    }
+                    TextField("备注/医嘱说明（可选）", text: $instructions, axis: .vertical).lineLimit(2...4)
+                }
+                Section {
+                    Button("保存修改") {
+                        let trimmed = title.trimmingCharacters(in: .whitespaces)
+                        guard !trimmed.isEmpty else { return }
+                        todo.title = trimmed
+                        todo.kind = kind
+                        todo.dueDate = hasDue ? dueDate : nil
+                        todo.isDone = status == "done"
+                        todo.isCancelled = status == "cancelled"
+                        todo.instructionsText = instructions.trimmingCharacters(in: .whitespaces).isEmpty ? nil : instructions
+                        try? context.save()
+                        NotificationService.schedule(for: todo)
+                        state.toastMessage = "待办已更新"
+                        onDone()
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("删除此待办", role: .destructive) {
+                        NotificationService.cancel(for: todo.id)
+                        context.delete(todo)
+                        try? context.save()
+                        state.toastMessage = "待办已删除"
+                        onDone()
+                    }
+                }
+            }
+            .appListBackground()
+            .navigationTitle("编辑待办")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+        }
     }
 }
 
 struct ExpensesView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
     @Query private var encounters: [Encounter]
     @Query(sort: \ExpenseRecord.expenseDate, order: .reverse) private var allExpenses: [ExpenseRecord]
     @State private var encounterID: UUID?
     @State private var total = ""
     @State private var selfPay = ""
+    @State private var insurance = ""
+    @State private var reimbursed = ""
+    @State private var reimbStatus: ReimbursementStatus = .notSubmitted
+    @State private var editingExpense: ExpenseRecord?
 
     private var memberEncounters: [Encounter] { encounters.filter { $0.member?.id == member?.id } }
     private var items: [ExpenseRecord] {
         let ids = Set(memberEncounters.map(\.id))
         return allExpenses.filter { $0.encounter.map({ ids.contains($0.id) }) ?? false }
     }
+    private var sumTotal: Int { items.reduce(0) { $0 + ($1.totalCents ?? 0) } }
+    private var sumSelf: Int { items.reduce(0) { $0 + ($1.selfPayCents ?? 0) } }
+    private var sumIns: Int { items.reduce(0) { $0 + ($1.insurancePaidCents ?? 0) } }
+    private var sumReimb: Int { items.reduce(0) { $0 + ($1.reimbursedCents ?? 0) } }
 
     var body: some View {
         List {
+            Section("合计汇总") {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                    summaryItem("总费用", sumTotal)
+                    summaryItem("个人自付", sumSelf)
+                    summaryItem("医保支付", sumIns)
+                    summaryItem("已报销到账", sumReimb)
+                }
+            }
             Section("录入费用") {
                 Picker("关联就诊", selection: $encounterID) {
                     Text("请选择就诊").tag(UUID?.none)
@@ -147,39 +306,131 @@ struct ExpensesView: View {
                 }
                 TextField("总费用(元)", text: $total).keyboardType(.decimalPad)
                 TextField("个人自付(元)", text: $selfPay).keyboardType(.decimalPad)
+                TextField("医保支付(元,可选)", text: $insurance).keyboardType(.decimalPad)
+                TextField("已报销(元,可选)", text: $reimbursed).keyboardType(.decimalPad)
+                Picker("报销状态", selection: $reimbStatus) {
+                    ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
+                }
                 Button("保存") {
                     guard let enc = memberEncounters.first(where: { $0.id == encounterID }),
                           let cents = MoneyParser.toCents(total) else { return }
                     context.insert(ExpenseRecord(
                         encounter: enc, expenseDate: enc.encounterDate,
-                        totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay)
+                        totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
+                        insurancePaidCents: MoneyParser.toCents(insurance),
+                        reimbursedCents: MoneyParser.toCents(reimbursed),
+                        status: reimbStatus
                     ))
-                    total = ""; selfPay = ""
+                    total = ""; selfPay = ""; insurance = ""; reimbursed = ""; reimbStatus = .notSubmitted
                     try? context.save()
+                    state.toastMessage = "费用已录入"
                 }
                 .disabled(encounterID == nil || MoneyParser.toCents(total) == nil)
             }
-            Section("明细(\(items.count))") {
+            Section("明细(\(items.count)) · 点击可编辑") {
                 ForEach(items) { x in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption)
-                            Picker("报销状态", selection: Binding(get: { x.status }, set: { x.status = $0; try? context.save() })) {
-                                ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
+                    Button { editingExpense = x } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
+                                BadgeView(text: x.status.label, tint: x.status == .reimbursed ? .green : AppTheme.primary)
                             }
-                            .labelsHidden()
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing) {
-                            Text(MoneyParser.formatYuan(x.totalCents)).font(.headline)
-                            Text("自付 \(MoneyParser.formatYuan(x.selfPayCents))").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(MoneyParser.formatYuan(x.totalCents)).font(.headline).foregroundStyle(AppTheme.ink)
+                                Text("自付 \(MoneyParser.formatYuan(x.selfPayCents)) · 医保 \(MoneyParser.formatYuan(x.insurancePaidCents))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
         .appListBackground()
         .navigationTitle("费用与报销")
+        .sheet(item: $editingExpense) { exp in
+            ExpenseEditSheet(exp: exp) { editingExpense = nil }
+        }
+    }
+
+    private func summaryItem(_ label: String, _ cents: Int) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(MoneyParser.formatYuan(cents)).font(.headline).monospacedDigit()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct ExpenseEditSheet: View {
+    @Bindable var exp: ExpenseRecord
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @State private var date: Date
+    @State private var total: String
+    @State private var selfPay: String
+    @State private var insurance: String
+    @State private var reimbursed: String
+    @State private var status: ReimbursementStatus
+    @State private var notes: String
+
+    init(exp: ExpenseRecord, onDone: @escaping () -> Void) {
+        self.exp = exp
+        self.onDone = onDone
+        _date = State(initialValue: exp.expenseDate ?? Date())
+        _total = State(initialValue: exp.totalCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
+        _selfPay = State(initialValue: exp.selfPayCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
+        _insurance = State(initialValue: exp.insurancePaidCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
+        _reimbursed = State(initialValue: exp.reimbursedCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
+        _status = State(initialValue: exp.status)
+        _notes = State(initialValue: exp.notes ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("金额（元）") {
+                    DatePicker("费用日期", selection: $date, displayedComponents: .date)
+                    TextField("总费用", text: $total).keyboardType(.decimalPad)
+                    TextField("个人自付", text: $selfPay).keyboardType(.decimalPad)
+                    TextField("医保支付", text: $insurance).keyboardType(.decimalPad)
+                    TextField("已报销到账", text: $reimbursed).keyboardType(.decimalPad)
+                    Picker("报销状态", selection: $status) {
+                        ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
+                    }
+                    TextField("备注（可选）", text: $notes)
+                }
+                Section {
+                    Button("保存修改") {
+                        guard let cents = MoneyParser.toCents(total) else {
+                            state.toastMessage = "总费用格式不正确"
+                            return
+                        }
+                        exp.expenseDate = date
+                        exp.totalCents = cents
+                        exp.selfPayCents = MoneyParser.toCents(selfPay)
+                        exp.insurancePaidCents = MoneyParser.toCents(insurance)
+                        exp.reimbursedCents = MoneyParser.toCents(reimbursed)
+                        exp.status = status
+                        exp.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes
+                        try? context.save()
+                        state.toastMessage = "费用记录已更新"
+                        onDone()
+                    }
+                    Button("删除此费用记录", role: .destructive) {
+                        context.delete(exp)
+                        try? context.save()
+                        state.toastMessage = "费用记录已删除"
+                        onDone()
+                    }
+                }
+            }
+            .appListBackground()
+            .navigationTitle("编辑费用记录")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+        }
     }
 }
 
@@ -188,6 +439,7 @@ struct GlobalSearchView: View {
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @State private var query = ""
+    @State private var reviewDoc: MedicalDocument?
 
     private var memberEncounters: [Encounter] {
         encounters.filter { $0.member?.id == member?.id }
@@ -226,7 +478,14 @@ struct GlobalSearchView: View {
             if !matchedDocs.isEmpty {
                 Section("单据全文") {
                     ForEach(matchedDocs) { doc in
-                        Text(doc.title)
+                        Button { reviewDoc = doc } label: {
+                            HStack {
+                                Text(doc.title).foregroundStyle(AppTheme.ink)
+                                Spacer()
+                                Text(doc.documentDate?.medicalDateString ?? "").font(.caption).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
@@ -237,6 +496,7 @@ struct GlobalSearchView: View {
         .appListBackground()
         .navigationTitle("统一搜索")
         .searchable(text: $query, prompt: "医院、药名、检查项目、关键词")
+        .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
     }
 }
 
@@ -248,6 +508,7 @@ struct SettingsView: View {
     @State private var name = ""
     @State private var birthYear = ""
     @State private var memberNotes = ""
+    @State private var editingMember: FamilyMember?
     @State private var showClearDemoConfirm = false
     @State private var backupPassword = ""
     @State private var exportURL: URL?
@@ -262,16 +523,24 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var lock = lockService
         Form {
-            Section("家庭成员") {
+            Section("家庭成员（点击可编辑或删除）") {
                 ForEach(members) { m in
-                    VStack(alignment: .leading, spacing: 2) {
+                    Button { editingMember = m } label: {
                         HStack {
-                            Text(m.displayName)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(m.displayName).foregroundStyle(AppTheme.ink)
+                                    if m.id == state.selectedMemberID {
+                                        BadgeView(text: "当前", tint: AppTheme.primary)
+                                    }
+                                }
+                                if let notes = m.notes, !notes.isEmpty {
+                                    Text(notes).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             if let y = m.birthYear { Text("\(y) 年生").font(.caption).foregroundStyle(.secondary) }
-                        }
-                        if let notes = m.notes, !notes.isEmpty {
-                            Text(notes).font(.caption).foregroundStyle(.secondary)
+                            Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -327,13 +596,16 @@ struct SettingsView: View {
                 }
             }
             Section("关于") {
-                LabeledContent("版本", value: "0.1.3 (iOS 独立版)")
+                LabeledContent("版本", value: "0.2.0 (iOS 独立版)")
                 Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。字段级医疗信息请人工核对确认。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .appListBackground()
         .navigationTitle("设置")
+        .sheet(item: $editingMember) { m in
+            MemberEditSheet(member: m) { editingMember = nil }
+        }
         .sheet(item: $exportURL) { url in
             ShareSheet(items: [url])
         }
@@ -382,11 +654,13 @@ struct SettingsView: View {
             year = parsed
         }
         let notes = memberNotes.trimmingCharacters(in: .whitespaces)
-        context.insert(FamilyMember(displayName: trimmedName, birthYear: year, notes: notes.isEmpty ? nil : notes))
+        let m = FamilyMember(displayName: trimmedName, birthYear: year, notes: notes.isEmpty ? nil : notes)
+        context.insert(m)
         name = ""
         birthYear = ""
         memberNotes = ""
         try? context.save()
+        state.selectedMemberID = m.id
     }
 
     private func performImport(data: Data, password: String) {
@@ -395,6 +669,87 @@ struct SettingsView: View {
             state.toastMessage = "备份导入完成，新增 \(count) 条记录"
         } catch {
             state.toastMessage = error.localizedDescription
+        }
+    }
+}
+
+struct MemberEditSheet: View {
+    @Bindable var member: FamilyMember
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @Query private var allMembers: [FamilyMember]
+    @State private var name: String
+    @State private var birthYear: String
+    @State private var notes: String
+    @State private var showDeleteConfirm = false
+
+    private var recordCount: Int {
+        member.documents.count + member.encounters.count + member.observations.count + member.actionItems.count
+    }
+
+    init(member: FamilyMember, onDone: @escaping () -> Void) {
+        self.member = member
+        self.onDone = onDone
+        _name = State(initialValue: member.displayName)
+        _birthYear = State(initialValue: member.birthYear.map(String.init) ?? "")
+        _notes = State(initialValue: member.notes ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("成员信息") {
+                    TextField("姓名/称呼", text: $name)
+                    TextField("出生年份(可选)", text: $birthYear).keyboardType(.numberPad)
+                    TextField("备注(过敏史、血型等)", text: $notes, axis: .vertical).lineLimit(2...4)
+                }
+                Section {
+                    Button("保存修改") {
+                        let trimmedName = name.trimmingCharacters(in: .whitespaces)
+                        guard !trimmedName.isEmpty else { return }
+                        let currentYear = Calendar.current.component(.year, from: Date())
+                        let yRaw = birthYear.trimmingCharacters(in: .whitespaces)
+                        if !yRaw.isEmpty {
+                            guard let y = Int(yRaw), (1900...currentYear).contains(y) else {
+                                state.toastMessage = "请输入有效的出生年份（1900–\(currentYear)）"
+                                return
+                            }
+                            member.birthYear = y
+                        } else {
+                            member.birthYear = nil
+                        }
+                        member.displayName = trimmedName
+                        member.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes
+                        try? context.save()
+                        state.toastMessage = "成员信息已更新"
+                        onDone()
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if allMembers.count > 1 {
+                        Button("删除此成员", role: .destructive) { showDeleteConfirm = true }
+                    }
+                }
+            }
+            .appListBackground()
+            .navigationTitle("编辑家庭成员")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .confirmationDialog(
+                recordCount > 0
+                    ? "「\(member.displayName)」名下有 \(recordCount) 条档案/单据记录，删除成员将一并删除这些本地记录，确定继续吗？"
+                    : "确定删除成员「\(member.displayName)」吗？",
+                isPresented: $showDeleteConfirm, titleVisibility: .visible
+            ) {
+                Button("删除成员及名下记录", role: .destructive) {
+                    ArchiveRepository(context: context).deleteMember(member)
+                    if state.selectedMemberID == member.id {
+                        state.selectedMemberID = allMembers.first(where: { $0.id != member.id })?.id
+                    }
+                    state.toastMessage = "成员已删除"
+                    onDone()
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
     }
 }

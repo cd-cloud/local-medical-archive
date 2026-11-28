@@ -18,6 +18,8 @@ final class AppState {
     var selectedTab: AppTab = .home
     var toastMessage: String?
     var showAddMember = false
+    var autoReviewDocID: UUID?
+    var pendingBackupURL: URL?
 
     init() {
         if let raw = UserDefaults.standard.string(forKey: Self.memberKey) {
@@ -53,6 +55,9 @@ struct RootTabView: View {
     @Environment(AppState.self) private var state
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @State private var showOnboarding = false
+    @State private var pendingImportData: Data?
+    @State private var importPassword = ""
+    @State private var showImportPasswordAlert = false
 
     private var currentMember: FamilyMember? {
         members.first(where: { $0.id == state.selectedMemberID }) ?? members.first
@@ -83,10 +88,14 @@ struct RootTabView: View {
         }
         .environment(state)
         .toast($state.toastMessage)
-        .onAppear { state.selectMember(from: members) }
+        .onAppear {
+            state.selectMember(from: members)
+            handleIncomingBackupIfNeeded()
+        }
         .onChange(of: members.map(\.id)) { _, _ in
             state.selectMember(from: members)
         }
+        .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
         .sheet(isPresented: $showOnboarding) {
             OnboardingSheet(isInitial: true, onCreated: { m in
                 state.selectedMemberID = m.id
@@ -105,6 +114,45 @@ struct RootTabView: View {
             if isEmpty && !ProcessInfo.processInfo.arguments.contains("-DemoMode") {
                 showOnboarding = true
             }
+        }
+        .alert("导入备份包", isPresented: $showImportPasswordAlert) {
+            SecureField("备份密码", text: $importPassword)
+            Button("取消", role: .cancel) { pendingImportData = nil }
+            Button("解密并导入") {
+                if let data = pendingImportData { importBackupData(data, password: importPassword) }
+                pendingImportData = nil
+            }
+        } message: {
+            Text("请输入导出时设置的备份密码")
+        }
+    }
+
+    private func handleIncomingBackupIfNeeded() {
+        guard let url = state.pendingBackupURL, !showOnboarding else { return }
+        state.pendingBackupURL = nil
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            state.toastMessage = "无法读取备份文件"
+            return
+        }
+        if BackupService.needsPassword(for: data) {
+            pendingImportData = data
+            importPassword = ""
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                showImportPasswordAlert = true
+            }
+        } else {
+            importBackupData(data, password: "")
+        }
+    }
+
+    private func importBackupData(_ data: Data, password: String) {
+        do {
+            let count = try BackupService(context: context).importBackup(archiveData: data, password: password)
+            state.toastMessage = "备份导入完成，新增 \(count) 条记录"
+        } catch {
+            state.toastMessage = error.localizedDescription
         }
     }
 }
