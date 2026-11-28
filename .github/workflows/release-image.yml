@@ -24,7 +24,7 @@ jobs:
             dockerfile: backend/Dockerfile
           - name: paperless
             context: ./deploy/paperless
-            dockerfile: Dockerfile
+            dockerfile: deploy/paperless/Dockerfile
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3

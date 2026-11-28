@@ -71,25 +71,25 @@ def _upload(ctx, member_id: str, content: bytes) -> dict:
 
 class TestCombinedAnalysis:
     def test_medme_plus_rules_extracts_labs_hospital_and_fills_units(self):
-        import os
         from pathlib import Path
 
         bridge = Path("bridge/medme-parse/target/release/medme-parse-bridge")
         if not bridge.is_file():
             bridge = Path("../bridge/medme-parse/target/release/medme-parse-bridge")
-        if not bridge.is_file() and not os.environ.get("CI"):
-            pytest.skip("本地未构建 medme 桥接")
+        bridge_arg = str(bridge) if bridge.is_file() else None
 
-        comb = CombinedMedicalAnalysisAdapter(MedMeAdapter(bridge_path=str(bridge)))
+        comb = CombinedMedicalAnalysisAdapter(MedMeAdapter(bridge_path=bridge_arg))
         res = comb.analyze_document(DocumentReference(document_id="d", ocr_text=LAB_LAYOUT_TEXT))
         assert res.provider == "medme+rules"
         kinds = [c.kind for c in res.candidates]
         assert "hospital" in kinds  # MedMe 不产医院,由规则补齐
         obs = [c for c in res.candidates if c.kind == "observation"]
-        names = {c.value["name"]: c.value for c in obs}
-        assert "糖化血红蛋白" in names
-        if "钠" in names:
-            assert names["钠"]["unit"] == "mmol/L"
+        # 有 MedMe 桥接时归一为「糖化血红蛋白」,无桥接(CI)回退规则时为「HbA1c 糖化血红蛋白」
+        hba1c = next((c.value for c in obs if "糖化血红蛋白" in c.value["name"]), None)
+        assert hba1c is not None and hba1c["value_numeric"] == 7.8 and hba1c["unit"] == "%"
+        na = next((c.value for c in obs if "钠" in c.value["name"]), None)
+        if na is not None:
+            assert na["unit"] == "mmol/L"
 
     def test_invoice_combines_total_self_pay_and_insurance_into_one_candidate(self, ctx, monkeypatch):
         ctx.fake_adapter.set_ocr_text  # noqa: B018
