@@ -341,3 +341,60 @@ def test_delete_member_handles_encounter_attached_doc_with_null_member(client_en
     r = client.delete(f"/api/members/{m['id']}")
     assert r.status_code == 200
 
+
+def test_rules_parser_real_world_ocr_enhancements():
+    """验证真实日常高频单据:定性报告、千分位发票、2000后生日避让、标题区类型优先、体检中心机构名、双栏长行。"""
+    from app.adapters.analysis.base import DocumentReference
+    from app.adapters.analysis.rules import RuleBasedMedicalAnalysisAdapter
+
+    adapter = RuleBasedMedicalAnalysisAdapter()
+
+    # 1. 尿常规 + 乙肝定性结果 + 2000后出生日期避让 + 体检中心机构名
+    text1 = """爱康国宾健康管理中心 检验报告单
+姓名:张小明 出生日期:2018-05-01
+采样日期:2026-11-22
+尿蛋白 阴性(-) 阴性
+尿隐血 +- 阴性
+乙肝表面抗原 阴性 阴性
+白细胞计数 6.82 10^9/L 3.5-9.5    血红蛋白 128 g/L 115-150    血小板计数 216 10^9/L 125-350
+"""
+    res1 = adapter.analyze_document(DocumentReference(document_id="d1", ocr_text=text1))
+    by_kind = {}
+    for c in res1.candidates:
+        by_kind.setdefault(c.kind, []).append(c.value)
+    assert by_kind["document_type"][0]["document_type"] == "lab_report"
+    assert by_kind["date"][0]["date"] == "2026-11-22"
+    assert by_kind["hospital"][0]["hospital"] == "爱康国宾健康管理中心"
+    obs1 = by_kind["observation"]
+    assert any(o["name"] == "尿蛋白" and o["value_text"] == "阴性(-)" and o["value_numeric"] is None for o in obs1)
+    assert any(o["name"] == "尿隐血" and o["value_text"] == "+-" for o in obs1)
+    assert any(o["name"] == "乙肝表面抗原" and o["value_text"] == "阴性" for o in obs1)
+    assert any(o["name"] == "白细胞计数" and o["value_numeric"] == 6.82 for o in obs1)
+    assert any(o["name"] == "血小板计数" and o["value_numeric"] == 216.0 for o in obs1)
+
+    # 2. 财政医疗电子票据 + 千分位住院金额 + 分院括号
+    text2 = """北京协和医院(东院) 医疗门诊收费电子票据
+开票日期:2026-11-25
+金额合计(小写) ¥12,480.50 元
+医保统筹基金支付:9,200.00 元
+个人现金支付:3,280.50 元
+"""
+    res2 = adapter.analyze_document(DocumentReference(document_id="d2", ocr_text=text2))
+    c2 = {c.kind: c.value for c in res2.candidates}
+    assert c2["document_type"]["document_type"] == "invoice"
+    assert c2["hospital"]["hospital"] == "北京协和医院(东院)"
+    assert c2["expense"]["amount_yuan"] == "12480.50"
+    assert c2["expense"]["insurance_paid_yuan"] == "9200.00"
+    assert c2["expense"]["self_pay_yuan"] == "3280.50"
+
+    # 3. 门诊病历正文提到“费用清单”与“处方”,标题区优先应仍识别为门诊病历而非发票
+    text3 = """上海瑞金医院 门诊病历
+就诊日期:2026-11-26
+主诉:咳嗽3天。
+处理:已开具处方,费用清单见附页。
+"""
+    res3 = adapter.analyze_document(DocumentReference(document_id="d3", ocr_text=text3))
+    c3 = {c.kind: c.value for c in res3.candidates}
+    assert c3["document_type"]["document_type"] == "outpatient_record"
+
+

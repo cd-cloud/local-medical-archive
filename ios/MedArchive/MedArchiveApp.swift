@@ -50,6 +50,7 @@ struct MedArchiveApp: App {
                             appState.autoReviewDocID = doc.id
                         }
                         if sharedCount > 0 {
+                            appState.lastExternalImportAt = Date()
                             let name = SharedInboxService.lastTargetMemberName ?? "当前成员"
                             let dup = SharedInboxService.lastDuplicateCount
                             let dupHint = dup > 0 ? "（另有 \(dup) 份重复原件已跳过）" : ""

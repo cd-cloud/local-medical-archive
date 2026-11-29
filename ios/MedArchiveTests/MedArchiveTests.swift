@@ -88,10 +88,73 @@ struct MedicalTextParserTests {
         #expect(exp?.selfPayYuan == "100.00")
         #expect(exp?.insurancePaidYuan == "28.50")
     }
+
+    @Test func parsesQualitativeLabsThousandsMoneyChildBirthDateAndTitlePriority() {
+        let lab = """
+        爱康国宾体检中心 检验报告单
+        出生日期:2018-05-01
+        采样日期:2026-11-22
+        尿蛋白 阴性(-) 阴性
+        乙肝表面抗原 阴性 阴性
+        """
+        let c1 = parser.parse(text: lab)
+        #expect(c1.first { $0.kind == .documentType }?.documentType == "lab_report")
+        #expect(c1.first { $0.kind == .date }?.dateString == "2026-11-22")
+        #expect(c1.first { $0.kind == .hospital }?.hospital == "爱康国宾体检中心")
+        let obs = c1.filter { $0.kind == .observation }
+        #expect(obs.contains { $0.name == "尿蛋白" && $0.valueText == "阴性(-)" && $0.valueNumeric == nil })
+        #expect(obs.contains { $0.name == "乙肝表面抗原" && $0.valueText == "阴性" })
+
+        let invoice = """
+        北京协和医院(东院) 医疗住院收费电子票据
+        开票日期:2026-11-25
+        金额合计(小写) ¥12,480.50 元
+        医保统筹基金支付:9,200.00 元
+        个人现金支付:3,280.50 元
+        """
+        let c2 = parser.parse(text: invoice)
+        #expect(c2.first { $0.kind == .documentType }?.documentType == "invoice")
+        #expect(c2.first { $0.kind == .hospital }?.hospital == "北京协和医院(东院)")
+        let exp = c2.first { $0.kind == .expense }
+        #expect(exp?.amountYuan == "12480.50")
+        #expect(exp?.insurancePaidYuan == "9200.00")
+        #expect(exp?.selfPayYuan == "3280.50")
+
+        // 门诊病历正文提到“费用清单”,标题区优先仍归类为门诊病历
+        let note = """
+        上海瑞金医院 门诊病历
+        就诊日期:2026-11-26
+        处理:已开具处方,费用清单见附页。
+        """
+        let c3 = parser.parse(text: note)
+        #expect(c3.first { $0.kind == .documentType }?.documentType == "outpatient_record")
+    }
 }
 
 @MainActor
 struct AppStateTests {
+    @Test func screenshotSenseTracksSeenIDsWithoutRepeatNagging() {
+        let key = "lma_screenshot_seen_ids"
+        let enabledKey = "lma_screenshot_sense_enabled"
+        let savedIDs = UserDefaults.standard.stringArray(forKey: key)
+        let savedEnabled = UserDefaults.standard.object(forKey: enabledKey)
+        defer {
+            if let savedIDs { UserDefaults.standard.set(savedIDs, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+            if let savedEnabled { UserDefaults.standard.set(savedEnabled, forKey: enabledKey) }
+            else { UserDefaults.standard.removeObject(forKey: enabledKey) }
+        }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        #expect(ScreenshotSenseService.isEnabled)
+        let batch = ["shot-1", "shot-2"]
+        #expect(ScreenshotSenseService.unseenIDs(among: batch) == batch)
+        ScreenshotSenseService.markSeen(batch)
+        #expect(ScreenshotSenseService.unseenIDs(among: ["shot-1", "shot-2", "shot-3"]) == ["shot-3"])
+        ScreenshotSenseService.isEnabled = false
+        #expect(!ScreenshotSenseService.isEnabled)
+    }
+
     @Test func selectedMemberPersistsAndFallsBackWhenDeleted() {
         let key = "lma_selected_member_id"
         let saved = UserDefaults.standard.string(forKey: key)
@@ -155,11 +218,40 @@ struct OCRReconstructionTests {
         #expect(lines[1] == "血小板计数 PLT 216 1029/L 125-350")
         #expect(MedicalTextParser.normalizeUnit("1029/L", name: "血小板计数") == "10^9/L")
     }
+
+    @Test func detectsGarbledNativePDFAndRotated90DegreeBlocks() {
+        // 含大量替换字符/私用区字符的坏字体 PDF 文本应判为不可用,回退 Vision OCR
+        let garbled = String(repeating: "\u{FFFD}\u{E001}?", count: 60) + "\nline2\nline3"
+        #expect(!OCRService.isUsableNativePDFText(garbled))
+        let good = """
+        北京协和医院 检验报告单
+        报告日期:2026-11-20 姓名:演示成员 科室:内分泌科
+        白细胞计数 WBC 6.82 10^9/L 参考范围 3.5-9.5
+        血红蛋白 Hb 128 g/L 参考范围 115-150
+        空腹血糖 GLU 5.42 mmol/L 参考范围 3.9-6.1
+        """
+        #expect(OCRService.isUsableNativePDFText(good))
+
+        // 90° 竖排块(高显著大于宽)应触发自动旋转坐标重排
+        let rotatedBlocks = [
+            OCRTextBlock(text: "空腹血糖", minX: 0.20, midY: 0.20, height: 0.14, width: 0.02),
+            OCRTextBlock(text: "5.42", minX: 0.20, midY: 0.50, height: 0.08, width: 0.02),
+            OCRTextBlock(text: "mmol/L", minX: 0.20, midY: 0.72, height: 0.12, width: 0.02),
+            OCRTextBlock(text: "血红蛋白", minX: 0.35, midY: 0.20, height: 0.14, width: 0.02),
+            OCRTextBlock(text: "128", minX: 0.35, midY: 0.50, height: 0.07, width: 0.02),
+        ]
+        #expect(OCRService.appearsRotated90Degrees(rotatedBlocks))
+        let rebuilt = OCRService.reconstructLines(from: rotatedBlocks).components(separatedBy: .newlines)
+        #expect(rebuilt.count == 2)
+        #expect(rebuilt[0] == "空腹血糖 5.42 mmol/L")
+        #expect(rebuilt[1] == "血红蛋白 128")
+    }
 }
 
 struct MoneyParserTests {
     @Test func exactCentsConversion() {
         #expect(MoneyParser.toCents("486.50") == 48650)
+        #expect(MoneyParser.toCents("12,480.50") == 1248050)
         #expect(MoneyParser.toCents("0.1") == 10)
         #expect(MoneyParser.toCents("¥12.345") == 1235)
         #expect(MoneyParser.toCents("48,6") == nil)

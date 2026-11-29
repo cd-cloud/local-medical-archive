@@ -16,6 +16,7 @@ struct SettingsView: View {
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
     @State private var notifyEnabled = NotificationService.isEnabled
+    @State private var screenshotSenseEnabled = ScreenshotSenseService.isEnabled
 
     private var hasDemo: Bool { members.contains { $0.notes == "虚构演示数据" } }
 
@@ -51,6 +52,21 @@ struct SettingsView: View {
             }
             Section("安全与提醒") {
                 Toggle("启动时使用面容 / 密码锁定", isOn: $lock.isEnabled)
+                Toggle("切回 App 时感知微信新截图", isOn: Binding(
+                    get: { screenshotSenseEnabled },
+                    set: { newVal in
+                        ScreenshotSenseService.isEnabled = newVal
+                        screenshotSenseEnabled = newVal
+                        if newVal {
+                            Task {
+                                let granted = await ScreenshotSenseService.requestAccessIfNeeded()
+                                if !granted {
+                                    state.toastMessage = "请在系统设置中允许访问照片，以便自动感知刚截取的报告截图"
+                                }
+                            }
+                        }
+                    }
+                ))
                 Toggle("待办到期当天上午 9 点本地提醒", isOn: Binding(
                     get: { notifyEnabled },
                     set: { newVal in
@@ -66,7 +82,7 @@ struct SettingsView: View {
                         }
                     }
                 ))
-                Text("所有原件与结构化数据仅保存在本机，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK。")
+                Text("所有原件与结构化数据仅保存在本机，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK。截图感知仅检查最近 5 分钟的新截图，需授权访问照片。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("备份与电脑互传") {

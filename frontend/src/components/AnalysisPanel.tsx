@@ -97,28 +97,56 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
     }
   }
 
+  function parseStrictNumber(raw: string, label: string): number {
+    const trimmed = raw.trim();
+    const cleaned = trimmed.includes(",")
+      ? (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$/.test(trimmed) ? trimmed.replace(/,/g, "") : "NaN")
+      : trimmed;
+    const n = Number(cleaned);
+    if (!Number.isFinite(n)) throw new Error(`${label}格式不正确,请输入数字`);
+    return n;
+  }
+
   function buildOverrides(cand: Candidate, edit?: CandidateEdit): Record<string, unknown> {
     const overrides: Record<string, unknown> = {};
     if (!edit) return overrides;
-    const numFields: [string | undefined, string][] = [
-      [edit.value, "数值"], [edit.ref_low, "参考下限"], [edit.ref_high, "参考上限"],
+    const strictNumFields: [string | undefined, string][] = [
+      [edit.ref_low, "参考下限"], [edit.ref_high, "参考上限"],
       [edit.amount, "金额"], [edit.self_pay, "自付金额"], [edit.insurance, "医保金额"],
     ];
-    for (const [raw, label] of numFields) {
-      if (raw !== undefined && raw.trim() !== "" && !Number.isFinite(Number(raw))) {
-        throw new Error(`${label}格式不正确,请输入数字`);
+    for (const [raw, label] of strictNumFields) {
+      if (raw !== undefined && raw.trim() !== "") {
+        parseStrictNumber(raw, label);
       }
     }
     if (cand.kind === "observation") {
       if (edit.name !== undefined) overrides.name = edit.name;
-      if (edit.value !== undefined && edit.value !== "") overrides.value_numeric = Number(edit.value);
+      if (edit.value !== undefined) {
+        const raw = edit.value.trim();
+        if (raw === "") {
+          throw new Error("结果不能为空");
+        }
+        const ineq = /^([<>≤≥])\s*([-+]?\d+(?:\.\d+)?)$/.exec(raw);
+        if (ineq) {
+          overrides.value_numeric = Number(ineq[2]);
+          overrides.value_text = raw;
+        } else if (Number.isFinite(Number(raw))) {
+          overrides.value_numeric = Number(raw);
+          if (cand.value.value_text != null) overrides.value_text = null;
+        } else if (cand.value.value_numeric != null && cand.value.value_text == null) {
+          throw new Error("数值格式不正确,请输入数字");
+        } else {
+          overrides.value_numeric = null;
+          overrides.value_text = raw;
+        }
+      }
       if (edit.unit !== undefined) overrides.unit = edit.unit || null;
       if (edit.ref_low !== undefined) overrides.reference_low = edit.ref_low === "" ? null : Number(edit.ref_low);
       if (edit.ref_high !== undefined) overrides.reference_high = edit.ref_high === "" ? null : Number(edit.ref_high);
     } else if (cand.kind === "expense") {
-      if (edit.amount !== undefined && edit.amount !== "") overrides.amount_yuan = edit.amount;
-      if (edit.self_pay !== undefined) overrides.self_pay_yuan = edit.self_pay || null;
-      if (edit.insurance !== undefined) overrides.insurance_paid_yuan = edit.insurance || null;
+      if (edit.amount !== undefined && edit.amount !== "") overrides.amount_yuan = edit.amount.replace(/,/g, "");
+      if (edit.self_pay !== undefined) overrides.self_pay_yuan = edit.self_pay ? edit.self_pay.replace(/,/g, "") : null;
+      if (edit.insurance !== undefined) overrides.insurance_paid_yuan = edit.insurance ? edit.insurance.replace(/,/g, "") : null;
     }
     return overrides;
   }
@@ -319,8 +347,8 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
                         value={edits[i]?.name ?? String(c.value.name ?? "")}
                         onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], name: e.target.value } })} />
                       <input className="rounded border border-line px-1.5 py-1 text-xs"
-                        placeholder="数值" aria-label={`候选${i + 1}数值`}
-                        value={edits[i]?.value ?? String(c.value.value_numeric ?? "")}
+                        placeholder="数值/结果" aria-label={`候选${i + 1}数值`}
+                        value={edits[i]?.value ?? String(c.value.value_text ?? c.value.value_numeric ?? "")}
                         onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], value: e.target.value } })} />
                       <input className="rounded border border-line px-1.5 py-1 text-xs"
                         placeholder="单位" aria-label={`候选${i + 1}单位`}

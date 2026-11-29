@@ -25,6 +25,8 @@ final class AppState {
     var showAddMember = false
     var autoReviewDocID: UUID?
     var pendingBackupURL: URL?
+    var screenshotCandidates: [ScreenshotCandidate] = []
+    var lastExternalImportAt: Date?
 
     func navigateToMore(_ dest: MoreDestination) {
         selectedTab = .more
@@ -62,6 +64,7 @@ private extension Array {
 
 struct RootTabView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppState.self) private var state
     @Environment(AppLockService.self) private var lockService
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
@@ -69,6 +72,8 @@ struct RootTabView: View {
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
+    @State private var screenshotCheckTask: Task<Void, Never>?
+    @State private var returnedFromBackground = false
 
     private var currentMember: FamilyMember? {
         members.first(where: { $0.id == state.selectedMemberID }) ?? members.first
@@ -118,11 +123,44 @@ struct RootTabView: View {
             state.selectMember(from: members)
         }
         .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background {
+                returnedFromBackground = true
+            } else if phase == .active {
+                let canRequest = returnedFromBackground
+                detectScreenshotsIfNeeded(requestPermission: canRequest)
+                if !lockService.isLocked {
+                    returnedFromBackground = false
+                }
+            }
+        }
         .onChange(of: lockService.isLocked) { _, isLocked in
-            if !isLocked { handleIncomingBackupIfNeeded() }
+            if !isLocked {
+                handleIncomingBackupIfNeeded()
+                let canRequest = returnedFromBackground
+                detectScreenshotsIfNeeded(requestPermission: canRequest)
+                returnedFromBackground = false
+            }
         }
         .onChange(of: showOnboarding) { _, showing in
             if !showing { handleIncomingBackupIfNeeded() }
+        }
+        .sheet(isPresented: Binding(
+            get: { !state.screenshotCandidates.isEmpty && !showOnboarding && !lockService.isLocked },
+            set: { newValue in
+                if !newValue {
+                    ScreenshotSenseService.markSeen(state.screenshotCandidates.map(\.id))
+                    state.screenshotCandidates = []
+                }
+            }
+        )) {
+            ScreenshotImportSheet(
+                candidates: state.screenshotCandidates,
+                defaultMember: currentMember,
+                onDismiss: { state.screenshotCandidates = [] }
+            )
+            .environment(\.modelContext, context)
+            .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showOnboarding) {
             OnboardingSheet(isInitial: true, onCreated: { m in
@@ -158,6 +196,9 @@ struct RootTabView: View {
     private func handleIncomingBackupIfNeeded() {
         guard let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
         state.pendingBackupURL = nil
+        state.lastExternalImportAt = Date()
+        screenshotCheckTask?.cancel()
+        state.screenshotCandidates = []
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: url) else {
@@ -181,6 +222,36 @@ struct RootTabView: View {
             state.toastMessage = "备份导入完成，新增 \(count) 条记录"
         } catch {
             state.toastMessage = error.localizedDescription
+        }
+    }
+
+    /// 从微信/其他 App 切回前台(或解锁完成)时检测最近 5 分钟的新截图;
+    /// 若刚通过分享扩展/备份导入过文件,则不弹截图卡片以免打断自动核对流程。
+    private func detectScreenshotsIfNeeded(requestPermission: Bool) {
+        guard scenePhase == .active,
+              !lockService.isLocked,
+              !showOnboarding,
+              !state.showAddMember,
+              !members.isEmpty,
+              state.pendingBackupURL == nil,
+              pendingImportData == nil,
+              state.autoReviewDocID == nil,
+              state.screenshotCandidates.isEmpty else { return }
+        if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
+            return
+        }
+        screenshotCheckTask?.cancel()
+        screenshotCheckTask = Task { @MainActor in
+            let found = await ScreenshotSenseService.fetchUnseenRecentScreenshots(
+                requestPermission: requestPermission
+            )
+            guard !Task.isCancelled, !found.isEmpty else { return }
+            guard !showOnboarding, !lockService.isLocked, state.pendingBackupURL == nil,
+                  state.autoReviewDocID == nil, state.screenshotCandidates.isEmpty else { return }
+            if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
+                return
+            }
+            state.screenshotCandidates = found
         }
     }
 }

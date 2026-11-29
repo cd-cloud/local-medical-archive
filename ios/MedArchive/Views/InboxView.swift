@@ -240,9 +240,11 @@ struct InboxView: View {
             photoItems = []
             Task {
                 for (idx, item) in batch.enumerated() {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
+                    if let raw = try? await item.loadTransferable(type: Data.self) {
+                        // 相册照片在 iPhone 上默认可能是 HEIC,统一转为标准 JPEG 保证跨平台预览与备份互通
+                        let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
                         importData(
-                            data,
+                            jpeg,
                             name: "相册照片-\(Int(Date().timeIntervalSince1970))-\(idx + 1).jpg",
                             mime: "image/jpeg",
                             member: member,

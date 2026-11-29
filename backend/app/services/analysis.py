@@ -309,8 +309,15 @@ def _apply_candidate(
         def to_cents(v) -> int | None:
             if v is None or str(v).strip() == "":
                 return None
+            import re as _re
+
+            raw = str(v).strip()
+            if "," in raw:
+                if not _re.match(r"^\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$", raw):
+                    raise ValueError(f"金额格式不正确: {v}")
+                raw = raw.replace(",", "")
             try:
-                return int((Decimal(str(v).strip()) * 100).quantize(Decimal("1")))
+                return int((Decimal(raw) * 100).quantize(Decimal("1")))
             except (InvalidOperation, ValueError, TypeError):
                 raise ValueError(f"金额格式不正确: {v}") from None
 

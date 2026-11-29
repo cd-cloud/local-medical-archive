@@ -3,7 +3,7 @@ import XCTest
 final class MedArchiveUITests: XCTestCase {
     private func launchApp(extraArgs: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore"] + extraArgs
+        app.launchArguments = ["-InMemoryStore", "-DisableScreenshotSense"] + extraArgs
         app.launch()
         return app
     }

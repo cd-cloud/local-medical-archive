@@ -1,7 +1,9 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import PDFKit
 import UIKit
+import UniformTypeIdentifiers
 import Vision
 
 /// 一个文字识别块(归一化坐标,左下角原点,与 Vision 坐标一致)
@@ -10,6 +12,15 @@ struct OCRTextBlock: Sendable, Equatable {
     var minX: CGFloat
     var midY: CGFloat
     var height: CGFloat
+    var width: CGFloat
+
+    init(text: String, minX: CGFloat, midY: CGFloat, height: CGFloat, width: CGFloat = 0) {
+        self.text = text
+        self.minX = minX
+        self.midY = midY
+        self.height = height
+        self.width = width
+    }
 }
 
 enum OCRServiceError: Error, LocalizedError {
@@ -25,6 +36,67 @@ enum OCRServiceError: Error, LocalizedError {
 }
 
 struct OCRService: Sendable {
+    /// 扫描版长 PDF 最多识别页数(覆盖常规体检报告/出院病案,同时控制单次耗时与内存)
+    static let maxVisionPDFPages = 30
+
+    /// 将相册/外部导入的 HEIC / PNG / 超大照片统一转为标准 JPEG(保留 EXIF 方向、限制最大边 3200px),
+    /// 避免把 HEIC 字节存成 .jpg 导致导出到桌面浏览器/Paperless 预览或 OCR 失败。
+    static func normalizePhotoToJPEG(_ data: Data, maxPixelSize: Int = 3200, quality: CGFloat = 0.88) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: false,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
+    }
+
+    /// 检查 PDFKit 原生提取文本的可读性:若包含大量替换符/私用区乱码(缺 ToUnicode 映射的子集字体)
+    /// 或几乎无中文/字母数字,应回退到 Apple Vision 渲染识别。
+    static func isUsableNativePDFText(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = trimmed.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard trimmed.count >= 120, lines.count >= 3 else { return false }
+
+        var total = 0
+        var readable = 0
+        var garbled = 0
+        for scalar in trimmed.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) { continue }
+            total += 1
+            let v = scalar.value
+            if v == 0xFFFD || (0xE000...0xF8FF).contains(v) || (v < 0x20 && v != 0x09) {
+                garbled += 1
+            } else if (0x4E00...0x9FFF).contains(v) || (0x30...0x39).contains(v)
+                || (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v)
+                || (0x21...0x7E).contains(v) || (0x3000...0x303F).contains(v)
+                || (0xFF00...0xFFEF).contains(v) {
+                readable += 1
+            }
+        }
+        guard total > 0 else { return false }
+        let garbledRatio = Double(garbled) / Double(total)
+        let readableRatio = Double(readable) / Double(total)
+        return garbledRatio < 0.05 && readableRatio >= 0.65
+    }
+
+    /// 检测文字块是否整体旋转了约 90°(例如横版化验单竖着拍):
+    /// 多数多字符块若呈现“高显著大于宽”(aspect < 0.65),则交换 X/Y 坐标重建行。
+    static func appearsRotated90Degrees(_ blocks: [OCRTextBlock]) -> Bool {
+        let multiChar = blocks.filter { $0.text.count >= 3 && $0.width > 0 && $0.height > 0 }
+        guard multiChar.count >= 4 else { return false }
+        let verticalCount = multiChar.filter { $0.height > $0.width * 1.4 }.count
+        return Double(verticalCount) / Double(multiChar.count) >= 0.6
+    }
+
     /// 估计页面整体倾斜斜率(dy/dx):手机斜拍时,长行左右两端高度差可能超过单行高度,需先去倾斜再聚类。
     static func estimateSkewSlope(of blocks: [OCRTextBlock]) -> CGFloat {
         var slopes: [CGFloat] = []
@@ -43,9 +115,25 @@ struct OCRService: Sendable {
         return max(-0.35, min(0.35, median))
     }
 
-    /// 先对坐标做去倾斜校正,再按垂直中心聚类成行、按水平坐标从左到右拼接,保留斜拍多列表格的行结构。
-    static func reconstructLines(from blocks: [OCRTextBlock]) -> String {
-        guard !blocks.isEmpty else { return "" }
+    /// 先做 90° 横竖拍自适应与去倾斜校正,再按垂直中心聚类成行、按水平坐标从左到右拼接,保留斜拍多列表格的行结构。
+    static func reconstructLines(from rawBlocks: [OCRTextBlock]) -> String {
+        guard !rawBlocks.isEmpty else { return "" }
+        let blocks: [OCRTextBlock]
+        if appearsRotated90Degrees(rawBlocks) {
+            // 将竖排旋转块映射到标准横向阅读坐标系
+            blocks = rawBlocks.map { b in
+                OCRTextBlock(
+                    text: b.text,
+                    minX: b.midY,
+                    midY: 1.0 - b.minX,
+                    height: b.width,
+                    width: b.height
+                )
+            }
+        } else {
+            blocks = rawBlocks
+        }
+
         let slope = estimateSkewSlope(of: blocks)
         let deskewed = blocks.map { (block: $0, adjY: $0.midY - slope * $0.minX) }
         let sorted = deskewed.sorted {
@@ -79,19 +167,27 @@ struct OCRService: Sendable {
         if mimeType == "application/pdf" {
             if let pdf = PDFDocument(data: data) {
                 let native = (pdf.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let nativeLines = native.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-                // 扫描版 PDF 可能只带有少量页眉/水印文字层,过短则仍需走 Vision OCR 以免漏掉正文
-                if native.count >= 150 && nativeLines.count >= 3 {
+                if Self.isUsableNativePDFText(native) {
                     return (native, "pdfkit_native")
                 }
                 var pages: [String] = []
-                for idx in 0..<min(pdf.pageCount, 8) {
-                    guard let page = pdf.page(at: idx), let image = render(page: page) else { continue }
+                let limit = min(pdf.pageCount, Self.maxVisionPDFPages)
+                for idx in 0..<limit {
+                    let cgImage: CGImage? = autoreleasepool {
+                        guard let page = pdf.page(at: idx) else { return nil }
+                        return render(page: page)
+                    }
+                    guard let image = cgImage else { continue }
                     let text = try await recognizeCGImage(image)
-                    pages.append(text)
+                    if !text.isEmpty {
+                        pages.append(text)
+                    }
                 }
-                let visionText = pages.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                if visionText.count >= native.count {
+                var visionText = pages.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                if pdf.pageCount > limit {
+                    visionText += "\n\n[提示:该扫描 PDF 共 \(pdf.pageCount) 页,本次已自动识别前 \(limit) 页]"
+                }
+                if visionText.count >= native.count || !Self.isUsableNativePDFText(native) {
                     return (visionText, "apple_vision")
                 }
                 return (native, "pdfkit_native")
@@ -116,9 +212,13 @@ struct OCRService: Sendable {
 
     private func render(page: PDFPage) -> CGImage? {
         let bounds = page.bounds(for: .mediaBox)
-        let scale: CGFloat = 2.5
+        let maxDim = max(bounds.width, bounds.height)
+        // 控制超大尺寸 PDF 渲染分辨率,避免长报告内存飙升
+        let scale: CGFloat = maxDim > 0 ? min(2.5, 2600.0 / maxDim) : 2.0
         let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: size)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let img = renderer.image { ctx in
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
@@ -145,7 +245,7 @@ struct OCRService: Sendable {
                     let box = obs.boundingBox
                     return OCRTextBlock(
                         text: candidate.string.trimmingCharacters(in: .whitespaces),
-                        minX: box.minX, midY: box.midY, height: box.height
+                        minX: box.minX, midY: box.midY, height: box.height, width: box.width
                     )
                 }
                 continuation.resume(returning: Self.reconstructLines(from: blocks))

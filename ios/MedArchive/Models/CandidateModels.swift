@@ -156,9 +156,19 @@ enum MoneyParser {
             .replacingOccurrences(of: "￥", with: "")
             .replacingOccurrences(of: "元", with: "")
         guard !trimmed.isEmpty else { return nil }
+        // 仅允许标准千分位格式(如 12,480.50),拒绝非法小数逗号("48,6")
+        let normalized: String
+        if trimmed.contains(",") {
+            guard trimmed.range(of: #"^\d{1,3}(?:,\d{3})+(?:\.\d{1,4})?$"#, options: .regularExpression) != nil else {
+                return nil
+            }
+            normalized = trimmed.replacingOccurrences(of: ",", with: "")
+        } else {
+            normalized = trimmed
+        }
         // Decimal(string:) 会忽略尾部非法字符(如 "48,6" 截断为 48),必须先做整串格式校验
-        guard trimmed.range(of: #"^\d+(?:\.\d{1,4})?$"#, options: .regularExpression) != nil,
-              let dec = Decimal(string: trimmed, locale: Locale(identifier: "en_US_POSIX")), dec >= 0 else {
+        guard normalized.range(of: #"^\d+(?:\.\d{1,4})?$"#, options: .regularExpression) != nil,
+              let dec = Decimal(string: normalized, locale: Locale(identifier: "en_US_POSIX")), dec >= 0 else {
             return nil
         }
         var scaled = dec * 100

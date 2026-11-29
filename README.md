@@ -61,7 +61,7 @@ scripts/quickstart.sh
 
 ```bash
 PREBUILT=1 scripts/quickstart.sh
-# 如需锁定指定版本而非 latest,可执行: PREBUILT=1 IMAGE_TAG=v0.2.7 scripts/quickstart.sh
+# 如需锁定指定版本而非 latest,可执行: PREBUILT=1 IMAGE_TAG=v0.2.8 scripts/quickstart.sh
 # 如 8088 端口被占用,可执行: APP_PORT=9090 PAPERLESS_HOST_PORT=9000 scripts/quickstart.sh
 ```
 

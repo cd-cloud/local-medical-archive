@@ -304,7 +304,7 @@ struct CandidateRow: View {
         case .observation:
             TextField("指标名称", text: binding(\.name))
             HStack {
-                TextField("数值", text: numericBinding(\.valueNumeric)).keyboardType(.decimalPad)
+                TextField("数值或定性结果", text: observationValueBinding())
                 TextField("单位", text: binding(\.unit))
             }
             HStack {
@@ -333,6 +333,17 @@ struct CandidateRow: View {
         Binding(
             get: { candidate[keyPath: keyPath]?.cleanNumberString ?? "" },
             set: { candidate[keyPath: keyPath] = Double($0) }
+        )
+    }
+
+    private func observationValueBinding() -> Binding<String> {
+        Binding(
+            get: { candidate.valueText ?? candidate.valueNumeric?.cleanNumberString ?? "" },
+            set: { raw in
+                let parsed = ObservationValueParser.parse(raw)
+                candidate.valueNumeric = parsed.numeric
+                candidate.valueText = parsed.text
+            }
         )
     }
 }
