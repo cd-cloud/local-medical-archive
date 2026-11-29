@@ -333,7 +333,9 @@ struct ArchiveRepository {
                 ))
             }
         case .expense:
-            let total = try parseCentsStrict(cand.amountYuan)
+            guard let total = try parseCentsStrict(cand.amountYuan) else {
+                throw RepositoryError.invalidAmount(cand.amountYuan ?? "请填写总费用")
+            }
             let selfPay = try parseCentsStrict(cand.selfPayYuan)
             let insurance = try parseCentsStrict(cand.insurancePaidYuan)
             let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []

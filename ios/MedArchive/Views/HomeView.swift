@@ -157,18 +157,22 @@ struct HomeView: View {
         .sheet(isPresented: $showScanner) {
             DocumentScannerView(onFinish: { pages in
                 guard let member else { return }
+                var batchIDs: [UUID] = []
                 for (idx, data) in pages.enumerated() {
                     DocumentIngestService.importAndRecognize(
                         data: data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg",
                         member: member, context: context,
                         onStart: { scanningCount += 1 },
                         onFinish: { scanningCount = max(0, scanningCount - 1) },
-                        onReady: { doc in
-                            state.selectedTab = .inbox
-                            state.autoReviewDocID = doc.id
-                        },
+                        onIngested: { doc in batchIDs.append(doc.id) },
+                        onReady: { _ in },
                         onError: { state.toastMessage = $0 }
                     )
+                }
+                if !batchIDs.isEmpty {
+                    state.pendingReviewBatchIDs = batchIDs
+                    state.selectedTab = .inbox
+                    state.autoReviewDocID = batchIDs[0]
                 }
             }, onCancel: {})
             .ignoresSafeArea()

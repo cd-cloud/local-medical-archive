@@ -18,9 +18,9 @@ from .base import (
     is_noise_lab_name,
     normalize_ocr_unit,
 )
-from ...shared_rules import load_shared_rules
+from ...shared_rules import load_shared_indicators, load_shared_rules
 
-PROVIDER_VERSION = "rules-0.3.0"
+PROVIDER_VERSION = "rules-0.3.1"
 
 _SHARED = load_shared_rules()
 _DOC_TYPE_RULES: list[tuple[str, str]] = [
@@ -65,6 +65,20 @@ _INSURANCE_RE = re.compile(_SHARED["expense_patterns"]["insurance"])
 _REF_RANGE_RE = re.compile(r"^\s*([-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:[.,]\d+)?)\s*$")
 _NOISE_NAMES = set(_SHARED["noise_lab_tokens"])
 _VITAL_NAMES = set(_SHARED["vital_names"])
+_DRUG_SUFFIXES = tuple(_SHARED.get("drug_form_suffixes", []))
+_GUIDANCE_TITLE_RE = re.compile(r"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单")
+_KNOWN_INDICATOR_NAMES = {
+    n.lower()
+    for item in load_shared_indicators()
+    for n in [item["canonical"], *item["aliases"]]
+}
+
+
+def _matches_known_indicator(name: str) -> bool:
+    tokens = [t for t in name.replace("(", " ").replace(")", " ").split() if t]
+    return name.lower() in _KNOWN_INDICATOR_NAMES or any(
+        t.lower() in _KNOWN_INDICATOR_NAMES for t in tokens
+    )
 
 
 def _parse_ref(ref: str | None) -> tuple[float | None, float | None]:
@@ -88,6 +102,11 @@ def _detect_doc_type(text: str) -> tuple[str, str] | None:
     避免正文第 4 行顺口提及'处方/费用清单'干扰第 1 行的'门诊病历'主类型判断。
     """
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    # 导引单/申请单/预约单常含"超声检查""CT"等预约项目词,在标题区(前 6 行)优先识别为导引/申请单
+    header6 = "\n".join(lines[:6])
+    gm = _GUIDANCE_TITLE_RE.search(header6)
+    if gm:
+        return "guidance", gm.group(0)
     scopes = [
         "\n".join(lines[:2]),
         "\n".join(lines[:6]),
@@ -147,6 +166,7 @@ class RuleBasedMedicalAnalysisAdapter:
 
         candidates: list[Candidate] = []
         detected_type = _detect_doc_type(text)
+        current_doc_type = detected_type[0] if detected_type else None
         if detected_type is not None:
             doc_type, snippet = detected_type
             candidates.append(
@@ -199,6 +219,12 @@ class RuleBasedMedicalAnalysisAdapter:
                 if re.match(r"^/\d", raw_unit):
                     continue
                 raw_ref = (m.group("ref") or m.group("ref_bare") or "").strip()
+                # 药品剂型/采血管(如 阿司匹林肠溶片 100mg、血凝管 2ml)不是检验指标
+                if name.endswith(_DRUG_SUFFIXES):
+                    continue
+                # 非检验报告单据(导引单/处方/病历/发票)上,无参考区间且不在标准指标词典中的数字行多为药品剂量/管量/数量
+                if current_doc_type != "lab_report" and not raw_ref and not _matches_known_indicator(name):
+                    continue
                 ref_low, ref_high = _parse_ref(raw_ref)
                 ref_text = raw_ref.replace(",", ".") if raw_ref else None
                 ineq = m.group("ineq") or ""

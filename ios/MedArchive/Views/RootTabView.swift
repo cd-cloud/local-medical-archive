@@ -24,6 +24,7 @@ final class AppState {
     var toastMessage: String?
     var showAddMember = false
     var autoReviewDocID: UUID?
+    var pendingReviewBatchIDs: [UUID] = []
     var pendingBackupURL: URL?
     var screenshotCandidates: [ScreenshotCandidate] = []
     var lastExternalImportAt: Date?
@@ -74,6 +75,7 @@ struct RootTabView: View {
     @State private var showImportPasswordAlert = false
     @State private var screenshotCheckTask: Task<Void, Never>?
     @State private var returnedFromBackground = false
+    @State private var showScreenshotSenseIntro = false
 
     private var currentMember: FamilyMember? {
         members.first(where: { $0.id == state.selectedMemberID }) ?? members.first
@@ -117,6 +119,7 @@ struct RootTabView: View {
         .toast($state.toastMessage)
         .onAppear {
             state.selectMember(from: members)
+            checkInitialOnboarding()
             handleIncomingBackupIfNeeded()
         }
         .onChange(of: members.map(\.id)) { _, _ in
@@ -176,10 +179,30 @@ struct RootTabView: View {
             }, onDone: { state.showAddMember = false })
             .environment(\.modelContext, context)
         }
-        .onChange(of: members.isEmpty, initial: true) { _, isEmpty in
-            if isEmpty && !ProcessInfo.processInfo.arguments.contains("-DemoMode") {
-                showOnboarding = true
-            }
+        .onChange(of: members.isEmpty, initial: true) { _, _ in
+            checkInitialOnboarding()
+        }
+        .sheet(isPresented: $showScreenshotSenseIntro) {
+            ScreenshotSenseIntroSheet(
+                onEnable: {
+                    ScreenshotSenseService.hasSeenIntro = true
+                    showScreenshotSenseIntro = false
+                    Task { @MainActor in
+                        let granted = await ScreenshotSenseService.requestAccessIfNeeded()
+                        if granted {
+                            detectScreenshotsIfNeeded(requestPermission: false)
+                        } else {
+                            state.toastMessage = "未获得照片访问权限，可稍后在系统设置中开启"
+                        }
+                    }
+                },
+                onDecline: {
+                    ScreenshotSenseService.hasSeenIntro = true
+                    ScreenshotSenseService.isEnabled = false
+                    showScreenshotSenseIntro = false
+                }
+            )
+            .presentationDetents([.medium])
         }
         .alert("导入备份包", isPresented: $showImportPasswordAlert) {
             SecureField("备份密码", text: $importPassword)
@@ -225,13 +248,20 @@ struct RootTabView: View {
         }
     }
 
+    private func checkInitialOnboarding() {
+        if members.isEmpty && !ProcessInfo.processInfo.arguments.contains("-DemoMode") {
+            showOnboarding = true
+        }
+    }
+
     /// 从微信/其他 App 切回前台(或解锁完成)时检测最近 5 分钟的新截图;
-    /// 若刚通过分享扩展/备份导入过文件,则不弹截图卡片以免打断自动核对流程。
+    /// 首次未授权时先展示功能说明卡片,由用户主动点「开启」后再申请系统照片权限。
     private func detectScreenshotsIfNeeded(requestPermission: Bool) {
         guard scenePhase == .active,
               !lockService.isLocked,
               !showOnboarding,
               !state.showAddMember,
+              !showScreenshotSenseIntro,
               !members.isEmpty,
               state.pendingBackupURL == nil,
               pendingImportData == nil,
@@ -240,10 +270,14 @@ struct RootTabView: View {
         if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
             return
         }
+        if requestPermission && ScreenshotSenseService.needsIntroBeforeRequest() {
+            showScreenshotSenseIntro = true
+            return
+        }
         screenshotCheckTask?.cancel()
         screenshotCheckTask = Task { @MainActor in
             let found = await ScreenshotSenseService.fetchUnseenRecentScreenshots(
-                requestPermission: requestPermission
+                requestPermission: false
             )
             guard !Task.isCancelled, !found.isEmpty else { return }
             guard !showOnboarding, !lockService.isLocked, state.pendingBackupURL == nil,
@@ -252,6 +286,66 @@ struct RootTabView: View {
                 return
             }
             state.screenshotCandidates = found
+        }
+    }
+}
+
+/// 截图感知首次开启前的说明卡片:先讲清楚用途与隐私,再触发系统照片权限弹窗
+struct ScreenshotSenseIntroSheet: View {
+    let onEnable: () -> Void
+    let onDecline: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    Image(systemName: "rectangle.stack.badge.plus")
+                        .font(.system(size: 36))
+                        .foregroundStyle(AppTheme.primary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("一键导入微信报告截图")
+                            .font(.headline)
+                        Text("纯本机检测 · 不上传任何图片")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                }
+                .padding(.top, 8)
+
+                Text("在微信小程序或公众号看到医院报告时，直接手机截图并切回本 App，即可自动弹出刚截取的图片，一键识别归档。")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.ink)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("仅检查最近 5 分钟内新增的系统截图", systemImage: "clock")
+                    Label("需要访问「照片」权限，可随时在设置中关闭", systemImage: "photo.on.rectangle")
+                    Label("相机权限会在点击「拍照扫描」时申请；通知权限会在开启「待办提醒」时申请", systemImage: "bell")
+                }
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondary)
+
+                Spacer()
+
+                VStack(spacing: 10) {
+                    Button("开启截图感知并授权") { onEnable() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(AppTheme.primary)
+                        .frame(maxWidth: .infinity)
+                        .controlSize(.large)
+                    Button("暂不开启") { onDecline() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            }
+            .padding(20)
+            .background(AppTheme.bg)
+            .navigationTitle("截图导入")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭", action: onDecline)
+                }
+            }
         }
     }
 }
@@ -326,6 +420,16 @@ struct OnboardingSheet: View {
                     if let errorMessage {
                         Text(errorMessage).font(.caption).foregroundStyle(.red)
                     }
+                }
+                if isInitial {
+                    Section("权限说明（用到时系统才会弹窗询问）") {
+                        Label("相机：点击「拍照扫描」时申请，用于拍摄单据", systemImage: "camera")
+                        Label("照片：从相册导入或开启「截图感知」时申请", systemImage: "photo")
+                        Label("面容 ID：开启应用锁后，切回 App 解锁时申请", systemImage: "faceid")
+                        Label("通知：在设置中开启「待办到期提醒」时申请", systemImage: "bell.badge")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
                 }
                 Section {
                     Button(isInitial ? "创建并开始使用" : "保存成员") { create() }

@@ -64,13 +64,14 @@ enum SharedInboxService {
     @discardableResult
     static func processPendingOnForeground(
         context: ModelContext,
-        onReady: ((MedicalDocument) -> Void)? = nil
+        onBatch: (([MedicalDocument]) -> Void)? = nil
     ) -> Int {
         let docs = drain(inboxDirectory: defaultInboxDirectory, into: context)
-        for (idx, doc) in docs.enumerated() {
-            DocumentIngestService.recognizeExisting(doc, context: context, onReady: { readyDoc in
-                if idx == 0 { onReady?(readyDoc) }
-            })
+        for doc in docs {
+            DocumentIngestService.recognizeExisting(doc, context: context)
+        }
+        if !docs.isEmpty {
+            onBatch?(docs)
         }
         return docs.count
     }

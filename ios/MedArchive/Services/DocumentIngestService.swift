@@ -13,6 +13,7 @@ enum DocumentIngestService {
         context: ModelContext,
         onStart: (() -> Void)? = nil,
         onFinish: (() -> Void)? = nil,
+        onIngested: ((MedicalDocument) -> Void)? = nil,
         onReady: @escaping (MedicalDocument) -> Void,
         onError: @escaping (String) -> Void
     ) {
@@ -25,6 +26,7 @@ enum DocumentIngestService {
                 if doc.hospital == nil { doc.hospital = encounter.hospital }
                 try? context.save()
             }
+            onIngested?(doc)
             onStart?()
             recognizeExisting(doc, context: context, onFinish: onFinish, onReady: onReady)
         } catch RepositoryError.duplicateDocument {

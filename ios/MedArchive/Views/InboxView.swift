@@ -7,8 +7,12 @@ import VisionKit
 struct OrganizeRequest: Identifiable {
     let id = UUID()
     let docs: [MedicalDocument]
-    /// 自动弹出的归档窗口允许一键「稍后整理」留在收件箱
     var autoPresented: Bool = false
+}
+
+struct BatchChoiceRequest: Identifiable {
+    let id = UUID()
+    let docs: [MedicalDocument]
 }
 
 struct InboxView: View {
@@ -25,7 +29,8 @@ struct InboxView: View {
     @State private var selectionMode = false
     @State private var selectedIDs = Set<UUID>()
     @State private var organizeDocs: OrganizeRequest?
-    @State private var reviewDoc: MedicalDocument?
+    @State private var reviewSession: ReviewSession?
+    @State private var batchChoice: BatchChoiceRequest?
 
     struct GroupKey: Hashable {
         let date: String
@@ -48,13 +53,6 @@ struct InboxView: View {
     private var hasUnreviewed: Bool {
         let repo = ArchiveRepository(context: context)
         return inboxDocs.contains { !repo.isReviewComplete($0) }
-    }
-    private var reviewedGroups: [(key: GroupKey, docs: [MedicalDocument])] {
-        let repo = ArchiveRepository(context: context)
-        return groupedInbox.compactMap { group in
-            let reviewed = group.docs.filter { repo.isReviewComplete($0) }
-            return reviewed.isEmpty ? nil : (group.key, reviewed)
-        }
     }
     private var activeStep: Int {
         if processingCount > 0 || hasUnreviewed { return 1 }
@@ -103,27 +101,6 @@ struct InboxView: View {
                     Label("正在本机识别文字与提取指标(\(processingCount))…", systemImage: "sparkles")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.primary)
-                }
-
-                // 仅当所有已核对单据都属于同一天、同一家医院时,才提供一键全部归档
-                if !hasUnreviewed, reviewedGroups.count == 1, let only = reviewedGroups.first, only.docs.count > 1 {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("同一次就诊的 \(only.docs.count) 张单据已核对完成", systemImage: "checkmark.circle.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.primary)
-                        Text("\(only.key.date) · \(only.key.hospital)：最后一步，归入就诊后即可生成时间线与指标趋势。")
-                            .font(.caption).foregroundStyle(AppTheme.secondary)
-                        Button {
-                            organizeDocs = OrganizeRequest(docs: only.docs)
-                        } label: {
-                            Text("归入这次就诊")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
-                    .padding(12)
-                    .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12))
                 }
 
                 HStack {
@@ -211,51 +188,92 @@ struct InboxView: View {
         .onChange(of: member?.id) { _, _ in
             selectionMode = false
             selectedIDs = []
-            reviewDoc = nil
+            reviewSession = nil
             organizeDocs = nil
+            batchChoice = nil
         }
         .sheet(isPresented: $showScanner) {
             DocumentScannerView(onFinish: { pages in
                 guard let member else { return }
+                var batch: [MedicalDocument] = []
                 for (idx, data) in pages.enumerated() {
-                    importData(data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg", member: member, autoOpen: idx == 0)
+                    importData(
+                        data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg", member: member,
+                        onIngested: { batch.append($0) }
+                    )
                 }
+                openBatchReview(batch)
             }, onCancel: {})
             .ignoresSafeArea()
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pdf, .jpeg, .png], allowsMultipleSelection: true) { result in
             guard let member, case .success(let urls) = result else { return }
-            for (idx, url) in urls.enumerated() {
+            var batch: [MedicalDocument] = []
+            for url in urls {
                 let accessing = url.startAccessingSecurityScopedResource()
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url) {
-                    let mime = url.pathExtension.lowercased() == "pdf" ? "application/pdf" : "image/jpeg"
-                    importData(data, name: url.lastPathComponent, mime: mime, member: member, autoOpen: idx == 0)
+                    let ext = url.pathExtension.lowercased()
+                    let mime = ext == "pdf" ? "application/pdf" : (ext == "png" ? "image/png" : "image/jpeg")
+                    importData(data, name: url.lastPathComponent, mime: mime, member: member, onIngested: { batch.append($0) })
                 }
             }
+            openBatchReview(batch)
         }
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty, let member else { return }
-            let batch = items
+            let picked = items
             photoItems = []
             Task {
-                for (idx, item) in batch.enumerated() {
+                var batch: [MedicalDocument] = []
+                for (idx, item) in picked.enumerated() {
                     if let raw = try? await item.loadTransferable(type: Data.self) {
-                        // 相册照片在 iPhone 上默认可能是 HEIC,统一转为标准 JPEG 保证跨平台预览与备份互通
                         let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
                         importData(
                             jpeg,
                             name: "相册照片-\(Int(Date().timeIntervalSince1970))-\(idx + 1).jpg",
                             mime: "image/jpeg",
                             member: member,
-                            autoOpen: idx == 0
+                            onIngested: { batch.append($0) }
                         )
                     }
                 }
+                openBatchReview(batch)
             }
         }
-        .sheet(item: $reviewDoc) { doc in
-            DocumentReviewSheet(doc: doc, onConfirmedAll: { handleReviewFinished(doc) })
+        .sheet(item: $reviewSession) { session in
+            DocumentReviewSheet(
+                session: session,
+                onBatchFinished: { unfiled in
+                    guard !unfiled.isEmpty else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        batchChoice = BatchChoiceRequest(docs: unfiled)
+                    }
+                }
+            )
+        }
+        .sheet(item: $batchChoice) { req in
+            if let member {
+                BatchOrganizeChoiceSheet(
+                    member: member,
+                    docs: req.docs,
+                    onOrganizeTogether: {
+                        batchChoice = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            organizeDocs = OrganizeRequest(docs: req.docs, autoPresented: true)
+                        }
+                    },
+                    onMergeInto: { enc in
+                        batchChoice = nil
+                        assignAll(req.docs, to: enc)
+                    },
+                    onLeaveInInbox: {
+                        batchChoice = nil
+                        state.toastMessage = "已留在收件箱，可随时勾选整理"
+                    }
+                )
+                .presentationDetents([.medium, .large])
+            }
         }
         .sheet(item: $organizeDocs) { req in
             if let member {
@@ -307,13 +325,13 @@ struct InboxView: View {
             }
 
             Button {
-                reviewDoc = doc
+                reviewSession = ReviewSession(docs: [doc], isBatchImport: false)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(doc.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     Text(doc.kind?.label ?? "未分类")
                         .font(.caption).foregroundStyle(AppTheme.secondary)
-                    BadgeView(text: reviewed ? "已核对 · 点标题可复查" : "待核对 · 点标题去确认",
+                    BadgeView(text: reviewed ? "已核对 · 点标题可复查" : (doc.isReady ? "待核对 · 点标题去确认" : "识别中…"),
                               tint: reviewed ? .green : .orange)
                 }
             }
@@ -350,40 +368,25 @@ struct InboxView: View {
 
     private func consumeAutoReviewIfNeeded() {
         guard let id = state.autoReviewDocID else { return }
-        if let target = allDocs.first(where: { $0.id == id }) {
-            if target.member?.id != member?.id, let owner = target.member {
-                state.selectedMemberID = owner.id
-            }
-            state.autoReviewDocID = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                reviewDoc = target
-            }
-        } else {
-            state.autoReviewDocID = nil
+        let batchIDs = state.pendingReviewBatchIDs
+        state.pendingReviewBatchIDs = []
+        state.autoReviewDocID = nil
+
+        let ids = batchIDs.isEmpty ? [id] : batchIDs
+        let docs = ids.compactMap { targetID in allDocs.first(where: { $0.id == targetID }) }
+        guard !docs.isEmpty else { return }
+        if docs[0].member?.id != member?.id, let owner = docs[0].member {
+            state.selectedMemberID = owner.id
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            reviewSession = ReviewSession(docs: docs, isBatchImport: true)
         }
     }
 
-    /// 核对完成后:若还有下一张待核对则自动打开;若全部核对完且尚未归入就诊,直接弹出已填好日期医院的归档窗口
-    private func handleReviewFinished(_ current: MedicalDocument) {
-        let repo = ArchiveRepository(context: context)
-        if let next = inboxDocs.first(where: { $0.id != current.id && !repo.isReviewComplete($0) }) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                reviewDoc = next
-            }
-            return
-        }
-        guard current.encounter == nil else { return }
-        let key = GroupKey(date: current.documentDate?.medicalDateString ?? "未定日期",
-                           hospital: current.hospital?.isEmpty == false ? current.hospital! : "未知医院")
-        let sameVisit = inboxDocs.filter { doc in
-            repo.isReviewComplete(doc) && GroupKey(
-                date: doc.documentDate?.medicalDateString ?? "未定日期",
-                hospital: doc.hospital?.isEmpty == false ? doc.hospital! : "未知医院"
-            ) == key
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            organizeDocs = OrganizeRequest(docs: sameVisit.isEmpty ? [current] : sameVisit, autoPresented: true)
-        }
+    private func openBatchReview(_ docs: [MedicalDocument]) {
+        guard !docs.isEmpty, reviewSession == nil else { return }
+        state.toastMessage = docs.count > 1 ? "已导入 \(docs.count) 张单据，请逐张核对" : "识别完成，请核对候选"
+        reviewSession = ReviewSession(docs: docs, isBatchImport: true)
     }
 
     private func assign(_ doc: MedicalDocument, to encounterID: UUID) {
@@ -398,19 +401,114 @@ struct InboxView: View {
         }
     }
 
-    private func importData(_ data: Data, name: String, mime: String, member: FamilyMember, autoOpen: Bool) {
+    private func assignAll(_ docs: [MedicalDocument], to encounter: Encounter) {
+        guard let member else { return }
+        do {
+            _ = try ArchiveRepository(context: context).organize(
+                documents: docs, member: member, draft: OrganizeDraft(encounterID: encounter.id)
+            )
+            state.toastMessage = "已将 \(docs.count) 张单据并入 \(encounter.encounterDate?.medicalDateString ?? "该次") 就诊"
+            state.selectedTab = .encounters
+        } catch {
+            state.toastMessage = error.localizedDescription
+        }
+    }
+
+    private func importData(
+        _ data: Data, name: String, mime: String, member: FamilyMember,
+        onIngested: @escaping (MedicalDocument) -> Void
+    ) {
         DocumentIngestService.importAndRecognize(
             data: data, name: name, mime: mime, member: member, context: context,
             onStart: { processingCount += 1 },
             onFinish: { processingCount = max(0, processingCount - 1) },
-            onReady: { doc in
-                if autoOpen && reviewDoc == nil {
-                    state.toastMessage = "识别完成，请核对候选"
-                    reviewDoc = doc
-                }
-            },
+            onIngested: onIngested,
+            onReady: { _ in },
             onError: { state.toastMessage = $0 }
         )
+    }
+}
+
+/// 本批单据核对完成后的归档选择:只包含本次刚导入/核对的单据,绝不拉取历史遗留收件箱记录
+struct BatchOrganizeChoiceSheet: View {
+    let member: FamilyMember
+    let docs: [MedicalDocument]
+    let onOrganizeTogether: () -> Void
+    let onMergeInto: (Encounter) -> Void
+    let onLeaveInInbox: () -> Void
+
+    @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
+
+    private var memberEncounters: [Encounter] {
+        allEncounters.filter { $0.member?.id == member.id }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Label("本次 \(docs.count) 张单据已全部核对完成", systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.primary)
+                    Text("\(member.displayName) · 请选择如何归档这 \(docs.count) 张单据")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+
+                Section("本次单据") {
+                    ForEach(docs) { doc in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(doc.title).font(.subheadline).lineLimit(1)
+                            Text("\(doc.documentDate?.medicalDateString ?? "未定日期") · \(doc.kind?.label ?? "未分类")")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section("归档方式") {
+                    Button {
+                        onOrganizeTogether()
+                    } label: {
+                        Label("这 \(docs.count) 张一起归入一次就诊（新建或并入）", systemImage: "folder.badge.plus")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.primary)
+
+                    if !memberEncounters.isEmpty {
+                        Menu {
+                            ForEach(memberEncounters.prefix(10)) { enc in
+                                Button("\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")") {
+                                    onMergeInto(enc)
+                                }
+                            }
+                        } label: {
+                            Label("直接并入已有就诊…", systemImage: "arrow.merge")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.primary)
+                        }
+                    }
+
+                    Button {
+                        onLeaveInInbox()
+                    } label: {
+                        Label("先不处理，留在收件箱自行整理", systemImage: "tray")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .appListBackground()
+            .navigationTitle("核对完成")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("稍后整理", action: onLeaveInInbox)
+                }
+            }
+        }
     }
 }
 
@@ -459,7 +557,7 @@ struct OrganizeSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("单据已核对完成！确认就诊信息后点击「完成归档」，即可生成时间线与指标趋势。")
+                    Text("将本次核对的 \(docs.count) 张单据归入就诊，即可生成时间线与指标趋势。")
                         .font(.subheadline).foregroundStyle(AppTheme.secondary)
                     Text("\(member.displayName) · 共 \(docs.count) 份单据").font(.caption.weight(.semibold))
                     if distinctDates.count > 1 || distinctHospitals.count > 1 {
@@ -490,7 +588,7 @@ struct OrganizeSheet: View {
                 Section {
                     Button("完成归档") { save() }
                     if isAutoPresented {
-                        Button("稍后整理（先留在收件箱）", action: onCancel)
+                        Button("先留在收件箱", action: onCancel)
                             .foregroundStyle(AppTheme.secondary)
                     }
                 }

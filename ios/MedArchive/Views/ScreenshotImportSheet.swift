@@ -157,7 +157,7 @@ struct ScreenshotImportSheet: View {
 
         Task { @MainActor in
             var handled = 0
-            var imported = 0
+            var batchIDs: [UUID] = []
             var duplicates = 0
             for (idx, cand) in chosen.enumerated() {
                 guard let raw = await ScreenshotSenseService.loadFullImageData(for: cand.asset) else {
@@ -171,23 +171,19 @@ struct ScreenshotImportSheet: View {
                     mime: "image/jpeg",
                     member: member,
                     context: context,
-                    onReady: { doc in
-                        if imported == 0 {
-                            state.selectedTab = .inbox
-                            state.autoReviewDocID = doc.id
-                        }
-                        imported += 1
+                    onIngested: { doc in batchIDs.append(doc.id) },
+                    onReady: { _ in
                         handled += 1
                         if handled == chosen.count {
                             let dupText = duplicates > 0 ? "（\(duplicates) 张重复已跳过）" : ""
-                            state.toastMessage = "已导入 \(imported) 张截图\(dupText)，请核对识别结果"
+                            state.toastMessage = "已导入 \(batchIDs.count) 张截图\(dupText)，请核对识别结果"
                         }
                     },
                     onError: { msg in
                         handled += 1
                         if msg.contains("已存在") {
                             duplicates += 1
-                            if handled == chosen.count && imported == 0 {
+                            if handled == chosen.count && batchIDs.isEmpty {
                                 state.toastMessage = "所选截图均已存在（单一原件库），已跳过重复导入"
                             }
                         } else {
@@ -195,6 +191,11 @@ struct ScreenshotImportSheet: View {
                         }
                     }
                 )
+            }
+            if !batchIDs.isEmpty {
+                state.pendingReviewBatchIDs = batchIDs
+                state.selectedTab = .inbox
+                state.autoReviewDocID = batchIDs[0]
             }
         }
     }

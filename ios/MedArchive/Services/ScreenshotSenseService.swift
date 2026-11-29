@@ -17,6 +17,7 @@ struct ScreenshotCandidate: Identifiable, Hashable {
 enum ScreenshotSenseService {
     private static let enabledKey = "lma_screenshot_sense_enabled"
     private static let seenIDsKey = "lma_screenshot_seen_ids"
+    private static let introSeenKey = "lma_screenshot_sense_intro_seen"
     static let defaultWindowSeconds: TimeInterval = 300
 
     static var isEnabled: Bool {
@@ -28,9 +29,21 @@ enum ScreenshotSenseService {
         set { UserDefaults.standard.set(newValue, forKey: enabledKey) }
     }
 
+    static var hasSeenIntro: Bool {
+        get { UserDefaults.standard.bool(forKey: introSeenKey) }
+        set { UserDefaults.standard.set(newValue, forKey: introSeenKey) }
+    }
+
     static func isPhotoAccessGranted() -> Bool {
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         return status == .authorized || status == .limited
+    }
+
+    /// 首次尚未申请照片权限且未展示过功能说明时,先由界面展示说明卡片,用户主动点「开启」后再弹系统授权
+    static func needsIntroBeforeRequest() -> Bool {
+        isEnabled && !hasSeenIntro
+            && PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined
+            && !ProcessInfo.processInfo.arguments.contains("-DisableScreenshotSense")
     }
 
     static func requestAccessIfNeeded() async -> Bool {

@@ -160,6 +160,7 @@ export const DOC_TYPE_LABELS: Record<string, string> = {
   pathology_report: "病理报告",
   invoice: "发票/费用清单",
   reimbursement: "报销材料",
+  guidance: "导引/申请单",
   other: "其他",
 };
 

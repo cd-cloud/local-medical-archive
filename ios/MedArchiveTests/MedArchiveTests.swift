@@ -128,6 +128,26 @@ struct MedicalTextParserTests {
         """
         let c3 = parser.parse(text: note)
         #expect(c3.first { $0.kind == .documentType }?.documentType == "outpatient_record")
+
+        // 导引单含“超声检查”字样应识别为导引/申请单,且医保患者/血凝管/药品剂量不误抓为指标
+        let guidance = """
+        北京协和医院 门诊检验检查导引单
+        姓名:测试甲 北京医保患者 01012345 号
+        采血管:血凝管 2.0 ml
+        检查项目:心脏彩色多普勒超声检查
+        地点:门诊楼 3 层
+        """
+        let c4 = parser.parse(text: guidance)
+        #expect(c4.first { $0.kind == .documentType }?.documentType == "guidance")
+        #expect(c4.filter { $0.kind == .observation }.isEmpty)
+
+        let rx = """
+        北京协和医院 门诊处方笺
+        阿司匹林肠溶片 100 mg × 30片
+        阿托伐他汀钙片 20 mg 每晚一次
+        """
+        let c5 = parser.parse(text: rx)
+        #expect(c5.filter { $0.kind == .observation }.isEmpty)
     }
 }
 
@@ -505,5 +525,14 @@ struct ArchiveRepositoryTests {
         #expect(parsedPlain.numeric == 7.8 && parsedPlain.text == nil)
         let parsedText = ObservationValueParser.parse("阴性")
         #expect(parsedText.numeric == nil && parsedText.text == "阴性")
+
+        // 手动补充的空费用候选确认时应被拦截,不写入空金额费用
+        let emptyExpDoc = MedicalDocument(member: m, title: "手动发票", storedFileName: "me.pdf",
+                                          originalFileName: "me.pdf", mimeType: "application/pdf", sha256: "hash-me")
+        repo.context.insert(emptyExpDoc)
+        repo.saveCandidates([ParsedCandidate(kind: .expense, provider: "manual_add", amountYuan: "")], on: emptyExpDoc)
+        #expect(throws: RepositoryError.self) {
+            try repo.confirmCandidate(on: emptyExpDoc, at: 0)
+        }
     }
 }

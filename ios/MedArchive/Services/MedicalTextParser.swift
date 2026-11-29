@@ -8,6 +8,7 @@ private struct SharedRulesPayload: Codable {
     let doc_type_rules: [DocTypeRule]
     let ocr_unit_fixes: [UnitFix]
     let noise_lab_tokens: [String]
+    let drug_form_suffixes: [String]?
     let vital_names: [String]
     let expense_patterns: ExpensePatterns
 }
@@ -92,6 +93,10 @@ struct MedicalTextParser: Sendable {
     private static let vitalNames: Set<String> = Set(sharedRules?.vital_names ?? [
         "bp", "血压", "收缩压", "舒张压", "脉搏", "心率", "体温", "呼吸",
     ])
+    private static let drugSuffixes: [String] = sharedRules?.drug_form_suffixes ?? [
+        "片", "胶囊", "颗粒", "丸", "散", "膏", "栓", "口服液", "注射液", "注射用", "针", "喷雾", "滴眼液", "滴鼻液", "洗剂", "贴剂", "混悬液", "糖浆", "管",
+    ]
+    private static let guidanceTitleRegex = rx(#"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单"#)
 
     private static func rx(_ pattern: String, caseInsensitive: Bool = false) -> NSRegularExpression {
         // swiftlint:disable:next force_try
@@ -107,6 +112,11 @@ struct MedicalTextParser: Sendable {
         let nonEmpty = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        // 导引单/申请单/预约单常含"超声检查""CT"等预约项目词,在标题区(前 6 行)优先识别为导引/申请单
+        let header6 = nonEmpty.prefix(6).joined(separator: "\n")
+        if let gm = Self.guidanceTitleRegex.firstMatch(in: header6, range: header6.fullNSRange) {
+            return (.guidance, header6.substring(nsRange: gm.range))
+        }
         let scopes = [
             nonEmpty.prefix(2).joined(separator: "\n"),
             nonEmpty.prefix(6).joined(separator: "\n"),
@@ -155,7 +165,8 @@ struct MedicalTextParser: Sendable {
         guard !trimmed.isEmpty else { return [] }
         var out: [ParsedCandidate] = []
 
-        if let (kind, snippet) = detectDocType(in: trimmed) {
+        let detected = detectDocType(in: trimmed)
+        if let (kind, snippet) = detected {
             out.append(ParsedCandidate(
                 kind: .documentType, provider: "swift_rules", documentType: kind.rawValue,
                 snippet: snippet
@@ -179,7 +190,7 @@ struct MedicalTextParser: Sendable {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard line.count >= 4, line.count <= 320 else { continue }
             for m in Self.labLineRegex.matches(in: line, range: line.fullNSRange) {
-                guard let cand = buildObservation(match: m, in: line) else { continue }
+                guard let cand = buildObservation(match: m, in: line, docKind: detected?.0) else { continue }
                 let key = "num|\(cand.name ?? "")|\(cand.valueNumeric ?? -999999)"
                 if seenLineKeys.insert(key).inserted {
                     out.append(cand)
@@ -230,10 +241,14 @@ struct MedicalTextParser: Sendable {
         return out
     }
 
-    private func buildObservation(match m: NSTextCheckingResult, in line: String) -> ParsedCandidate? {
+    private func buildObservation(match m: NSTextCheckingResult, in line: String, docKind: DocumentKind?) -> ParsedCandidate? {
         let rawName = line.substring(nsRange: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
         let lowerName = rawName.lowercased()
         if Self.vitalNames.contains(lowerName) || Self.noiseTokens.contains(where: { rawName.contains($0) }) {
+            return nil
+        }
+        // 药品剂型/采血管(如 阿司匹林肠溶片 100mg、血凝管 2ml)不是检验指标
+        if Self.drugSuffixes.contains(where: { rawName.hasSuffix($0) }) {
             return nil
         }
         let valueStr = line.substring(nsRange: m.range(at: 3))
@@ -250,6 +265,11 @@ struct MedicalTextParser: Sendable {
         let refIneq = m.range(at: 8).location != NSNotFound ? line.substring(nsRange: m.range(at: 8)) : nil
         let refBoundStr = m.range(at: 9).location != NSNotFound ? line.substring(nsRange: m.range(at: 9)) : nil
         if unitStr.isEmpty && refLowStr == nil && refBoundStr == nil {
+            return nil
+        }
+        // 非检验报告单据上,无参考区间且不在标准指标词典中的数字行多为药品剂量/管量/数量
+        if docKind != .labReport && refLowStr == nil && refBoundStr == nil
+            && Self.canonicalIndicator(for: rawName) == nil {
             return nil
         }
 

@@ -397,4 +397,27 @@ def test_rules_parser_real_world_ocr_enhancements():
     c3 = {c.kind: c.value for c in res3.candidates}
     assert c3["document_type"]["document_type"] == "outpatient_record"
 
+    # 4. 超声检查导引单(含"超声""检查"字样)应识别为导引/申请单而非影像报告,
+    #    且单据上的"北京医保患者""血凝管""阿司匹林肠溶片 100mg"不应被误抓为检验指标
+    text4 = """北京协和医院 门诊检验检查导引单
+姓名:测试甲 北京医保患者 01012345 号
+条码号:2603118921
+采血管:血凝管 2.0 ml
+检查项目:心脏彩色多普勒超声检查
+地点:门诊楼 3 层
+"""
+    res4 = adapter.analyze_document(DocumentReference(document_id="d4", ocr_text=text4))
+    assert res4.candidates[0].kind == "document_type"
+    assert res4.candidates[0].value["document_type"] == "guidance"
+    obs4 = [c.value for c in res4.candidates if c.kind == "observation"]
+    assert obs4 == [], f"导引单不应提取出指标,实际:{obs4}"
+
+    text5 = """北京协和医院 门诊处方笺
+阿司匹林肠溶片 100 mg × 30片
+阿托伐他汀钙片 20 mg 每晚一次
+"""
+    res5 = adapter.analyze_document(DocumentReference(document_id="d5", ocr_text=text5))
+    obs5 = [c.value for c in res5.candidates if c.kind == "observation"]
+    assert obs5 == [], f"处方药品剂量不应提取为指标,实际:{obs5}"
+
 

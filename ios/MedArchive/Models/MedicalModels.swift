@@ -25,6 +25,7 @@ enum DocumentKind: String, Codable, CaseIterable, Identifiable {
     case pathologyReport = "pathology_report"
     case invoice = "invoice"
     case reimbursement = "reimbursement"
+    case guidance = "guidance"
     case other = "other"
 
     var id: String { rawValue }
@@ -39,6 +40,7 @@ enum DocumentKind: String, Codable, CaseIterable, Identifiable {
         case .pathologyReport: "病理报告"
         case .invoice: "发票/费用清单"
         case .reimbursement: "报销材料"
+        case .guidance: "导引/申请单"
         case .other: "其他"
         }
     }

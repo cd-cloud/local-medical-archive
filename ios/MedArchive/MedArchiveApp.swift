@@ -45,9 +45,10 @@ struct MedArchiveApp: App {
                     if newPhase == .background {
                         lockService.lock()
                     } else if newPhase == .active {
-                        let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { doc in
+                        let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
+                            appState.pendingReviewBatchIDs = docs.map(\.id)
                             appState.selectedTab = .inbox
-                            appState.autoReviewDocID = doc.id
+                            appState.autoReviewDocID = docs[0].id
                         }
                         if sharedCount > 0 {
                             appState.lastExternalImportAt = Date()
@@ -62,7 +63,11 @@ struct MedArchiveApp: App {
                     }
                 }
                 .overlay {
-                    if lockService.isLocked {
+                    // iOS 在上滑进入多任务(.inactive)阶段即截取后台快照,必须在非 active 时立即盖上隐私遮罩;
+                    // 取消上滑回到 active 时遮罩自动消失,不会误触发 Face ID。
+                    if scenePhase != .active {
+                        PrivacyShieldView()
+                    } else if lockService.isLocked {
                         AppLockScreen()
                             .environment(lockService)
                     }
@@ -71,8 +76,28 @@ struct MedArchiveApp: App {
     }
 }
 
+/// 纯静态后台防偷窥遮罩(无论是否开启面容锁,离开前台均遮挡病历内容)
+struct PrivacyShieldView: View {
+    var body: some View {
+        ZStack {
+            AppTheme.bg.ignoresSafeArea()
+            VStack(spacing: 14) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 52))
+                    .foregroundStyle(AppTheme.primary)
+                Text("就诊档案")
+                    .font(.title3.weight(.semibold))
+                Text("病历隐私已保护")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+        }
+    }
+}
+
 struct AppLockScreen: View {
     @Environment(AppLockService.self) private var lockService
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
@@ -102,6 +127,11 @@ struct AppLockScreen: View {
             }
             .padding()
         }
-        .onAppear { lockService.unlock() }
+        .onAppear {
+            if scenePhase == .active { lockService.unlock() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { lockService.unlock() }
+        }
     }
 }
