@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, downloadFile, errorMessage, type Member } from "../api";
-import { Badge, Button, Card, Field, inputCls, Modal, PageHeader, StatusDot, toast } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, Field, inputCls, Modal, PageHeader, StatusDot, toast } from "../ui";
 
 type Meta = {
   archive_backend: string;
@@ -142,22 +142,26 @@ function MembersCard({ members, onChange }: { members: Member[]; onChange: (m: M
         }}>添加</Button>
       </div>
       {editing && (
-        <MemberEditModal member={editing} onClose={() => setEditing(null)}
+        <MemberEditModal member={editing} totalMembers={members.length} onClose={() => setEditing(null)}
           onSaved={() => { setEditing(null); refreshMembers(); }} />
       )}
     </Card>
   );
 }
 
-function MemberEditModal({ member, onClose, onSaved }: {
-  member: Member; onClose: () => void; onSaved: () => void;
+function MemberEditModal({ member, totalMembers, onClose, onSaved }: {
+  member: Member; totalMembers: number; onClose: () => void; onSaved: () => void;
 }) {
   const [name, setName] = useState(member.display_name);
   const [birthYear, setBirthYear] = useState(member.birth_year ? String(member.birth_year) : "");
   const [notes, setNotes] = useState(member.notes ?? "");
   const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   async function save() {
+    setBusy(true);
+    setError(null);
     try {
       await api.patch(`/api/members/${member.id}`, {
         display_name: name.trim(),
@@ -168,6 +172,23 @@ function MemberEditModal({ member, onClose, onSaved }: {
       onSaved();
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeMember() {
+    setBusy(true);
+    try {
+      await api.delete(`/api/members/${member.id}`);
+      toast("成员及本地记录已删除");
+      setConfirmDelete(false);
+      onSaved();
+    } catch (e) {
+      setError(errorMessage(e));
+      setConfirmDelete(false);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -184,11 +205,27 @@ function MemberEditModal({ member, onClose, onSaved }: {
           <textarea className={inputCls} rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </Field>
         {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose}>取消</Button>
-          <Button onClick={save}>保存</Button>
+        <div className="flex items-center justify-between gap-2 pt-1">
+          {totalMembers > 1 ? (
+            <Button variant="danger" className="!px-2.5 text-xs" onClick={() => setConfirmDelete(true)} disabled={busy}>
+              删除成员
+            </Button>
+          ) : <span />}
+          <div className="flex gap-2">
+            <Button variant="ghost" onClick={onClose} disabled={busy}>取消</Button>
+            <Button onClick={save} disabled={busy}>保存</Button>
+          </div>
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmDelete}
+        title="删除家庭成员"
+        message={`确定删除「${member.display_name}」吗?\n该成员名下的本地就诊、指标、待办与费用记录将一并删除;归档库中的原件文件不会删除。`}
+        confirmLabel="确定删除"
+        busy={busy}
+        onConfirm={removeMember}
+        onCancel={() => setConfirmDelete(false)}
+      />
     </Modal>
   );
 }
@@ -423,6 +460,7 @@ function BackupCard({ info, onChanged }: {
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importPw, setImportPw] = useState("");
   const [importing, setImporting] = useState(false);
+  const [confirmClearDemo, setConfirmClearDemo] = useState(false);
 
   async function exportZip() {
     setExporting(true);
@@ -468,7 +506,6 @@ function BackupCard({ info, onChanged }: {
   }
 
   async function toggleDemo(action: "load" | "clear") {
-    if (action === "clear" && !window.confirm("确定清除虚构演示成员及其就诊/指标/待办吗?你自己的数据不受影响。")) return;
     try {
       await api.post("/api/system/demo", { action });
       const members = await api.get<Member[]>("/api/members");
@@ -487,13 +524,13 @@ function BackupCard({ info, onChanged }: {
           {exporting ? "正在打包原件与数据库…" : "下载整机备份 (.zip)"}
         </Button>
         {info?.demo_loaded ? (
-          <Button variant="ghost" onClick={() => toggleDemo("clear")}>清除演示数据</Button>
+          <Button variant="ghost" onClick={() => setConfirmClearDemo(true)}>清除演示数据</Button>
         ) : (
           <Button variant="ghost" onClick={() => toggleDemo("load")}>载入虚构演示数据</Button>
         )}
       </div>
       <p className="mb-4 text-xs text-amber-700">
-        注意:整机 ZIP 未加密且包含本机保存的 AI Key 与全部病历,仅用于离线存档;跨设备传输请使用下方带密码的 .lma-backup(不含 AI Key)。
+        注意:整机 ZIP 未加密(已自动剔除 AI Key),仅用于离线存档;跨设备传输请使用下方带密码的 .lma-backup。
       </p>
 
       <div className="space-y-3 rounded-xl border border-line bg-gray-50 p-4">
@@ -521,6 +558,14 @@ function BackupCard({ info, onChanged }: {
         <li>本地保存 ≠ 自动加密:建议启用 FileVault / BitLocker;密钥不纳入备份,请用密码管理器另行保管。</li>
         <li>第三方组件与许可证见仓库 <code className="rounded bg-gray-100 px-1">THIRD_PARTY.md</code>。</li>
       </ul>
+      <ConfirmDialog
+        open={confirmClearDemo}
+        title="清除虚构演示数据"
+        message="确定清除虚构演示成员及其就诊、指标与待办吗?你自己的真实家庭数据不受影响。"
+        confirmLabel="清除演示数据"
+        onConfirm={() => { setConfirmClearDemo(false); toggleDemo("clear"); }}
+        onCancel={() => setConfirmClearDemo(false)}
+      />
     </Card>
   );
 }

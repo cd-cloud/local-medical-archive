@@ -4,7 +4,7 @@ import { navigate } from "../router";
 import AIPanel from "../components/AIPanel";
 import AnalysisPanel from "../components/AnalysisPanel";
 import DocumentEditModal from "../components/DocumentEditModal";
-import { Badge, Button, Card, Spinner, toast } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, Spinner, toast } from "../ui";
 import { ENCOUNTER_TYPE_LABELS, EncounterForm } from "./Encounters";
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -23,7 +23,10 @@ type Summary = {
     value_numeric: number | null; value_text: string | null; unit: string | null;
     is_confirmed: boolean; source_type: string;
   }[];
-  expense_overview: { confirmed_count: number; total_cents: number; self_pay_cents: number; pending_count: number };
+  expense_overview: {
+    confirmed_count: number; total_cents: number; self_pay_cents: number;
+    insurance_paid_cents?: number; reimbursed_cents?: number; pending_count: number;
+  };
   documents: DocumentRef[];
 };
 
@@ -38,6 +41,8 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
   const [editing, setEditing] = useState(false);
   const [analyzingDoc, setAnalyzingDoc] = useState<string | null>(null);
   const [editingDoc, setEditingDoc] = useState<DocumentRef | null>(null);
+  const [confirmDeleteEnc, setConfirmDeleteEnc] = useState<string | null>(null);
+  const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<DocumentRef | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
@@ -127,11 +132,7 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
           try {
             const imp = await api.get<{ documents_to_inbox: number; note: string }>(
               `/api/encounters/${id}/delete-impact`);
-            if (window.confirm(`删除影响:${imp.documents_to_inbox} 份单据将回到收件箱。${imp.note}\n确认删除?`)) {
-              await api.delete(`/api/encounters/${id}`);
-              toast("就诊已删除,单据已回到收件箱");
-              navigate("encounters");
-            }
+            setConfirmDeleteEnc(`删除影响:${imp.documents_to_inbox} 份单据将回到收件箱。\n${imp.note}`);
           } catch (e) {
             toast(errorMessage(e), "error");
           }
@@ -204,18 +205,22 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
           ))}
         </div>
 
-        <div className="mt-3 grid grid-cols-3 gap-3 border-t border-line pt-3 text-center text-sm">
-          <div>
-            <div className="tnum font-semibold">{summary.expense_overview.confirmed_count} 笔</div>
-            <div className="text-xs text-ink-secondary">已确认费用</div>
-          </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 border-t border-line pt-3 text-center text-sm sm:grid-cols-4">
           <div>
             <div className="tnum font-semibold">¥{(summary.expense_overview.total_cents / 100).toFixed(2)}</div>
-            <div className="text-xs text-ink-secondary">总费用</div>
+            <div className="text-xs text-ink-secondary">总费用({summary.expense_overview.confirmed_count} 笔)</div>
           </div>
           <div>
             <div className="tnum font-semibold">¥{(summary.expense_overview.self_pay_cents / 100).toFixed(2)}</div>
-            <div className="text-xs text-ink-secondary">自付</div>
+            <div className="text-xs text-ink-secondary">个人自付</div>
+          </div>
+          <div>
+            <div className="tnum font-semibold">¥{((summary.expense_overview.insurance_paid_cents ?? 0) / 100).toFixed(2)}</div>
+            <div className="text-xs text-ink-secondary">医保支付</div>
+          </div>
+          <div>
+            <div className="tnum font-semibold">¥{((summary.expense_overview.reimbursed_cents ?? 0) / 100).toFixed(2)}</div>
+            <div className="text-xs text-ink-secondary">已报销</div>
           </div>
         </div>
         <p className="mt-3 text-xs text-gray-400">{summary.summary.note}</p>
@@ -256,10 +261,7 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
                 移出
               </button>
               <button className="text-xs text-ink-secondary hover:text-red-600"
-                onClick={() => {
-                  if (!window.confirm(`确定移除「${d.title ?? d.original_filename}」的本地记录吗?归档库原件不会删除。`)) return;
-                  runAction(() => api.delete(`/api/documents/${d.id}`), "已移除单据记录");
-                }}>
+                onClick={() => setConfirmDeleteDoc(d)}>
                 移除
               </button>
             </li>
@@ -331,6 +333,35 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
       {editingDoc && (
         <DocumentEditModal doc={editingDoc} onClose={() => setEditingDoc(null)} onSaved={refresh} />
       )}
+      <ConfirmDialog
+        open={confirmDeleteEnc !== null}
+        title="删除就诊记录"
+        message={confirmDeleteEnc ?? ""}
+        confirmLabel="确认删除"
+        onConfirm={async () => {
+          setConfirmDeleteEnc(null);
+          try {
+            await api.delete(`/api/encounters/${id}`);
+            toast("就诊已删除,单据已回到收件箱");
+            navigate("encounters");
+          } catch (e) {
+            toast(errorMessage(e), "error");
+          }
+        }}
+        onCancel={() => setConfirmDeleteEnc(null)}
+      />
+      <ConfirmDialog
+        open={confirmDeleteDoc !== null}
+        title="移除单据记录"
+        message={`确定移除「${confirmDeleteDoc?.title ?? confirmDeleteDoc?.original_filename ?? ""}」的本地记录吗?\n归档库中的原件不会删除。`}
+        confirmLabel="确认移除"
+        onConfirm={() => {
+          const target = confirmDeleteDoc;
+          setConfirmDeleteDoc(null);
+          if (target) runAction(() => api.delete(`/api/documents/${target.id}`), "已移除单据记录");
+        }}
+        onCancel={() => setConfirmDeleteDoc(null)}
+      />
     </div>
   );
 }

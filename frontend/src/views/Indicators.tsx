@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, errorMessage, type Member } from "../api";
-import { Badge, Button, Card, Field, inputCls, Modal, PageHeader, TableWrap, toast } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, Field, inputCls, Modal, PageHeader, TableWrap, toast } from "../ui";
 
 const TrendChart = lazy(() => import("../components/TrendChart"));
 
@@ -8,19 +8,43 @@ type Category = { id: string; name: string };
 type Indicator = {
   id: string; category_id: string | null; canonical_name: string;
   aliases: string[]; common_units: string[]; is_active: boolean;
+  confirmed_count?: number;
 };
 type Point = {
-  id: string; observed_at: string; value: number;
-  reference_low: number | null; reference_high: number | null;
+  id: string; observed_at: string; value: number; value_text?: string | null;
+  reference_low: number | null; reference_high: number | null; reference_text?: string | null;
+  hospital_or_lab: string | null; document_id: string | null;
+  encounter_id: string | null;
+};
+type TextRecord = {
+  id: string; observed_at: string; value_text: string;
+  unit: string | null; reference_text: string | null;
   hospital_or_lab: string | null; document_id: string | null;
   encounter_id: string | null;
 };
 type Trend = {
   indicator: { id: string; canonical_name: string };
   unit_groups: { unit: string; points: Point[] }[];
+  text_records?: TextRecord[];
   unit_mixed: boolean;
   note: string | null;
 };
+
+function deltaSummary(points: Point[], unit: string): { text: string; tone: "gray" | "red" | "amber" | "teal" } | null {
+  if (points.length < 2) return null;
+  const last = points[points.length - 1];
+  const prev = points[points.length - 2];
+  const diff = last.value - prev.value;
+  if (Math.abs(diff) < 1e-9) return { text: `较上次持平`, tone: "gray" };
+  const sign = diff > 0 ? "+" : "";
+  const formatted = Number(diff.toFixed(2));
+  const abnormal = (last.reference_high != null && last.value > last.reference_high)
+    || (last.reference_low != null && last.value < last.reference_low);
+  return {
+    text: `较上次 ${diff > 0 ? "↑" : "↓"} ${sign}${formatted} ${unit === "(无单位)" ? "" : unit}`.trim(),
+    tone: abnormal ? "red" : "teal",
+  };
+}
 
 export default function Indicators({ member }: { member: Member | null }) {
   const [categories, setCategories] = useState<Category[]>([]);
@@ -29,23 +53,35 @@ export default function Indicators({ member }: { member: Member | null }) {
   const [trend, setTrend] = useState<Trend | null>(null);
   const memberId = member?.id ?? "";
   const [showEntry, setShowEntry] = useState(false);
-  const [editingPoint, setEditingPoint] = useState<{ point: Point; unit: string } | null>(null);
+  const [editingPoint, setEditingPoint] = useState<{
+    id: string; observed_at: string; value: string; unit: string;
+    reference_low: number | null; reference_high: number | null;
+    hospital_or_lab: string | null; encounter_id: string | null;
+  } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [showDict, setShowDict] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
 
   async function refresh() {
     try {
+      const mq = memberId ? `?member_id=${encodeURIComponent(memberId)}` : "";
       const [cats, inds] = await Promise.all([
         api.get<Category[]>("/api/indicator-categories"),
-        api.get<Indicator[]>("/api/indicators"),
+        api.get<Indicator[]>(`/api/indicators${mq}`),
       ]);
       setCategories(cats);
       setIndicators(inds);
+      setSelected((cur) => {
+        const withData = inds.find((i) => i.is_active && (i.confirmed_count ?? 0) > 0);
+        if (cur && inds.some((i) => i.id === cur && (i.confirmed_count ?? 0) > 0)) return cur;
+        if (withData) return withData.id;
+        return "";
+      });
     } catch (e) {
       toast(errorMessage(e, "加载指标字典失败"), "error");
     }
   }
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => { refresh(); }, [memberId, refreshKey]);
 
   useEffect(() => {
     if (!selected) { setTrend(null); return; }
@@ -53,8 +89,10 @@ export default function Indicators({ member }: { member: Member | null }) {
     api.get<Trend>(`/api/indicators/${selected}/trend${q}`).then(setTrend).catch(() => {});
   }, [selected, memberId, refreshKey]);
 
-  async function removePoint(id: string) {
-    if (!window.confirm("确定删除这条指标检测记录吗?")) return;
+  async function confirmRemovePoint() {
+    if (!confirmDeleteId) return;
+    const id = confirmDeleteId;
+    setConfirmDeleteId(null);
     try {
       await api.delete(`/api/observations/${id}`);
       toast("记录已删除");
@@ -75,6 +113,8 @@ export default function Indicators({ member }: { member: Member | null }) {
   }
 
   const activeIndicators = indicators.filter((i) => i.is_active);
+  const usedIndicators = activeIndicators.filter((i) => (i.confirmed_count ?? 0) > 0);
+  const textRecords = trend?.text_records ?? [];
 
   return (
     <div>
@@ -89,27 +129,54 @@ export default function Indicators({ member }: { member: Member | null }) {
         }
       />
 
-      <Card className="mb-4 flex flex-wrap items-center gap-3 p-4">
-        <select aria-label="选择指标查看趋势" className={inputCls + " !w-auto min-w-48"} value={selected} onChange={(e) => setSelected(e.target.value)}>
-          <option value="">选择指标查看趋势…</option>
-          {categories.map((c) => {
-            const list = activeIndicators.filter((i) => i.category_id === c.id);
-            if (list.length === 0) return null;
-            return (
-              <optgroup key={c.id} label={c.name}>
-                {list.map((i) => <option key={i.id} value={i.id}>{i.canonical_name}</option>)}
-              </optgroup>
-            );
-          })}
-          {activeIndicators.filter((i) => !i.category_id).map((i) => (
-            <option key={i.id} value={i.id}>{i.canonical_name}</option>
-          ))}
-        </select>
-        {indicators.length === 0 && (
-          <Button variant="subtle" className="!px-2.5 !py-1.5 text-xs" onClick={seedDefaults}>
-            一键载入常用指标字典
-          </Button>
+      <Card className="mb-4 space-y-3 p-4">
+        {usedIndicators.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-ink-secondary">已有记录:</span>
+            {usedIndicators.map((i) => (
+              <button key={i.id} onClick={() => setSelected(i.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                  selected === i.id ? "bg-primary text-white" : "bg-primary-soft text-primary hover:opacity-80"
+                }`}>
+                {i.canonical_name} ({i.confirmed_count})
+              </button>
+            ))}
+          </div>
         )}
+        <div className="flex flex-wrap items-center gap-3">
+          <select aria-label="选择指标查看趋势" className={inputCls + " !w-auto min-w-48"} value={selected}
+            onChange={(e) => setSelected(e.target.value)}>
+            <option value="">选择指标查看趋势…</option>
+            {usedIndicators.length > 0 && (
+              <optgroup label="当前成员已有记录">
+                {usedIndicators.map((i) => (
+                  <option key={`used-${i.id}`} value={i.id}>{i.canonical_name} ({i.confirmed_count} 条)</option>
+                ))}
+              </optgroup>
+            )}
+            {categories.map((c) => {
+              const list = activeIndicators.filter((i) => i.category_id === c.id);
+              if (list.length === 0) return null;
+              return (
+                <optgroup key={c.id} label={c.name}>
+                  {list.map((i) => (
+                    <option key={i.id} value={i.id}>
+                      {i.canonical_name}{(i.confirmed_count ?? 0) > 0 ? ` (${i.confirmed_count})` : ""}
+                    </option>
+                  ))}
+                </optgroup>
+              );
+            })}
+            {activeIndicators.filter((i) => !i.category_id).map((i) => (
+              <option key={i.id} value={i.id}>{i.canonical_name}</option>
+            ))}
+          </select>
+          {indicators.length === 0 && (
+            <Button variant="subtle" className="!px-2.5 !py-1.5 text-xs" onClick={seedDefaults}>
+              一键载入常用指标字典
+            </Button>
+          )}
+        </div>
       </Card>
 
       {!selected && (
@@ -120,23 +187,33 @@ export default function Indicators({ member }: { member: Member | null }) {
 
       {trend && (
         <Card className="p-5">
-          <div className="mb-2 flex items-center gap-2">
+          <div className="mb-2 flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold">{trend.indicator.canonical_name} 趋势</h2>
             {trend.unit_mixed && <Badge tone="amber">多单位,已分组</Badge>}
+            {trend.unit_groups.length === 1 && (() => {
+              const d = deltaSummary(trend.unit_groups[0].points, trend.unit_groups[0].unit);
+              return d ? <Badge tone={d.tone}>{d.text}</Badge> : null;
+            })()}
           </div>
           {trend.unit_mixed && (
             <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{trend.note}</p>
           )}
-          {trend.unit_groups.every((g) => g.points.length === 0) ? (
-            <p className="py-6 text-center text-sm text-ink-secondary">暂无已确认的数值记录。</p>
+          {trend.unit_groups.every((g) => g.points.length === 0) && textRecords.length === 0 ? (
+            <p className="py-6 text-center text-sm text-ink-secondary">暂无已确认的检测记录。</p>
           ) : (
             trend.unit_groups.map((g) => <UnitChart key={g.unit} group={g} />)
           )}
           {trend.unit_groups.map((g) => (
             <div key={g.unit} className="mt-4">
-              <h3 className="mb-1 text-xs font-semibold text-ink-secondary">
-                单位:{g.unit}({g.points.length} 条)
-              </h3>
+              <div className="mb-1 flex items-center gap-2">
+                <h3 className="text-xs font-semibold text-ink-secondary">
+                  单位:{g.unit}({g.points.length} 条)
+                </h3>
+                {trend.unit_groups.length > 1 && (() => {
+                  const d = deltaSummary(g.points, g.unit);
+                  return d ? <Badge tone={d.tone}>{d.text}</Badge> : null;
+                })()}
+              </div>
               <TableWrap>
                 <table className="w-full min-w-150 text-sm">
                   <thead>
@@ -150,23 +227,84 @@ export default function Indicators({ member }: { member: Member | null }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {g.points.map((p) => (
-                      <tr key={p.id} className="border-b border-line last:border-0">
-                        <td className="tnum whitespace-nowrap py-2">{p.observed_at.slice(0, 10)}</td>
-                        <td className="tnum whitespace-nowrap font-medium">{p.value} {g.unit}</td>
-                        <td className="tnum text-ink-secondary">{p.reference_low ?? "?"}–{p.reference_high ?? "?"}</td>
-                        <td className="text-ink-secondary">{p.hospital_or_lab ?? "—"}</td>
-                        <td>
-                          {p.document_id ? (
-                            <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
-                              href={`/api/documents/${p.document_id}/preview`}>原件</a>
-                          ) : <span className="text-xs text-gray-400">手工</span>}
-                        </td>
+                    {g.points.map((p) => {
+                      const high = p.reference_high != null && p.value > p.reference_high;
+                      const low = p.reference_low != null && p.value < p.reference_low;
+                      return (
+                        <tr key={p.id} className="border-b border-line last:border-0">
+                          <td className="tnum whitespace-nowrap py-2">{p.observed_at.slice(0, 10)}</td>
+                          <td className="tnum whitespace-nowrap font-medium">
+                            <span className={high ? "text-red-600" : low ? "text-amber-700" : ""}>
+                              {p.value_text || p.value} {g.unit === "(无单位)" ? "" : g.unit}
+                              {high ? " ↑" : low ? " ↓" : ""}
+                            </span>
+                          </td>
+                          <td className="tnum text-ink-secondary">
+                            {p.reference_low != null || p.reference_high != null
+                              ? `${p.reference_low ?? "?"}–${p.reference_high ?? "?"}`
+                              : (p.reference_text ?? "—")}
+                          </td>
+                          <td className="text-ink-secondary">{p.hospital_or_lab ?? "—"}</td>
+                          <td>
+                            {p.document_id ? (
+                              <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
+                                href={`/api/documents/${p.document_id}/preview`}>原件</a>
+                            ) : <span className="text-xs text-gray-400">手工</span>}
+                          </td>
+                          <td className="whitespace-nowrap">
+                            <button className="mr-2 text-xs text-primary hover:underline"
+                              onClick={() => setEditingPoint({
+                                id: p.id, observed_at: p.observed_at,
+                                value: p.value_text ?? String(p.value),
+                                unit: g.unit === "(无单位)" ? "" : g.unit,
+                                reference_low: p.reference_low, reference_high: p.reference_high,
+                                hospital_or_lab: p.hospital_or_lab, encounter_id: p.encounter_id,
+                              })}>编辑</button>
+                            <button className="text-xs text-red-600 hover:underline"
+                              onClick={() => setConfirmDeleteId(p.id)}>删除</button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </TableWrap>
+            </div>
+          ))}
+
+          {textRecords.length > 0 && (
+            <div className="mt-4">
+              <h3 className="mb-1 text-xs font-semibold text-ink-secondary">
+                定性 / 文本结果({textRecords.length} 条,不绘制折线)
+              </h3>
+              <TableWrap>
+                <table className="w-full min-w-130 text-sm">
+                  <thead>
+                    <tr className="border-b border-line text-left text-xs text-ink-secondary">
+                      <th className="py-1.5 font-medium">时间</th>
+                      <th className="font-medium">结果</th>
+                      <th className="font-medium">参考</th>
+                      <th className="font-medium">医院/实验室</th>
+                      <th className="font-medium">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {textRecords.map((r) => (
+                      <tr key={r.id} className="border-b border-line last:border-0">
+                        <td className="tnum whitespace-nowrap py-2">{r.observed_at.slice(0, 10)}</td>
+                        <td className="font-medium">{r.value_text} {r.unit ?? ""}</td>
+                        <td className="text-ink-secondary">{r.reference_text ?? "—"}</td>
+                        <td className="text-ink-secondary">{r.hospital_or_lab ?? "—"}</td>
                         <td className="whitespace-nowrap">
                           <button className="mr-2 text-xs text-primary hover:underline"
-                            onClick={() => setEditingPoint({ point: p, unit: g.unit })}>编辑</button>
+                            onClick={() => setEditingPoint({
+                              id: r.id, observed_at: r.observed_at,
+                              value: r.value_text, unit: r.unit ?? "",
+                              reference_low: null, reference_high: null,
+                              hospital_or_lab: r.hospital_or_lab, encounter_id: r.encounter_id,
+                            })}>编辑</button>
                           <button className="text-xs text-red-600 hover:underline"
-                            onClick={() => removePoint(p.id)}>删除</button>
+                            onClick={() => setConfirmDeleteId(r.id)}>删除</button>
                         </td>
                       </tr>
                     ))}
@@ -174,7 +312,7 @@ export default function Indicators({ member }: { member: Member | null }) {
                 </table>
               </TableWrap>
             </div>
-          ))}
+          )}
         </Card>
       )}
 
@@ -186,7 +324,7 @@ export default function Indicators({ member }: { member: Member | null }) {
       )}
       {editingPoint && trend && (
         <EntryModal member={member} indicators={indicators}
-          observation={{ ...editingPoint.point, indicator_id: trend.indicator.id, unit: editingPoint.unit }}
+          observation={{ ...editingPoint, indicator_id: trend.indicator.id }}
           onClose={() => setEditingPoint(null)}
           onSaved={() => { setEditingPoint(null); setRefreshKey((k) => k + 1); }} />
       )}
@@ -196,11 +334,23 @@ export default function Indicators({ member }: { member: Member | null }) {
           onChange={() => { refresh(); setRefreshKey((k) => k + 1); }}
           onSeed={seedDefaults} />
       )}
+      <ConfirmDialog
+        open={confirmDeleteId !== null}
+        title="删除指标记录"
+        message="确定删除这条指标检测记录吗?此操作不可恢复。"
+        confirmLabel="确认删除"
+        onConfirm={confirmRemovePoint}
+        onCancel={() => setConfirmDeleteId(null)}
+      />
     </div>
   );
 }
 
-type EditObservation = Point & { indicator_id: string; unit: string };
+type EditObservation = {
+  id: string; indicator_id: string; observed_at: string; value: string; unit: string;
+  reference_low: number | null; reference_high: number | null;
+  hospital_or_lab: string | null; encounter_id: string | null;
+};
 
 function EntryModal({ member, indicators, defaultIndicatorId, observation, onClose, onSaved }: {
   member: Member | null; indicators: Indicator[]; defaultIndicatorId?: string;
@@ -210,7 +360,7 @@ function EntryModal({ member, indicators, defaultIndicatorId, observation, onClo
     member_id: member?.id ?? "",
     indicator_id: observation?.indicator_id ?? defaultIndicatorId ?? "",
     observed_at: observation?.observed_at.slice(0, 10) ?? "",
-    value: observation ? String(observation.value) : "",
+    value: observation?.value ?? "",
     unit: observation?.unit ?? "",
     ref_low: observation?.reference_low != null ? String(observation.reference_low) : "",
     ref_high: observation?.reference_high != null ? String(observation.reference_high) : "",
@@ -236,11 +386,27 @@ function EntryModal({ member, indicators, defaultIndicatorId, observation, onClo
     setBusy(true);
     setMsg(null);
     try {
+      const rawVal = form.value.trim();
+      let numVal: number | null = null;
+      let textVal: string | null = null;
+      if (rawVal !== "") {
+        const ineqMatch = /^([<>≤≥])\s*([-+]?\d+(?:\.\d+)?)$/.exec(rawVal);
+        if (ineqMatch) {
+          numVal = Number(ineqMatch[2]);
+          textVal = rawVal;
+        } else if (Number.isFinite(Number(rawVal))) {
+          numVal = Number(rawVal);
+          textVal = null;
+        } else {
+          textVal = rawVal;
+        }
+      }
       const payload = {
         member_id: form.member_id, indicator_id: form.indicator_id,
         encounter_id: form.encounter_id || null,
         observed_at: form.observed_at,
-        value_numeric: form.value ? Number(form.value) : null,
+        value_numeric: numVal,
+        value_text: textVal,
         unit: form.unit || null,
         reference_low: form.ref_low ? Number(form.ref_low) : null,
         reference_high: form.ref_high ? Number(form.ref_high) : null,
@@ -276,8 +442,8 @@ function EntryModal({ member, indicators, defaultIndicatorId, observation, onClo
             <input type="date" className={inputCls} value={form.observed_at}
               onChange={(e) => setForm({ ...form, observed_at: e.target.value })} />
           </Field>
-          <Field label="数值">
-            <input className={inputCls} value={form.value}
+          <Field label="数值或文本结果">
+            <input className={inputCls} placeholder="如 7.2 或 阴性" value={form.value}
               onChange={(e) => setForm({ ...form, value: e.target.value })} />
           </Field>
           <Field label="单位">
@@ -343,7 +509,6 @@ function DictModal({ categories, indicators, onClose, onChange, onSeed }: {
           <Button variant="subtle" className="!px-2.5 !py-1 text-xs" onClick={onSeed}>载入常用指标</Button>
         </div>
 
-        {/* 类别管理 */}
         <div>
           <h4 className="mb-1 text-xs font-semibold text-ink-secondary">类别</h4>
           <div className="mb-2 flex flex-wrap gap-1.5">
@@ -382,7 +547,6 @@ function DictModal({ categories, indicators, onClose, onChange, onSeed }: {
           </div>
         </div>
 
-        {/* 新增 / 编辑指标 */}
         <div className="rounded-xl border border-line p-3">
           <h4 className="mb-2 text-xs font-semibold text-ink-secondary">{editingInd ? "编辑指标" : "新增指标"}</h4>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">

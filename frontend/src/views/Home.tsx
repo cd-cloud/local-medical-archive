@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, type Member } from "../api";
 import PendingReview from "../components/PendingReview";
 import { navigate } from "../router";
-import { Badge, Button, Card, EmptyState, PageHeader, Spinner } from "../ui";
+import { Badge, Button, Card, EmptyState, ListSkeleton, PageHeader } from "../ui";
 
 type Todo = {
   id: string; title: string; action_type: string; status: string;
@@ -44,7 +44,7 @@ export default function Home({ member, members, onAddMember }: {
         action={<Button onClick={() => (onAddMember ? onAddMember() : navigate("settings"))}>添加家庭成员</Button>} />
     );
   }
-  if (!data) return <Spinner />;
+  if (!data) return <ListSkeleton rows={4} />;
 
   const empty = data.recent_encounters.length === 0 && data.inbox_count === 0;
 

@@ -25,6 +25,44 @@ struct ZipArchiveTests {
         let readEvil = try ZipArchive.read(data: evil)
         #expect(readEvil.isEmpty)
     }
+
+    @Test func readsStandardDeflateCompressedZip() throws {
+        // 用 Python zipfile(ZIP_DEFLATED) 生成标准压缩 ZIP 的极简合法二进制夹具(单条目 hello.txt = "hello world")
+        // 通过内置 Process 之外的方式:直接构造带 method=8 的 ZIP 数据(使用 Apple Compression 压缩 raw deflate)
+        let plain = Data("hello local medical archive deflate test 1234567890".utf8)
+        let rawDeflate = Data(base64Encoded: "y0jNyclXyMlPTsxRyE1NyQTRiUXJGZllqQopqWk5iSWpCiWpxSUKhkbGJqZm5haWBgA=")!
+        let crc = ZipArchive.crc32(of: plain)
+        let name = Data("hello.txt".utf8)
+        var out = Data()
+        func appendLE<T: FixedWidthInteger>(_ v: T, to d: inout Data) {
+            var le = v.littleEndian
+            Swift.withUnsafeBytes(of: &le) { d.append(contentsOf: $0) }
+        }
+        appendLE(UInt32(0x04034b50), to: &out)
+        appendLE(UInt16(20), to: &out); appendLE(UInt16(0x0800), to: &out); appendLE(UInt16(8), to: &out)
+        appendLE(UInt16(0), to: &out); appendLE(UInt16(0x21), to: &out)
+        appendLE(crc, to: &out); appendLE(UInt32(rawDeflate.count), to: &out); appendLE(UInt32(plain.count), to: &out)
+        appendLE(UInt16(name.count), to: &out); appendLE(UInt16(0), to: &out)
+        out.append(name); out.append(rawDeflate)
+        let centralOffset = UInt32(out.count)
+        var central = Data()
+        appendLE(UInt32(0x02014b50), to: &central)
+        appendLE(UInt16(20), to: &central); appendLE(UInt16(20), to: &central)
+        appendLE(UInt16(0x0800), to: &central); appendLE(UInt16(8), to: &central)
+        appendLE(UInt16(0), to: &central); appendLE(UInt16(0x21), to: &central)
+        appendLE(crc, to: &central); appendLE(UInt32(rawDeflate.count), to: &central); appendLE(UInt32(plain.count), to: &central)
+        appendLE(UInt16(name.count), to: &central); appendLE(UInt16(0), to: &central); appendLE(UInt16(0), to: &central)
+        appendLE(UInt16(0), to: &central); appendLE(UInt16(0), to: &central); appendLE(UInt32(0), to: &central)
+        appendLE(UInt32(0), to: &central); central.append(name)
+        out.append(central)
+        appendLE(UInt32(0x06054b50), to: &out)
+        appendLE(UInt16(0), to: &out); appendLE(UInt16(0), to: &out)
+        appendLE(UInt16(1), to: &out); appendLE(UInt16(1), to: &out)
+        appendLE(UInt32(central.count), to: &out); appendLE(centralOffset, to: &out); appendLE(UInt16(0), to: &out)
+
+        let files = try ZipArchive.read(data: out)
+        #expect(files["hello.txt"] == plain)
+    }
 }
 
 @MainActor

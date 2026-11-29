@@ -61,7 +61,7 @@ scripts/quickstart.sh
 
 ```bash
 PREBUILT=1 scripts/quickstart.sh
-# 如需锁定指定版本而非 latest,可执行: PREBUILT=1 IMAGE_TAG=v0.2.6 scripts/quickstart.sh
+# 如需锁定指定版本而非 latest,可执行: PREBUILT=1 IMAGE_TAG=v0.2.7 scripts/quickstart.sh
 # 如 8088 端口被占用,可执行: APP_PORT=9090 PAPERLESS_HOST_PORT=9000 scripts/quickstart.sh
 ```
 
@@ -105,7 +105,7 @@ scripts/unlock_login.sh            # 登录失败 5 次锁定 10 分钟后在本
 
 ## 备份与恢复
 
-- **界面一键导出(日常推荐)**:登录后进入「设置 → 备份、演示数据与安全 → 下载完整备份 (.zip)」,
+- **界面一键导出(日常推荐)**:登录后进入「设置 → 备份、手机互传与安全 → 下载整机备份 (.zip)」,
   直接下载包含 SQLite 在线一致性快照、全部原始单据、manifest 与 SHA-256 校验和的 ZIP 包;
 - **服务器/定时备份与整机恢复(命令行)**:
 
@@ -188,7 +188,7 @@ BIND_ADDR=0.0.0.0
 
 | 现象 | 处理 |
 | --- | --- |
-| 上传提示"归档后端暂不可用" | 查看「设置 → 系统状态」中的归档后端健康度;或重跑 `scripts/quickstart.sh` 自动修复 Token |
+| 上传提示"归档后端暂不可用" | 查看「设置 → 运行状态」中的归档后端健康度;或重跑 `scripts/quickstart.sh` 自动修复 Token |
 | 忘记管理员密码 / 登录被锁定 | 本机执行 `scripts/reset_password.sh` / `scripts/unlock_login.sh` |
 | OCR 一直是 pending | 查看 `docker compose logs paperless`;chi_sim 大包首次 OCR 较慢 |
 | 改了 .env 不生效 | `docker compose up -d`(restart 不重载环境变量;AI 设置直接在网页保存即可) |

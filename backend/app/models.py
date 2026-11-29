@@ -56,8 +56,8 @@ class Encounter(Base, TimestampMixin):
     __tablename__ = "encounters"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    member_id: Mapped[str] = mapped_column(ForeignKey("family_members.id"))
-    encounter_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    member_id: Mapped[str] = mapped_column(ForeignKey("family_members.id"), index=True)
+    encounter_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     hospital: Mapped[str | None] = mapped_column(String(200), nullable=True)
     department: Mapped[str | None] = mapped_column(String(100), nullable=True)
     encounter_type: Mapped[str] = mapped_column(String(20), default="outpatient")
@@ -83,9 +83,11 @@ class DocumentRef(Base, TimestampMixin):
     archive_document_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     archive_task_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     backend_metadata_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
-    member_id: Mapped[str | None] = mapped_column(ForeignKey("family_members.id"), nullable=True)
+    member_id: Mapped[str | None] = mapped_column(
+        ForeignKey("family_members.id"), nullable=True, index=True
+    )
     encounter_id: Mapped[str | None] = mapped_column(
-        ForeignKey("encounters.id"), nullable=True
+        ForeignKey("encounters.id"), nullable=True, index=True
     )
     title: Mapped[str | None] = mapped_column(String(300), nullable=True)
     document_type: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -128,15 +130,15 @@ class _LinkMixin:
 class EncounterCondition(Base, _LinkMixin):
     __tablename__ = "encounter_conditions"
 
-    encounter_id: Mapped[str] = mapped_column(ForeignKey("encounters.id"))
-    condition_id: Mapped[str] = mapped_column(ForeignKey("conditions.id"))
+    encounter_id: Mapped[str] = mapped_column(ForeignKey("encounters.id"), index=True)
+    condition_id: Mapped[str] = mapped_column(ForeignKey("conditions.id"), index=True)
 
 
 class DocumentCondition(Base, _LinkMixin):
     __tablename__ = "document_conditions"
 
-    document_id: Mapped[str] = mapped_column(ForeignKey("document_refs.id"))
-    condition_id: Mapped[str] = mapped_column(ForeignKey("conditions.id"))
+    document_id: Mapped[str] = mapped_column(ForeignKey("document_refs.id"), index=True)
+    condition_id: Mapped[str] = mapped_column(ForeignKey("conditions.id"), index=True)
 
 
 class IndicatorCategory(Base):
@@ -166,17 +168,21 @@ class Observation(Base, TimestampMixin):
     __tablename__ = "observations"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    member_id: Mapped[str] = mapped_column(ForeignKey("family_members.id"))
-    encounter_id: Mapped[str | None] = mapped_column(ForeignKey("encounters.id"), nullable=True)
-    indicator_id: Mapped[str] = mapped_column(ForeignKey("indicators.id"))
-    document_id: Mapped[str | None] = mapped_column(ForeignKey("document_refs.id"), nullable=True)
-    observed_at: Mapped[datetime] = mapped_column(DateTime)
+    member_id: Mapped[str] = mapped_column(ForeignKey("family_members.id"), index=True)
+    encounter_id: Mapped[str | None] = mapped_column(
+        ForeignKey("encounters.id"), nullable=True, index=True
+    )
+    indicator_id: Mapped[str] = mapped_column(ForeignKey("indicators.id"), index=True)
+    document_id: Mapped[str | None] = mapped_column(
+        ForeignKey("document_refs.id"), nullable=True, index=True
+    )
+    observed_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     # 数值结果与文本结果至少存在一个(应用层校验);检验数值允许小数,用 Numeric 精确存储
     value_numeric: Mapped[float | None] = mapped_column(Numeric(18, 6), nullable=True)
     value_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
     unit: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    reference_low: Mapped[float | None] = mapped_column(nullable=True)
-    reference_high: Mapped[float | None] = mapped_column(nullable=True)
+    reference_low: Mapped[float | None] = mapped_column(Numeric(18, 6), nullable=True)
+    reference_high: Mapped[float | None] = mapped_column(Numeric(18, 6), nullable=True)
     reference_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
     method: Mapped[str | None] = mapped_column(String(100), nullable=True)
     hospital_or_lab: Mapped[str | None] = mapped_column(String(200), nullable=True)
@@ -193,8 +199,10 @@ class ActionItem(Base, TimestampMixin):
     __tablename__ = "action_items"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    member_id: Mapped[str] = mapped_column(ForeignKey("family_members.id"))
-    encounter_id: Mapped[str | None] = mapped_column(ForeignKey("encounters.id"), nullable=True)
+    member_id: Mapped[str] = mapped_column(ForeignKey("family_members.id"), index=True)
+    encounter_id: Mapped[str | None] = mapped_column(
+        ForeignKey("encounters.id"), nullable=True, index=True
+    )
     source_document_id: Mapped[str | None] = mapped_column(
         ForeignKey("document_refs.id"), nullable=True
     )
@@ -219,8 +227,12 @@ class Expense(Base, TimestampMixin):
     __tablename__ = "expenses"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    encounter_id: Mapped[str | None] = mapped_column(ForeignKey("encounters.id"), nullable=True)
-    document_id: Mapped[str | None] = mapped_column(ForeignKey("document_refs.id"), nullable=True)
+    encounter_id: Mapped[str | None] = mapped_column(
+        ForeignKey("encounters.id"), nullable=True, index=True
+    )
+    document_id: Mapped[str | None] = mapped_column(
+        ForeignKey("document_refs.id"), nullable=True, index=True
+    )
     expense_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     currency: Mapped[str] = mapped_column(String(10), default="CNY")
     total_amount_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -266,7 +278,7 @@ class AnalysisRun(Base):
     __tablename__ = "analysis_runs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    document_id: Mapped[str] = mapped_column(ForeignKey("document_refs.id"))
+    document_id: Mapped[str] = mapped_column(ForeignKey("document_refs.id"), index=True)
     provider: Mapped[str] = mapped_column(String(20))  # rule / medme / other
     provider_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
     analysis_profile: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -311,7 +323,7 @@ class AuthSession(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)  # 随机 256bit
     csrf_token: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 

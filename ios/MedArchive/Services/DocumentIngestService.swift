@@ -9,6 +9,7 @@ enum DocumentIngestService {
         name: String,
         mime: String,
         member: FamilyMember,
+        encounter: Encounter? = nil,
         context: ModelContext,
         onStart: (() -> Void)? = nil,
         onFinish: (() -> Void)? = nil,
@@ -18,6 +19,12 @@ enum DocumentIngestService {
         let repo = ArchiveRepository(context: context)
         do {
             let doc = try repo.ingest(data: data, originalFileName: name, mimeType: mime, member: member)
+            if let encounter {
+                doc.encounter = encounter
+                if doc.documentDate == nil { doc.documentDate = encounter.encounterDate }
+                if doc.hospital == nil { doc.hospital = encounter.hospital }
+                try? context.save()
+            }
             onStart?()
             recognizeExisting(doc, context: context, onFinish: onFinish, onReady: onReady)
         } catch RepositoryError.duplicateDocument {

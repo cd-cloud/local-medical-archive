@@ -51,7 +51,11 @@ struct MedArchiveApp: App {
                         }
                         if sharedCount > 0 {
                             let name = SharedInboxService.lastTargetMemberName ?? "当前成员"
-                            appState.toastMessage = "已接收 \(sharedCount) 份分享单据，正在归入「\(name)」并本机识别"
+                            let dup = SharedInboxService.lastDuplicateCount
+                            let dupHint = dup > 0 ? "（另有 \(dup) 份重复原件已跳过）" : ""
+                            appState.toastMessage = "已接收 \(sharedCount) 份分享单据，正在归入「\(name)」并本机识别\(dupHint)"
+                        } else if SharedInboxService.lastDuplicateCount > 0 {
+                            appState.toastMessage = "分享的 \(SharedInboxService.lastDuplicateCount) 份原件已存在（单一原件库），已跳过重复导入"
                         }
                         NotificationService.rescheduleAll(context: container.mainContext)
                     }

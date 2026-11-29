@@ -37,10 +37,7 @@ struct AdaptiveListBackground: ViewModifier {
 
 extension Date {
     var medicalDateString: String {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "zh_CN")
-        fmt.dateFormat = "yyyy-MM-dd"
-        return fmt.string(from: self)
+        CachedDateFormatters.formatMedicalDate(self)
     }
 }
 
@@ -61,13 +58,19 @@ struct BadgeView: View {
 struct StatCard: View {
     let title: String
     let value: String
+    var icon: String? = nil
     var tint: Color = AppTheme.ink
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.caption).foregroundStyle(AppTheme.secondary)
+                HStack(spacing: 4) {
+                    if let icon {
+                        Image(systemName: icon).font(.caption).foregroundStyle(tint.opacity(0.85))
+                    }
+                    Text(title).font(.caption).foregroundStyle(AppTheme.secondary)
+                }
                 Text(value).font(.title2.weight(.semibold)).monospacedDigit().foregroundStyle(tint)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

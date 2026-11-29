@@ -154,9 +154,7 @@ struct BackupService {
         entries.append(("checksums.txt", Data(checksumLines.utf8)))
 
         let zipData = try ZipArchive.write(entries: entries)
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = fmt.string(from: Date())
+        let stamp = CachedDateFormatters.formatBackupStamp(Date())
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent("就诊档案备份-\(stamp).lma-backup")
         try zipData.write(to: dest, options: [.atomic, .completeFileProtection])
         return dest

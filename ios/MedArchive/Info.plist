@@ -32,10 +32,12 @@
 		<key>UIColorName</key>
 		<string>LaunchBackground</string>
 	</dict>
-	<key>UISupportedInterfaceOrientations</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-	</array>
+        <key>UISupportedInterfaceOrientations</key>
+        <array>
+                <string>UIInterfaceOrientationPortrait</string>
+                <string>UIInterfaceOrientationLandscapeLeft</string>
+                <string>UIInterfaceOrientationLandscapeRight</string>
+        </array>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描化验单、门诊病历和发票等就诊单据，照片仅在您的设备本地识别与保存。</string>
 	<key>NSPhotoLibraryUsageDescription</key>

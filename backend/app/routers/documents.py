@@ -52,8 +52,7 @@ async def upload(
     _=Depends(require_auth),
 ):
     """批量上传(multipart,字段 files[])。
-    查询参数:member_id / document_date / hospital / document_type / encounter_id /
-    allow_duplicate(用户确认保留副本时为 true)。
+    查询参数:member_id / document_date / hospital / document_type / encounter_id。
     """
     settings = get_settings()
     form = await request.form()
@@ -90,7 +89,6 @@ async def upload(
                 hospital=qp.get("hospital") or None,
                 document_type=qp.get("document_type") or None,
                 encounter_id=qp.get("encounter_id") or None,
-                allow_duplicate=qp.get("allow_duplicate") == "true",
             )
         except DuplicateDocumentError:
             results.append({"filename": f.filename, "duplicate": True,

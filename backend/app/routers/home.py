@@ -70,8 +70,13 @@ def home(member_id: str | None = None, db: Session = Depends(get_db), _=Depends(
             DocumentRef, DocumentCondition.document_id == DocumentRef.id
         ).filter(DocumentRef.member_id == member_id)
         member_enc_sub = db.query(Encounter.id).filter(Encounter.member_id == member_id)
-        pending_exp_q = pending_exp_q.filter(Expense.encounter_id.in_(member_enc_sub))
-        year_exp_q = year_exp_q.filter(Expense.encounter_id.in_(member_enc_sub))
+        member_doc_sub = db.query(DocumentRef.id).filter(DocumentRef.member_id == member_id)
+        member_exp_filter = (
+            Expense.encounter_id.in_(member_enc_sub)
+            | (Expense.encounter_id.is_(None) & Expense.document_id.in_(member_doc_sub))
+        )
+        pending_exp_q = pending_exp_q.filter(member_exp_filter)
+        year_exp_q = year_exp_q.filter(member_exp_filter)
 
     pending_obs = pending_obs_q.count()
     pending_cond = pending_enc_cond_q.count() + pending_doc_cond_q.count()
@@ -171,6 +176,8 @@ def encounter_summary(encounter_id: str, db: Session = Depends(get_db), _=Depend
             "confirmed_count": len(confirmed_expenses),
             "total_cents": sum(x.total_amount_cents or 0 for x in confirmed_expenses),
             "self_pay_cents": sum(x.self_pay_amount_cents or 0 for x in confirmed_expenses),
+            "insurance_paid_cents": sum(x.insurance_paid_amount_cents or 0 for x in confirmed_expenses),
+            "reimbursed_cents": sum(x.reimbursed_amount_cents or 0 for x in confirmed_expenses),
             "pending_count": len(expenses) - len(confirmed_expenses),
         },
         "documents": [doc_to_dict(d) for d in docs],

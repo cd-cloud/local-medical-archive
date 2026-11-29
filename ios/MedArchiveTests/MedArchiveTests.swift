@@ -343,4 +343,75 @@ struct ArchiveRepositoryTests {
         #expect(remainingObs.count == 1 && remainingObs[0].member?.id == other.id)
         #expect(tag.encounterIDs.isEmpty && tag.documentIDs.isEmpty)
     }
+
+    @Test func mergeEncounterMovesAllDerivedRecordsAndUpdatesAutoTitle() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "妈妈")
+        repo.context.insert(m)
+        let e1 = Encounter(member: m, encounterDate: ArchiveRepository.parseISODate("2026-11-20"), hospital: "甲医院")
+        let e2 = Encounter(member: m, encounterDate: ArchiveRepository.parseISODate("2026-11-20"), hospital: "甲医院")
+        repo.context.insert(e1)
+        repo.context.insert(e2)
+        let doc = MedicalDocument(member: m, title: "扫描单据-1", storedFileName: "m.jpg",
+                                  originalFileName: "m.jpg", mimeType: "image/jpeg", sha256: "hash-merge")
+        doc.encounter = e2
+        repo.context.insert(doc)
+        repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-11-20"),
+            ParsedCandidate(kind: .documentType, provider: "swift_rules", documentType: "lab_report"),
+            ParsedCandidate(kind: .hospital, provider: "swift_rules", hospital: "甲医院"),
+        ], on: doc)
+        _ = repo.confirmAll(on: doc)
+        #expect(doc.title == "2026-11-20 · 检验报告 · 甲医院")
+
+        let exp = ExpenseRecord(encounter: e2, totalCents: 2500)
+        repo.context.insert(exp)
+        let tag = repo.findOrCreateCondition(name: "糖尿病")
+        tag.encounterIDs.append(e2.id)
+        try repo.context.save()
+
+        try repo.mergeEncounter(source: e2, into: e1)
+        #expect(try repo.context.fetch(FetchDescriptor<Encounter>()).map(\.id) == [e1.id])
+        #expect(doc.encounter?.id == e1.id)
+        #expect(exp.encounter?.id == e1.id)
+        #expect(tag.encounterIDs == [e1.id])
+    }
+
+    @Test func detachDocumentClearsDerivedEncounterLinksAndParsesInequalityValues() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "妈妈")
+        repo.context.insert(m)
+        let enc = Encounter(member: m, encounterDate: Date(), hospital: "市一医院")
+        repo.context.insert(enc)
+        let doc = MedicalDocument(member: m, title: "化验单", storedFileName: "det.pdf",
+                                  originalFileName: "det.pdf", mimeType: "application/pdf", sha256: "hash-det")
+        doc.encounter = enc
+        repo.context.insert(doc)
+        let ind = repo.findOrCreateIndicator(name: "促甲状腺激素")
+        let obs = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 0.01,
+                                    valueText: "<0.01", unit: "mIU/L", document: doc, encounter: enc)
+        let exp = ExpenseRecord(encounter: enc, totalCents: 1200, document: doc)
+        let todo = ActionItemRecord(member: m, title: "复查甲功", encounter: enc, sourceDocument: doc)
+        repo.context.insert(obs)
+        repo.context.insert(exp)
+        repo.context.insert(todo)
+        try repo.context.save()
+
+        repo.detachDocumentFromEncounter(doc)
+        #expect(doc.encounter == nil)
+        #expect(obs.encounter == nil)
+        #expect(exp.encounter == nil)
+        #expect(todo.encounter == nil)
+
+        // 不等号数值编辑解析保留数值与阈值文本
+        let parsedIneq = ObservationValueParser.parse("<0.01")
+        #expect(parsedIneq.numeric == 0.01)
+        #expect(parsedIneq.text == "<0.01")
+        let parsedPlain = ObservationValueParser.parse("7.8")
+        #expect(parsedPlain.numeric == 7.8 && parsedPlain.text == nil)
+        let parsedText = ObservationValueParser.parse("阴性")
+        #expect(parsedText.numeric == nil && parsedText.text == "阴性")
+    }
 }

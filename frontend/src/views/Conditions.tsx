@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, errorMessage, type Member } from "../api";
 import PendingReview from "../components/PendingReview";
 import { navigate } from "../router";
-import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, PageHeader, toast } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, inputCls, ListSkeleton, Modal, PageHeader, toast } from "../ui";
 
 type Condition = { id: string; name: string; aliases: string[]; is_active: boolean };
 type Archive = {
@@ -22,8 +22,11 @@ export default function Conditions({ members, memberId }: {
   const [pendingCount, setPendingCount] = useState(0);
   const [showPending, setShowPending] = useState(false);
   const [editing, setEditing] = useState<Condition | "new" | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Condition | null>(null);
+  const [loading, setLoading] = useState(true);
 
   async function refresh() {
+    setLoading(true);
     try {
       const q = memberId ? `?member_id=${memberId}` : "";
       const [list, p] = await Promise.all([
@@ -35,20 +38,25 @@ export default function Conditions({ members, memberId }: {
       setPendingCount(p.pending_document_links.length + p.pending_encounter_links.length);
     } catch (e) {
       toast(errorMessage(e, "加载疾病目录失败"), "error");
+    } finally {
+      setLoading(false);
     }
   }
   useEffect(() => { refresh(); }, [memberId]);
 
   async function openArchive(c: Condition) {
     try {
-      setArchive(await api.get<Archive>(`/api/conditions/${c.id}/archive`));
+      const q = memberId ? `?member_id=${encodeURIComponent(memberId)}` : "";
+      setArchive(await api.get<Archive>(`/api/conditions/${c.id}/archive${q}`));
     } catch (e) {
       toast(errorMessage(e), "error");
     }
   }
 
-  async function remove(c: Condition) {
-    if (!window.confirm(`确定删除疾病分类「${c.name}」吗?仅未关联任何就诊或单据的分类可删除。`)) return;
+  async function confirmRemove() {
+    if (!confirmDelete) return;
+    const c = confirmDelete;
+    setConfirmDelete(null);
     try {
       await api.delete(`/api/conditions/${c.id}`);
       toast("疾病分类已删除");
@@ -75,13 +83,15 @@ export default function Conditions({ members, memberId }: {
         }
       />
 
-      {conditions.length === 0 && (
+      {loading ? (
+        <ListSkeleton rows={3} />
+      ) : conditions.length === 0 && (
         <EmptyState title="还没有疾病分类"
           hint="疾病分类是本地自定义目录(非医学编码),用于把就诊和单据串联起来。"
           action={<Button onClick={() => setEditing("new")}>添加疾病</Button>} />
       )}
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {!loading && <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {conditions.map((c) => (
           <Card key={c.id} className={`p-4 transition-colors hover:border-primary ${!c.is_active ? "opacity-60" : ""}`}>
             <div className="flex items-start justify-between gap-2">
@@ -95,7 +105,7 @@ export default function Conditions({ members, memberId }: {
               </button>
               <div className="flex shrink-0 gap-2 text-xs">
                 <button className="text-primary hover:underline" onClick={() => setEditing(c)}>编辑</button>
-                <button className="text-red-600 hover:underline" onClick={() => remove(c)}>删除</button>
+                <button className="text-red-600 hover:underline" onClick={() => setConfirmDelete(c)}>删除</button>
               </div>
             </div>
             <button className="mt-2 text-xs text-primary hover:underline" onClick={() => openArchive(c)}>
@@ -103,7 +113,16 @@ export default function Conditions({ members, memberId }: {
             </button>
           </Card>
         ))}
-      </div>
+      </div>}
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title="删除疾病分类"
+        message={`确定删除疾病分类「${confirmDelete?.name ?? ""}」吗?\n仅未关联任何就诊或单据的分类可删除。`}
+        confirmLabel="确认删除"
+        onConfirm={confirmRemove}
+        onCancel={() => setConfirmDelete(null)}
+      />
 
       {editing && (
         <ConditionForm condition={editing === "new" ? undefined : editing}

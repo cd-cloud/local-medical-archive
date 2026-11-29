@@ -80,15 +80,27 @@ def delete_category(category_id: str, db: Session = Depends(get_db), _=Depends(r
 
 
 @router.get("/indicators")
-def list_indicators(category_id: str | None = None, db: Session = Depends(get_db),
-                    _=Depends(require_auth)):
+def list_indicators(
+    category_id: str | None = None,
+    member_id: str | None = None,
+    db: Session = Depends(get_db),
+    _=Depends(require_auth),
+):
+    from sqlalchemy import func
+
     q = db.query(Indicator)
     if category_id:
         q = q.filter(Indicator.category_id == category_id)
+    count_q = db.query(Observation.indicator_id, func.count()).filter(
+        Observation.is_confirmed.is_(True)
+    )
+    if member_id:
+        count_q = count_q.filter(Observation.member_id == member_id)
+    counts = dict(count_q.group_by(Observation.indicator_id).all())
     return [
         {"id": i.id, "category_id": i.category_id, "canonical_name": i.canonical_name,
          "aliases": i.aliases or [], "common_units": i.common_units or [],
-         "is_active": i.is_active}
+         "is_active": i.is_active, "confirmed_count": counts.get(i.id, 0)}
         for i in q.order_by(Indicator.canonical_name)
     ]
 
@@ -173,8 +185,8 @@ def obs_to_dict(o: Observation) -> dict:
         "value_numeric": float(o.value_numeric) if o.value_numeric is not None else None,
         "value_text": o.value_text,
         "unit": o.unit,
-        "reference_low": o.reference_low,
-        "reference_high": o.reference_high,
+        "reference_low": float(o.reference_low) if o.reference_low is not None else None,
+        "reference_high": float(o.reference_high) if o.reference_high is not None else None,
         "reference_text": o.reference_text,
         "hospital_or_lab": o.hospital_or_lab,
         "source_page": o.source_page,
@@ -293,38 +305,52 @@ def confirm_observation(obs_id: str, db: Session = Depends(get_db), _=Depends(re
 @router.get("/indicators/{indicator_id}/trend")
 def trend(indicator_id: str, member_id: str | None = None, db: Session = Depends(get_db),
           _=Depends(require_auth)):
-    """趋势:仅已确认数值记录;按单位分组,绝不静默混合单位。"""
+    """趋势:数值记录按单位分组(绝不静默混合单位),同时返回纯文本结果记录。"""
     indicator = db.get(Indicator, indicator_id)
     if indicator is None:
         raise HTTPException(status_code=404, detail="指标不存在")
     q = db.query(Observation).filter(
         Observation.indicator_id == indicator_id,
         Observation.is_confirmed.is_(True),
-        Observation.value_numeric.isnot(None),
     )
     if member_id:
         q = q.filter(Observation.member_id == member_id)
     obs = q.order_by(Observation.observed_at).all()
 
     by_unit: dict[str, list] = {}
+    text_records: list[dict] = []
     for o in obs:
-        by_unit.setdefault(o.unit or "(无单位)", []).append({
-            "id": o.id,
-            "observed_at": o.observed_at.isoformat(),
-            "value": float(o.value_numeric),
-            "unit": o.unit,
-            "reference_low": o.reference_low,
-            "reference_high": o.reference_high,
-            "reference_text": o.reference_text,
-            "hospital_or_lab": o.hospital_or_lab,
-            "document_id": o.document_id,
-            "encounter_id": o.encounter_id,
-        })
+        if o.value_numeric is not None:
+            by_unit.setdefault(o.unit or "(无单位)", []).append({
+                "id": o.id,
+                "observed_at": o.observed_at.isoformat(),
+                "value": float(o.value_numeric),
+                "value_text": o.value_text,
+                "unit": o.unit,
+                "reference_low": float(o.reference_low) if o.reference_low is not None else None,
+                "reference_high": float(o.reference_high) if o.reference_high is not None else None,
+                "reference_text": o.reference_text,
+                "hospital_or_lab": o.hospital_or_lab,
+                "document_id": o.document_id,
+                "encounter_id": o.encounter_id,
+            })
+        elif o.value_text:
+            text_records.append({
+                "id": o.id,
+                "observed_at": o.observed_at.isoformat(),
+                "value_text": o.value_text,
+                "unit": o.unit,
+                "reference_text": o.reference_text,
+                "hospital_or_lab": o.hospital_or_lab,
+                "document_id": o.document_id,
+                "encounter_id": o.encounter_id,
+            })
     return {
         "indicator": {"id": indicator.id, "canonical_name": indicator.canonical_name},
         "unit_groups": [
             {"unit": unit, "points": points} for unit, points in sorted(by_unit.items())
         ],
+        "text_records": text_records,
         "unit_mixed": len(by_unit) > 1,
         "note": "不同单位的数据已分组,未做换算;如需合并请先确认换算规则。" if len(by_unit) > 1 else None,
     }

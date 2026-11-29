@@ -1,3 +1,4 @@
+import Compression
 import Foundation
 
 enum ZipArchiveError: Error, LocalizedError {
@@ -12,8 +13,9 @@ enum ZipArchiveError: Error, LocalizedError {
     }
 }
 
-/// 零依赖 ZIP 读写器(Stored / 方法 0,标准 PKZIP 格式):
-/// 用于 .lma-backup 可移植备份包,原件已压缩(JPEG/PDF),Stored 模式无损且跨平台通用。
+/// 零依赖 ZIP 读写器(标准 PKZIP 格式):
+/// - 写入:Stored(方法 0),原件已压缩(JPEG/PDF),无损且跨平台通用;
+/// - 读取:同时支持 Stored(0) 与 Deflate(8,基于系统 Compression 框架),兼容系统工具重打包的 ZIP。
 enum ZipArchive {
     private static let localHeaderSig: UInt32 = 0x04034b50
     private static let centralHeaderSig: UInt32 = 0x02014b50
@@ -21,12 +23,19 @@ enum ZipArchive {
 
     // MARK: - CRC32 (IEEE 802.3)
 
+    private static let crcTable: [UInt32] = (0..<256).map { i in
+        var c = UInt32(i)
+        for _ in 0..<8 {
+            c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
+        }
+        return c
+    }
+
     static func crc32(of data: Data) -> UInt32 {
         var crc: UInt32 = 0xFFFFFFFF
-        for byte in data {
-            crc ^= UInt32(byte)
-            for _ in 0..<8 {
-                crc = (crc >> 1) ^ (0xEDB88320 & (0 &- (crc & 1)))
+        data.withUnsafeBytes { raw in
+            for byte in raw {
+                crc = crcTable[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
             }
         }
         return crc ^ 0xFFFFFFFF
@@ -40,7 +49,6 @@ enum ZipArchive {
         var count: UInt16 = 0
 
         for entry in entries {
-            // 防止路径穿越
             let safeName = entry.name.replacingOccurrences(of: "\\", with: "/")
             guard !safeName.hasPrefix("/"), !safeName.contains("..") else { continue }
             guard let nameData = safeName.data(using: .utf8), nameData.count <= UInt16.max else { continue }
@@ -48,25 +56,23 @@ enum ZipArchive {
             let crc = crc32(of: entry.data)
             let size = UInt32(entry.data.count)
 
-            // Local File Header (30 bytes + name)
             out.appendLE(localHeaderSig)
-            out.appendLE(UInt16(20))      // version needed
-            out.appendLE(UInt16(0x0800))  // UTF-8 flag
-            out.appendLE(UInt16(0))       // method: stored
-            out.appendLE(UInt16(0))       // mod time
-            out.appendLE(UInt16(0x21))    // mod date (1980-01-01)
+            out.appendLE(UInt16(20))
+            out.appendLE(UInt16(0x0800))
+            out.appendLE(UInt16(0))
+            out.appendLE(UInt16(0))
+            out.appendLE(UInt16(0x21))
             out.appendLE(crc)
-            out.appendLE(size)            // compressed size
-            out.appendLE(size)            // uncompressed size
+            out.appendLE(size)
+            out.appendLE(size)
             out.appendLE(UInt16(nameData.count))
-            out.appendLE(UInt16(0))       // extra len
+            out.appendLE(UInt16(0))
             out.append(nameData)
             out.append(entry.data)
 
-            // Central Directory Header (46 bytes + name)
             central.appendLE(centralHeaderSig)
-            central.appendLE(UInt16(20))  // version made by
-            central.appendLE(UInt16(20))  // version needed
+            central.appendLE(UInt16(20))
+            central.appendLE(UInt16(20))
             central.appendLE(UInt16(0x0800))
             central.appendLE(UInt16(0))
             central.appendLE(UInt16(0))
@@ -75,11 +81,11 @@ enum ZipArchive {
             central.appendLE(size)
             central.appendLE(size)
             central.appendLE(UInt16(nameData.count))
-            central.appendLE(UInt16(0))   // extra
-            central.appendLE(UInt16(0))   // comment
-            central.appendLE(UInt16(0))   // disk number
-            central.appendLE(UInt16(0))   // internal attrs
-            central.appendLE(UInt32(0))   // external attrs
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt16(0))
+            central.appendLE(UInt32(0))
             central.appendLE(offset)
             central.append(nameData)
             count += 1
@@ -89,7 +95,6 @@ enum ZipArchive {
         let centralSize = UInt32(central.count)
         out.append(central)
 
-        // End of Central Directory (22 bytes)
         out.appendLE(endRecordSig)
         out.appendLE(UInt16(0))
         out.appendLE(UInt16(0))
@@ -107,7 +112,6 @@ enum ZipArchive {
         let maxEntries = 5000
         let maxTotalBytes = 2 * 1024 * 1024 * 1024
         guard data.count >= 22, data.count <= maxTotalBytes else { throw ZipArchiveError.invalidArchive }
-        // 从尾部查找 EOCD
         let searchStart = max(0, data.count - 22 - 65535)
         var eocdOffset: Int?
         var idx = data.count - 22
@@ -138,7 +142,10 @@ enum ZipArchive {
                   let extraLen: UInt16 = data.readLE(UInt16.self, at: ptr + 30),
                   let commentLen: UInt16 = data.readLE(UInt16.self, at: ptr + 32),
                   let localOffset: UInt32 = data.readLE(UInt32.self, at: ptr + 42),
-                  method == 0, compSize == rawSize else {
+                  method == 0 || method == 8 else {
+                throw ZipArchiveError.invalidArchive
+            }
+            if method == 0 && compSize != rawSize {
                 throw ZipArchiveError.invalidArchive
             }
             totalRaw += Int(rawSize)
@@ -158,9 +165,15 @@ enum ZipArchive {
                 throw ZipArchiveError.invalidArchive
             }
             let payloadStart = lp + 30 + Int(localNameLen) + Int(localExtraLen)
-            let payloadEnd = payloadStart + Int(rawSize)
+            let payloadEnd = payloadStart + Int(compSize)
             guard payloadEnd <= data.count else { throw ZipArchiveError.invalidArchive }
-            let payload = Data(data[payloadStart..<payloadEnd])
+            let compressedSlice = Data(data[payloadStart..<payloadEnd])
+            let payload: Data
+            if method == 0 {
+                payload = compressedSlice
+            } else {
+                payload = try inflateRaw(compressedSlice, expectedSize: Int(rawSize))
+            }
             guard crc32(of: payload) == crc else { throw ZipArchiveError.corruptedEntry }
             if !name.hasSuffix("/") {
                 result[name] = payload
@@ -168,6 +181,26 @@ enum ZipArchive {
             ptr = nameEnd + Int(extraLen) + Int(commentLen)
         }
         return result
+    }
+
+    private static func inflateRaw(_ compressed: Data, expectedSize: Int) throws -> Data {
+        if expectedSize == 0 { return Data() }
+        var dst = Data(count: expectedSize)
+        let decoded = dst.withUnsafeMutableBytes { dstPtr -> Int in
+            compressed.withUnsafeBytes { srcPtr -> Int in
+                guard let dstBase = dstPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let srcBase = srcPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    return 0
+                }
+                return compression_decode_buffer(
+                    dstBase, expectedSize,
+                    srcBase, compressed.count,
+                    nil, COMPRESSION_ZLIB
+                )
+            }
+        }
+        guard decoded == expectedSize else { throw ZipArchiveError.invalidArchive }
+        return dst
     }
 }
 

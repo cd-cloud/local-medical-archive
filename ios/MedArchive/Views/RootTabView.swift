@@ -1,6 +1,10 @@
 import SwiftData
 import SwiftUI
 
+enum MoreDestination: Hashable {
+    case conditions, todos, expenses, search, settings
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -16,10 +20,16 @@ final class AppState {
         }
     }
     var selectedTab: AppTab = .home
+    var morePath: [MoreDestination] = []
     var toastMessage: String?
     var showAddMember = false
     var autoReviewDocID: UUID?
     var pendingBackupURL: URL?
+
+    func navigateToMore(_ dest: MoreDestination) {
+        selectedTab = .more
+        morePath = [dest]
+    }
 
     init() {
         if let raw = UserDefaults.standard.string(forKey: Self.memberKey) {
@@ -53,6 +63,7 @@ private extension Array {
 struct RootTabView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @Environment(AppLockService.self) private var lockService
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @State private var showOnboarding = false
     @State private var pendingImportData: Data?
@@ -82,7 +93,18 @@ struct RootTabView: View {
                 .tabItem { Label("指标", systemImage: "chart.line.uptrend.xyaxis") }
                 .tag(AppTab.indicators)
 
-            NavigationStack { MoreView(member: currentMember) }
+            NavigationStack(path: $state.morePath) {
+                MoreView(member: currentMember)
+                    .navigationDestination(for: MoreDestination.self) { dest in
+                        switch dest {
+                        case .conditions: ConditionsView(member: currentMember)
+                        case .todos: TodosView(member: currentMember)
+                        case .expenses: ExpensesView(member: currentMember)
+                        case .search: GlobalSearchView(member: currentMember)
+                        case .settings: SettingsView()
+                        }
+                    }
+            }
                 .tabItem { Label("更多", systemImage: "ellipsis.circle") }
                 .tag(AppTab.more)
         }
@@ -96,6 +118,12 @@ struct RootTabView: View {
             state.selectMember(from: members)
         }
         .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
+        .onChange(of: lockService.isLocked) { _, isLocked in
+            if !isLocked { handleIncomingBackupIfNeeded() }
+        }
+        .onChange(of: showOnboarding) { _, showing in
+            if !showing { handleIncomingBackupIfNeeded() }
+        }
         .sheet(isPresented: $showOnboarding) {
             OnboardingSheet(isInitial: true, onCreated: { m in
                 state.selectedMemberID = m.id
@@ -128,7 +156,7 @@ struct RootTabView: View {
     }
 
     private func handleIncomingBackupIfNeeded() {
-        guard let url = state.pendingBackupURL, !showOnboarding else { return }
+        guard let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
         state.pendingBackupURL = nil
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }

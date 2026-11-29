@@ -48,7 +48,22 @@ def create_admin(db: Session, password: str) -> AdminUser:
     return admin
 
 
+def prune_expired_sessions(db: Session) -> int:
+    """清理过期或已吊销的旧会话,避免 auth_sessions 长期膨胀。"""
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=1)
+    deleted = (
+        db.query(AuthSession)
+        .filter((AuthSession.expires_at < now) | (AuthSession.revoked_at < cutoff))
+        .delete(synchronize_session=False)
+    )
+    if deleted:
+        db.commit()
+    return deleted
+
+
 def create_session(db: Session) -> AuthSession:
+    prune_expired_sessions(db)
     session = AuthSession(
         id=secrets.token_hex(32),
         csrf_token=secrets.token_hex(32),
@@ -82,6 +97,11 @@ def login_locked_out(db: Session) -> bool:
         .count()
     )
     return count >= LOGIN_MAX_FAILURES
+
+
+def request_is_https(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return proto == "https" or request.url.scheme == "https"
 
 
 def set_session_cookie(response: Response, session_id: str, secure: bool = False) -> None:

@@ -54,6 +54,67 @@ def _serialize(result: AnalysisResult) -> dict:
     }
 
 
+def candidate_fingerprint(cand: dict) -> str:
+    """稳定内容指纹:用于重新分析后继承用户此前的已确认与已驳回状态。"""
+    kind = cand.get("kind") or ""
+    v = cand.get("value") or {}
+    if kind == "document_type":
+        return f"type:{v.get('document_type') or ''}"
+    if kind == "date":
+        return f"date:{v.get('date') or ''}"
+    if kind == "hospital":
+        return f"hospital:{v.get('hospital') or ''}"
+    if kind == "observation":
+        val = v.get("value_text") if v.get("value_text") not in (None, "") else v.get("value_numeric")
+        return f"obs:{v.get('name') or ''}|{'' if val is None else val}|{v.get('unit') or ''}"
+    if kind == "expense":
+        return f"exp:{v.get('amount_yuan') or ''}|{v.get('self_pay_yuan') or ''}|{v.get('insurance_paid_yuan') or ''}"
+    if kind == "condition_link":
+        return f"cond:{v.get('name') or ''}"
+    return f"{kind}:{v}"
+
+
+def _inherit_review_state(db: Session, doc_id: str, output: dict) -> dict:
+    """从该单据上一次成功分析继承已确认/已驳回索引,避免重复分析把驳回项全部复活。"""
+    prev = (
+        db.query(AnalysisRun)
+        .filter(AnalysisRun.document_id == doc_id, AnalysisRun.status == "success")
+        .order_by(AnalysisRun.created_at.desc())
+        .first()
+    )
+    if prev is None or not prev.output_json:
+        return output
+    prev_out = prev.output_json
+    prev_cands = prev_out.get("candidates") or []
+    prev_confirmed = prev_out.get("confirmed_indices") or []
+    prev_rejected = prev_out.get("rejected_indices") or []
+    if not prev_confirmed and not prev_rejected:
+        return output
+    confirmed_fps = {
+        candidate_fingerprint(prev_cands[i]) for i in prev_confirmed if 0 <= i < len(prev_cands)
+    }
+    rejected_fps = {
+        candidate_fingerprint(prev_cands[i]) for i in prev_rejected if 0 <= i < len(prev_cands)
+    }
+    used_c: set[str] = set()
+    used_r: set[str] = set()
+    new_confirmed: list[int] = []
+    new_rejected: list[int] = []
+    for idx, cand in enumerate(output.get("candidates") or []):
+        fp = candidate_fingerprint(cand)
+        if fp in confirmed_fps and fp not in used_c:
+            new_confirmed.append(idx)
+            used_c.add(fp)
+        elif fp in rejected_fps and fp not in used_r:
+            new_rejected.append(idx)
+            used_r.add(fp)
+    if new_confirmed:
+        output["confirmed_indices"] = new_confirmed
+    if new_rejected:
+        output["rejected_indices"] = new_rejected
+    return output
+
+
 def run_analysis(
     db: Session,
     archive: DocumentArchiveAdapter,
@@ -94,9 +155,12 @@ def run_analysis(
         doc.analysis_status = "failed"
         db.commit()
         return run
+    serialized = _serialize(result)
+    if result.status == "success":
+        serialized = _inherit_review_state(db, doc.id, serialized)
     run.provider_version = result.provider_version
     run.status = result.status
-    run.output_json = _serialize(result)
+    run.output_json = serialized
     run.warnings_json = result.warnings
     run.error_code = result.error_code
     run.completed_at = datetime.now(timezone.utc)

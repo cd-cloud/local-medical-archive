@@ -1,16 +1,58 @@
 @import "tailwindcss";
 
 @theme {
-  --color-primary: #0f766e;
-  --color-primary-hover: #115e59;
-  --color-primary-soft: #f0fdfa;
-  --color-surface: #ffffff;
-  --color-bg: #f6f7f8;
-  --color-ink: #1f2937;
-  --color-ink-secondary: #6b7280;
-  --color-line: #e5e7eb;
+  --color-primary: var(--theme-primary);
+  --color-primary-hover: var(--theme-primary-hover);
+  --color-primary-soft: var(--theme-primary-soft);
+  --color-surface: var(--theme-surface);
+  --color-surface-subtle: var(--theme-surface-subtle);
+  --color-bg: var(--theme-bg);
+  --color-ink: var(--theme-ink);
+  --color-ink-secondary: var(--theme-ink-secondary);
+  --color-line: var(--theme-line);
   --font-sans: -apple-system, "PingFang SC", "Hiragino Sans GB",
     "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --theme-primary: #0f766e;
+  --theme-primary-hover: #115e59;
+  --theme-primary-soft: #f0fdfa;
+  --theme-surface: #ffffff;
+  --theme-surface-subtle: #f8fafc;
+  --theme-bg: #f6f7f8;
+  --theme-ink: #1f2937;
+  --theme-ink-secondary: #6b7280;
+  --theme-line: #e5e7eb;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --theme-primary: #2dd4bf;
+    --theme-primary-hover: #14b8a6;
+    --theme-primary-soft: rgba(45, 212, 191, 0.14);
+    --theme-surface: #181c20;
+    --theme-surface-subtle: #20252b;
+    --theme-bg: #0f1215;
+    --theme-ink: #f1f5f9;
+    --theme-ink-secondary: #94a3b8;
+    --theme-line: #2a313a;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --theme-primary: #2dd4bf;
+  --theme-primary-hover: #14b8a6;
+  --theme-primary-soft: rgba(45, 212, 191, 0.14);
+  --theme-surface: #181c20;
+  --theme-surface-subtle: #20252b;
+  --theme-bg: #0f1215;
+  --theme-ink: #f1f5f9;
+  --theme-ink-secondary: #94a3b8;
+  --theme-line: #2a313a;
 }
 
 html {
@@ -18,10 +60,69 @@ html {
 }
 
 body {
-  background: var(--color-bg);
-  color: var(--color-ink);
+  background: var(--theme-bg);
+  color: var(--theme-ink);
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+/* 深色模式下兼容视图里残留的浅色工具类 */
+:root[data-theme="dark"] .bg-gray-50,
+:root[data-theme="dark"] .bg-gray-100 {
+  background-color: var(--theme-surface-subtle);
+}
+:root[data-theme="dark"] .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.14);
+}
+:root[data-theme="dark"] .text-amber-800,
+:root[data-theme="dark"] .text-amber-700 {
+  color: #fbbf24;
+}
+:root[data-theme="dark"] .border-amber-200 {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+:root[data-theme="dark"] .bg-red-50 {
+  background-color: rgba(239, 68, 68, 0.14);
+}
+:root[data-theme="dark"] .text-red-600,
+:root[data-theme="dark"] .text-red-700 {
+  color: #f87171;
+}
+:root[data-theme="dark"] .bg-green-50 {
+  background-color: rgba(34, 197, 94, 0.14);
+}
+:root[data-theme="dark"] .text-green-700 {
+  color: #4ade80;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .bg-gray-50,
+  :root:not([data-theme="light"]) .bg-gray-100 {
+    background-color: var(--theme-surface-subtle);
+  }
+  :root:not([data-theme="light"]) .bg-amber-50 {
+    background-color: rgba(245, 158, 11, 0.14);
+  }
+  :root:not([data-theme="light"]) .text-amber-800,
+  :root:not([data-theme="light"]) .text-amber-700 {
+    color: #fbbf24;
+  }
+  :root:not([data-theme="light"]) .border-amber-200 {
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+  :root:not([data-theme="light"]) .bg-red-50 {
+    background-color: rgba(239, 68, 68, 0.14);
+  }
+  :root:not([data-theme="light"]) .text-red-600,
+  :root:not([data-theme="light"]) .text-red-700 {
+    color: #f87171;
+  }
+  :root:not([data-theme="light"]) .bg-green-50 {
+    background-color: rgba(34, 197, 94, 0.14);
+  }
+  :root:not([data-theme="light"]) .text-green-700 {
+    color: #4ade80;
+  }
 }
 
 /* 数字等宽,便于指标/金额对齐 */

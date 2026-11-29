@@ -107,6 +107,22 @@ def export_backup(background_tasks: BackgroundTasks,
         target = sqlite3.connect(str(db_snapshot))
         try:
             raw.backup(target)
+            # 脱敏整机备份中的第三方 AI API Key,避免未加密 ZIP 泄露密钥
+            row = target.execute(
+                "SELECT value_json FROM app_settings WHERE key = 'ai_config'"
+            ).fetchone()
+            if row and row[0]:
+                try:
+                    cfg = json.loads(row[0])
+                    if isinstance(cfg, dict) and cfg.get("api_key"):
+                        cfg["api_key"] = ""
+                        target.execute(
+                            "UPDATE app_settings SET value_json = ? WHERE key = 'ai_config'",
+                            (json.dumps(cfg, ensure_ascii=False),),
+                        )
+                        target.commit()
+                except (ValueError, TypeError):
+                    pass
         finally:
             target.close()
 

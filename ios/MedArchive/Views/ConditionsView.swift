@@ -1,0 +1,110 @@
+import SwiftData
+import SwiftUI
+
+struct ConditionsView: View {
+    let member: FamilyMember?
+    @Environment(\.modelContext) private var context
+    @Query(sort: \ConditionTag.name) private var conditions: [ConditionTag]
+    @Query private var encounters: [Encounter]
+    @Query private var documents: [MedicalDocument]
+    @State private var newName = ""
+
+    private var memberEncounterIDs: Set<UUID> {
+        Set(encounters.filter { $0.member?.id == member?.id }.map(\.id))
+    }
+    private var memberDocumentIDs: Set<UUID> {
+        Set(documents.filter { $0.member?.id == member?.id }.map(\.id))
+    }
+
+    var body: some View {
+        List {
+            Section {
+                HStack {
+                    TextField("添加疾病分类（如：高血压）", text: $newName)
+                    Button("添加") {
+                        guard !newName.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                        _ = ArchiveRepository(context: context).findOrCreateCondition(name: newName)
+                        newName = ""
+                        try? context.save()
+                    }
+                }
+            }
+            ForEach(conditions.filter(\.isActive)) { tag in
+                let encCount = member == nil ? tag.encounterIDs.count : tag.encounterIDs.filter { memberEncounterIDs.contains($0) }.count
+                let docCount = member == nil ? tag.documentIDs.count : tag.documentIDs.filter { memberDocumentIDs.contains($0) }.count
+                NavigationLink(destination: ConditionDetailView(tag: tag, member: member)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(tag.name).font(.headline)
+                        Text("关联 \(encCount) 次就诊 · \(docCount) 份单据")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .onDelete { idxSet in
+                let active = conditions.filter(\.isActive)
+                for i in idxSet { context.delete(active[i]) }
+                try? context.save()
+            }
+        }
+        .appListBackground()
+        .navigationTitle("疾病档案")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+        }
+    }
+}
+
+/// 疾病详情:按当前家庭成员隔离查看关联的历次就诊与原始单据
+struct ConditionDetailView: View {
+    @Bindable var tag: ConditionTag
+    let member: FamilyMember?
+    @Query private var encounters: [Encounter]
+    @Query private var documents: [MedicalDocument]
+    @State private var reviewDoc: MedicalDocument?
+
+    private var linkedEncounters: [Encounter] {
+        encounters.filter { enc in
+            tag.encounterIDs.contains(enc.id) && (member == nil || enc.member?.id == member?.id)
+        }.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+    }
+    private var linkedDocs: [MedicalDocument] {
+        documents.filter { doc in
+            tag.documentIDs.contains(doc.id) && (member == nil || doc.member?.id == member?.id)
+        }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var body: some View {
+        List {
+            Section("关联就诊(\(linkedEncounters.count))") {
+                if linkedEncounters.isEmpty {
+                    Text("在就诊详情页点击「+ 关联」可将就诊归入此疾病").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(linkedEncounters) { enc in
+                    NavigationLink(destination: EncounterDetailView(encounter: enc)) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
+                                .font(.subheadline.weight(.medium))
+                            Text("\(enc.member?.displayName ?? "") \(enc.diagnosisText ?? "")")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            Section("关联单据(\(linkedDocs.count))") {
+                ForEach(linkedDocs) { doc in
+                    Button { reviewDoc = doc } label: {
+                        HStack {
+                            Text(doc.title).font(.subheadline).foregroundStyle(AppTheme.ink)
+                            Spacer()
+                            Text(doc.documentDate?.medicalDateString ?? "").font(.caption).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .appListBackground()
+        .navigationTitle(tag.name)
+        .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
+    }
+}

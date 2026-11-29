@@ -5,7 +5,7 @@ import { useAIStatus } from "../components/AIPanel";
 import AnalysisPanel from "../components/AnalysisPanel";
 import AIPanel from "../components/AIPanel";
 import DocumentEditModal from "../components/DocumentEditModal";
-import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, PageHeader, toast } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, inputCls, ListSkeleton, Modal, PageHeader, toast } from "../ui";
 import { EncounterForm } from "./Encounters";
 
 type UploadResult = {
@@ -41,6 +41,9 @@ export default function Inbox({ member, members }: { member: Member | null; memb
   const [showOrganize, setShowOrganize] = useState(false);
   const [organizeBusy, setOrganizeBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [confirmRemoveDoc, setConfirmRemoveDoc] = useState<DocumentRef | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const aiStatus = useAIStatus();
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
@@ -62,8 +65,10 @@ export default function Inbox({ member, members }: { member: Member | null; memb
         id: e.id, label: `${e.encounter_date ?? "未定日期"} ${e.hospital ?? ""}`.trim(),
       })));
       setBackendDown(false);
+      setLoaded(true);
     } catch {
       setBackendDown(true);
+      setLoaded(true);
     }
   }
 
@@ -72,6 +77,23 @@ export default function Inbox({ member, members }: { member: Member | null; memb
     const t = setInterval(refresh, 10000);
     return () => clearInterval(t);
   }, [memberId]);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest("[data-inbox-menu]")) setOpenMenuId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuId(null);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openMenuId]);
 
   async function uploadFiles(files: File[]) {
     if (!files.length) return;
@@ -118,8 +140,10 @@ export default function Inbox({ member, members }: { member: Member | null; memb
     }
   }
 
-  async function removeDoc(d: DocumentRef) {
-    if (!window.confirm(`确定从档案中移除「${d.title ?? d.original_filename}」吗?\n本地记录与分析结果将被移除,归档库中的原件不会删除。`)) return;
+  async function confirmRemove() {
+    if (!confirmRemoveDoc) return;
+    const d = confirmRemoveDoc;
+    setConfirmRemoveDoc(null);
     try {
       await api.delete(`/api/documents/${d.id}`);
       toast("已移除单据记录");
@@ -296,7 +320,9 @@ export default function Inbox({ member, members }: { member: Member | null; memb
         </p>
       )}
 
-      {inbox.length === 0 ? (
+      {!loaded ? (
+        <ListSkeleton rows={3} />
+      ) : inbox.length === 0 ? (
         <EmptyState title="收件箱已清空" hint="上传的单据在完成识别后会出现在这里;勾选多份单据可一键整理成一次就诊。" />
       ) : (
         <div className="space-y-2">
@@ -335,36 +361,58 @@ export default function Inbox({ member, members }: { member: Member | null; memb
                 </Button>
               )}
               <Button
-                variant={d.ingest_status === "consumed" && d.analysis_status === "pending" ? "subtle" : "ghost"}
-                className={`!px-2.5 !py-1 text-xs ${d.ingest_status === "consumed" && d.analysis_status === "pending" ? "border-primary/50 text-primary" : ""}`}
+                variant={d.ingest_status === "consumed" && d.analysis_status === "pending" ? "primary" : "subtle"}
+                className="!px-2.5 !py-1 text-xs"
                 onClick={() => setAnalyzingDoc(d.id)}>
                 分析
               </Button>
-              {aiStatus?.enabled && (
-                <Button variant="ghost" className="!px-2.5 !py-1 text-xs"
-                  onClick={() => setAiDoc(aiDoc === d.id ? null : d.id)}>
-                  AI
-                </Button>
-              )}
-              <Button variant="ghost" className="!px-2.5 !py-1 text-xs" onClick={() => setEditingDoc(d)}>
-                编辑
-              </Button>
-              <a className="rounded-lg px-2.5 py-1 text-xs font-medium text-primary hover:bg-primary-soft"
-                href={`/api/documents/${d.id}/preview`} target="_blank" rel="noreferrer">
-                预览
-              </a>
-              <select aria-label="移入就诊" className="rounded-lg border border-line px-2 py-1 text-xs" value=""
+              <select aria-label="移入就诊" className="rounded-lg border border-line bg-surface px-2 py-1 text-xs" value=""
                 onChange={(e) => e.target.value && assign(d.id, e.target.value)}>
                 <option value="">移入就诊…</option>
                 {encounters.map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}
               </select>
-              <Button variant="danger" className="!px-2 !py-1 text-xs" onClick={() => removeDoc(d)}>
-                移除
-              </Button>
+              <div className="relative" data-inbox-menu>
+                <Button variant="ghost" className="!px-2 !py-1 text-xs" aria-label="更多操作"
+                  onClick={() => setOpenMenuId(openMenuId === d.id ? null : d.id)}>
+                  更多 ▾
+                </Button>
+                {openMenuId === d.id && (
+                  <div className="absolute right-0 z-20 mt-1 w-28 rounded-xl border border-line bg-surface p-1 shadow-lg"
+                    onClick={() => setOpenMenuId(null)}>
+                    <a className="block rounded-lg px-2.5 py-1.5 text-xs text-ink hover:bg-gray-50"
+                      href={`/api/documents/${d.id}/preview`} target="_blank" rel="noreferrer">
+                      预览原件
+                    </a>
+                    <button className="block w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-gray-50"
+                      onClick={() => setEditingDoc(d)}>
+                      编辑信息
+                    </button>
+                    {aiStatus?.enabled && (
+                      <button className="block w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-ink hover:bg-gray-50"
+                        onClick={() => setAiDoc(aiDoc === d.id ? null : d.id)}>
+                        AI 分类建议
+                      </button>
+                    )}
+                    <button className="block w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-red-600 hover:bg-red-50"
+                      onClick={() => setConfirmRemoveDoc(d)}>
+                      移除记录
+                    </button>
+                  </div>
+                )}
+              </div>
             </Card>
           ))}
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmRemoveDoc !== null}
+        title="移除单据记录"
+        message={`确定从档案中移除「${confirmRemoveDoc?.title ?? confirmRemoveDoc?.original_filename ?? ""}」吗?\n本地记录与分析结果将被移除,归档库中的原件不会删除。`}
+        confirmLabel="确认移除"
+        onConfirm={confirmRemove}
+        onCancel={() => setConfirmRemoveDoc(null)}
+      />
 
       {aiDoc && (
         <AIPanel targetType="document" targetId={aiDoc}

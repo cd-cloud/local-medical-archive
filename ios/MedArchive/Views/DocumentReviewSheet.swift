@@ -14,6 +14,7 @@ struct DocumentReviewSheet: View {
     @State private var showIgnored = false
     @State private var showInlinePreview = true
     @State private var confirmError: String?
+    @State private var showDeleteConfirm = false
 
     private var pendingIndices: [Int] {
         candidates.indices.filter { !doc.confirmedIndices.contains($0) && !doc.rejectedIndices.contains($0) }
@@ -134,10 +135,18 @@ struct DocumentReviewSheet: View {
                 }
                 ToolbarItem(placement: .destructiveAction) {
                     Button("删除", role: .destructive) {
-                        ArchiveRepository(context: context).deleteDocument(doc)
-                        dismiss()
+                        showDeleteConfirm = true
                     }
                 }
+            }
+            .confirmationDialog("确定删除单据「\(doc.title)」吗？本地原件与未归档识别记录将被移除。",
+                                isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button("删除单据", role: .destructive) {
+                    ArchiveRepository(context: context).deleteDocument(doc)
+                    state.toastMessage = "单据已删除"
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
             }
             .onAppear { candidates = ArchiveRepository(context: context).candidates(of: doc) }
         }
@@ -284,7 +293,14 @@ struct CandidateRow: View {
                 ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
             }
         case .date:
-            TextField("日期(YYYY-MM-DD)", text: binding(\.dateString)).keyboardType(.numbersAndPunctuation)
+            DatePicker(
+                "单据日期",
+                selection: Binding(
+                    get: { candidate.dateString.flatMap(ArchiveRepository.parseISODate) ?? Date() },
+                    set: { candidate.dateString = $0.medicalDateString }
+                ),
+                displayedComponents: .date
+            )
         case .observation:
             TextField("指标名称", text: binding(\.name))
             HStack {

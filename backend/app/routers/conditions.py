@@ -175,9 +175,9 @@ def unlink(link_id: str, target: str, db: Session = Depends(get_db),
 
 
 @router.get("/{condition_id}/archive")
-def condition_archive(condition_id: str, db: Session = Depends(get_db),
-                      _=Depends(require_auth)):
-    """疾病档案:相关就诊、单据、指标、待办、费用汇总。"""
+def condition_archive(condition_id: str, member_id: str | None = None,
+                      db: Session = Depends(get_db), _=Depends(require_auth)):
+    """疾病档案:相关就诊、单据、指标、待办、费用汇总(支持按成员隔离)。"""
     c = db.get(Condition, condition_id)
     if c is None:
         raise HTTPException(status_code=404, detail="疾病不存在")
@@ -186,18 +186,27 @@ def condition_archive(condition_id: str, db: Session = Depends(get_db),
                .filter(EncounterCondition.condition_id == condition_id)]
     doc_ids = [r[0] for r in db.query(DocumentCondition.document_id)
                .filter(DocumentCondition.condition_id == condition_id)]
-    encounters = db.query(Encounter).filter(Encounter.id.in_(enc_ids)).all() if enc_ids else []
-    documents = db.query(DocumentRef).filter(DocumentRef.id.in_(doc_ids)).all() if doc_ids else []
+    enc_q = db.query(Encounter).filter(Encounter.id.in_(enc_ids)) if enc_ids else None
+    doc_q = db.query(DocumentRef).filter(DocumentRef.id.in_(doc_ids)) if doc_ids else None
+    if member_id:
+        if enc_q is not None:
+            enc_q = enc_q.filter(Encounter.member_id == member_id)
+        if doc_q is not None:
+            doc_q = doc_q.filter(DocumentRef.member_id == member_id)
+    encounters = enc_q.all() if enc_q is not None else []
+    documents = doc_q.all() if doc_q is not None else []
+    scoped_enc_ids = [e.id for e in encounters]
     observations = (
-        db.query(Observation).filter(Observation.encounter_id.in_(enc_ids)).all()
-        if enc_ids else []
+        db.query(Observation).filter(Observation.encounter_id.in_(scoped_enc_ids)).all()
+        if scoped_enc_ids else []
     )
     todos = (
-        db.query(ActionItem).filter(ActionItem.encounter_id.in_(enc_ids)).all()
-        if enc_ids else []
+        db.query(ActionItem).filter(ActionItem.encounter_id.in_(scoped_enc_ids)).all()
+        if scoped_enc_ids else []
     )
     expenses = (
-        db.query(Expense).filter(Expense.encounter_id.in_(enc_ids)).all() if enc_ids else []
+        db.query(Expense).filter(Expense.encounter_id.in_(scoped_enc_ids)).all()
+        if scoped_enc_ids else []
     )
     confirmed_expenses = [e for e in expenses if e.is_confirmed]
     return {
@@ -223,6 +232,8 @@ def condition_archive(condition_id: str, db: Session = Depends(get_db),
             "count": len(confirmed_expenses),
             "total_cents": sum(e.total_amount_cents or 0 for e in confirmed_expenses),
             "self_pay_cents": sum(e.self_pay_amount_cents or 0 for e in confirmed_expenses),
+            "insurance_paid_cents": sum(e.insurance_paid_amount_cents or 0 for e in confirmed_expenses),
+            "reimbursed_cents": sum(e.reimbursed_amount_cents or 0 for e in confirmed_expenses),
         },
     }
 

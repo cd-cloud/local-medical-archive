@@ -6,41 +6,14 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from .. import models
+from ..shared_rules import load_shared_indicators
 
 DEMO_MEMBER = "演示成员(虚构)"
 DEMO_HOSPITAL = "虚构市第一人民医院"
 
 DEFAULT_INDICATORS: list[tuple[str, str, list[str], list[str]]] = [
-    ("血常规", "白细胞计数", ["WBC", "白细胞"], ["10^9/L"]),
-    ("血常规", "红细胞计数", ["RBC", "红细胞"], ["10^12/L"]),
-    ("血常规", "血红蛋白", ["Hb", "HGB", "血色素"], ["g/L"]),
-    ("血常规", "血小板计数", ["PLT", "血小板"], ["10^9/L"]),
-    ("血常规", "中性粒细胞百分比", ["NEUT%", "NEUT", "中性粒细胞比率"], ["%"]),
-    ("血常规", "淋巴细胞百分比", ["LYMPH%", "LYM%", "淋巴细胞比率"], ["%"]),
-    ("血常规", "红细胞压积", ["HCT", "红细胞比容"], ["%"]),
-    ("血常规", "平均红细胞体积", ["MCV"], ["fL"]),
-    ("炎症指标", "C反应蛋白", ["CRP", "超敏C反应蛋白", "hs-CRP"], ["mg/L"]),
-    ("肝功能", "丙氨酸氨基转移酶", ["ALT", "谷丙转氨酶"], ["U/L"]),
-    ("肝功能", "天门冬氨酸氨基转移酶", ["AST", "谷草转氨酶"], ["U/L"]),
-    ("肝功能", "总胆红素", ["TBIL"], ["umol/L"]),
-    ("肝功能", "白蛋白", ["ALB"], ["g/L"]),
-    ("肾功能", "肌酐", ["Cr", "血肌酐", "CREA"], ["umol/L"]),
-    ("肾功能", "尿素氮", ["BUN", "尿素"], ["mmol/L"]),
-    ("肾功能", "尿酸", ["UA"], ["umol/L"]),
-    ("肾功能", "估算肾小球滤过率", ["eGFR"], ["mL/min/1.73m^2"]),
-    ("电解质", "钾", ["K", "血钾"], ["mmol/L"]),
-    ("电解质", "钠", ["Na", "血钠"], ["mmol/L"]),
-    ("电解质", "氯", ["Cl", "血氯"], ["mmol/L"]),
-    ("电解质", "钙", ["Ca", "血钙"], ["mmol/L"]),
-    ("血糖", "空腹血糖", ["GLU", "血糖", "FPG"], ["mmol/L"]),
-    ("血糖", "糖化血红蛋白", ["HbA1c"], ["%"]),
-    ("血脂", "总胆固醇", ["TC", "CHOL"], ["mmol/L"]),
-    ("血脂", "甘油三酯", ["TG"], ["mmol/L"]),
-    ("血脂", "低密度脂蛋白胆固醇", ["LDL-C", "低密度脂蛋白"], ["mmol/L"]),
-    ("血脂", "高密度脂蛋白胆固醇", ["HDL-C", "高密度脂蛋白"], ["mmol/L"]),
-    ("甲状腺功能", "促甲状腺激素", ["TSH"], ["mIU/L", "mU/L", "uIU/mL"]),
-    ("甲状腺功能", "游离甲状腺素", ["FT4"], ["pmol/L"]),
-    ("甲状腺功能", "游离三碘甲状腺原氨酸", ["FT3"], ["pmol/L"]),
+    (item["category"], item["canonical"], list(item["aliases"]), list(item["units"]))
+    for item in load_shared_indicators()
 ]
 
 DEMO_CONDITIONS = ["高血压(演示)", "慢性肾脏病(演示)"]

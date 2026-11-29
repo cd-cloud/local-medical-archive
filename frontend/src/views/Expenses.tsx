@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, type Member } from "../api";
-import { Badge, Button, Card, Field, inputCls, Modal, PageHeader, TableWrap, toast } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, Field, inputCls, ListSkeleton, Modal, PageHeader, TableWrap, toast } from "../ui";
 
 type Expense = {
   id: string; encounter_id: string | null; document_id: string | null;
@@ -41,8 +41,11 @@ export default function Expenses({ member }: { member: Member | null }) {
   const [reimbStatus, setReimbStatus] = useState("");
   const [showNew, setShowNew] = useState(false);
   const [editing, setEditing] = useState<Expense | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Expense | null>(null);
+  const [loading, setLoading] = useState(true);
 
   async function refresh() {
+    setLoading(true);
     try {
       const p = new URLSearchParams();
       if (memberId) p.set("member_id", memberId);
@@ -53,6 +56,8 @@ export default function Expenses({ member }: { member: Member | null }) {
       setSummary(await api.get<Summary>(`/api/expenses/summary?${sp}`));
     } catch (e) {
       toast(errorMessage(e, "加载费用失败"), "error");
+    } finally {
+      setLoading(false);
     }
   }
   useEffect(() => { refresh(); }, [memberId, reimbStatus, groupBy]);
@@ -67,8 +72,10 @@ export default function Expenses({ member }: { member: Member | null }) {
     }
   }
 
-  async function remove(x: Expense) {
-    if (!window.confirm(`确定删除 ${x.expense_date ?? ""} ${yuan(x.total_amount_cents)} 的这条费用记录吗?`)) return;
+  async function confirmRemove() {
+    if (!confirmDelete) return;
+    const x = confirmDelete;
+    setConfirmDelete(null);
     try {
       await api.delete(`/api/expenses/${x.id}`);
       toast("费用记录已删除");
@@ -136,62 +143,110 @@ export default function Expenses({ member }: { member: Member | null }) {
 
       <Card className="p-5">
         <h2 className="mb-2 text-sm font-semibold">明细({items.length})</h2>
-        {items.length === 0 ? (
+        {loading ? (
+          <ListSkeleton rows={3} />
+        ) : items.length === 0 ? (
           <p className="py-4 text-center text-sm text-ink-secondary">暂无费用记录。</p>
         ) : (
           <>
-            <TableWrap>
-              <table className="w-full min-w-190 text-sm">
-                <thead>
-                  <tr className="border-b border-line text-left text-xs text-ink-secondary">
-                    <th className="py-1.5 font-medium">日期</th>
-                    <th className="font-medium">总费用</th>
-                    <th className="font-medium">自付</th>
-                    <th className="font-medium">医保支付</th>
-                    <th className="font-medium">已报销</th>
-                    <th className="font-medium">报销状态</th>
-                    <th className="font-medium">发票</th>
-                    <th className="font-medium">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((x) => (
-                    <tr key={x.id} className="border-b border-line last:border-0">
-                      <td className="tnum whitespace-nowrap py-2">{x.expense_date ?? "—"}</td>
-                      <td className="tnum whitespace-nowrap font-medium">
-                        {yuan(x.total_amount_cents)}
-                        {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
-                      </td>
-                      <td className="tnum whitespace-nowrap">{yuan(x.self_pay_amount_cents)}</td>
-                      <td className="tnum whitespace-nowrap">{yuan(x.insurance_paid_amount_cents)}</td>
-                      <td className="tnum whitespace-nowrap">{yuan(x.reimbursed_amount_cents)}</td>
-                      <td>
-                        <select aria-label={`更新${x.expense_date ?? ""}报销状态`}
-                          className="rounded-md border border-line px-1.5 py-1 text-xs"
-                          value={x.reimbursement_status}
-                          onChange={(e) => quickStatus(x, e.target.value)}>
-                          {Object.entries(REIMBURSE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-                        </select>
-                      </td>
-                      <td>
-                        {x.document_id ? (
-                          <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
-                            href={`/api/documents/${x.document_id}/preview`}>查看</a>
-                        ) : <span className="text-xs text-gray-400">—</span>}
-                      </td>
-                      <td className="whitespace-nowrap">
-                        <button className="mr-2 text-xs text-primary hover:underline" onClick={() => setEditing(x)}>编辑</button>
-                        <button className="text-xs text-red-600 hover:underline" onClick={() => remove(x)}>删除</button>
-                      </td>
+            {/* 手机窄屏卡片视图 */}
+            <div className="space-y-2.5 sm:hidden">
+              {items.map((x) => (
+                <div key={x.id} className="rounded-xl border border-line p-3 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="tnum text-xs text-ink-secondary">{x.expense_date ?? "未定日期"}</span>
+                    <span className="tnum text-base font-semibold">
+                      {yuan(x.total_amount_cents)}
+                      {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-secondary">
+                    <span>自付 {yuan(x.self_pay_amount_cents)}</span>
+                    <span>医保 {yuan(x.insurance_paid_amount_cents)}</span>
+                    <span>已报销 {yuan(x.reimbursed_amount_cents)}</span>
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-line pt-2">
+                    <select aria-label={`更新${x.expense_date ?? ""}报销状态`}
+                      className="rounded-md border border-line bg-surface px-1.5 py-1 text-xs"
+                      value={x.reimbursement_status}
+                      onChange={(e) => quickStatus(x, e.target.value)}>
+                      {Object.entries(REIMBURSE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                    </select>
+                    <span className="flex-1" />
+                    {x.document_id && (
+                      <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
+                        href={`/api/documents/${x.document_id}/preview`}>发票</a>
+                    )}
+                    <button className="text-xs text-primary hover:underline" onClick={() => setEditing(x)}>编辑</button>
+                    <button className="text-xs text-red-600 hover:underline" onClick={() => setConfirmDelete(x)}>删除</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* 桌面表格视图 */}
+            <div className="hidden sm:block">
+              <TableWrap>
+                <table className="w-full min-w-190 text-sm">
+                  <thead>
+                    <tr className="border-b border-line text-left text-xs text-ink-secondary">
+                      <th className="py-1.5 font-medium">日期</th>
+                      <th className="font-medium">总费用</th>
+                      <th className="font-medium">自付</th>
+                      <th className="font-medium">医保支付</th>
+                      <th className="font-medium">已报销</th>
+                      <th className="font-medium">报销状态</th>
+                      <th className="font-medium">发票</th>
+                      <th className="font-medium">操作</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </TableWrap>
-            <p className="mt-2 text-right text-xs text-gray-400 sm:hidden">左右滑动查看报销状态与操作 →</p>
+                  </thead>
+                  <tbody>
+                    {items.map((x) => (
+                      <tr key={x.id} className="border-b border-line last:border-0">
+                        <td className="tnum whitespace-nowrap py-2">{x.expense_date ?? "—"}</td>
+                        <td className="tnum whitespace-nowrap font-medium">
+                          {yuan(x.total_amount_cents)}
+                          {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
+                        </td>
+                        <td className="tnum whitespace-nowrap">{yuan(x.self_pay_amount_cents)}</td>
+                        <td className="tnum whitespace-nowrap">{yuan(x.insurance_paid_amount_cents)}</td>
+                        <td className="tnum whitespace-nowrap">{yuan(x.reimbursed_amount_cents)}</td>
+                        <td>
+                          <select aria-label={`更新${x.expense_date ?? ""}报销状态`}
+                            className="rounded-md border border-line bg-surface px-1.5 py-1 text-xs"
+                            value={x.reimbursement_status}
+                            onChange={(e) => quickStatus(x, e.target.value)}>
+                            {Object.entries(REIMBURSE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                          </select>
+                        </td>
+                        <td>
+                          {x.document_id ? (
+                            <a className="text-xs text-primary underline" target="_blank" rel="noreferrer"
+                              href={`/api/documents/${x.document_id}/preview`}>查看</a>
+                          ) : <span className="text-xs text-gray-400">—</span>}
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <button className="mr-2 text-xs text-primary hover:underline" onClick={() => setEditing(x)}>编辑</button>
+                          <button className="text-xs text-red-600 hover:underline" onClick={() => setConfirmDelete(x)}>删除</button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </TableWrap>
+            </div>
           </>
         )}
       </Card>
+
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title="删除费用记录"
+        message={`确定删除 ${confirmDelete?.expense_date ?? ""} ${yuan(confirmDelete?.total_amount_cents ?? null)} 的这条费用记录吗?`}
+        confirmLabel="确认删除"
+        onConfirm={confirmRemove}
+        onCancel={() => setConfirmDelete(null)}
+      />
 
       {showNew && (
         <Modal title="录入费用(手工录入即确认)" onClose={() => setShowNew(false)}>

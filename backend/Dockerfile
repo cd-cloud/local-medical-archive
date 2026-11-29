@@ -30,6 +30,7 @@ COPY --from=medme /opt/medme /opt/medme
 COPY backend/pyproject.toml backend/constraints.txt ./
 RUN pip install --no-cache-dir -c constraints.txt .
 COPY backend/app ./app
+COPY shared ./shared
 COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./
 COPY --from=frontend /build/dist ./static

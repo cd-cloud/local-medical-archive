@@ -87,8 +87,8 @@ struct ArchiveRepository {
     // MARK: - 原件入库
 
     func findDocumentBySHA256(_ digest: String) -> MedicalDocument? {
-        let all = (try? context.fetch(FetchDescriptor<MedicalDocument>())) ?? []
-        return all.first(where: { $0.sha256 == digest })
+        let descriptor = FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.sha256 == digest })
+        return (try? context.fetch(descriptor))?.first
     }
 
     func ingest(data: Data, originalFileName: String, mimeType: String, member: FamilyMember) throws -> MedicalDocument {
@@ -116,30 +116,31 @@ struct ArchiveRepository {
         }
     }
 
-    /// 删除家庭成员并级联清理其单据、就诊、指标、待办与本地通知(单一原件库中仍被引用的原件保留)
+    /// 删除家庭成员并级联清理其单据、就诊、指标、待办、费用与本地通知(单一原件库中仍被引用的原件保留)
     func deleteMember(_ member: FamilyMember) {
         let encIDs = Set(member.encounters.map(\.id))
         let docIDs = Set(member.documents.map(\.id))
         for todo in member.actionItems {
             NotificationService.cancel(for: todo.id)
         }
+        let allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        for obs in allObs where obs.member?.id == member.id || obs.encounter.map({ encIDs.contains($0.id) }) == true {
+            context.delete(obs)
+        }
+        let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        for exp in allExp where exp.encounter.map({ encIDs.contains($0.id) }) == true
+            || exp.document.map({ docIDs.contains($0.id) }) == true {
+            context.delete(exp)
+        }
+        let allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        for t in allTodos where t.member?.id == member.id || t.encounter.map({ encIDs.contains($0.id) }) == true {
+            NotificationService.cancel(for: t.id)
+            context.delete(t)
+        }
         for doc in member.documents {
             deleteDocument(doc)
         }
         for enc in member.encounters {
-            let linkedObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
-            for obs in linkedObs where obs.encounter?.id == enc.id {
-                context.delete(obs)
-            }
-            let linkedExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
-            for exp in linkedExp where exp.encounter?.id == enc.id {
-                context.delete(exp)
-            }
-            let linkedTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
-            for t in linkedTodos where t.encounter?.id == enc.id {
-                NotificationService.cancel(for: t.id)
-                context.delete(t)
-            }
             context.delete(enc)
         }
         let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
@@ -149,6 +150,42 @@ struct ArchiveRepository {
         }
         context.delete(member)
         try? context.save()
+    }
+
+    /// 将单据移回收件箱,并同步剥离其派生指标、费用与待办的就诊关联(与 Web 端行为一致)
+    func detachDocumentFromEncounter(_ doc: MedicalDocument) {
+        doc.encounter = nil
+        let docID = doc.id
+        let allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        for obs in allObs where obs.document?.id == docID { obs.encounter = nil }
+        let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        for exp in allExp where exp.document?.id == docID { exp.encounter = nil }
+        let allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        for todo in allTodos where todo.sourceDocument?.id == docID { todo.encounter = nil }
+        try? context.save()
+    }
+
+    /// 合并两个属于同一成员的就诊:将 source 下所有单据、指标、费用、待办和疾病关联转移到 target 并删除 source
+    func mergeEncounter(source: Encounter, into target: Encounter) throws {
+        guard source.id != target.id, source.member?.id == target.member?.id else {
+            throw RepositoryError.memberRequired
+        }
+        for doc in source.documents {
+            doc.encounter = target
+        }
+        let allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        for obs in allObs where obs.encounter?.id == source.id { obs.encounter = target }
+        let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        for exp in allExp where exp.encounter?.id == source.id { exp.encounter = target }
+        let allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        for todo in allTodos where todo.encounter?.id == source.id { todo.encounter = target }
+        let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        for tag in tags where tag.encounterIDs.contains(source.id) {
+            tag.encounterIDs.removeAll { $0 == source.id }
+            if !tag.encounterIDs.contains(target.id) { tag.encounterIDs.append(target.id) }
+        }
+        context.delete(source)
+        try context.save()
     }
 
     // MARK: - 一键整理
@@ -264,12 +301,15 @@ struct ArchiveRepository {
         case .documentType:
             guard let raw = cand.documentType, let kind = DocumentKind(rawValue: raw) else { return }
             doc.kind = kind
+            Self.refreshAutoTitleIfGeneric(doc)
         case .date:
             if let ds = cand.dateString, let d = Self.parseISODate(ds) {
                 doc.documentDate = d
+                Self.refreshAutoTitleIfGeneric(doc)
             }
         case .hospital:
             doc.hospital = cand.hospital
+            Self.refreshAutoTitleIfGeneric(doc)
         case .observation:
             guard let member = doc.member else { throw RepositoryError.memberRequired }
             guard cand.valueNumeric != nil || !(cand.valueText ?? "").isEmpty else {
@@ -347,11 +387,26 @@ struct ArchiveRepository {
         return cents
     }
 
+    static func refreshAutoTitleIfGeneric(_ doc: MedicalDocument) {
+        let genericPrefixes = ["扫描单据", "相册照片", "分享照片", "分享病历", "补拍单据"]
+        let kindLabels = Set(DocumentKind.allCases.map(\.label))
+        let isAutoGenerated = genericPrefixes.contains(where: { doc.title.hasPrefix($0) })
+            || doc.title.contains(" · ")
+            || Self.parseISODate(doc.title) != nil
+            || kindLabels.contains(doc.title)
+            || (doc.hospital != nil && doc.title == doc.hospital)
+        guard isAutoGenerated else { return }
+        var parts: [String] = []
+        if let d = doc.documentDate { parts.append(d.medicalDateString) }
+        if let kind = doc.kind { parts.append(kind.label) }
+        if let h = doc.hospital, !h.isEmpty { parts.append(h) }
+        if !parts.isEmpty {
+            doc.title = parts.joined(separator: " · ")
+        }
+    }
+
     static func parseISODate(_ raw: String) -> Date? {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.dateFormat = "yyyy-MM-dd"
-        return fmt.date(from: raw)
+        CachedDateFormatters.parseISODate(raw)
     }
 
     // MARK: - 虚构演示数据

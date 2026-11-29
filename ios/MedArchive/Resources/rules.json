@@ -1,0 +1,96 @@
+{
+  "version": "1.0.0",
+  "doc_type_rules": [
+    {
+      "type": "invoice",
+      "pattern": "发票|收费票据|缴费凭条|收费凭条|结算凭条|预交金|门诊收费|住院收费|费用清单|收费明细|结算单|缴费回执|支付凭证|门诊收据|住院收据|医疗收据"
+    },
+    {
+      "type": "lab_report",
+      "pattern": "检验报告|化验单|检验单"
+    },
+    {
+      "type": "outpatient_record",
+      "pattern": "门诊病历|门诊记录"
+    },
+    {
+      "type": "emergency_record",
+      "pattern": "急诊病历|急诊记录"
+    },
+    {
+      "type": "discharge_summary",
+      "pattern": "出院小结|出院记录|住院病历|入院记录|住院病案"
+    },
+    {
+      "type": "prescription",
+      "pattern": "处方|医嘱"
+    },
+    {
+      "type": "imaging_report",
+      "pattern": "影像|CT|MRI|磁共振|超声|X线|DR报告"
+    },
+    {
+      "type": "pathology_report",
+      "pattern": "病理"
+    },
+    {
+      "type": "reimbursement",
+      "pattern": "报销|医保结算|异地就医|理赔"
+    }
+  ],
+  "ocr_unit_fixes": [
+    {
+      "pattern": "^(?:[O0]|\\]O|10[24“\"°*]?|1O)[\\^⁹°*]?9/L$",
+      "replacement": "10^9/L"
+    },
+    {
+      "pattern": "^(?:10[\\^°*x×]?)?12/L$",
+      "replacement": "10^12/L"
+    },
+    {
+      "pattern": "^(?:u|μ|µ)molML$",
+      "replacement": "umol/L"
+    },
+    {
+      "pattern": "^mmolML$",
+      "replacement": "mmol/L"
+    },
+    {
+      "pattern": "^mL/min/1\\.73m[MAA]?[2²]$",
+      "replacement": "mL/min/1.73m^2"
+    }
+  ],
+  "noise_lab_tokens": [
+    "日期",
+    "时间",
+    "年龄",
+    "条码",
+    "编号",
+    "序号",
+    "参考范围",
+    "参考值",
+    "门诊号",
+    "电话",
+    "结果",
+    "提示",
+    "项目",
+    "单位",
+    "诊断",
+    "检查"
+  ],
+  "vital_names": [
+    "bp",
+    "血压",
+    "收缩压",
+    "舒张压",
+    "脉搏",
+    "心率",
+    "体温",
+    "呼吸"
+  ],
+  "expense_patterns": {
+    "total": "(?:总费用|费用合计|合计金额|总计|合计|总金额|实收金额|应收金额|缴费金额|支付金额|实付金额)[:：]?\\s*[¥￥]?\\s*(\\d+(?:\\.\\d{1,2})?)\\s*元?",
+    "self_pay": "(?:个人自付|个人现金支付|自付金额|自付|自费|现金支付|个人账户支付|个账支付)[:：]?\\s*[¥￥]?\\s*(\\d+(?:\\.\\d{1,2})?)\\s*元?",
+    "insurance": "(?:医保统筹支付|统筹支付|医保支付|医保基金支付|统筹基金支付)[:：]?\\s*[¥￥]?\\s*(\\d+(?:\\.\\d{1,2})?)\\s*元?"
+  }
+}

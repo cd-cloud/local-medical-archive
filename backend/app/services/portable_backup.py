@@ -85,6 +85,47 @@ def _opt_str(v) -> str | None:
     return None if v is None else str(v)
 
 
+def _from_portable_candidate(cand: dict) -> dict:
+    """把 iOS 导出的 ParsedCandidate(camelCase)转换回桌面 AnalysisRun 候选结构。"""
+    kind = cand.get("kind") or ""
+    value: dict = {}
+    if kind == "document_type":
+        value["document_type"] = cand.get("documentType")
+    elif kind == "date":
+        value["date"] = cand.get("dateString")
+    elif kind == "hospital":
+        value["hospital"] = cand.get("hospital")
+    elif kind == "observation":
+        value = {
+            "name": cand.get("name"),
+            "raw_name": cand.get("rawName"),
+            "value_numeric": cand.get("valueNumeric"),
+            "value_text": cand.get("valueText"),
+            "unit": cand.get("unit"),
+            "reference_low": cand.get("referenceLow"),
+            "reference_high": cand.get("referenceHigh"),
+            "reference_text": cand.get("referenceText"),
+            "loinc": cand.get("loinc"),
+            "flag": cand.get("flag"),
+        }
+    elif kind == "expense":
+        value = {
+            "amount_yuan": cand.get("amountYuan"),
+            "self_pay_yuan": cand.get("selfPayYuan"),
+            "insurance_paid_yuan": cand.get("insurancePaidYuan"),
+        }
+    elif kind == "condition_link":
+        value["name"] = cand.get("name")
+    return {
+        "kind": kind,
+        "value": value,
+        "provider": cand.get("provider") or "ios_import",
+        "provider_version": "portable-v1",
+        "confidence": None,
+        "source": {"page": None, "snippet": cand.get("snippet")},
+    }
+
+
 def _to_portable_candidate(cand: dict) -> dict:
     """把桌面 AnalysisRun 候选(snake_case value)转换为 iOS ParsedCandidate 兼容结构。"""
     v = cand.get("value") or {}
@@ -198,7 +239,8 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
              "observedAt": _iso(o.observed_at),
              "valueNumeric": float(o.value_numeric) if o.value_numeric is not None else None,
              "valueText": o.value_text, "unit": o.unit,
-             "referenceLow": o.reference_low, "referenceHigh": o.reference_high,
+             "referenceLow": float(o.reference_low) if o.reference_low is not None else None,
+             "referenceHigh": float(o.reference_high) if o.reference_high is not None else None,
              "referenceText": o.reference_text, "hospitalOrLab": o.hospital_or_lab,
              "sourceSnippet": o.source_snippet, "sourceType": o.source_type,
              "isConfirmed": bool(o.is_confirmed)} for o in observations
@@ -419,6 +461,7 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         archive_id = receipt.archive_document_id
         task_id = receipt.task_id
         has_ocr = bool(dto.get("ocrText"))
+        cands_raw = dto.get("candidates") or []
         doc = DocumentRef(
             id=did, archive_backend=adapter.backend_name, archive_document_id=archive_id,
             archive_task_id=task_id, member_id=_mid(dto.get("memberId")),
@@ -428,10 +471,30 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             mime_type=dto.get("mimeType"), sha256=sha,
             ingest_status="uploaded" if task_id else "consumed",
             ocr_status="done" if (not task_id or has_ocr) else "pending",
-            analysis_status="done" if dto.get("candidates") else "pending",
+            analysis_status="done" if cands_raw else "pending",
         )
         db.add(doc)
         db.flush()
+        if cands_raw:
+            now_dt = datetime.now(timezone.utc)
+            db.add(AnalysisRun(
+                id=str(uuid.uuid4()),
+                document_id=doc.id,
+                provider="ios_import",
+                provider_version=FORMAT,
+                analysis_profile="default",
+                status="success",
+                output_json={
+                    "status": "success",
+                    "candidates": [_from_portable_candidate(c) for c in cands_raw],
+                    "warnings": [],
+                    "error_code": None,
+                    "confirmed_indices": list(dto.get("confirmedIndices") or []),
+                    "rejected_indices": list(dto.get("rejectedIndices") or []),
+                },
+                started_at=now_dt,
+                completed_at=now_dt,
+            ))
         doc_map[did] = doc
         if sha:
             doc_by_hash[sha] = doc

@@ -22,7 +22,7 @@ type Structured = {
 
 type FulltextItem = {
   archive_document_id: string; title: string | null; document_date: string | null;
-  local_document_id: string | null;
+  local_document_id: string | null; encounter_id?: string | null;
 };
 
 type Unified = {
@@ -41,10 +41,16 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [hospital, setHospital] = useState("");
+  const [docType, setDocType] = useState("");
+  const [conditionId, setConditionId] = useState("");
+  const [conditions, setConditions] = useState<{ id: string; name: string }[]>([]);
   const [result, setResult] = useState<Unified | null>(null);
   const [searching, setSearching] = useState(false);
 
   useEffect(() => { setMemberId(defaultMemberId ?? ""); }, [defaultMemberId]);
+  useEffect(() => {
+    api.get<{ id: string; name: string }[]>("/api/conditions").then(setConditions).catch(() => {});
+  }, []);
 
   async function run() {
     setSearching(true);
@@ -55,6 +61,8 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
       if (dateFrom) params.set("date_from", dateFrom);
       if (dateTo) params.set("date_to", dateTo);
       if (hospital) params.set("hospital", hospital);
+      if (docType) params.set("document_type", docType);
+      if (conditionId) params.set("condition_id", conditionId);
       setResult(await api.get<Unified>(`/api/search?${params}`));
     } catch (e) {
       toast(errorMessage(e, "搜索失败"), "error");
@@ -93,6 +101,18 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
             onChange={(e) => setDateTo(e.target.value)} />
           <input className={inputCls + " !w-auto"} placeholder="医院" value={hospital}
             onChange={(e) => setHospital(e.target.value)} />
+          <select aria-label="单据类型筛选" className={inputCls + " !w-auto"} value={docType}
+            onChange={(e) => setDocType(e.target.value)}>
+            <option value="">全部单据类型</option>
+            {Object.entries(DOC_TYPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+          {conditions.length > 0 && (
+            <select aria-label="疾病筛选" className={inputCls + " !w-auto"} value={conditionId}
+              onChange={(e) => setConditionId(e.target.value)}>
+              <option value="">全部疾病</option>
+              {conditions.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          )}
         </div>
       </Card>
 
@@ -113,17 +133,23 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
           ) : (
             <ul className="divide-y divide-line text-sm">
               {result.fulltext.items.map((d) => (
-                <li key={d.archive_document_id}>
+                <li key={d.archive_document_id} className="flex items-center gap-2 py-2">
                   {d.local_document_id ? (
-                    <button className="flex w-full items-center gap-2 py-2 text-left hover:text-primary"
-                      onClick={() => openPreview(d.local_document_id!)}>
-                      <Badge tone="blue">单据</Badge>
-                      <span className="flex-1 truncate">{d.title}</span>
-                      <span className="text-xs text-ink-secondary">{d.document_date?.slice(0, 10) ?? ""}</span>
-                      <span className="text-xs text-primary">查看原件 →</span>
-                    </button>
+                    <>
+                      <button className="flex flex-1 items-center gap-2 text-left hover:text-primary"
+                        onClick={() => openPreview(d.local_document_id!)}>
+                        <Badge tone="blue">单据</Badge>
+                        <span className="flex-1 truncate">{d.title}</span>
+                        <span className="text-xs text-ink-secondary">{d.document_date?.slice(0, 10) ?? ""}</span>
+                        <span className="text-xs text-primary">查看原件 →</span>
+                      </button>
+                      {d.encounter_id && (
+                        <button className="shrink-0 text-xs text-ink-secondary underline hover:text-primary"
+                          onClick={() => navigate("encounter", d.encounter_id!)}>所属就诊</button>
+                      )}
+                    </>
                   ) : (
-                    <div className="flex items-center gap-2 py-2 text-ink-secondary">
+                    <div className="flex items-center gap-2 text-ink-secondary">
                       <Badge tone="gray">未关联</Badge>
                       <span>{d.title}</span>
                     </div>

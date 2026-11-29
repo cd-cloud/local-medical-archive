@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Encounter, type Member } from "../api";
 import { navigate } from "../router";
-import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, PageHeader } from "../ui";
+import { Badge, Button, Card, EmptyState, Field, inputCls, ListSkeleton, Modal, PageHeader } from "../ui";
 
 export const ENCOUNTER_TYPE_LABELS: Record<string, string> = {
   outpatient: "门诊", emergency: "急诊", inpatient: "住院", checkup: "体检", other: "其他",
@@ -10,11 +10,17 @@ export const ENCOUNTER_TYPE_LABELS: Record<string, string> = {
 /** 就诊时间线:按年份分组的卡片流。 */
 export default function Encounters({ member, members }: { member: Member | null; members: Member[] }) {
   const [encounters, setEncounters] = useState<Encounter[]>([]);
+  const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
 
   async function refresh() {
-    if (!member) return;
-    setEncounters(await api.get<Encounter[]>(`/api/timeline?member_id=${member.id}`));
+    if (!member) { setLoading(false); return; }
+    setLoading(true);
+    try {
+      setEncounters(await api.get<Encounter[]>(`/api/timeline?member_id=${member.id}`));
+    } finally {
+      setLoading(false);
+    }
   }
   useEffect(() => { refresh(); }, [member?.id]);
 
@@ -34,7 +40,9 @@ export default function Encounters({ member, members }: { member: Member | null;
         actions={<Button onClick={() => setShowNew(true)}>新建就诊</Button>}
       />
 
-      {encounters.length === 0 && (
+      {loading ? (
+        <ListSkeleton rows={3} />
+      ) : encounters.length === 0 && (
         <EmptyState title="还没有就诊记录"
           hint="上传单据后在收件箱整理,或直接新建就诊。"
           action={<Button onClick={() => setShowNew(true)}>新建就诊</Button>} />

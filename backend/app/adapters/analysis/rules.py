@@ -19,19 +19,13 @@ from .base import (
     normalize_ocr_unit,
 )
 
+from ...shared_rules import load_shared_rules
+
 PROVIDER_VERSION = "rules-0.2.0"
 
+_SHARED = load_shared_rules()
 _DOC_TYPE_RULES: list[tuple[str, str]] = [
-    # 票据必须优先于"住院/处方"关键词,否则"缴费凭条(含处方号)""住院收费票据"会被误判
-    (r"发票|收费票据|缴费凭条|收费凭条|结算凭条|预交金|门诊收费|住院收费|费用清单|收费明细|结算单|缴费回执|支付凭证|门诊收据|住院收据|医疗收据", "invoice"),
-    (r"检验报告|化验单|检验单", "lab_report"),
-    (r"门诊病历|门诊记录", "outpatient_record"),
-    (r"急诊病历|急诊记录", "emergency_record"),
-    (r"出院小结|出院记录|住院病历|入院记录|住院病案", "discharge_summary"),
-    (r"处方|医嘱", "prescription"),
-    (r"影像|CT|MRI|超声|X线|DR报告", "imaging_report"),
-    (r"病理", "pathology_report"),
-    (r"报销|医保结算|异地就医|理赔", "reimbursement"),
+    (item["pattern"], item["type"]) for item in _SHARED["doc_type_rules"]
 ]
 
 _DATE_RE = re.compile(r"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?")
@@ -47,12 +41,12 @@ _OBS_RE = re.compile(
     r"(?:[(（](?P<ref>[\d\.,\s\-~～—]+)[)）]"
     r"|(?P<ref_bare>[-+]?\d+(?:[.,]\d+)?\s*[\-~～—]\s*[-+]?\d+(?:[.,]\d+)?))?"
 )
-_TOTAL_RE = re.compile(r"(?:总费用|费用合计|合计金额|总计|合计|总金额|实收金额|应收金额|缴费金额|支付金额|实付金额)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
-_SELF_PAY_RE = re.compile(r"(?:个人自付|个人现金支付|自付金额|自付|自费|现金支付|个人账户支付|个账支付)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
-_INSURANCE_RE = re.compile(r"(?:医保统筹支付|统筹支付|医保支付|医保基金支付|统筹基金支付)[:：]?\s*(?:￥|¥)?\s*(\d+(?:\.\d{1,2})?)\s*元?")
+_TOTAL_RE = re.compile(_SHARED["expense_patterns"]["total"])
+_SELF_PAY_RE = re.compile(_SHARED["expense_patterns"]["self_pay"])
+_INSURANCE_RE = re.compile(_SHARED["expense_patterns"]["insurance"])
 _REF_RANGE_RE = re.compile(r"^\s*([-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:[.,]\d+)?)\s*$")
-_NOISE_NAMES = {"结果", "提示", "项目", "单位"}
-_VITAL_NAMES = {"bp", "血压", "收缩压", "舒张压", "脉搏", "心率", "体温", "呼吸"}
+_NOISE_NAMES = set(_SHARED["noise_lab_tokens"])
+_VITAL_NAMES = set(_SHARED["vital_names"])
 
 
 def _parse_ref(ref: str | None) -> tuple[float | None, float | None]:

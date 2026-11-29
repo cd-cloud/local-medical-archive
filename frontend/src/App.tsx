@@ -39,6 +39,20 @@ function NavIcon({ d, className = "h-5 w-5" }: { d: string; className?: string }
   );
 }
 
+type ThemeMode = "auto" | "light" | "dark";
+
+function applyTheme(mode: ThemeMode) {
+  const root = document.documentElement;
+  if (mode === "auto") root.removeAttribute("data-theme");
+  else root.setAttribute("data-theme", mode);
+}
+
+const THEME_LABELS: Record<ThemeMode, string> = {
+  auto: "外观:跟随系统",
+  light: "外观:浅色",
+  dark: "外观:深色",
+};
+
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
@@ -46,10 +60,23 @@ export default function App() {
   const [memberId, setMemberId] = useState<string>(
     () => localStorage.getItem("lma_member") ?? ""
   );
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem("lma_theme");
+    return saved === "light" || saved === "dark" ? saved : "auto";
+  });
   const [backendOk, setBackendOk] = useState<boolean | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [showMore, setShowMore] = useState(false);
   const route = useRoute();
+
+  useEffect(() => {
+    applyTheme(theme);
+    localStorage.setItem("lma_theme", theme);
+  }, [theme]);
+
+  function cycleTheme() {
+    setTheme((t) => (t === "auto" ? "dark" : t === "dark" ? "light" : "auto"));
+  }
 
   useEffect(() => {
     const onUnauthorized = () => setAuthed(false);
@@ -67,6 +94,7 @@ export default function App() {
       .catch(() => setAuthed(false));
   }, []);
 
+  // 仅在登录态变化时加载成员与健康检查,避免每次切页重复发请求
   useEffect(() => {
     if (!authed) {
       setMembersLoaded(false);
@@ -76,7 +104,7 @@ export default function App() {
       .then((list) => { setMembers(list); setMembersLoaded(true); })
       .catch(() => {});
     api.get("/api/health").then(() => setBackendOk(true)).catch(() => setBackendOk(false));
-  }, [authed, route.name]);
+  }, [authed]);
 
   useEffect(() => {
     if (!authed) return;
@@ -163,6 +191,10 @@ export default function App() {
             <StatusDot ok={backendOk} />
             {backendOk === false ? "服务连接异常" : "本地运行中"}
           </div>
+          <button className="mb-1 w-full rounded-lg px-3 py-1.5 text-left text-xs text-ink-secondary hover:bg-gray-50"
+            onClick={cycleTheme}>
+            {THEME_LABELS[theme]}
+          </button>
           <button className="w-full rounded-lg px-3 py-1.5 text-left text-xs text-ink-secondary hover:bg-gray-50"
             onClick={logout}>
             退出登录
@@ -245,11 +277,14 @@ export default function App() {
                 );
               })}
             </div>
-            <div className="mt-5 flex items-center justify-between border-t border-line pt-4 text-xs text-ink-secondary">
+            <div className="mt-5 flex items-center justify-between gap-2 border-t border-line pt-4 text-xs text-ink-secondary">
               <span className="flex items-center gap-1.5">
                 <StatusDot ok={backendOk} />{backendOk === false ? "服务连接异常" : "数据仅保存在本机"}
               </span>
-              <button className="rounded-lg px-3 py-1.5 text-red-600 hover:bg-red-50" onClick={logout}>退出登录</button>
+              <div className="flex items-center gap-1">
+                <button className="rounded-lg px-2.5 py-1.5 hover:bg-gray-50" onClick={cycleTheme}>{THEME_LABELS[theme]}</button>
+                <button className="rounded-lg px-3 py-1.5 text-red-600 hover:bg-red-50" onClick={logout}>退出登录</button>
+              </div>
             </div>
           </div>
         </div>

@@ -30,9 +30,9 @@ export function ToastHost() {
   }, []);
   if (items.length === 0) return null;
   const toneCls: Record<ToastTone, string> = {
-    success: "border-teal-200 bg-teal-50 text-teal-800",
-    error: "border-red-200 bg-red-50 text-red-700",
-    info: "border-gray-200 bg-white text-ink",
+    success: "border-primary/40 bg-primary-soft text-primary",
+    error: "border-red-300 bg-red-50 text-red-700",
+    info: "border-line bg-surface text-ink",
   };
   return (
     <div className="pointer-events-none fixed inset-x-0 top-4 z-50 flex flex-col items-center gap-2 px-4">
@@ -46,7 +46,7 @@ export function ToastHost() {
   );
 }
 
-/** 共享 UI 基元:统一卡片、按钮、徽章、空状态、弹窗、页头。 */
+/** 共享 UI 基元:统一卡片、按钮、徽章、空状态、弹窗、确认框、骨架屏、页头。 */
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
@@ -91,11 +91,11 @@ export function Button({ variant = "primary", className = "", ...props }: {
 type BadgeTone = "gray" | "green" | "amber" | "red" | "blue" | "teal";
 export function Badge({ tone = "gray", children }: { tone?: BadgeTone; children: ReactNode }) {
   const tones: Record<BadgeTone, string> = {
-    gray: "bg-gray-100 text-gray-600",
-    green: "bg-green-100 text-green-700",
-    amber: "bg-amber-100 text-amber-700",
-    red: "bg-red-100 text-red-700",
-    blue: "bg-blue-100 text-blue-700",
+    gray: "bg-gray-100 text-ink-secondary",
+    green: "bg-green-50 text-green-700",
+    amber: "bg-amber-50 text-amber-700",
+    red: "bg-red-50 text-red-700",
+    blue: "bg-blue-500/15 text-blue-600 dark:text-blue-300",
     teal: "bg-primary-soft text-primary",
   };
   return (
@@ -111,7 +111,7 @@ export function EmptyState({ title, hint, action }: {
   return (
     <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-line bg-surface px-6 py-12 text-center">
       <p className="text-sm font-medium text-ink-secondary">{title}</p>
-      {hint && <p className="mt-1 max-w-sm text-xs text-gray-400">{hint}</p>}
+      {hint && <p className="mt-1 max-w-sm text-xs text-ink-secondary/80">{hint}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
@@ -128,18 +128,69 @@ export function Modal({ title, onClose, children, wide, size }: {
   }, [onClose]);
   const widthCls = size === "xl" ? "max-w-6xl" : size === "wide" || wide ? "max-w-3xl" : "max-w-md";
   return (
-    <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/40 p-3 sm:p-4"
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/50 p-3 sm:p-4"
       onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`max-h-[92vh] w-full overflow-y-auto rounded-xl bg-surface p-5 shadow-xl sm:p-6 ${widthCls}`}>
+      <div className={`max-h-[92vh] w-full overflow-y-auto rounded-xl border border-line bg-surface p-5 shadow-xl sm:p-6 ${widthCls}`}>
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-base font-semibold">{title}</h3>
-          <button className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+          <button className="rounded-lg p-1 text-ink-secondary hover:bg-gray-100 hover:text-ink"
             onClick={onClose} aria-label="关闭">
             ✕
           </button>
         </div>
         {children}
       </div>
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel = "确认",
+  danger = true,
+  busy = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <Modal title={title} onClose={onCancel}>
+      <p className="whitespace-pre-line text-sm text-ink-secondary">{message}</p>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="ghost" onClick={onCancel} disabled={busy}>取消</Button>
+        <Button
+          variant={danger ? "danger" : "primary"}
+          className={danger ? "border border-red-300 bg-red-600 !text-white hover:bg-red-700" : ""}
+          onClick={onConfirm}
+          disabled={busy}
+        >
+          {busy ? "处理中…" : confirmLabel}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+export function ListSkeleton({ rows = 3 }: { rows?: number }) {
+  return (
+    <div className="space-y-2.5" aria-busy="true" aria-label="加载中">
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="animate-pulse rounded-xl border border-line bg-surface p-4">
+          <div className="h-4 w-1/3 rounded bg-gray-100" />
+          <div className="mt-2 h-3 w-2/3 rounded bg-gray-100" />
+        </div>
+      ))}
     </div>
   );
 }
@@ -154,7 +205,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 }
 
 export const inputCls =
-  "w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/15";
+  "w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm text-ink outline-none focus:border-primary focus:ring-2 focus:ring-primary/15";
 
 export function Spinner({ text = "加载中…" }: { text?: string }) {
   return <p className="py-8 text-center text-sm text-ink-secondary">{text}</p>;

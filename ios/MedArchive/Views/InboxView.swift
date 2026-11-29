@@ -20,8 +20,9 @@ struct InboxView: View {
 
     @State private var showScanner = false
     @State private var showFileImporter = false
-    @State private var photoItem: PhotosPickerItem?
+    @State private var photoItems: [PhotosPickerItem] = []
     @State private var processingCount = 0
+    @State private var selectionMode = false
     @State private var selectedIDs = Set<UUID>()
     @State private var organizeDocs: OrganizeRequest?
     @State private var reviewDoc: MedicalDocument?
@@ -80,7 +81,7 @@ struct InboxView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(member == nil || processingCount > 0)
 
-                    PhotosPicker(selection: $photoItem, matching: .images) {
+                    PhotosPicker(selection: $photoItems, maxSelectionCount: 20, matching: .images) {
                         Label("相册", systemImage: "photo.on.rectangle")
                             .frame(maxWidth: .infinity)
                     }
@@ -129,22 +130,37 @@ struct InboxView: View {
                     Text("待整理(\(inboxDocs.count))").font(.headline)
                     Spacer()
                     if inboxDocs.count > 1 {
-                        Button(selectedIDs.count == inboxDocs.count ? "取消全选" : "多选") {
-                            selectedIDs = selectedIDs.isEmpty ? Set(inboxDocs.map(\.id)) : []
+                        if selectionMode {
+                            Button(selectedIDs.count == inboxDocs.count ? "全不选" : "全选") {
+                                selectedIDs = selectedIDs.count == inboxDocs.count ? [] : Set(inboxDocs.map(\.id))
+                            }
+                            .font(.subheadline)
+                            Button("完成") {
+                                selectionMode = false
+                                selectedIDs = []
+                            }
+                            .font(.subheadline)
+                        } else {
+                            Button("多选") {
+                                selectionMode = true
+                                selectedIDs = []
+                            }
+                            .font(.subheadline)
                         }
-                        .font(.subheadline)
                     }
                 }
 
-                if !selectedIDs.isEmpty {
+                if selectionMode {
                     HStack {
-                        Text("已选 \(selectedIDs.count) 份").font(.subheadline.weight(.medium))
+                        Text(selectedIDs.isEmpty ? "勾选要合并的单据" : "已选 \(selectedIDs.count) 份")
+                            .font(.subheadline.weight(.medium))
                         Spacer()
                         Button("合并为一次就诊") {
                             organizeDocs = OrganizeRequest(docs: inboxDocs.filter { selectedIDs.contains($0.id) })
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+                        .disabled(selectedIDs.isEmpty)
                     }
                     .padding(12)
                     .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12))
@@ -193,6 +209,7 @@ struct InboxView: View {
         .onAppear { consumeAutoReviewIfNeeded() }
         .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
         .onChange(of: member?.id) { _, _ in
+            selectionMode = false
             selectedIDs = []
             reviewDoc = nil
             organizeDocs = nil
@@ -217,13 +234,22 @@ struct InboxView: View {
                 }
             }
         }
-        .onChange(of: photoItem) { _, item in
-            guard let item, let member else { return }
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty, let member else { return }
+            let batch = items
+            photoItems = []
             Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    importData(data, name: "相册照片-\(Int(Date().timeIntervalSince1970)).jpg", mime: "image/jpeg", member: member, autoOpen: true)
+                for (idx, item) in batch.enumerated() {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        importData(
+                            data,
+                            name: "相册照片-\(Int(Date().timeIntervalSince1970))-\(idx + 1).jpg",
+                            mime: "image/jpeg",
+                            member: member,
+                            autoOpen: idx == 0
+                        )
+                    }
                 }
-                photoItem = nil
             }
         }
         .sheet(item: $reviewDoc) { doc in
@@ -235,6 +261,7 @@ struct InboxView: View {
                     member: member, docs: req.docs,
                     isAutoPresented: req.autoPresented,
                     onDone: {
+                        selectionMode = false
                         selectedIDs = []
                         organizeDocs = nil
                         state.selectedTab = .encounters
@@ -264,7 +291,7 @@ struct InboxView: View {
     private func inboxCard(_ doc: MedicalDocument) -> some View {
         let reviewed = ArchiveRepository(context: context).isReviewComplete(doc)
         return HStack(spacing: 10) {
-            if !selectedIDs.isEmpty {
+            if selectionMode {
                 Button {
                     if selectedIDs.contains(doc.id) { selectedIDs.remove(doc.id) }
                     else { selectedIDs.insert(doc.id) }

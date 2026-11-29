@@ -12,18 +12,29 @@ struct IndicatorsView: View {
     @State private var showEntry = false
     @State private var editingObs: ObservationRecord?
 
+    private var memberObservations: [ObservationRecord] {
+        allObservations.filter { $0.member?.id == member?.id && $0.isConfirmed }
+    }
     private var memberIndicators: [IndicatorDefinition] {
-        let usedIDs = Set(allObservations.filter { $0.member?.id == member?.id && $0.isConfirmed }.compactMap(\.indicator?.id))
+        let usedIDs = Set(memberObservations.compactMap(\.indicator?.id))
         return indicators.filter { usedIDs.contains($0.id) && $0.isActive }
     }
     private var selected: IndicatorDefinition? {
         memberIndicators.first(where: { $0.id == selectedIndicatorID }) ?? memberIndicators.first
     }
-    private var points: [ObservationRecord] {
+    private var selectedRecords: [ObservationRecord] {
         guard let ind = selected else { return [] }
-        return allObservations.filter {
-            $0.member?.id == member?.id && $0.indicator?.id == ind.id && $0.isConfirmed && $0.valueNumeric != nil
-        }.sorted { $0.observedAt < $1.observedAt }
+        return memberObservations.filter { $0.indicator?.id == ind.id }
+            .sorted { $0.observedAt < $1.observedAt }
+    }
+    /// 数值记录按单位分组,绝不静默合并不同量纲
+    private var unitGroups: [(unit: String, points: [ObservationRecord])] {
+        let numeric = selectedRecords.filter { $0.valueNumeric != nil }
+        let grouped = Dictionary(grouping: numeric) { ($0.unit?.isEmpty == false ? $0.unit! : "(无单位)") }
+        return grouped.keys.sorted().map { ($0, grouped[$0]!.sorted { $0.observedAt < $1.observedAt }) }
+    }
+    private var textRecords: [ObservationRecord] {
+        selectedRecords.filter { $0.valueNumeric == nil && !($0.valueText ?? "").isEmpty }
     }
 
     var body: some View {
@@ -32,7 +43,8 @@ struct IndicatorsView: View {
                 Picker("选择指标", selection: $selectedIndicatorID) {
                     Text("请选择指标").tag(UUID?.none)
                     ForEach(memberIndicators) { ind in
-                        Text(ind.canonicalName).tag(UUID?.some(ind.id))
+                        let cnt = memberObservations.filter { $0.indicator?.id == ind.id }.count
+                        Text("\(ind.canonicalName) (\(cnt))").tag(UUID?.some(ind.id))
                     }
                 }
                 .pickerStyle(.menu)
@@ -40,60 +52,46 @@ struct IndicatorsView: View {
                 .appCardBackground(cornerRadius: 12)
 
                 if let ind = selected {
-                    SectionCard(title: "\(ind.canonicalName) 趋势", actionTitle: "仅含已确认记录") {
-                        if points.isEmpty {
-                            Text("暂无已确认的数值记录").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 20)
-                        } else {
-                            Chart {
-                                if let low = points.compactMap(\.referenceLow).first,
-                                   let high = points.compactMap(\.referenceHigh).first, low < high {
-                                    RectangleMark(
-                                        xStart: nil, xEnd: nil,
-                                        yStart: .value("下限", low), yEnd: .value("上限", high)
-                                    )
-                                    .foregroundStyle(AppTheme.primary.opacity(0.08))
-                                }
-                                ForEach(points) { p in
-                                    LineMark(
-                                        x: .value("日期", p.observedAt),
-                                        y: .value("数值", p.valueNumeric ?? 0)
-                                    )
-                                    .foregroundStyle(AppTheme.primary)
-                                    .interpolationMethod(.catmullRom)
-                                    PointMark(
-                                        x: .value("日期", p.observedAt),
-                                        y: .value("数值", p.valueNumeric ?? 0)
-                                    )
-                                    .foregroundStyle(AppTheme.primary)
-                                    .symbolSize(50)
-                                }
-                            }
-                            .chartYAxisLabel(ind.commonUnits.first ?? "")
-                            .chartYScale(domain: .automatic(includesZero: false))
-                            .chartXAxis {
-                                AxisMarks(values: points.map(\.observedAt)) { _ in
-                                    AxisGridLine()
-                                    AxisValueLabel(format: .dateTime.year().month(.twoDigits).day(.twoDigits), centered: true)
-                                }
-                            }
-                            .frame(height: 210)
+                    SectionCard(title: "\(ind.canonicalName) 趋势", actionTitle: unitGroups.count > 1 ? "多单位已分组" : "仅含已确认记录") {
+                        if unitGroups.count > 1 {
+                            Label("不同单位的数据已分组展示，未做静默换算。", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
                         }
 
-                        ForEach(points.reversed()) { p in
-                            Button {
-                                editingObs = p
-                            } label: {
+                        if unitGroups.isEmpty && textRecords.isEmpty {
+                            Text("暂无已确认的检测记录").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 20)
+                        }
+
+                        ForEach(unitGroups, id: \.unit) { group in
+                            VStack(alignment: .leading, spacing: 8) {
                                 HStack {
-                                    Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
+                                    Text("单位：\(group.unit)（\(group.points.count) 条）")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.secondary)
                                     Spacer()
-                                    Text("\(p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")").font(.subheadline.weight(.semibold))
-                                    Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
-                                    Image(systemName: "pencil.circle").font(.caption).foregroundStyle(AppTheme.primary)
+                                    if let delta = deltaText(for: group.points, unit: group.unit) {
+                                        BadgeView(text: delta.text, tint: delta.tint)
+                                    }
                                 }
-                                .foregroundStyle(AppTheme.ink)
-                                .padding(.vertical, 4)
+                                IndicatorUnitChart(unit: group.unit, points: group.points)
+                                ForEach(group.points.reversed()) { p in
+                                    observationRow(p)
+                                }
                             }
-                            .buttonStyle(.plain)
+                            .padding(.vertical, 4)
+                        }
+
+                        if !textRecords.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("定性 / 文本结果（\(textRecords.count) 条，不绘制折线）")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.secondary)
+                                ForEach(textRecords.reversed()) { p in
+                                    observationRow(p)
+                                }
+                            }
+                            .padding(.top, 6)
                         }
                     }
                 } else {
@@ -107,6 +105,9 @@ struct IndicatorsView: View {
         .navigationTitle("指标趋势")
         .onAppear {
             if selectedIndicatorID == nil { selectedIndicatorID = memberIndicators.first?.id }
+        }
+        .onChange(of: member?.id) { _, _ in
+            selectedIndicatorID = memberIndicators.first?.id
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
@@ -126,11 +127,156 @@ struct IndicatorsView: View {
         }
     }
 
+    private func observationRow(_ p: ObservationRecord) -> some View {
+        let status = abnormalStatus(p)
+        return Button {
+            editingObs = p
+        } label: {
+            HStack {
+                Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
+                Spacer()
+                Text("\(p.valueText ?? p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")\(status == .high ? " ↑" : status == .low ? " ↓" : "")")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(status == .high ? .red : status == .low ? .orange : AppTheme.ink)
+                Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
+                Image(systemName: "pencil.circle").font(.caption).foregroundStyle(AppTheme.primary)
+            }
+            .foregroundStyle(AppTheme.ink)
+            .padding(.vertical, 4)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private enum AbnormalState { case normal, high, low }
+
+    private func abnormalStatus(_ p: ObservationRecord) -> AbnormalState {
+        guard let v = p.valueNumeric else { return .normal }
+        if let high = p.referenceHigh, v > high { return .high }
+        if let low = p.referenceLow, v < low { return .low }
+        return .normal
+    }
+
+    private func deltaText(for pts: [ObservationRecord], unit: String) -> (text: String, tint: Color)? {
+        guard pts.count >= 2, let last = pts.last?.valueNumeric, let prev = pts[pts.count - 2].valueNumeric else { return nil }
+        let diff = last - prev
+        if abs(diff) < 1e-9 { return ("较上次持平", AppTheme.secondary) }
+        let sign = diff > 0 ? "+" : ""
+        let arrow = diff > 0 ? "↑" : "↓"
+        let formatted = String(format: "%.2f", diff).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+        let u = unit == "(无单位)" ? "" : " \(unit)"
+        let tint: Color = abnormalStatus(pts.last!) == .normal ? AppTheme.primary : .red
+        return ("较上次 \(arrow) \(sign)\(formatted)\(u)", tint)
+    }
+
     private func refLabel(_ p: ObservationRecord) -> String {
         if let l = p.referenceLow, let h = p.referenceHigh {
             return "参考 \(l.cleanNumberString)–\(h.cleanNumberString)"
         }
+        if let t = p.referenceText, !t.isEmpty { return "参考 \(t)" }
         return ""
+    }
+}
+
+private struct IndicatorUnitChart: View {
+    let unit: String
+    let points: [ObservationRecord]
+    @State private var selectedDate: Date?
+
+    private var uniformReference: (low: Double, high: Double)? {
+        let lows = points.compactMap(\.referenceLow)
+        let highs = points.compactMap(\.referenceHigh)
+        guard lows.count == points.count, highs.count == points.count,
+              let l = lows.first, let h = highs.first, l < h,
+              Set(lows).count == 1, Set(highs).count == 1 else { return nil }
+        return (l, h)
+    }
+
+    private var selectedPoint: ObservationRecord? {
+        guard let selectedDate else { return nil }
+        return points.min { abs($0.observedAt.timeIntervalSince(selectedDate)) < abs($1.observedAt.timeIntervalSince(selectedDate)) }
+    }
+
+    private func pointColor(_ p: ObservationRecord) -> Color {
+        guard let v = p.valueNumeric else { return AppTheme.primary }
+        if let h = p.referenceHigh, v > h { return .red }
+        if let l = p.referenceLow, v < l { return .orange }
+        return AppTheme.primary
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let sp = selectedPoint {
+                HStack(spacing: 8) {
+                    Text(sp.observedAt.medicalDateString).font(.caption).monospacedDigit().foregroundStyle(AppTheme.secondary)
+                    Text("\(sp.valueText ?? sp.valueNumeric?.cleanNumberString ?? "") \(unit == "(无单位)" ? "" : unit)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(pointColor(sp))
+                    if let h = sp.hospitalOrLab, !h.isEmpty {
+                        Text(h).font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(AppTheme.primarySoft, in: Capsule())
+            }
+            Chart {
+                if let ref = uniformReference {
+                    RectangleMark(
+                        xStart: nil, xEnd: nil,
+                        yStart: .value("下限", ref.low), yEnd: .value("上限", ref.high)
+                    )
+                    .foregroundStyle(AppTheme.primary.opacity(0.08))
+                }
+                ForEach(points) { p in
+                    LineMark(
+                        x: .value("日期", p.observedAt),
+                        y: .value("数值", p.valueNumeric ?? 0)
+                    )
+                    .foregroundStyle(AppTheme.primary)
+                    .interpolationMethod(.catmullRom)
+                    PointMark(
+                        x: .value("日期", p.observedAt),
+                        y: .value("数值", p.valueNumeric ?? 0)
+                    )
+                    .foregroundStyle(pointColor(p))
+                    .symbolSize(55)
+                }
+                if let sp = selectedPoint {
+                    RuleMark(x: .value("选中日期", sp.observedAt))
+                        .foregroundStyle(AppTheme.secondary.opacity(0.35))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [4]))
+                }
+            }
+            .chartYAxisLabel(unit == "(无单位)" ? "" : unit)
+            .chartYScale(domain: .automatic(includesZero: false))
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: min(points.count, 4))) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: .dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits), centered: true)
+                }
+            }
+            .chartXSelection(value: $selectedDate)
+            .frame(height: 210)
+        }
+    }
+}
+
+/// 解析用户输入的指标结果:支持纯数值("7.2")、带不等号数值("<0.01", 保留数值与阈值文本)、以及纯文本("阴性")
+enum ObservationValueParser {
+    static func parse(_ raw: String) -> (numeric: Double?, text: String?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (nil, nil) }
+        if let num = Double(trimmed) {
+            return (num, nil)
+        }
+        let prefixes: [Character] = ["<", ">", "≤", "≥"]
+        if let first = trimmed.first, prefixes.contains(first) {
+            let rest = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+            if let num = Double(rest) {
+                return (num, trimmed)
+            }
+        }
+        return (nil, trimmed)
     }
 }
 
@@ -155,21 +301,24 @@ struct ObservationEntrySheet: View {
                     ForEach(indicators) { Text($0.canonicalName).tag(UUID?.some($0.id)) }
                 }
                 DatePicker("检测日期", selection: $date, displayedComponents: .date)
-                TextField("数值", text: $value).keyboardType(.decimalPad)
+                TextField("数值或文本结果（如 7.2 / <0.01 / 阴性）", text: $value)
                 TextField("单位", text: $unit)
                 TextField("参考下限", text: $refLow).keyboardType(.decimalPad)
                 TextField("参考上限", text: $refHigh).keyboardType(.decimalPad)
                 Button("保存") {
-                    guard let ind = indicators.first(where: { $0.id == indicatorID }), let v = Double(value) else { return }
+                    let parsed = ObservationValueParser.parse(value)
+                    guard let ind = indicators.first(where: { $0.id == indicatorID }),
+                          parsed.numeric != nil || parsed.text != nil else { return }
                     context.insert(ObservationRecord(
                         member: member, indicator: ind, observedAt: date,
-                        valueNumeric: v, unit: unit.isEmpty ? nil : unit,
+                        valueNumeric: parsed.numeric, valueText: parsed.text,
+                        unit: unit.isEmpty ? nil : unit,
                         referenceLow: Double(refLow), referenceHigh: Double(refHigh)
                     ))
                     try? context.save()
                     onDone()
                 }
-                .disabled(indicatorID == nil || Double(value) == nil)
+                .disabled(indicatorID == nil || value.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .appListBackground()
             .navigationTitle("录入指标")
@@ -177,7 +326,6 @@ struct ObservationEntrySheet: View {
         }
     }
 }
-
 
 struct ObservationEditSheet: View {
     @Bindable var obs: ObservationRecord
@@ -207,21 +355,16 @@ struct ObservationEditSheet: View {
             Form {
                 Section(obs.indicator?.canonicalName ?? "指标记录") {
                     DatePicker("检测日期", selection: $date, displayedComponents: .date)
-                    TextField("数值", text: $value).keyboardType(.decimalPad)
+                    TextField("数值或文本结果", text: $value)
                     TextField("单位", text: $unit)
                     TextField("参考下限", text: $refLow).keyboardType(.decimalPad)
                     TextField("参考上限", text: $refHigh).keyboardType(.decimalPad)
                 }
                 Section {
                     Button("保存修改") {
-                        let trimmed = value.trimmingCharacters(in: .whitespaces)
-                        if let num = Double(trimmed) {
-                            obs.valueNumeric = num
-                            obs.valueText = nil
-                        } else {
-                            obs.valueNumeric = nil
-                            obs.valueText = trimmed.isEmpty ? nil : trimmed
-                        }
+                        let parsed = ObservationValueParser.parse(value)
+                        obs.valueNumeric = parsed.numeric
+                        obs.valueText = parsed.text
                         obs.observedAt = date
                         obs.unit = unit.trimmingCharacters(in: .whitespaces).isEmpty ? nil : unit.trimmingCharacters(in: .whitespaces)
                         obs.referenceLow = Double(refLow)

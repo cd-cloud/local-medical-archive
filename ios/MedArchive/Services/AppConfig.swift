@@ -1,0 +1,55 @@
+import Foundation
+
+/// 主 App 与共享服务统一配置常量与线程安全日期格式化工具。
+enum AppConfig {
+    static let appGroupID = "group.com.cdcloud.localmedicalarchive"
+
+    static var appVersionDisplay: String {
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
+        return "\(ver) (iOS 独立版)"
+    }
+}
+
+/// 线程安全的日期格式化缓存(用 NSLock 保护 DateFormatter,防止后台任务并发访问竞态)。
+enum CachedDateFormatters {
+    private static let lock = NSLock()
+
+    private static let medicalFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static let isoFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static let backupStampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f
+    }()
+
+    static func formatMedicalDate(_ date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return medicalFormatter.string(from: date)
+    }
+
+    static func parseISODate(_ raw: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return isoFormatter.date(from: raw)
+    }
+
+    static func formatBackupStamp(_ date: Date) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return backupStampFormatter.string(from: date)
+    }
+}

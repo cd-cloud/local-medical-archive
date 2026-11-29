@@ -12,6 +12,7 @@ from ..auth import (
     create_session,
     get_current_session,
     login_locked_out,
+    request_is_https,
     require_auth,
     revoke_session,
     set_session_cookie,
@@ -47,7 +48,7 @@ def setup(body: PasswordBody, request: Request, response: Response,
     admin = create_admin(db, body.password)
     audit(db, "admin_setup", "admin", admin.id)
     session = create_session(db)
-    set_session_cookie(response, session.id)
+    set_session_cookie(response, session.id, secure=request_is_https(request))
     return {"ok": True, "csrf_token": session.csrf_token}
 
 
@@ -62,7 +63,7 @@ def login(body: PasswordBody, request: Request, response: Response,
         raise HTTPException(status_code=401, detail="密码错误")
     session = create_session(db)
     audit(db, "login_success")
-    set_session_cookie(response, session.id)
+    set_session_cookie(response, session.id, secure=request_is_https(request))
     return {"ok": True, "csrf_token": session.csrf_token}
 
 

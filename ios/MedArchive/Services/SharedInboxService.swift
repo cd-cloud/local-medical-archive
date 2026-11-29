@@ -12,7 +12,7 @@ struct SharedInboxItem: Codable, Sendable {
 /// 避免扩展与主进程同时打开 SQLite,也将扩展内存占用控制在最低。
 @MainActor
 enum SharedInboxService {
-    static let appGroupID = "group.com.cdcloud.localmedicalarchive"
+    static var appGroupID: String { AppConfig.appGroupID }
 
     static var defaultInboxDirectory: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
@@ -20,10 +20,12 @@ enum SharedInboxService {
     }
 
     static var lastTargetMemberName: String?
+    static var lastDuplicateCount: Int = 0
 
     @discardableResult
     static func drain(inboxDirectory: URL?, into context: ModelContext) -> [MedicalDocument] {
         lastTargetMemberName = nil
+        lastDuplicateCount = 0
         guard let dir = inboxDirectory else { return [] }
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
@@ -42,11 +44,16 @@ enum SharedInboxService {
                   let item = try? JSONDecoder().decode(SharedInboxItem.self, from: metaData) else { continue }
             let binURL = dir.appendingPathComponent("\(item.id).bin")
             guard let payload = try? Data(contentsOf: binURL) else { continue }
-            if let doc = try? repo.ingest(
-                data: payload, originalFileName: item.originalFileName,
-                mimeType: item.mimeType, member: defaultMember
-            ) {
+            do {
+                let doc = try repo.ingest(
+                    data: payload, originalFileName: item.originalFileName,
+                    mimeType: item.mimeType, member: defaultMember
+                )
                 imported.append(doc)
+            } catch RepositoryError.duplicateDocument {
+                lastDuplicateCount += 1
+            } catch {
+                // 其他异常忽略单条,不阻断同批其余文件
             }
             try? fm.removeItem(at: binURL)
             try? fm.removeItem(at: metaURL)

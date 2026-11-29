@@ -48,7 +48,6 @@ def ingest_file(
     hospital: str | None,
     document_type: str | None,
     encounter_id: str | None,
-    allow_duplicate: bool = False,
 ) -> tuple[DocumentRef, bool]:
     """上传一份文件。返回 (document_ref, is_duplicate)。
 

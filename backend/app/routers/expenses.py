@@ -7,12 +7,12 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ..auth import audit, require_auth
 from ..db import get_db
-from ..models import Encounter, EncounterCondition, Expense
+from ..models import Condition, DocumentRef, Encounter, EncounterCondition, Expense, FamilyMember
 from ..validation import parse_date
 
 router = APIRouter(prefix="/api/expenses", tags=["expenses"])
@@ -55,6 +55,16 @@ def to_dict(x: Expense) -> dict:
     }
 
 
+def _member_expense_filter(db: Session, member_id: str):
+    """按成员筛选费用:包含归属该成员就诊的费用,也包含尚未归入就诊但来源单据属于该成员的费用。"""
+    enc_sub = db.query(Encounter.id).filter(Encounter.member_id == member_id)
+    doc_sub = db.query(DocumentRef.id).filter(DocumentRef.member_id == member_id)
+    return or_(
+        Expense.encounter_id.in_(enc_sub),
+        (Expense.encounter_id.is_(None)) & (Expense.document_id.in_(doc_sub)),
+    )
+
+
 @router.get("")
 def list_expenses(
     member_id: str | None = None,
@@ -76,16 +86,13 @@ def list_expenses(
     elif confirmed is False:
         q = q.filter(Expense.is_confirmed.is_(False))
     if member_id:
-        sub = db.query(Encounter.id).filter(Encounter.member_id == member_id)
-        q = q.filter(Expense.encounter_id.in_(sub))
+        q = q.filter(_member_expense_filter(db, member_id))
     if year:
         q = q.filter(func.strftime("%Y", Expense.expense_date) == str(year))
     return [to_dict(x) for x in q.order_by(Expense.expense_date.desc().nullslast()).all()]
 
 
 def _validate_refs(db: Session, encounter_id: str | None, document_id: str | None) -> None:
-    from ..models import DocumentRef
-
     if encounter_id and db.get(Encounter, encounter_id) is None:
         raise HTTPException(status_code=400, detail="关联就诊不存在")
     if document_id and db.get(DocumentRef, document_id) is None:
@@ -165,17 +172,18 @@ def summary(
         raise HTTPException(status_code=400, detail="非法汇总维度")
     q = db.query(Expense).filter(Expense.is_confirmed.is_(True))
     if member_id:
-        sub = db.query(Encounter.id).filter(Encounter.member_id == member_id)
-        q = q.filter(Expense.encounter_id.in_(sub))
+        q = q.filter(_member_expense_filter(db, member_id))
     if year:
         q = q.filter(func.strftime("%Y", Expense.expense_date) == str(year))
     expenses = q.all()
 
-    from ..models import Condition, FamilyMember
-
     enc_ids = [x.encounter_id for x in expenses if x.encounter_id]
+    doc_ids = [x.document_id for x in expenses if x.document_id]
     encounters = {
         e.id: e for e in db.query(Encounter).filter(Encounter.id.in_(enc_ids or ["-"]))
+    }
+    docs = {
+        d.id: d for d in db.query(DocumentRef).filter(DocumentRef.id.in_(doc_ids or ["-"]))
     }
     members = {m.id: m for m in db.query(FamilyMember).all()}
 
@@ -214,6 +222,7 @@ def summary(
 
     for x in expenses:
         enc = encounters.get(x.encounter_id) if x.encounter_id else None
+        doc = docs.get(x.document_id) if x.document_id else None
         if group_by == "month":
             k = x.expense_date.strftime("%Y-%m") if x.expense_date else "(无日期)"
             add_to(k, k, x)
@@ -223,10 +232,10 @@ def summary(
         elif group_by == "encounter":
             add_to(x.encounter_id or "-", encounter_label(enc), x)
         elif group_by == "hospital":
-            k = (enc.hospital if enc else None) or "(未知医院)"
+            k = (enc.hospital if enc else None) or (doc.hospital if doc else None) or "(未知医院)"
             add_to(k, k, x)
         elif group_by == "member":
-            mid = enc.member_id if enc else "-"
+            mid = (enc.member_id if enc else None) or (doc.member_id if doc else None) or "-"
             label = members[mid].display_name if mid in members else "(未知成员)"
             add_to(mid, label, x)
         elif group_by == "condition":

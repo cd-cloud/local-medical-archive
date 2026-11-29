@@ -14,12 +14,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
 
 from app import models  # noqa: E402,F401
-from app.db import SessionLocal, engine  # noqa: E402
+from app.db import SessionLocal, get_engine  # noqa: E402
 from app.services import demo  # noqa: E402
 
 
 def load() -> None:
-    models.Base.metadata.create_all(engine)
+    models.Base.metadata.create_all(get_engine())
     db = SessionLocal()
     try:
         if demo.load_demo(db):

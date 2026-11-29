@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage, type Member } from "../api";
-import { Badge, Button, Card, EmptyState, Field, inputCls, Modal, PageHeader, toast } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, Field, inputCls, ListSkeleton, Modal, PageHeader, toast } from "../ui";
 
 type Todo = {
   id: string; member_id: string; encounter_id: string | null;
@@ -21,8 +21,11 @@ export default function Todos({ member, members }: { member: Member | null; memb
   const [type, setType] = useState("");
   const [showNew, setShowNew] = useState(false);
   const [editing, setEditing] = useState<Todo | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Todo | null>(null);
+  const [loading, setLoading] = useState(true);
 
   async function refresh() {
+    setLoading(true);
     try {
       const p = new URLSearchParams();
       if (status) p.set("status", status);
@@ -31,6 +34,8 @@ export default function Todos({ member, members }: { member: Member | null; memb
       setItems(await api.get<Todo[]>(`/api/action-items?${p}`));
     } catch (e) {
       toast(errorMessage(e, "加载待办失败"), "error");
+    } finally {
+      setLoading(false);
     }
   }
   useEffect(() => { refresh(); }, [status, memberId, type]);
@@ -66,7 +71,9 @@ export default function Todos({ member, members }: { member: Member | null; memb
         </select>
       </Card>
 
-      {items.length === 0 ? (
+      {loading ? (
+        <ListSkeleton rows={3} />
+      ) : items.length === 0 ? (
         <EmptyState title="没有符合条件的待办" />
       ) : (
         <div className="space-y-2">
@@ -102,11 +109,7 @@ export default function Todos({ member, members }: { member: Member | null; memb
                   </>
                 )}
                 <Button variant="danger" className="!px-2 !py-1 text-xs"
-                  onClick={() => {
-                    if (window.confirm(`确定删除待办「${t.title}」吗?`)) {
-                      act(() => api.delete(`/api/action-items/${t.id}`), "待办已删除");
-                    }
-                  }}>
+                  onClick={() => setConfirmDelete(t)}>
                   删除
                 </Button>
               </div>
@@ -143,6 +146,18 @@ export default function Todos({ member, members }: { member: Member | null; memb
             onCancel={() => setEditing(null)} />
         </Modal>
       )}
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        title="删除待办事项"
+        message={`确定删除待办「${confirmDelete?.title ?? ""}」吗?`}
+        confirmLabel="确认删除"
+        onConfirm={() => {
+          const t = confirmDelete;
+          setConfirmDelete(null);
+          if (t) act(() => api.delete(`/api/action-items/${t.id}`), "待办已删除");
+        }}
+        onCancel={() => setConfirmDelete(null)}
+      />
     </div>
   );
 }

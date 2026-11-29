@@ -25,12 +25,17 @@ struct HomeView: View {
         todos.filter { $0.member?.id == member?.id && !$0.isDone && !$0.isCancelled }
             .sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
     }
+    /// 包含归属该成员就诊的已确认费用,以及尚未归入就诊但发票原件归属该成员的已确认费用
     private var yearExpenseCents: Int {
         let year = Calendar.current.component(.year, from: Date())
         let encIDs = Set(memberEncounters.map(\.id))
-        return expenses.filter {
-            guard $0.isConfirmed, let enc = $0.encounter, encIDs.contains(enc.id), let d = $0.expenseDate else { return false }
-            return Calendar.current.component(.year, from: d) == year
+        let docIDs = Set(documents.filter { $0.member?.id == member?.id }.map(\.id))
+        return expenses.filter { exp in
+            guard exp.isConfirmed, let d = exp.expenseDate else { return false }
+            let belongs = exp.encounter.map({ encIDs.contains($0.id) })
+                ?? exp.document.map({ docIDs.contains($0.id) })
+                ?? false
+            return belongs && Calendar.current.component(.year, from: d) == year
         }.reduce(0) { $0 + ($1.totalCents ?? 0) }
     }
 
@@ -76,35 +81,46 @@ struct HomeView: View {
                     }
 
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        StatCard(title: "待整理单据", value: "\(inboxCount)",
+                        StatCard(title: "待整理单据", value: "\(inboxCount)", icon: "tray.full",
                                  tint: inboxCount > 0 ? .orange : AppTheme.ink) { state.selectedTab = .inbox }
-                        StatCard(title: "逾期待办", value: "\(pendingTodos.filter(\.isOverdue).count)",
-                                 tint: pendingTodos.contains(where: \.isOverdue) ? .red : AppTheme.ink) { state.selectedTab = .more }
-                        StatCard(title: "今年医疗费用", value: MoneyParser.formatYuan(yearExpenseCents),
-                                 tint: AppTheme.primary) { state.selectedTab = .more }
-                        StatCard(title: "累计就诊记录", value: "\(memberEncounters.count) 次") { state.selectedTab = .encounters }
+                        StatCard(title: "逾期待办", value: "\(pendingTodos.filter(\.isOverdue).count)", icon: "bell.badge",
+                                 tint: pendingTodos.contains(where: \.isOverdue) ? .red : AppTheme.ink) {
+                            state.navigateToMore(.todos)
+                        }
+                        StatCard(title: "今年医疗费用", value: MoneyParser.formatYuan(yearExpenseCents), icon: "yensign.circle",
+                                 tint: AppTheme.primary) {
+                            state.navigateToMore(.expenses)
+                        }
+                        StatCard(title: "累计就诊记录", value: "\(memberEncounters.count) 次", icon: "clock.arrow.circlepath") {
+                            state.selectedTab = .encounters
+                        }
                     }
 
-                    SectionCard(title: "近期待办", actionTitle: "全部待办") {
+                    SectionCard(title: "近期待办", actionTitle: "全部待办 →", onAction: { state.navigateToMore(.todos) }) {
                         if pendingTodos.isEmpty {
                             Text("暂无待办事项").font(.subheadline).foregroundStyle(AppTheme.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 12)
                         } else {
                             ForEach(pendingTodos.prefix(3)) { t in
-                                HStack {
-                                    BadgeView(text: t.kind.label, tint: t.isOverdue ? .red : AppTheme.secondary)
-                                    Text(t.title).font(.subheadline).lineLimit(1)
-                                    Spacer()
-                                    if let due = t.dueDate {
-                                        Text(due.medicalDateString).font(.caption).monospacedDigit()
-                                            .foregroundStyle(t.isOverdue ? .red : AppTheme.secondary)
+                                Button {
+                                    state.navigateToMore(.todos)
+                                } label: {
+                                    HStack {
+                                        BadgeView(text: t.kind.label, tint: t.isOverdue ? .red : AppTheme.secondary)
+                                        Text(t.title).font(.subheadline).foregroundStyle(AppTheme.ink).lineLimit(1)
+                                        Spacer()
+                                        if let due = t.dueDate {
+                                            Text(due.medicalDateString).font(.caption).monospacedDigit()
+                                                .foregroundStyle(t.isOverdue ? .red : AppTheme.secondary)
+                                        }
                                     }
+                                    .padding(.vertical, 4)
                                 }
-                                .padding(.vertical, 4)
+                                .buttonStyle(.plain)
                             }
                         }
                     }
 
-                    SectionCard(title: "近期就诊", actionTitle: "时间线") {
+                    SectionCard(title: "近期就诊", actionTitle: "时间线 →", onAction: { state.selectedTab = .encounters }) {
                         if memberEncounters.isEmpty {
                             Text("还没有就诊记录，去收件箱扫描第一份单据吧").font(.subheadline).foregroundStyle(AppTheme.secondary).padding(.vertical, 12)
                         } else {
@@ -112,11 +128,20 @@ struct HomeView: View {
                                 NavigationLink {
                                     EncounterDetailView(encounter: enc)
                                 } label: {
-                                    HStack {
-                                        Text(enc.encounterDate?.medicalDateString ?? "未定日期").font(.caption).monospacedDigit().foregroundStyle(AppTheme.secondary)
-                                        Text(enc.hospital ?? "未知医院").font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
-                                        Spacer()
-                                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text(enc.encounterDate?.medicalDateString ?? "未定日期")
+                                                .font(.caption).monospacedDigit().foregroundStyle(AppTheme.secondary)
+                                            BadgeView(text: enc.kind.label)
+                                            Spacer()
+                                            Text("\(enc.documents.count) 份单据").font(.caption2).foregroundStyle(AppTheme.secondary)
+                                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+                                        }
+                                        Text("\(enc.hospital ?? "未知医院")\(enc.department.map { " · \($0)" } ?? "")")
+                                            .font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
+                                        if let diag = enc.diagnosisText, !diag.isEmpty {
+                                            Text(diag).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                                        }
                                     }
                                     .padding(.vertical, 4)
                                 }
@@ -154,6 +179,7 @@ struct HomeView: View {
 struct SectionCard<Content: View>: View {
     let title: String
     var actionTitle: String? = nil
+    var onAction: (() -> Void)? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -162,7 +188,13 @@ struct SectionCard<Content: View>: View {
                 Text(title).font(.headline)
                 Spacer()
                 if let actionTitle {
-                    Text(actionTitle).font(.caption).foregroundStyle(AppTheme.primary)
+                    if let onAction {
+                        Button(actionTitle, action: onAction)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                    } else {
+                        Text(actionTitle).font(.caption).foregroundStyle(AppTheme.secondary)
+                    }
                 }
             }
             content

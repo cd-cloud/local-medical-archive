@@ -113,6 +113,7 @@ export type Member = {
   display_name: string;
   birth_year: number | null;
   notes: string | null;
+  archived_at?: string | null;
 };
 
 export type DocumentRef = {

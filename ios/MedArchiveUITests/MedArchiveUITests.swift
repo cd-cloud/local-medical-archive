@@ -125,4 +125,20 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.textFields["医保支付"].exists)
         app.buttons["取消"].tap()
     }
+
+    func testHomeQuickLinksNavigateDirectlyToTodosAndExpenses() {
+        let app = launchApp(extraArgs: ["-DemoMode"])
+        XCTAssertTrue(app.staticTexts["妈妈(演示) 的档案"].waitForExistence(timeout: 3))
+
+        let allTodosBtn = app.buttons["全部待办 →"]
+        XCTAssertTrue(allTodosBtn.waitForExistence(timeout: 3))
+        allTodosBtn.tap()
+        XCTAssertTrue(app.navigationBars["待办事项"].waitForExistence(timeout: 3))
+
+        app.tabBars.buttons["首页"].tap()
+        let expenseCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '今年医疗费用'")).firstMatch
+        XCTAssertTrue(expenseCard.waitForExistence(timeout: 3))
+        expenseCard.tap()
+        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 3))
+    }
 }

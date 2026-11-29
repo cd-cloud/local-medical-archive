@@ -1,0 +1,343 @@
+"""针对本次全项目架构与功能审查修复的回归测试。"""
+import io
+import json
+import sqlite3
+import tempfile
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.adapters.archive.fake import FakeAdapter
+from app.db import Base, get_db, make_engine
+from app.deps import get_archive_adapter
+from app.main import app
+from app.models import AuthSession
+from app.shared_rules import load_shared_indicators, load_shared_rules
+
+
+@pytest.fixture()
+def client_env():
+    engine = make_engine("sqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    fake = FakeAdapter(task_completes_after=0)
+
+    def override_db():
+        db = Session()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[get_archive_adapter] = lambda: fake
+    try:
+        with TestClient(app) as client:
+            r = client.post("/api/auth/setup", json={"password": "strong-password-123"})
+            assert r.status_code == 200
+            client.headers["X-CSRF-Token"] = r.json()["csrf_token"]
+            yield client, fake, Session
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_shared_rules_and_indicators_match_ios_bundle():
+    repo_root = Path(__file__).resolve().parents[2]
+    assert (repo_root / "shared" / "rules.json").read_text(encoding="utf-8") == (
+        repo_root / "ios" / "MedArchive" / "Resources" / "rules.json"
+    ).read_text(encoding="utf-8")
+    assert (repo_root / "shared" / "indicators.json").read_text(encoding="utf-8") == (
+        repo_root / "ios" / "MedArchive" / "Resources" / "indicators.json"
+    ).read_text(encoding="utf-8")
+    assert len(load_shared_rules()["doc_type_rules"]) >= 9
+    assert len(load_shared_indicators()) >= 30
+
+
+def test_unassigned_confirmed_expense_included_in_home_list_and_summary(client_env):
+    client, fake, _ = client_env
+    m = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    up = client.post(
+        "/api/documents/upload",
+        params={"member_id": m["id"]},
+        files=[("files", ("receipt.pdf", io.BytesIO(b"%PDF-receipt"), "application/pdf"))],
+    ).json()
+    doc = up["results"][0]["document"]
+    today = datetime.now().strftime("%Y-%m-%d")
+    fake.set_ocr_text(
+        doc["archive_document_id"],
+        f"门诊收费票据\n日期:{today}\n协和医院\n总费用:320.50元 个人自付:120.50元 医保支付:200.00元",
+    )
+    run = client.post(f"/api/documents/{doc['id']}/analyze").json()
+    client.post(f"/api/analysis-runs/{run['id']}/confirm-all")
+
+    home = client.get(f"/api/home?member_id={m['id']}").json()
+    assert home["year_expense"]["total_cents"] == 32050
+    assert home["year_expense"]["self_pay_cents"] == 12050
+
+    exps = client.get(f"/api/expenses?member_id={m['id']}").json()
+    assert len(exps) == 1
+    assert exps[0]["total_amount_cents"] == 32050
+
+    summary = client.get(f"/api/expenses/summary?group_by=member&member_id={m['id']}").json()
+    assert len(summary["groups"]) == 1
+    assert summary["groups"][0]["total_cents"] == 32050
+    assert summary["groups"][0]["insurance_paid_cents"] == 20000
+
+
+def test_condition_archive_isolated_by_member(client_env):
+    client, _, _ = client_env
+    m1 = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    m2 = client.post("/api/members", json={"display_name": "爸爸"}).json()
+    cond = client.post("/api/conditions", json={"name": "高血压"}).json()
+
+    e1 = client.post(
+        "/api/encounters",
+        json={"member_id": m1["id"], "hospital": "甲医院", "encounter_date": "2026-10-01"},
+    ).json()
+    e2 = client.post(
+        "/api/encounters",
+        json={"member_id": m2["id"], "hospital": "乙医院", "encounter_date": "2026-10-02"},
+    ).json()
+    client.post(f"/api/conditions/{cond['id']}/link", json={"target": "encounter", "target_id": e1["id"]})
+    client.post(f"/api/conditions/{cond['id']}/link", json={"target": "encounter", "target_id": e2["id"]})
+
+    arch1 = client.get(f"/api/conditions/{cond['id']}/archive?member_id={m1['id']}").json()
+    assert len(arch1["encounters"]) == 1
+    assert arch1["encounters"][0]["hospital"] == "甲医院"
+
+    arch_all = client.get(f"/api/conditions/{cond['id']}/archive").json()
+    assert len(arch_all["encounters"]) == 2
+
+
+def test_encounter_summary_includes_insurance_and_reimbursed(client_env):
+    client, _, _ = client_env
+    m = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    enc = client.post(
+        "/api/encounters", json={"member_id": m["id"], "hospital": "协和医院"}
+    ).json()
+    client.post(
+        "/api/expenses",
+        json={
+            "encounter_id": enc["id"],
+            "total_amount_cents": 50000,
+            "self_pay_amount_cents": 15000,
+            "insurance_paid_amount_cents": 35000,
+            "reimbursed_amount_cents": 10000,
+            "reimbursement_status": "partial",
+        },
+    )
+    summary = client.get(f"/api/encounters/{enc['id']}/summary").json()
+    assert summary["expense_overview"]["insurance_paid_cents"] == 35000
+    assert summary["expense_overview"]["reimbursed_cents"] == 10000
+
+
+def test_member_archive_and_delete(client_env):
+    client, _, _ = client_env
+    m1 = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    m2 = client.post("/api/members", json={"display_name": "误建成员"}).json()
+    client.post("/api/encounters", json={"member_id": m2["id"], "hospital": "测试医院"})
+
+    # 归档后默认列表隐藏,include_archived 可见
+    client.post(f"/api/members/{m2['id']}/archive")
+    assert [m["id"] for m in client.get("/api/members").json()] == [m1["id"]]
+    assert len(client.get("/api/members?include_archived=true").json()) == 2
+
+    # 彻底删除并级联清理名下就诊
+    r = client.delete(f"/api/members/{m2['id']}")
+    assert r.status_code == 200
+    assert len(client.get("/api/members?include_archived=true").json()) == 1
+    assert client.get(f"/api/encounters?member_id={m2['id']}").json() == []
+
+
+def test_indicator_trend_returns_text_records_and_counts(client_env):
+    client, _, _ = client_env
+    m = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    ind = client.post("/api/indicators", json={"canonical_name": "乙肝表面抗原"}).json()
+    client.post(
+        "/api/observations",
+        json={
+            "member_id": m["id"],
+            "indicator_id": ind["id"],
+            "observed_at": "2026-10-01",
+            "value_text": "阴性",
+        },
+    )
+    inds = client.get(f"/api/indicators?member_id={m['id']}").json()
+    matched = [i for i in inds if i["id"] == ind["id"]][0]
+    assert matched["confirmed_count"] == 1
+
+    trend = client.get(f"/api/indicators/{ind['id']}/trend?member_id={m['id']}").json()
+    assert len(trend["text_records"]) == 1
+    assert trend["text_records"][0]["value_text"] == "阴性"
+
+
+def test_reanalysis_inherits_rejected_and_confirmed_candidates(client_env):
+    client, fake, _ = client_env
+    m = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    doc = client.post(
+        "/api/documents/upload",
+        params={"member_id": m["id"]},
+        files=[("files", ("lab.pdf", io.BytesIO(b"%PDF-reanalyze"), "application/pdf"))],
+    ).json()["results"][0]["document"]
+    fake.set_ocr_text(doc["archive_document_id"], "检验报告\n2026-11-01\n协和医院\n空腹血糖 6.5 mmol/L (3.9-6.1)")
+
+    r1 = client.post(f"/api/documents/{doc['id']}/analyze").json()
+    assert client.post(f"/api/analysis-runs/{r1['id']}/confirm", json={"candidate_index": 0}).status_code == 201
+    assert client.post(f"/api/analysis-runs/{r1['id']}/reject", json={"candidate_index": 1}).status_code == 200
+
+    r2 = client.post(f"/api/documents/{doc['id']}/analyze").json()
+    assert 0 in r2["output"]["confirmed_indices"]
+    assert 1 in r2["output"]["rejected_indices"]
+
+
+def test_portable_import_restores_analysis_run_and_export_strips_ai_key(client_env):
+    client, fake, Session = client_env
+    # 写入一个本地 Ollama + 示例 API Key,确认整机备份 ZIP 不带明文 Key
+    client.put(
+        "/api/ai/config",
+        json={
+            "enabled": True,
+            "provider": "custom",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3:8b",
+            "api_key": "sk-secret-do-not-leak",
+            "allow_remote": False,
+        },
+    )
+    zip_bytes = client.get("/api/system/backup/export").content
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        db_bytes = zf.read("assistant/app.db")
+    with tempfile.NamedTemporaryFile(suffix=".db") as tmp:
+        tmp.write(db_bytes)
+        tmp.flush()
+        conn = sqlite3.connect(tmp.name)
+        row = conn.execute("SELECT value_json FROM app_settings WHERE key='ai_config'").fetchone()
+        conn.close()
+        assert json.loads(row[0])["api_key"] == ""
+
+    # 模拟一份带候选的 iOS 备份包导入桌面端,桌面端应能查到 AnalysisRun
+    m = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    doc = client.post(
+        "/api/documents/upload",
+        params={"member_id": m["id"]},
+        files=[("files", ("ios.pdf", io.BytesIO(b"%PDF-ios-cand"), "application/pdf"))],
+    ).json()["results"][0]["document"]
+    fake.set_ocr_text(doc["archive_document_id"], "检验报告 2026-11-10 协和医院\n肌酐 75 umol/L (41-81)")
+    client.post(f"/api/documents/{doc['id']}/analyze")
+    portable = client.post("/api/system/backup/export-portable", json={"password": ""}).content
+
+    # 删除本地记录后再导入,验证 AnalysisRun 被恢复
+    client.delete(f"/api/documents/{doc['id']}")
+    r = client.post(
+        "/api/system/backup/import-portable",
+        files={"file": ("ios.lma-backup", io.BytesIO(portable), "application/zip")},
+        data={"password": ""},
+    )
+    assert r.status_code == 200
+    runs = client.get(f"/api/documents/{doc['id']}/analysis").json()
+    assert len(runs) == 1
+    assert len(runs[0]["output"]["candidates"]) >= 1
+
+    # 验证过期会话会在新登录时被自动清理
+    with Session() as db:
+        db.add(
+            AuthSession(
+                id="expired-session-id",
+                csrf_token="expired-csrf",
+                expires_at=datetime.now(timezone.utc) - timedelta(hours=2),
+            )
+        )
+        db.commit()
+    client.post("/api/auth/login", json={"password": "strong-password-123"})
+    with Session() as db:
+        assert db.get(AuthSession, "expired-session-id") is None
+
+
+def test_unified_search_supports_doc_type_and_condition_filters(client_env):
+    client, fake, _ = client_env
+    m = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    cond = client.post("/api/conditions", json={"name": "糖尿病"}).json()
+    enc = client.post(
+        "/api/encounters",
+        json={"member_id": m["id"], "hospital": "协和医院", "diagnosis_text": "糖尿病复查"},
+    ).json()
+    client.post(f"/api/conditions/{cond['id']}/link", json={"target": "encounter", "target_id": enc["id"]})
+
+    d1 = client.post(
+        "/api/documents/upload",
+        params={"member_id": m["id"], "encounter_id": enc["id"], "document_type": "lab_report"},
+        files=[("files", ("血糖报告.pdf", io.BytesIO(b"%PDF-sugar"), "application/pdf"))],
+    ).json()["results"][0]["document"]
+    fake.set_ocr_text(d1["archive_document_id"], "协和医院 糖尿病 血糖报告")
+    client.post(f"/api/conditions/{cond['id']}/link", json={"target": "document", "target_id": d1["id"]})
+
+    res = client.get(
+        f"/api/search?q=血糖&member_id={m['id']}&document_type=lab_report&condition_id={cond['id']}"
+    ).json()
+    assert len(res["fulltext"]["items"]) == 1
+    assert res["fulltext"]["items"][0]["encounter_id"] == enc["id"]
+
+    res_other = client.get(
+        f"/api/search?q=血糖&member_id={m['id']}&document_type=invoice"
+    ).json()
+    assert res_other["fulltext"]["items"] == []
+
+
+def test_structured_search_does_not_leak_other_member_expenses(client_env):
+    """成员 B 无就诊记录时按 member_id 搜索,不得泄露成员 A 的费用。"""
+    client, fake, _ = client_env
+    m_a = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    m_b = client.post("/api/members", json={"display_name": "爸爸"}).json()
+
+    enc_a = client.post("/api/encounters", json={"member_id": m_a["id"], "hospital": "甲医院"}).json()
+    client.post(
+        "/api/expenses",
+        json={"encounter_id": enc_a["id"], "total_amount_cents": 88800, "expense_date": "2026-10-01"},
+    )
+
+    # 爸爸没有任何就诊,也不应搜出妈妈的费用
+    res_b = client.get(f"/api/search/structured?member_id={m_b['id']}").json()
+    assert res_b["expenses"] == []
+
+    # 爸爸有一张未归入就诊的已确认发票,应能被搜出且不含妈妈的费用
+    up = client.post(
+        "/api/documents/upload",
+        params={"member_id": m_b["id"]},
+        files=[("files", ("b_inv.pdf", io.BytesIO(b"%PDF-b-inv"), "application/pdf"))],
+    ).json()
+    doc_b = up["results"][0]["document"]
+    fake.set_ocr_text(doc_b["archive_document_id"], "门诊收费票据\n2026-10-05\n总费用:66.00元")
+    run = client.post(f"/api/documents/{doc_b['id']}/analyze").json()
+    client.post(f"/api/analysis-runs/{run['id']}/confirm-all")
+
+    res_b2 = client.get(f"/api/search/structured?member_id={m_b['id']}").json()
+    assert [e["total_amount_cents"] for e in res_b2["expenses"]] == [6600]
+
+
+def test_delete_member_handles_encounter_attached_doc_with_null_member(client_env):
+    """挂在成员就诊下但 member_id 为空的单据也不应阻塞删除成员。"""
+    client, _, Session = client_env
+    from app.models import DocumentRef
+
+    m = client.post("/api/members", json={"display_name": "临时成员"}).json()
+    enc = client.post("/api/encounters", json={"member_id": m["id"], "hospital": "甲医院"}).json()
+    with Session() as db:
+        db.add(
+            DocumentRef(
+                archive_backend="fake",
+                archive_document_id="orphan-1",
+                member_id=None,
+                encounter_id=enc["id"],
+                title="无成员单据",
+                sha256="deadbeef",
+            )
+        )
+        db.commit()
+    r = client.delete(f"/api/members/{m['id']}")
+    assert r.status_code == 200
+

@@ -159,11 +159,19 @@ def structured_search(
         xq = xq.filter(Expense.reimbursement_status == reimbursement_status)
     if unconfirmed_only:
         xq = xq.filter(Expense.is_confirmed.is_(False))
+    if member_id:
+        member_enc_sub = db.query(Encounter.id).filter(Encounter.member_id == member_id)
+        member_doc_sub = db.query(DocumentRef.id).filter(DocumentRef.member_id == member_id)
+        xq = xq.filter(
+            Expense.encounter_id.in_(member_enc_sub)
+            | (Expense.encounter_id.is_(None) & Expense.document_id.in_(member_doc_sub))
+        )
     if encounter_empty:
         expenses = []
+    elif encounter_filter_active:
+        xq = xq.filter(Expense.encounter_id.in_(enc_ids))
+        expenses = xq.order_by(Expense.expense_date.desc().nullslast()).limit(100).all()
     else:
-        if enc_ids:
-            xq = xq.filter(Expense.encounter_id.in_(enc_ids))
         expenses = xq.order_by(Expense.expense_date.desc().nullslast()).limit(100).all()
 
     return {
@@ -213,6 +221,8 @@ def unified_search(
     date_from: str | None = None,
     date_to: str | None = None,
     hospital: str | None = None,
+    condition_id: str | None = None,
+    document_type: str | None = None,
     db: Session = Depends(get_db),
     archive: DocumentArchiveAdapter = Depends(get_archive_adapter),
     _=Depends(require_auth),
@@ -220,14 +230,15 @@ def unified_search(
     """统一搜索:结构化 + 归档后端全文,分组展示,后端不可用时明确降级。"""
     structured = structured_search(
         member_id=member_id, date_from=date_from, date_to=date_to,
-        hospital=hospital or None, keyword=q or None, db=db, _=_,
+        hospital=hospital or None, condition_id=condition_id or None,
+        document_type=document_type or None, keyword=q or None, db=db, _=_,
     )
 
     fulltext: dict = {"available": True, "items": []}
     if q:
         try:
             result = archive.search_documents(q)
-            # 反查本地引用(按成员隔离),全文结果可跳回受保护预览
+            # 反查本地引用(按成员隔离),全文结果可跳回受保护预览或所属就诊
             ref_q = db.query(DocumentRef).filter(
                 DocumentRef.archive_document_id.in_(
                     [d.archive_document_id for d in result.items] or ["-"]
@@ -236,10 +247,21 @@ def unified_search(
             if member_id:
                 ref_q = ref_q.filter(DocumentRef.member_id == member_id)
             local_refs = {r.archive_document_id: r for r in ref_q}
+            cond_doc_ids: set[str] | None = None
+            if condition_id:
+                cond_doc_ids = {
+                    r[0] for r in db.query(DocumentCondition.document_id).filter(
+                        DocumentCondition.condition_id == condition_id
+                    )
+                }
             items = []
             for d in result.items:
                 ref = local_refs.get(d.archive_document_id)
                 if member_id and ref is None:
+                    continue
+                if document_type and (ref is None or ref.document_type != document_type):
+                    continue
+                if cond_doc_ids is not None and (ref is None or ref.id not in cond_doc_ids):
                     continue
                 eff_date = (
                     ref.document_date.date().isoformat()
@@ -258,6 +280,7 @@ def unified_search(
                     "title": d.title,
                     "document_date": eff_date,
                     "local_document_id": ref.id if ref else None,
+                    "encounter_id": ref.encounter_id if ref else None,
                 })
             fulltext["items"] = items
         except ArchiveUnavailableError:

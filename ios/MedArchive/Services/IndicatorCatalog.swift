@@ -1,6 +1,6 @@
 import Foundation
 
-struct IndicatorSeed: Sendable {
+struct IndicatorSeed: Codable, Sendable {
     let category: String
     let canonical: String
     let aliases: [String]
@@ -9,8 +9,24 @@ struct IndicatorSeed: Sendable {
 }
 
 enum IndicatorCatalog {
-    /// 常见中文检验项目标准名与别名表(医学通用术语与公开 LOINC 编码)
-    static let defaults: [IndicatorSeed] = [
+    /// 优先从与桌面端共享的 indicators.json 加载,确保双端指标词典单一数据源;
+    /// 若运行在无主 Bundle 资源的纯单元测试上下文,则回退内置副本。
+    static let defaults: [IndicatorSeed] = loadFromBundle() ?? fallbackDefaults
+
+    private static func loadFromBundle() -> [IndicatorSeed]? {
+        let bundles = [Bundle.main] + Bundle.allBundles
+        for bundle in bundles {
+            if let url = bundle.url(forResource: "indicators", withExtension: "json"),
+               let data = try? Data(contentsOf: url),
+               let parsed = try? JSONDecoder().decode([IndicatorSeed].self, from: data),
+               !parsed.isEmpty {
+                return parsed
+            }
+        }
+        return nil
+    }
+
+    private static let fallbackDefaults: [IndicatorSeed] = [
         .init(category: "血常规", canonical: "白细胞计数", aliases: ["WBC", "白细胞"], units: ["10^9/L"], loinc: "6690-2"),
         .init(category: "血常规", canonical: "红细胞计数", aliases: ["RBC", "红细胞"], units: ["10^12/L"], loinc: "789-8"),
         .init(category: "血常规", canonical: "血红蛋白", aliases: ["Hb", "HGB", "血色素"], units: ["g/L"], loinc: "718-7"),
@@ -38,7 +54,7 @@ enum IndicatorCatalog {
         .init(category: "血脂", canonical: "甘油三酯", aliases: ["TG"], units: ["mmol/L"], loinc: "14927-8"),
         .init(category: "血脂", canonical: "低密度脂蛋白胆固醇", aliases: ["LDL-C", "低密度脂蛋白"], units: ["mmol/L"], loinc: "22748-8"),
         .init(category: "血脂", canonical: "高密度脂蛋白胆固醇", aliases: ["HDL-C", "高密度脂蛋白"], units: ["mmol/L"], loinc: "14646-4"),
-        .init(category: "甲状腺功能", canonical: "促甲状腺激素", aliases: ["TSH"], units: ["mIU/L", "mU/L"], loinc: "3016-3"),
+        .init(category: "甲状腺功能", canonical: "促甲状腺激素", aliases: ["TSH"], units: ["mIU/L", "mU/L", "uIU/mL"], loinc: "3016-3"),
         .init(category: "甲状腺功能", canonical: "游离甲状腺素", aliases: ["FT4"], units: ["pmol/L"], loinc: "3024-7"),
         .init(category: "甲状腺功能", canonical: "游离三碘甲状腺原氨酸", aliases: ["FT3"], units: ["pmol/L"], loinc: "3053-6"),
     ]
