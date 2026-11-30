@@ -3,7 +3,12 @@ import Foundation
 private struct SharedRulesPayload: Codable {
     struct DocTypeRule: Codable { let type: String; let pattern: String }
     struct UnitFix: Codable { let pattern: String; let replacement: String }
-    struct ExpensePatterns: Codable { let total: String; let self_pay: String; let insurance: String }
+    struct ExpensePatterns: Codable {
+        let total_primary: String?
+        let total: String
+        let self_pay: String
+        let insurance: String
+    }
 
     let doc_type_rules: [DocTypeRule]
     let ocr_unit_fixes: [UnitFix]
@@ -14,7 +19,7 @@ private struct SharedRulesPayload: Codable {
 }
 
 /// 自研中文医疗单据解析器(无第三方 Copyleft 代码):
-/// 规则优先从与桌面端共享的 rules.json 加载,保证双端一致。
+/// 规则与指标词典从与桌面端共享的 rules.json / indicators.json 加载,保证双端解析一致。
 struct MedicalTextParser: Sendable {
 
     private static let sharedRules: SharedRulesPayload? = {
@@ -38,14 +43,14 @@ struct MedicalTextParser: Sendable {
         return [
             (rx(#"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单"#), .guidance),
             (rx(#"发票|收费票据|电子票据|缴费凭条|收费凭条|结算凭条|预交金|门诊收费|住院收费|费用清单|收费明细|结算单|缴费回执|支付凭证|门诊收据|住院收据|医疗收据"#), .invoice),
-            (rx(#"检验科报告|检验报告单|检验报告|化验单|检验单|检验结果报告"#), .labReport),
-            (rx(#"门诊病历|门诊记录|门急诊病历"#), .outpatientRecord),
+            (rx(#"检验科报告|检验报告单|检验报告|化验单|检验单|检验结果报告|临床检验报告|生化报告|血常规报告|尿常规报告"#), .labReport),
+            (rx(#"门诊病历|门诊记录|门急诊病历|体检报告|健康体检报告"#), .outpatientRecord),
             (rx(#"急诊病历|急诊记录"#), .emergencyRecord),
-            (rx(#"出院小结|出院记录|住院病历|入院记录|住院病案|出院诊断证明"#), .dischargeSummary),
-            (rx(#"处方笺|处方单|处方|医嘱单|医嘱"#), .prescription),
-            (rx(#"影像诊断报告|影像报告|CT报告|MRI报告|磁共振报告|超声检查报告|超声报告|彩超报告|X线报告|DR报告|心电图报告|内镜报告|胃镜报告|肠镜报告|磁共振|彩超|影像|CT|MRI|超声|X线"#), .imagingReport),
-            (rx(#"病理诊断报告|病理报告|病理检查|病理"#), .pathologyReport),
-            (rx(#"医保结算单|异地就医结算|报销单|理赔单|报销|医保结算|异地就医|理赔"#), .reimbursement),
+            (rx(#"出院小结|出院记录|住院病历|入院记录|住院病案|出院诊断证明|出院证明"#), .dischargeSummary),
+            (rx(#"处方笺|处方单|处方|医嘱单|医嘱|用药指导单"#), .prescription),
+            (rx(#"影像诊断报告|影像报告|CT报告|MRI报告|磁共振报告|超声检查报告|超声报告|彩超报告|B超报告|X线报告|DR报告|心电图报告|内镜报告|胃镜报告|肠镜报告|骨密度报告|磁共振|彩超|影像|CT|MRI|超声|X线"#), .imagingReport),
+            (rx(#"病理诊断报告|病理报告|病理检查|活检报告|病理"#), .pathologyReport),
+            (rx(#"医保结算单|异地就医结算|报销单|理赔单|理赔通知书|报销|医保结算|异地就医|理赔"#), .reimbursement),
         ]
     }()
 
@@ -54,54 +59,93 @@ struct MedicalTextParser: Sendable {
             return fixes.map { (rx($0.pattern, caseInsensitive: true), $0.replacement) }
         }
         return [
-            (rx(#"^(?:[O0]|\]O|10[24“"°*]?|1O)[\^⁹°*]?9/L$"#, caseInsensitive: true), "10^9/L"),
-            (rx(#"^(?:10[\^°*x×]?)?12/L$"#, caseInsensitive: true), "10^12/L"),
-            (rx(#"^(?:u|μ|µ)molML$"#, caseInsensitive: true), "umol/L"),
-            (rx(#"^mmolML$"#, caseInsensitive: true), "mmol/L"),
+            (rx(#"^(?:[x×*]\s*)?(?:[O0]|\]O|10[24“"°*]?|1O)[\^⁹°*]?9/[Ll]$"#, caseInsensitive: true), "10^9/L"),
+            (rx(#"^(?:[x×*]\s*)?(?:10[\^°*x×]?)?12/[Ll]$"#, caseInsensitive: true), "10^12/L"),
+            (rx(#"^(?:u|μ|µ)mo[l1][M/][Ll]$"#, caseInsensitive: true), "umol/L"),
+            (rx(#"^mmo[l1][M/][Ll]$"#, caseInsensitive: true), "mmol/L"),
+            (rx(#"^m[gq]/[Ll]$"#, caseInsensitive: true), "mg/L"),
             (rx(#"^mL/min/1\.73m[MAA]?[2²]$"#, caseInsensitive: true), "mL/min/1.73m^2"),
         ]
     }()
 
     private static let dateCore = #"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?"#
+    private static let compactDateCore = #"(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)"#
     private static let dateRegex = rx(dateCore)
     private static let labeledDateRegex = rx(
-        #"(?:报告日期|检验日期|采样日期|采样时间|核收日期|审核日期|就诊日期|门诊日期|看诊日期|开票日期|收费日期|结算日期|出院日期|检查日期|体检日期|打印日期|报告时间|标本接收时间|接收时间|(?<![出生])日期)[:：]?\s*"# + dateCore
+        #"(?:报告日期|检验日期|采样日期|采样时间|核收日期|审核日期|就诊日期|门诊日期|看诊日期|开票日期|收费日期|结算日期|缴费日期|出院日期|入院日期|检查日期|体检日期|开具日期|处方日期|挂号日期|报告时间|标本接收时间|接收时间|(?<![出生])日期)[:：]?\s*(?:"# + dateCore + "|" + compactDateCore + ")"
     )
-    private static let birthDateRegex = rx(#"(?:出生日期|出生年月|生日)[:：]?\s*"# + dateCore)
+    private static let printDateRegex = rx(#"(?:打印日期|打印时间)[:：]?\s*(?:"# + dateCore + "|" + compactDateCore + ")")
+    private static let birthDateRegex = rx(#"(?:出生日期|出生年月|生日)[:：]?\s*(?:"# + dateCore + "|" + compactDateCore + ")")
 
     private static let hospitalRegex = rx(
         #"[\p{Han}A-Za-z0-9]{2,24}(?:医院|卫生院|社区卫生服务中心|妇幼保健院|保健院|体检中心|健康管理中心|医学检验实验室|检验中心|门诊部|诊所|医疗中心)(?:[(（][\p{Han}A-Za-z0-9]{1,8}[)）])?"#
     )
-    private static let diagnosisRegex = rx(#"(?:初步诊断|临床诊断|出院诊断|诊断)[:：]\s*([^\n]+)"#)
+    private static let diagnosisRegex = rx(
+        #"(?:初步诊断|临床诊断|出院诊断|主要诊断|门急诊诊断|超声提示|彩超提示|影像印象|影像诊断|检查提示|检查结论|镜下诊断|病理诊断|体检结论|主要阳性发现|诊断)[:：]\s*([^\n]+)"#
+    )
 
-    // 两段式数值指标解析:支持 *中文名、PLT#/LYMPH%Y/RDW-CV 缩写、中文名与数值粘连、无单位列
+    // 复杂指标名支持：C反应蛋白、γ-谷氨酰转肽酶、25-羟维生素D、总胆固醇(TC)、糖类抗原125/19-9、维生素B12、细胞角蛋白19片段；
+    // 同时不吞掉紧贴在中文后的裸检测值(如 平均红细胞血红蛋白浓度295)
+    private static let nameCore = #"(?:糖类抗原\d{2,3}(?:-\d)?|(?:25|β2|α|γ|C|D)[\-\p{Han}A-Za-z()（）]{1,18}|[\p{Han}αβγ](?:[\p{Han}A-Za-zαβγ/\-()（）]|\d{1,2}(?=[\p{Han}])|(?<=[A-Za-zβα\-])\d{1,2}){0,20})"#
     private static let labHeadRegex = rx(
-        #"^(?:\d{1,3}\s+)?(?:([A-Za-z][A-Za-z0-9\-#%]{0,11})\s+\*?\s*([\p{Han}]{1,16})|\*?\s*([\p{Han}]{2,16}))(?:\s+([A-Za-z][A-Za-z0-9\-#%]{0,11}))?\s*[:：]?\s*([<>≤≥])?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
+        #"^(?:\d{1,3}\s+)?(?:([A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+\*?\s*("# + nameCore + #")|\*?\s*("# + nameCore + #"))(?:\s+([A-Za-z][A-Za-z0-9\-#%/()]{0,11}))?\s*[:：]?\s*([<>≤≥])?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
     )
     private static let enLabHeadRegex = rx(
-        #"^(?:\d{1,3}\s+)?([A-Za-z][A-Za-z0-9\-#%]{0,11})\s+([<>≤≥])?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
+        #"^(?:\d{1,3}\s+)?([A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+([<>≤≥])?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
     )
     private static let refInRestRegex = rx(#"([-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:[.,]\d+)?)"#)
+    private static let oneSidedRefRegex = rx(#"(<=|>=|<|>|≤|≥)\s*([-+]?\d+(?:[.,]\d+)?)"#)
     private static let unitTokenRegex = rx(#"^[a-zA-Zμµ/%\.\^°*×²⁹0-9\]\[“"()]+$"#)
-    private static let letterOrPercentRegex = rx(#"[a-zA-Zμ%]"#)
-    private static let flagOnlyTokens: Set<String> = ["↑", "↓", "+", "-", "*", "H", "L", "h", "l", "1", "I", "|", "!"]
+    private static let letterOrPercentRegex = rx(#"[a-zA-Zμµ%]"#)
+    private static let parensCodeRegex = rx(#"[（(]\s*([A-Za-z][A-Za-z0-9\-#%/]{0,11})\s*[)）]"#)
+
+    private static let flagOnlyTokens: Set<String> = ["↑", "↓", "↑↑", "↓↓", "+", "-", "*", "H", "L", "h", "l", "1", "I", "|", "!", "高", "低", "偏高", "偏低"]
+    private static let highFlags: Set<String> = ["↑", "↑↑", "H", "h", "+", "高", "偏高"]
+    private static let lowFlags: Set<String> = ["↓", "↓↓", "L", "l", "-", "低", "偏低"]
+    private static let singleCharUnits: Set<String> = ["s", "%"]
+
+    // 血压专用正则(如 血压 138/86 mmHg)
+    private static let bpRegex = rx(#"(?:血压|BP)\s*[:：]?\s*(\d{2,3})\s*/\s*(\d{2,3})\s*(?:mmHg)?"#, caseInsensitive: true)
 
     // 定性/文本检验结果(尿常规、乙肝五项、病原体、便常规等)
     private static let qualLineRegex = rx(
-        #"([A-Za-z][A-Za-z0-9\-]{1,10}\s+[\p{Han}]{2,14}|[\p{Han}]{2,14}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?)\s*[:：]?\s+(阴性(?:\(\-\))?|阳性(?:\(\+\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\-]{1,4}|\(\-\)|\(\+\)|\+\-|[1-4]\+)(?=\s|$)(?:\s+(阴性(?:\(\-\))?|正常|未检出|\(-\)))?"#
+        #"([A-Za-z][A-Za-z0-9\-]{1,10}\s+[\p{Han}]{2,14}|[\p{Han}][\p{Han}A-Za-z0-9\-()（）]{1,16}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?)\s*[:：]?\s+(阴性(?:\(\-\))?|阳性(?:\(\+\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\-]{1,4}|\(\-\)|\(\+\)|\+\-|[1-4]\+)(?=\s|$)(?:\s+(阴性(?:\(\-\))?|正常|未检出|\(-\)))?"#
     )
 
-    private static let totalRegex = rx(sharedRules?.expense_patterns.total ?? #"(?:总费用|费用合计|合计金额|金额合计(?:[（(]小写[）)])?|小写|总计|合计|总金额|实收金额|应收金额|缴费金额|支付金额|实付金额)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#)
-    private static let selfPayRegex = rx(sharedRules?.expense_patterns.self_pay ?? #"(?:个人自付|个人现金支付|个人自费|自付金额|自付|自费|现金支付|个人账户支付|个人医保账户支付|个账支付)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#)
-    private static let insuranceRegex = rx(sharedRules?.expense_patterns.insurance ?? #"(?:医保统筹基金支付|医保统筹支付|统筹基金支付|统筹支付|医保基金支付|医保支付|基本医疗统筹)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#)
+    // 复查 / 随访待办提取
+    private static let relativeTodoRegex = rx(
+        #"(?:建议|请于|需于|嘱)?\s*(\d{1,2}|[一二两三四五六七八九十半])\s*(天|日|周|星期|个月|月|年)\s*(?:后|内|左右)?\s*((?:复查|复诊|随访|回院|门诊随诊|再来院|拆线|换药)[^。；;\n]{0,24})"#
+    )
+    private static let datedTodoRegex = rx(
+        #"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?\s*(?:左右|前后)?\s*((?:门诊|回院|来院)?(?:复查|复诊|随访|拆线|换药|取报告)[^。；;\n]{0,24})"#
+    )
+    private static let cnNums: [String: Int] = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
+
+    private static let totalPrimaryRegex = rx(
+        sharedRules?.expense_patterns.total_primary ?? sharedRules?.expense_patterns.total
+        ?? #"(?:医疗费总额|费用总额|费用合计|总费用|金额合计(?:[（(]小写[）)])?|金额[（(]小写[）)]|合计金额|价税合计|总计金额|本次医疗费用|发生费用|总金额|实收金额|实付金额|缴费金额|支付金额)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#
+    )
+    private static let totalRegex = rx(
+        sharedRules?.expense_patterns.total
+        ?? #"(?:总费用|费用合计|合计金额|金额合计(?:[（(]小写[）)])?|小写|总计|合计|总金额|实收金额|应收金额|应付金额|缴费金额|本次缴费|支付金额|实付金额|消费金额|总收费)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#
+    )
+    private static let selfPayRegex = rx(
+        sharedRules?.expense_patterns.self_pay
+        ?? #"(?:个人现金支付|本次现金支付|个人自付|个人自费|个人支付|个人负担|自付金额|自费金额|自付一|自付二|现金自付|现金支付|个人医保账户支付|个人账户支付|医保个人账户|个账支付|微信支付|支付宝支付|自付|自费)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#
+    )
+    private static let insuranceRegex = rx(
+        sharedRules?.expense_patterns.insurance
+        ?? #"(?:医保统筹基金支付|医保统筹支付|统筹基金支付|基本医疗统筹|大病保险支付|医保基金支付|基金支付|医保报销|统筹支付|统筹基金|医保支付|医疗救助|商保理赔|报销金额)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#
+    )
 
     private static let noiseTokens: [String] = sharedRules?.noise_lab_tokens ?? [
         "日期", "时间", "年龄", "条码", "编号", "序号", "参考范围", "参考值", "门诊号", "住院号", "病历号",
         "电话", "结果", "提示", "项目", "单位", "诊断", "检查", "姓名", "性别", "科室", "床号", "标本", "样本",
         "患者", "医保", "采血管", "血凝管", "抗凝管", "促凝管", "试管", "医师", "医生", "送检", "用法", "用量",
+        "发票", "票据", "代码", "校验码", "流水号",
     ]
     private static let vitalNames: Set<String> = Set(sharedRules?.vital_names ?? [
-        "bp", "血压", "收缩压", "舒张压", "脉搏", "心率", "体温", "呼吸",
+        "bp", "血压", "脉搏", "心率", "体温", "呼吸",
     ])
     private static let drugSuffixes: [String] = sharedRules?.drug_form_suffixes ?? [
         "片", "胶囊", "颗粒", "丸", "散", "膏", "栓", "口服液", "注射液", "注射用", "针", "喷雾", "滴眼液", "滴鼻液", "洗剂", "贴剂", "混悬液", "糖浆", "管",
@@ -115,6 +159,11 @@ struct MedicalTextParser: Sendable {
 
     private static func cleanYuan(_ raw: String) -> String {
         raw.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func decimalValue(_ raw: String?) -> Decimal? {
+        guard let raw else { return nil }
+        return Decimal(string: cleanYuan(raw))
     }
 
     private func detectDocType(in text: String) -> (DocumentKind, String)? {
@@ -146,6 +195,11 @@ struct MedicalTextParser: Sendable {
                 return (iso, text.substring(nsRange: m.range))
             }
         }
+        for m in Self.printDateRegex.matches(in: text, range: text.fullNSRange) {
+            if let iso = Self.buildISODate(match: m, in: text) {
+                return (iso, text.substring(nsRange: m.range))
+            }
+        }
         let birthRanges = Self.birthDateRegex.matches(in: text, range: text.fullNSRange).map(\.range)
         for m in Self.dateRegex.matches(in: text, range: text.fullNSRange) {
             let insideBirth = birthRanges.contains { br in
@@ -160,11 +214,128 @@ struct MedicalTextParser: Sendable {
     }
 
     private static func buildISODate(match m: NSTextCheckingResult, in text: String) -> String? {
-        guard let y = Int(text.substring(nsRange: m.range(at: 1))),
-              let mo = Int(text.substring(nsRange: m.range(at: 2))),
-              let d = Int(text.substring(nsRange: m.range(at: 3))),
-              (1...12).contains(mo), (1...31).contains(d) else { return nil }
+        var nums: [Int] = []
+        for idx in 1..<m.numberOfRanges {
+            let r = m.range(at: idx)
+            if r.location != NSNotFound, let n = Int(text.substring(nsRange: r)) {
+                nums.append(n)
+            }
+        }
+        guard nums.count >= 3 else { return nil }
+        let (y, mo, d) = (nums[0], nums[1], nums[2])
+        guard (2000...2099).contains(y), (1...12).contains(mo), (1...31).contains(d) else { return nil }
         return String(format: "%04d-%02d-%02d", y, mo, d)
+    }
+
+    private static func pickBestAmount(_ regex: NSRegularExpression, in text: String, preferLast: Bool) -> (String, String)? {
+        let matches = regex.matches(in: text, range: text.fullNSRange)
+        guard !matches.isEmpty else { return nil }
+        let nonZero = matches.filter { m in
+            let v = decimalValue(text.substring(nsRange: m.range(at: 1))) ?? 0
+            return v > 0
+        }
+        let pool = nonZero.isEmpty ? matches : nonZero
+        guard let chosen = preferLast ? pool.last : pool.first else { return nil }
+        return (cleanYuan(text.substring(nsRange: chosen.range(at: 1))), text.substring(nsRange: chosen.range))
+    }
+
+    private func extractExpense(in text: String) -> ParsedCandidate? {
+        let totalPick = Self.pickBestAmount(Self.totalPrimaryRegex, in: text, preferLast: true)
+            ?? Self.pickBestAmount(Self.totalRegex, in: text, preferLast: true)
+        let selfPick = Self.pickBestAmount(Self.selfPayRegex, in: text, preferLast: true)
+        let insPick = Self.pickBestAmount(Self.insuranceRegex, in: text, preferLast: true)
+
+        var snippets: [String] = []
+        var totalStr = totalPick?.0
+        if let t = totalPick { snippets.append(t.1) }
+        if let s = selfPick { snippets.append(s.1) }
+        if let i = insPick { snippets.append(i.1) }
+
+        if totalStr == nil {
+            let ds = Self.decimalValue(selfPick?.0)
+            let di = Self.decimalValue(insPick?.0)
+            if let ds, let di {
+                totalStr = NSDecimalNumber(decimal: ds + di).stringValue
+            } else if let ds, ds > 0 {
+                totalStr = selfPick?.0
+            } else if let di, di > 0 {
+                totalStr = insPick?.0
+            } else {
+                return nil
+            }
+        }
+        return ParsedCandidate(
+            kind: .expense, provider: "swift_rules",
+            amountYuan: totalStr,
+            selfPayYuan: selfPick?.0,
+            insurancePaidYuan: insPick?.0,
+            snippet: snippets.joined(separator: "; ")
+        )
+    }
+
+    private func extractActionItems(in text: String, baseDateISO: String?) -> [ParsedCandidate] {
+        let baseDate = baseDateISO.flatMap { CachedDateFormatters.parseISODate($0) }
+        var out: [ParsedCandidate] = []
+        var seen = Set<String>()
+        let cal = Calendar.current
+
+        let disclaimerWords = ["如有疑问", "有疑问", "有异议", "对本标本", "本标本负责", "仅对本次", "结果仅对", "免责"]
+
+        for m in Self.relativeTodoRegex.matches(in: text, range: text.fullNSRange) {
+            if let r = Range(m.range, in: text) {
+                let prefixStart = text.index(r.lowerBound, offsetBy: -24, limitedBy: text.startIndex) ?? text.startIndex
+                let prefixCtx = String(text[prefixStart..<r.lowerBound])
+                if disclaimerWords.contains(where: { prefixCtx.contains($0) }) { continue }
+            }
+            let rawNum = text.substring(nsRange: m.range(at: 1))
+            let unit = text.substring(nsRange: m.range(at: 2))
+            let action = text.substring(nsRange: m.range(at: 3)).trimmingCharacters(in: CharacterSet(charactersIn: " ，,、:："))
+            guard action.count >= 2 else { continue }
+            let title = action.hasPrefix(rawNum) ? action : "\(rawNum)\(unit)后\(action)"
+            guard seen.insert(title).inserted else { continue }
+
+            var dueStr: String?
+            if let baseDate {
+                var days = 0
+                if rawNum == "半" {
+                    days = unit.contains("月") ? 15 : (unit == "年" ? 180 : 3)
+                } else if let n = Int(rawNum) ?? Self.cnNums[rawNum], n > 0 {
+                    switch unit {
+                    case "天", "日": days = n
+                    case "周", "星期": days = n * 7
+                    case "个月", "月": days = n * 30
+                    case "年": days = n * 365
+                    default: days = 0
+                    }
+                }
+                if days > 0, let d = cal.date(byAdding: .day, value: days, to: baseDate) {
+                    dueStr = d.medicalDateString
+                }
+            }
+            let kind = action.contains("复查") ? ActionKind.exam.rawValue : ActionKind.followup.rawValue
+            out.append(ParsedCandidate(
+                kind: .actionItem, provider: "swift_rules",
+                dateString: dueStr, name: String(title.prefix(60)),
+                actionType: kind, snippet: text.substring(nsRange: m.range)
+            ))
+        }
+
+        for m in Self.datedTodoRegex.matches(in: text, range: text.fullNSRange) {
+            guard let iso = Self.buildISODate(match: m, in: text) else { continue }
+            let action = text.substring(nsRange: m.range(at: 4)).trimmingCharacters(in: CharacterSet(charactersIn: " ，,、:："))
+            guard action.count >= 2, seen.insert(action).inserted else { continue }
+            let kind: String
+            if action.contains("复查") { kind = ActionKind.exam.rawValue }
+            else if action.contains("取报告") { kind = ActionKind.document.rawValue }
+            else { kind = ActionKind.followup.rawValue }
+            out.append(ParsedCandidate(
+                kind: .actionItem, provider: "swift_rules",
+                dateString: iso, name: String(action.prefix(60)),
+                actionType: kind, snippet: text.substring(nsRange: m.range)
+            ))
+        }
+
+        return out
     }
 
     func parse(text: String) -> [ParsedCandidate] {
@@ -180,7 +351,8 @@ struct MedicalTextParser: Sendable {
             ))
         }
 
-        if let (iso, snippet) = extractDocDate(in: trimmed) {
+        let detectedDate = extractDocDate(in: trimmed)
+        if let (iso, snippet) = detectedDate {
             out.append(ParsedCandidate(
                 kind: .date, provider: "swift_rules",
                 dateString: iso, snippet: snippet
@@ -193,6 +365,31 @@ struct MedicalTextParser: Sendable {
         }
 
         var seenLineKeys = Set<String>()
+
+        // 血压专用提取(如 血压 138/86 mmHg → 收缩压 138 + 舒张压 86)
+        for bpm in Self.bpRegex.matches(in: trimmed, range: trimmed.fullNSRange) {
+            guard let sbp = Int(trimmed.substring(nsRange: bpm.range(at: 1))),
+                  let dbp = Int(trimmed.substring(nsRange: bpm.range(at: 2))),
+                  (60...260).contains(sbp), (30...160).contains(dbp), sbp > dbp else { continue }
+            let snip = trimmed.substring(nsRange: bpm.range)
+            for (cname, val, lo, hi, loinc) in [
+                ("收缩压", Double(sbp), 90.0, 140.0, "8480-6"),
+                ("舒张压", Double(dbp), 60.0, 90.0, "8462-4"),
+            ] {
+                let key = "num|\(cname)|\(val)|mmHg"
+                guard seenLineKeys.insert(key).inserted else { continue }
+                let flag: String? = val >= hi ? "↑" : (val < lo ? "↓" : nil)
+                out.append(ParsedCandidate(
+                    kind: .observation, provider: "swift_rules",
+                    name: cname, rawName: cname,
+                    valueNumeric: val, unit: "mmHg",
+                    referenceLow: lo, referenceHigh: hi,
+                    referenceText: "\(Int(lo))-\(Int(hi))",
+                    loinc: loinc, flag: flag, snippet: snip
+                ))
+            }
+        }
+
         for rawLine in trimmed.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard line.count >= 4, line.count <= 320 else { continue }
@@ -217,39 +414,27 @@ struct MedicalTextParser: Sendable {
             }
         }
 
-        if let tm = Self.totalRegex.firstMatch(in: trimmed, range: trimmed.fullNSRange) {
-            var snippets = [trimmed.substring(nsRange: tm.range)]
-            var selfPay: String?
-            var insurance: String?
-            if let sm = Self.selfPayRegex.firstMatch(in: trimmed, range: trimmed.fullNSRange) {
-                selfPay = Self.cleanYuan(trimmed.substring(nsRange: sm.range(at: 1)))
-                snippets.append(trimmed.substring(nsRange: sm.range))
-            }
-            if let im = Self.insuranceRegex.firstMatch(in: trimmed, range: trimmed.fullNSRange) {
-                insurance = Self.cleanYuan(trimmed.substring(nsRange: im.range(at: 1)))
-                snippets.append(trimmed.substring(nsRange: im.range))
-            }
-            out.append(ParsedCandidate(
-                kind: .expense, provider: "swift_rules",
-                amountYuan: Self.cleanYuan(trimmed.substring(nsRange: tm.range(at: 1))),
-                selfPayYuan: selfPay, insurancePaidYuan: insurance,
-                snippet: snippets.joined(separator: "; ")
-            ))
+        if let expense = extractExpense(in: trimmed) {
+            out.append(expense)
         }
 
+        var seenConds = Set<String>()
         for m in Self.diagnosisRegex.matches(in: trimmed, range: trimmed.fullNSRange) {
             let body = trimmed.substring(nsRange: m.range(at: 1))
             let cleaned = body.replacingOccurrences(of: #"\d+\s*[\.、]"#, with: ";", options: .regularExpression)
-            for part in cleaned.split(whereSeparator: { ";；,，、\n".contains($0) }) {
+            for part in cleaned.split(whereSeparator: { ";；,，、。\n".contains($0) }) {
                 let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                if (2...24).contains(name.count) {
+                if (2...28).contains(name.count),
+                   !Self.noiseTokens.contains(where: { name.contains($0) }),
+                   seenConds.insert(name).inserted {
                     out.append(ParsedCandidate(
-                        kind: .conditionLink, provider: "swift_rules", name: name, snippet: body
+                        kind: .conditionLink, provider: "swift_rules", name: name, snippet: String(body.prefix(120))
                     ))
                 }
             }
         }
 
+        out.append(contentsOf: extractActionItems(in: trimmed, baseDateISO: detectedDate?.0))
         return out
     }
 
@@ -259,7 +444,6 @@ struct MedicalTextParser: Sendable {
         var ineq = ""
         var valStr = ""
         var rest = ""
-        var nextSegment: Substring = ""
 
         if let m = Self.labHeadRegex.firstMatch(in: line, range: line.fullNSRange) {
             let c1 = m.range(at: 1).location != NSNotFound ? line.substring(nsRange: m.range(at: 1)) : ""
@@ -271,35 +455,29 @@ struct MedicalTextParser: Sendable {
             ineq = m.range(at: 5).location != NSNotFound ? line.substring(nsRange: m.range(at: 5)) : ""
             valStr = line.substring(nsRange: m.range(at: 6))
             rest = line.substring(nsRange: m.range(at: 7))
-            if let rm = Self.refInRestRegex.firstMatch(in: rest, range: rest.fullNSRange),
-               let rr = Range(rm.range, in: rest) {
-                nextSegment = rest[rr.upperBound...]
-            }
         } else if let em = Self.enLabHeadRegex.firstMatch(in: line, range: line.fullNSRange) {
             code = line.substring(nsRange: em.range(at: 1))
             cname = code
             ineq = em.range(at: 2).location != NSNotFound ? line.substring(nsRange: em.range(at: 2)) : ""
             valStr = line.substring(nsRange: em.range(at: 3))
             rest = line.substring(nsRange: em.range(at: 4))
-            if let rm = Self.refInRestRegex.firstMatch(in: rest, range: rest.fullNSRange),
-               let rr = Range(rm.range, in: rest) {
-                nextSegment = rest[rr.upperBound...]
-            }
         } else {
             return nil
         }
 
+        let (unitRaw, refLow, refHigh, refText, explicitFlag, nextSegment) = Self.parseRest(rest)
+        let seed = Self.matchIndicatorSeed(code: code.isEmpty ? nil : code, name: cname, unit: unitRaw)
         let lowerName = cname.lowercased()
-        if Self.vitalNames.contains(lowerName)
+        if seed == nil && (
+            Self.vitalNames.contains(lowerName)
             || Self.noiseTokens.contains(where: { cname.contains($0) })
-            || Self.drugSuffixes.contains(where: { cname.hasSuffix($0) }) {
+            || Self.drugSuffixes.contains(where: { cname.hasSuffix($0) })
+        ) {
             return nil
         }
         guard let valueNum = Double(valStr.replacingOccurrences(of: ",", with: ".")) else { return nil }
 
-        let (unitRaw, refLow, refHigh, refText, explicitFlag) = Self.parseRest(rest)
-        let hasRef = refLow != nil && refHigh != nil
-        let seed = Self.matchIndicatorSeed(code: code.isEmpty ? nil : code, name: cname)
+        let hasRef = refLow != nil || refHigh != nil
         guard unitRaw != nil || hasRef else { return nil }
         if docKind != .labReport && !hasRef && seed == nil {
             return nil
@@ -311,11 +489,10 @@ struct MedicalTextParser: Sendable {
             unit = onlyUnit
         }
 
-        // 有数值参考上下限时以实际数值比较为准,避免 OCR 把 ↓ 误识为 +/1 导致方向反判
         var flag = explicitFlag
-        if let low = refLow, let high = refHigh {
-            if valueNum > high { flag = "↑" }
-            else if valueNum < low { flag = "↓" }
+        if hasRef {
+            if let high = refHigh, valueNum > high { flag = "↑" }
+            else if let low = refLow, valueNum < low { flag = "↓" }
             else if let f = flag, ["+", "1", "I", "l", "|", "!"].contains(f) { flag = nil }
         }
 
@@ -333,7 +510,35 @@ struct MedicalTextParser: Sendable {
         return (cand, nextSegment)
     }
 
-    private static func parseRest(_ rest: String) -> (unit: String?, low: Double?, high: Double?, refText: String?, flag: String?) {
+    private static func isValidUnitToken(_ tok: String) -> Bool {
+        if tok.isEmpty || flagOnlyTokens.contains(tok) { return false }
+        if singleCharUnits.contains(tok) { return true }
+        if tok.hasPrefix("/") { return false }
+        return unitTokenRegex.firstMatch(in: tok, range: tok.fullNSRange) != nil
+            && letterOrPercentRegex.firstMatch(in: tok, range: tok.fullNSRange) != nil
+    }
+
+    private static func extractUnitAndFlag(from between: String, initialFlag: String?) -> (String?, String?) {
+        let trimSet = CharacterSet(charactersIn: "()（）•·,，")
+        let tokens = between.split(whereSeparator: \.isWhitespace).map {
+            $0.trimmingCharacters(in: trimSet)
+        }.filter { !$0.isEmpty }
+        var unit: String?
+        var flag = initialFlag
+        for tok in tokens {
+            if flagOnlyTokens.contains(tok) {
+                if highFlags.contains(tok) { flag = flag ?? "↑" }
+                else if lowFlags.contains(tok) { flag = flag ?? "↓" }
+                continue
+            }
+            if unit == nil && isValidUnitToken(tok) {
+                unit = tok
+            }
+        }
+        return (unit, flag)
+    }
+
+    private static func parseRest(_ rest: String) -> (unit: String?, low: Double?, high: Double?, refText: String?, flag: String?, next: Substring) {
         var s = rest.trimmingCharacters(in: .whitespaces)
         var explicitFlag: String?
         if let first = s.first, first == "↑" || first == "↓" {
@@ -341,40 +546,32 @@ struct MedicalTextParser: Sendable {
             s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
         }
 
-        if let rm = refInRestRegex.firstMatch(in: s, range: s.fullNSRange) {
-            let betweenRaw = String(s[s.startIndex..<Range(rm.range, in: s)!.lowerBound])
-            let between = betweenRaw.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "•·\t")))
+        let rm = refInRestRegex.firstMatch(in: s, range: s.fullNSRange)
+        let om = oneSidedRefRegex.firstMatch(in: s, range: s.fullNSRange)
+
+        if let rm, om == nil || rm.range.location <= om!.range.location, let rr = Range(rm.range, in: s) {
+            let between = String(s[s.startIndex..<rr.lowerBound])
             let lowRaw = s.substring(nsRange: rm.range(at: 1)).replacingOccurrences(of: ",", with: ".")
             let highRaw = s.substring(nsRange: rm.range(at: 2)).replacingOccurrences(of: ",", with: ".")
-            let low = Double(lowRaw)
-            let high = Double(highRaw)
-            let refText = "\(lowRaw)-\(highRaw)"
-            if flagOnlyTokens.contains(between) {
-                if ["↑", "H", "+"].contains(between) { explicitFlag = explicitFlag ?? "↑" }
-                else if ["↓", "L", "-"].contains(between) { explicitFlag = explicitFlag ?? "↓" }
-                return (nil, low, high, refText, explicitFlag)
-            }
-            if !between.isEmpty,
-               unitTokenRegex.firstMatch(in: between, range: between.fullNSRange) != nil,
-               letterOrPercentRegex.firstMatch(in: between, range: between.fullNSRange) != nil {
-                return (between, low, high, refText, explicitFlag)
-            }
-            return (nil, low, high, refText, explicitFlag)
+            let (unit, flag) = extractUnitAndFlag(from: between, initialFlag: explicitFlag)
+            return (unit, Double(lowRaw), Double(highRaw), "\(lowRaw)-\(highRaw)", flag, s[rr.upperBound...])
         }
 
-        var tokens = s.split(whereSeparator: \.isWhitespace).map {
-            $0.trimmingCharacters(in: CharacterSet(charactersIn: "()（）•·"))
+        if let om, let or = Range(om.range, in: s) {
+            let between = String(s[s.startIndex..<or.lowerBound])
+            let op = s.substring(nsRange: om.range(at: 1))
+            let boundRaw = s.substring(nsRange: om.range(at: 2)).replacingOccurrences(of: ",", with: ".")
+            let bound = Double(boundRaw)
+            let (unit, flag) = extractUnitAndFlag(from: between, initialFlag: explicitFlag)
+            if ["<", "<=", "≤"].contains(op) {
+                return (unit, nil, bound, "\(op)\(boundRaw)", flag, s[or.upperBound...])
+            }
+            return (unit, bound, nil, "\(op)\(boundRaw)", flag, s[or.upperBound...])
         }
-        if let first = tokens.first, flagOnlyTokens.contains(first), tokens.count >= 2 {
-            tokens.removeFirst()
-        }
-        if let tok = tokens.first,
-           !tok.hasPrefix("/"),
-           unitTokenRegex.firstMatch(in: tok, range: tok.fullNSRange) != nil,
-           letterOrPercentRegex.firstMatch(in: tok, range: tok.fullNSRange) != nil {
-            return (tok, nil, nil, nil, explicitFlag)
-        }
-        return (nil, nil, nil, nil, explicitFlag)
+
+        let head3 = s.split(whereSeparator: \.isWhitespace).prefix(3).joined(separator: " ")
+        let (unit, flag) = extractUnitAndFlag(from: head3, initialFlag: explicitFlag)
+        return (unit, nil, nil, nil, flag, "")
     }
 
     private func buildQualitativeObservation(match m: NSTextCheckingResult, in line: String) -> ParsedCandidate? {
@@ -398,25 +595,71 @@ struct MedicalTextParser: Sendable {
         )
     }
 
-    static func matchIndicatorSeed(code: String?, name: String?) -> IndicatorSeed? {
-        if let code {
-            let c = code.trimmingCharacters(in: .whitespaces).lowercased()
-            for seed in IndicatorCatalog.defaults {
+    private static func stripParensCode(_ name: String) -> (outer: String, code: String?) {
+        guard let m = parensCodeRegex.firstMatch(in: name, range: name.fullNSRange),
+              let r = Range(m.range, in: name) else {
+            return (name.trimmingCharacters(in: .whitespaces), nil)
+        }
+        let code = name.substring(nsRange: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+        let outer = (String(name[..<r.lowerBound]) + String(name[r.upperBound...])).trimmingCharacters(in: .whitespaces)
+        return (outer.isEmpty ? name.trimmingCharacters(in: .whitespaces) : outer, code)
+    }
+
+    static func matchIndicatorSeed(code: String?, name: String?, unit: String? = nil) -> IndicatorSeed? {
+        func matches(for key: String) -> [IndicatorSeed] {
+            let k = key.trimmingCharacters(in: .whitespaces).lowercased()
+            guard !k.isEmpty else { return [] }
+            return IndicatorCatalog.defaults.filter { seed in
                 let names = ([seed.canonical] + seed.aliases).map { $0.lowercased() }
-                if names.contains(c) { return seed }
+                return names.contains(k)
             }
         }
+        func pick(_ hits: [IndicatorSeed]) -> IndicatorSeed? {
+            guard !hits.isEmpty else { return nil }
+            if hits.count == 1 { return hits[0] }
+            if let unit, !unit.isEmpty {
+                let uNorm = normalizeUnit(unit, name: "").lowercased()
+                if let matched = hits.first(where: { seed in
+                    seed.units.contains { $0.lowercased() == uNorm }
+                }) {
+                    return matched
+                }
+            }
+            return hits[0]
+        }
+
+        var resolvedCode = code
+        // 1. 优先用含中文的完整名/去括号名精确匹配(区分 PCT 血小板比积 vs 降钙素原、TG 甘油三酯 vs 甲状腺球蛋白)
         if let name {
-            let full = name.trimmingCharacters(in: .whitespaces).lowercased()
+            let (outer, parenCode) = stripParensCode(name)
+            for cand in [name.trimmingCharacters(in: .whitespaces), outer] {
+                if cand.range(of: #"\p{Han}"#, options: .regularExpression) != nil,
+                   let picked = pick(matches(for: cand)) {
+                    return picked
+                }
+            }
+            if resolvedCode == nil || resolvedCode?.isEmpty == true {
+                resolvedCode = parenCode
+            }
+        }
+
+        // 2. 按英文缩写匹配(区分 RDW-CV/RDW-SD、EO%/EO#),多义缩写用单位消歧
+        if let resolvedCode, let picked = pick(matches(for: resolvedCode)) {
+            return picked
+        }
+
+        // 3. 兜底:完整名与分词匹配
+        if let name {
+            if let picked = pick(matches(for: name)) { return picked }
             let tokens = name
                 .replacingOccurrences(of: "(", with: " ")
                 .replacingOccurrences(of: ")", with: " ")
+                .replacingOccurrences(of: "（", with: " ")
+                .replacingOccurrences(of: "）", with: " ")
                 .split(whereSeparator: \.isWhitespace)
-                .map { String($0).lowercased() }
-            for seed in IndicatorCatalog.defaults {
-                let names = ([seed.canonical] + seed.aliases).map { $0.lowercased() }
-                if names.contains(full) { return seed }
-                if tokens.contains(where: { names.contains($0) }) { return seed }
+                .map(String.init)
+            for tok in tokens {
+                if let picked = pick(matches(for: tok)) { return picked }
             }
         }
         return nil
@@ -442,8 +685,9 @@ struct MedicalTextParser: Sendable {
 
 private extension String {
     var fullNSRange: NSRange { NSRange(startIndex..<endIndex, in: self) }
+
     func substring(nsRange: NSRange) -> String {
-        guard let range = Range(nsRange, in: self) else { return "" }
-        return String(self[range])
+        guard let r = Range(nsRange, in: self) else { return "" }
+        return String(self[r])
     }
 }

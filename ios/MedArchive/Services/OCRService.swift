@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import PDFKit
@@ -39,15 +40,31 @@ struct OCRService: Sendable {
     /// 扫描版长 PDF 最多识别页数(覆盖常规体检报告/出院病案,同时控制单次耗时与内存)
     static let maxVisionPDFPages = 30
 
-    /// 将相册/外部导入的 HEIC / PNG / 超大照片统一转为标准 JPEG(保留 EXIF 方向、限制最大边 3200px),
-    /// 避免把 HEIC 字节存成 .jpg 导致导出到桌面浏览器/Paperless 预览或 OCR 失败。
+    /// 将相册/外部导入的 HEIC / PNG / 超大照片统一转为标准 JPEG(保留 EXIF 方向):
+    /// 普通照片限制最大边 3200px;微信小程序超长竖图(高宽比 > 2.4)按宽度<=1800px、高度<=12000px 保留清晰字号,
+    /// 避免长截图被压窄成糊图导致分片 OCR 失真。
     static func normalizePhotoToJPEG(_ data: Data, maxPixelSize: Int = 3200, quality: CGFloat = 0.88) -> Data? {
         guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        var effectiveMax = maxPixelSize
+        if let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+           let pw = props[kCGImagePropertyPixelWidth] as? Int,
+           let ph = props[kCGImagePropertyPixelHeight] as? Int,
+           pw > 0, ph > 0 {
+            let orient = (props[kCGImagePropertyOrientation] as? Int) ?? 1
+            let isSwapped = (5...8).contains(orient)
+            let w = isSwapped ? ph : pw
+            let h = isSwapped ? pw : ph
+            if Double(h) / Double(w) > 2.4 && h > maxPixelSize {
+                let targetW = min(w, 1800)
+                let scaledH = Int(Double(h) * (Double(targetW) / Double(w)))
+                effectiveMax = min(max(scaledH, maxPixelSize), 12000)
+            }
+        }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: false,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceThumbnailMaxPixelSize: effectiveMax,
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
         let out = NSMutableData()
@@ -232,7 +249,102 @@ struct OCRService: Sendable {
         return img.cgImage
     }
 
+    /// 医疗高频词汇表(注入 Apple Vision customWords,显著降低 10^9/L、HbA1c、umol/L 等误识率)
+    static let medicalCustomWords: [String] = {
+        var words: Set<String> = [
+            "10^9/L", "10^12/L", "mmol/L", "umol/L", "mg/L", "g/L", "U/L", "U/mL",
+            "ng/mL", "pg/mL", "mIU/L", "uIU/mL", "IU/mL", "mmHg", "fL", "pg",
+            "阴性", "阳性", "弱阳性", "未检出", "参考值", "参考范围", "检验科报告单",
+            "费用合计", "医疗费总额", "统筹基金支付", "个人自付", "超声提示", "影像印象",
+        ]
+        for seed in IndicatorCatalog.defaults {
+            words.insert(seed.canonical)
+            for alias in seed.aliases { words.insert(alias) }
+            for u in seed.units { words.insert(u) }
+        }
+        return Array(words)
+    }()
+
+    /// 复用单个 CIContext 避免批量 OCR 时反复创建销毁 Metal 上下文
+    private static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    /// 对淡字热敏纸/低对比度照片做轻量对比度与锐化增强(仅作用于 OCR 内存副本,不改用户原图)
+    static func enhanceImageForOCR(_ cgImage: CGImage) -> CGImage {
+        let ciImage = CIImage(cgImage: cgImage)
+        guard let colorFilter = CIFilter(name: "CIColorControls") else { return cgImage }
+        colorFilter.setValue(ciImage, forKey: kCIInputImageKey)
+        colorFilter.setValue(1.12, forKey: kCIInputContrastKey)
+        colorFilter.setValue(0.0, forKey: kCIInputSaturationKey)
+        guard let contrasted = colorFilter.outputImage else { return cgImage }
+        let sharpened: CIImage
+        if let sharp = CIFilter(name: "CISharpenLuminance") {
+            sharp.setValue(contrasted, forKey: kCIInputImageKey)
+            sharp.setValue(0.35, forKey: kCIInputSharpnessKey)
+            sharpened = sharp.outputImage ?? contrasted
+        } else {
+            sharpened = contrasted
+        }
+        return sharedCIContext.createCGImage(sharpened, from: sharpened.extent) ?? cgImage
+    }
+
+    /// 合并长截图相邻分片的重叠行:匹配上一片末尾与下一片开头的最长连续重叠段,避免误删非重叠表头行。
+    static func mergeTiledTexts(_ chunks: [String]) -> String {
+        var mergedLines: [String] = []
+        for chunk in chunks {
+            let lines = chunk.components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            if mergedLines.isEmpty {
+                mergedLines = lines
+                continue
+            }
+            let maxOverlap = min(8, mergedLines.count, lines.count)
+            var overlapLen = 0
+            if maxOverlap > 0 {
+                for len in stride(from: maxOverlap, through: 1, by: -1) {
+                    if Array(mergedLines.suffix(len)) == Array(lines.prefix(len)) {
+                        overlapLen = len
+                        break
+                    }
+                }
+            }
+            mergedLines.append(contentsOf: lines.dropFirst(overlapLen))
+        }
+        return mergedLines.joined(separator: "\n")
+    }
+
+    private func recognizeImageMaybeTiled(_ cgImage: CGImage) async throws -> String {
+        let w = cgImage.width
+        let h = cgImage.height
+        // 超长竖图(如微信小程序长报告截图,高宽比 > 2.4 且高度 > 2600px)自动按带重叠的分片识别再拼接,
+        // 避免整图塞给 Vision 被压缩成糊图导致丢字。
+        if w > 0, h > 2600, Double(h) / Double(w) > 2.4 {
+            let tileH = max(Int(Double(w) * 1.8), 1600)
+            let overlap = 180
+            var y = 0
+            var chunks: [String] = []
+            while y < h {
+                let sliceH = min(tileH, h - y)
+                let rect = CGRect(x: 0, y: y, width: w, height: sliceH)
+                if let cropped = cgImage.cropping(to: rect) {
+                    let enhanced = Self.enhanceImageForOCR(cropped)
+                    let text = try await recognizeSingleCGImage(enhanced)
+                    if !text.isEmpty { chunks.append(text) }
+                }
+                if y + sliceH >= h { break }
+                y += max(tileH - overlap, 400)
+            }
+            return Self.mergeTiledTexts(chunks)
+        }
+        let enhanced = Self.enhanceImageForOCR(cgImage)
+        return try await recognizeSingleCGImage(enhanced)
+    }
+
     private func recognizeCGImage(_ cgImage: CGImage) async throws -> String {
+        try await recognizeImageMaybeTiled(cgImage)
+    }
+
+    private func recognizeSingleCGImage(_ cgImage: CGImage) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             let request = VNRecognizeTextRequest { request, error in
                 if let error {
@@ -253,6 +365,10 @@ struct OCRService: Sendable {
             request.recognitionLevel = .accurate
             request.recognitionLanguages = ["zh-Hans", "en-US"]
             request.usesLanguageCorrection = true
+            request.customWords = Self.medicalCustomWords
+            if #available(iOS 16.0, *) {
+                request.revision = VNRecognizeTextRequestRevision3
+            }
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
             do {
                 try handler.perform([request])

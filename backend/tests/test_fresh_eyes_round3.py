@@ -115,9 +115,11 @@ class TestRulesBoundaries:
         res = RuleBasedMedicalAnalysisAdapter().analyze_document(
             DocumentReference(document_id="x",
                               ocr_text="体格检查: BP 138/84mmHg, 血压 138/84mmHg\n血红蛋白 Hb 128 g/L (115-150)"))
-        obs = [c.value for c in res.candidates if c.kind == "observation"]
-        assert len(obs) == 1
-        assert obs[0]["name"] == "血红蛋白 Hb"
+        obs = {c.value["canonical_name"]: c.value for c in res.candidates if c.kind == "observation"}
+        assert set(obs) == {"收缩压", "舒张压", "血红蛋白"}
+        assert obs["收缩压"]["value_numeric"] == 138.0 and obs["收缩压"]["unit"] == "mmHg"
+        assert obs["舒张压"]["value_numeric"] == 84.0 and obs["舒张压"]["unit"] == "mmHg"
+        assert obs["血红蛋白"]["name"] == "血红蛋白 Hb"
 
 
 class TestPaperlessReprocessAndMetadata:

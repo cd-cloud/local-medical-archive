@@ -67,7 +67,10 @@ struct MedicalTextParserTests {
     @Test func excludesBloodPressureRatiosAndExtractsDiagnoses() {
         let text = "门诊病历\n体格检查: BP 138/84mmHg, 血压 138/84mmHg\n初步诊断: 1. 2型糖尿病; 2. 高血压2级"
         let cands = parser.parse(text: text)
-        #expect(cands.filter { $0.kind == .observation }.isEmpty)
+        let obs = cands.filter { $0.kind == .observation }
+        #expect(obs.count == 2)
+        #expect(obs.contains { $0.name == "收缩压" && $0.valueNumeric == 138.0 && $0.unit == "mmHg" })
+        #expect(obs.contains { $0.name == "舒张压" && $0.valueNumeric == 84.0 && $0.unit == "mmHg" })
         let conds = cands.filter { $0.kind == .conditionLink }.compactMap(\.name)
         #expect(conds.contains("2型糖尿病"))
         #expect(conds.contains("高血压2级"))
@@ -691,5 +694,87 @@ struct ArchiveRepositoryTests {
         #expect(throws: AIConfigError.self) {
             _ = try ExternalAIBridgeService.parseDocumentReply("这不是有效的 JSON 回复")
         }
+    }
+
+    @Test func expandedOCRParserHandlesComplexLabsOneSidedRefsBPExpensesTodosAndTiledMerge() {
+        let parser = MedicalTextParser()
+        let labOCR = """
+        北京协和医院临床检验报告单
+        报告日期：20261110
+        γ-谷氨酰转肽酶 68.0 U/L ↑ 7~45
+        总胆固醇(TC) 5.82 mmol/L 偏高 <5.20
+        低密度脂蛋白胆固醇 3.85 mmol/L <3.40
+        高密度脂蛋白胆固醇 0.95 mmol/L ≥1.04
+        C反应蛋白 14.2 mq/L <10.0
+        25-羟维生素D 18.5 ng/mL 30.0~100.0
+        D-二聚体 0.62 mg/L <0.50
+        癌胚抗原(CEA) 6.4 ng/mL <=5.0
+        PT 凝血酶原时间 12.4 s 9.8~12.1
+        血压：146/92 mmHg
+        """
+        let cands = parser.parse(text: labOCR)
+        #expect(cands.first { $0.kind == .date }?.dateString == "2026-11-10")
+        let obs = Dictionary(uniqueKeysWithValues: cands.filter { $0.kind == .observation }.compactMap { c in
+            c.name.map { ($0, c) }
+        })
+        #expect(obs["γ-谷氨酰转肽酶"]?.valueNumeric == 68.0 && obs["γ-谷氨酰转肽酶"]?.flag == "↑")
+        #expect(obs["总胆固醇"]?.flag == "↑")
+        #expect(obs["低密度脂蛋白胆固醇"]?.referenceHigh == 3.4 && obs["低密度脂蛋白胆固醇"]?.flag == "↑")
+        #expect(obs["高密度脂蛋白胆固醇"]?.referenceLow == 1.04 && obs["高密度脂蛋白胆固醇"]?.flag == "↓")
+        #expect(obs["C反应蛋白"]?.unit == "mg/L" && obs["C反应蛋白"]?.flag == "↑")
+        #expect(obs["25-羟维生素D"]?.flag == "↓")
+        #expect(obs["D-二聚体"]?.flag == "↑")
+        #expect(obs["癌胚抗原"]?.flag == "↑")
+        #expect(obs["凝血酶原时间"]?.unit == "s" && obs["凝血酶原时间"]?.flag == "↑")
+        #expect(obs["收缩压"]?.valueNumeric == 146.0 && obs["舒张压"]?.valueNumeric == 92.0)
+
+        let usOCR = """
+        北京天坛医院超声检查报告
+        检查日期：2026-11-01
+        超声提示：1. 甲状腺右叶结节(TI-RADS 3类)；2. 轻度脂肪肝。
+        建议3个月后复查甲状腺彩超，2027-01-15门诊复诊。
+        """
+        let usCands = parser.parse(text: usOCR)
+        #expect(usCands.contains { $0.kind == .conditionLink && ($0.name ?? "").contains("甲状腺右叶结节") })
+        #expect(usCands.contains { $0.kind == .conditionLink && ($0.name ?? "").contains("脂肪肝") })
+        #expect(usCands.contains { $0.kind == .actionItem && $0.dateString == "2027-01-30" })
+        #expect(usCands.contains { $0.kind == .actionItem && $0.dateString == "2027-01-15" })
+
+        let inferOCR = """
+        医保结算单
+        医保统筹支付：210.50元
+        个人现金支付：89.50元
+        """
+        let exp = parser.parse(text: inferOCR).first { $0.kind == .expense }
+        #expect(exp?.amountYuan == "300")
+        #expect(exp?.insurancePaidYuan == "210.50")
+        #expect(exp?.selfPayYuan == "89.50")
+
+        // 长截图分片合并去重重叠行
+        let merged = OCRService.mergeTiledTexts([
+            "项目 结果 参考值\n白细胞 6.35 4.0~9.2\n红细胞 4.80 4.0~5.5",
+            "红细胞 4.80 4.0~5.5\n血红蛋白 137 131~172",
+        ])
+        #expect(merged.components(separatedBy: "红细胞 4.80").count - 1 == 1)
+        #expect(merged.contains("血红蛋白 137"))
+        #expect(OCRService.medicalCustomWords.contains("HbA1c"))
+        #expect(IndicatorCatalog.defaults.count >= 130)
+
+        // 多义缩写(PCT/Tg)消歧 + 页脚免责声明不误抓待办
+        let disambigOCR = """
+        北京大学医院检验科报告单
+        标本接收时间：2023-03-20
+        PCT 降钙素原 0.85 ng/mL <0.5
+        Tg 甲状腺球蛋白 12.5 ng/mL 1.4~78
+        PCT 0.90 ng/mL <0.5
+        TG 2.40 mmol/L <1.7
+        此结果只对本标本负责 如有疑问请两日内复查
+        """
+        let disCands = parser.parse(text: disambigOCR)
+        #expect(disCands.contains { $0.kind == .observation && $0.name == "降钙素原" && $0.valueNumeric == 0.85 })
+        #expect(disCands.contains { $0.kind == .observation && $0.name == "降钙素原" && $0.valueNumeric == 0.90 })
+        #expect(disCands.contains { $0.kind == .observation && $0.name == "甲状腺球蛋白" && $0.valueNumeric == 12.5 })
+        #expect(disCands.contains { $0.kind == .observation && $0.name == "甘油三酯" && $0.valueNumeric == 2.40 })
+        #expect(disCands.filter { $0.kind == .actionItem }.isEmpty)
     }
 }

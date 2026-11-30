@@ -370,7 +370,7 @@ def test_rules_parser_real_world_ocr_enhancements():
     assert by_kind["hospital"][0]["hospital"] == "爱康国宾健康管理中心"
     obs1 = by_kind["observation"]
     assert any(o["name"] == "尿蛋白" and o["value_text"] == "阴性(-)" and o["value_numeric"] is None for o in obs1)
-    assert any(o["name"] == "尿隐血" and o["value_text"] == "+-" for o in obs1)
+    assert any(o["name"] == "尿潜血" and o["raw_name"] == "尿隐血" and o["value_text"] == "+-" for o in obs1)
     assert any(o["name"] == "乙肝表面抗原" and o["value_text"] == "阴性" for o in obs1)
     assert any(o["name"] == "白细胞计数" and o["value_numeric"] == 6.82 for o in obs1)
     assert any(o["name"] == "血小板计数" and o["value_numeric"] == 216.0 for o in obs1)
@@ -483,5 +483,95 @@ P-LCR 血小板大细胞率 13.0~43.0
     # MPV / P-LCR 的 OCR 原文缺失结果列,只有参考区间,不应把区间下限误当检测值
     assert "平均血小板体积" not in obs
     assert "血小板大细胞率" not in obs
+
+
+def test_expanded_ocr_rules_complex_labs_one_sided_refs_bp_expenses_and_todos():
+    from app.adapters.analysis.base import DocumentReference
+    from app.adapters.analysis.rules import RuleBasedMedicalAnalysisAdapter
+
+    # 1. 复杂生化/凝血/肿瘤标志物/单边参考区间/带括号与希腊字母名称/血压
+    lab_ocr = """北京协和医院临床检验报告单
+报告日期：20261110
+γ-谷氨酰转肽酶 68.0 U/L ↑ 7~45
+总胆固醇(TC) 5.82 mmol/L 偏高 <5.20
+低密度脂蛋白胆固醇 3.85 mmol/L <3.40
+高密度脂蛋白胆固醇 0.95 mmol/L ≥1.04
+C反应蛋白 14.2 mq/L <10.0
+25-羟维生素D 18.5 ng/mL 30.0~100.0
+D-二聚体 0.62 mg/L <0.50
+癌胚抗原(CEA) 6.4 ng/mL <=5.0
+糖类抗原125 22.1 U/mL <35.0
+PT 凝血酶原时间 12.4 s 9.8~12.1
+血压：146/92 mmHg"""
+
+    res = RuleBasedMedicalAnalysisAdapter().analyze_document(DocumentReference(document_id="lab2", ocr_text=lab_ocr))
+    obs = {c.value["canonical_name"]: c.value for c in res.candidates if c.kind == "observation"}
+    dates = [c.value["date"] for c in res.candidates if c.kind == "date"]
+    assert dates == ["2026-11-10"]
+    assert obs["γ-谷氨酰转肽酶"]["value_numeric"] == 68.0 and obs["γ-谷氨酰转肽酶"]["flag"] == "↑"
+    assert obs["总胆固醇"]["value_numeric"] == 5.82 and obs["总胆固醇"]["flag"] == "↑"
+    assert obs["低密度脂蛋白胆固醇"]["reference_high"] == 3.4 and obs["低密度脂蛋白胆固醇"]["flag"] == "↑"
+    assert obs["高密度脂蛋白胆固醇"]["reference_low"] == 1.04 and obs["高密度脂蛋白胆固醇"]["flag"] == "↓"
+    assert obs["C反应蛋白"]["unit"] == "mg/L" and obs["C反应蛋白"]["flag"] == "↑"
+    assert obs["25-羟维生素D"]["value_numeric"] == 18.5 and obs["25-羟维生素D"]["flag"] == "↓"
+    assert obs["D-二聚体"]["flag"] == "↑"
+    assert obs["癌胚抗原"]["flag"] == "↑"
+    assert obs["糖类抗原125"]["value_numeric"] == 22.1 and obs["糖类抗原125"].get("flag") is None
+    assert obs["凝血酶原时间"]["unit"] == "s" and obs["凝血酶原时间"]["flag"] == "↑"
+    assert obs["收缩压"]["value_numeric"] == 146.0 and obs["收缩压"]["flag"] == "↑"
+    assert obs["舒张压"]["value_numeric"] == 92.0 and obs["舒张压"]["flag"] == "↑"
+
+    # 2. 超声报告印象/提示 + 复查待办自动算截止日期
+    us_ocr = """首都医科大学附属北京天坛医院超声检查报告
+检查日期：2026-11-01
+超声提示：1. 甲状腺右叶结节(TI-RADS 3类)；2. 轻度脂肪肝。
+建议3个月后复查甲状腺彩超，2027-01-15门诊复诊。"""
+    us_res = RuleBasedMedicalAnalysisAdapter().analyze_document(DocumentReference(document_id="us1", ocr_text=us_ocr))
+    conds = [c.value["name"] for c in us_res.candidates if c.kind == "condition_link"]
+    todos = [c.value for c in us_res.candidates if c.kind == "action_item"]
+    assert any("甲状腺右叶结节" in x for x in conds)
+    assert any("脂肪肝" in x for x in conds)
+    assert any(t["due_date"] == "2027-01-30" and "复查甲状腺彩超" in t["title"] for t in todos)
+    assert any(t["due_date"] == "2027-01-15" and "复诊" in t["title"] for t in todos)
+
+    # 3. 医疗电子票据：高权重总额不被小计抢占；无总计词时自付+医保自动推断
+    inv_ocr = """北京市医疗门诊收费票据(电子)
+开票日期：2026-11-12
+西药费小计：80.00
+检查费小计：120.00
+医疗费总额：528.40
+医保统筹基金支付：340.00
+个人现金支付：188.40"""
+    inv_res = RuleBasedMedicalAnalysisAdapter().analyze_document(DocumentReference(document_id="inv1", ocr_text=inv_ocr))
+    exps = [c.value for c in inv_res.candidates if c.kind == "expense"]
+    assert len(exps) == 1
+    assert exps[0]["amount_yuan"] == "528.40"
+    assert exps[0]["insurance_paid_yuan"] == "340.00"
+    assert exps[0]["self_pay_yuan"] == "188.40"
+
+    infer_ocr = """医保结算单
+医保统筹支付：210.50元
+个人现金支付：89.50元"""
+    infer_res = RuleBasedMedicalAnalysisAdapter().analyze_document(DocumentReference(document_id="inv2", ocr_text=infer_ocr))
+    infer_exps = [c.value for c in infer_res.candidates if c.kind == "expense"]
+    assert len(infer_exps) == 1 and infer_exps[0]["amount_yuan"] == "300.00"
+
+    # 4. 多义缩写(PCT 降钙素原 vs 血小板比积、Tg 甲状腺球蛋白 vs 甘油三酯)消歧 + 化验单页脚免责声明不得误抓待办
+    disambig_ocr = """北京大学医院检验科报告单
+标本接收时间：2023-03-20
+PCT 降钙素原 0.85 ng/mL <0.5
+Tg 甲状腺球蛋白 12.5 ng/mL 1.4~78
+PCT 0.90 ng/mL <0.5
+TG 2.40 mmol/L <1.7
+此结果只对本标本负责 如有疑问请两日内复查"""
+    dis_res = RuleBasedMedicalAnalysisAdapter().analyze_document(DocumentReference(document_id="dis1", ocr_text=disambig_ocr))
+    dis_obs = [c.value for c in dis_res.candidates if c.kind == "observation"]
+    dis_todos = [c.value for c in dis_res.candidates if c.kind == "action_item"]
+    assert any(o["canonical_name"] == "降钙素原" and o["value_numeric"] == 0.85 for o in dis_obs)
+    assert any(o["canonical_name"] == "降钙素原" and o["value_numeric"] == 0.90 for o in dis_obs)
+    assert any(o["canonical_name"] == "甲状腺球蛋白" and o["value_numeric"] == 12.5 for o in dis_obs)
+    assert any(o["canonical_name"] == "甘油三酯" and o["value_numeric"] == 2.40 for o in dis_obs)
+    assert dis_todos == [], f"页脚免责声明不应误抓待办,实际: {dis_todos}"
+
 
 

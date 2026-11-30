@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
 from .base import (
     AnalysisResult,
@@ -20,7 +21,7 @@ from .base import (
 )
 from ...shared_rules import load_shared_indicators, load_shared_rules
 
-PROVIDER_VERSION = "rules-0.4.0"
+PROVIDER_VERSION = "rules-0.5.0"
 
 _SHARED = load_shared_rules()
 _DOC_TYPE_RULES: list[tuple[str, str]] = [
@@ -29,47 +30,80 @@ _DOC_TYPE_RULES: list[tuple[str, str]] = [
 _INDICATOR_SEEDS = load_shared_indicators()
 
 _DATE_CORE = r"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?"
+_COMPACT_DATE_CORE = r"(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)"
 _DATE_RE = re.compile(_DATE_CORE)
 _LABELED_DATE_RE = re.compile(
-    r"(?:报告日期|检验日期|采样日期|采样时间|核收日期|审核日期|就诊日期|门诊日期|看诊日期|开票日期|收费日期|结算日期|出院日期|检查日期|体检日期|打印日期|报告时间|标本接收时间|接收时间|(?<![出生])日期)[:：]?\s*"
-    + _DATE_CORE
+    r"(?:报告日期|检验日期|采样日期|采样时间|核收日期|审核日期|就诊日期|门诊日期|看诊日期|"
+    r"开票日期|收费日期|结算日期|缴费日期|出院日期|入院日期|检查日期|体检日期|开具日期|"
+    r"处方日期|挂号日期|报告时间|标本接收时间|接收时间|(?<![出生])日期)[:：]?\s*"
+    r"(?:" + _DATE_CORE + r"|" + _COMPACT_DATE_CORE + r")"
 )
-_BIRTH_DATE_RE = re.compile(r"(?:出生日期|出生年月|生日)[:：]?\s*" + _DATE_CORE)
+_PRINT_DATE_RE = re.compile(r"(?:打印日期|打印时间)[:：]?\s*(?:" + _DATE_CORE + r"|" + _COMPACT_DATE_CORE + r")")
+_BIRTH_DATE_RE = re.compile(r"(?:出生日期|出生年月|生日)[:：]?\s*(?:" + _DATE_CORE + r"|" + _COMPACT_DATE_CORE + r")")
 
 _HOSPITAL_RE = re.compile(
     r"([一-龥A-Za-z0-9]{2,24}(?:医院|卫生院|社区卫生服务中心|妇幼保健院|保健院|体检中心|健康管理中心|医学检验实验室|检验中心|门诊部|诊所|医疗中心)(?:[(（][一-龥A-Za-z0-9]{1,8}[)）])?)"
 )
 
-# 两段式数值指标解析:
-# 第一段匹配行首 [序号] + [英文缩写(支持 PLT# / LYMPH%Y / RDW-CV)] + [*]中文名(+后置英文缩写) + 数值;
-# 数值后不能紧跟 ~ / -数字,避免 OCR 漏掉结果列时把纯参考区间(如 MPV 9.4~12.5)误当结果值。
+# 复杂指标名允许含中文、希腊字母(αβγ)、括号/斜杠/短横以及合法内嵌数字(糖类抗原125/19-9、25-羟维生素D、β2-微球蛋白、维生素B12、细胞角蛋白19片段、餐后2小时血糖),
+# 但禁止吞掉紧跟在中文后的裸检测值(如 平均红细胞血红蛋白浓度295)
+_NAME_CORE = r"(?:糖类抗原\d{2,3}(?:-\d)?|(?:25|β2|α|γ|C|D)[\-一-龥A-Za-z()（）]{1,18}|[一-龥αβγ](?:[一-龥A-Za-zαβγ/\-()（）]|\d{1,2}(?=[一-龥])|(?<=[A-Za-zβα\-])\d{1,2}){0,20})"
 _LAB_HEAD_RE = re.compile(
     r"^(?:\d{1,3}\s+)?"
-    r"(?:(?P<code>[A-Za-z][A-Za-z0-9\-#%]{0,11})\s+\*?\s*(?P<name1>[一-龥]{1,16})"
-    r"|\*?\s*(?P<name2>[一-龥]{2,16}))"
-    r"(?:\s+(?P<code2>[A-Za-z][A-Za-z0-9\-#%]{0,11}))?\s*[:：]?\s*"
+    r"(?:"
+    r"(?P<code>[A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+\*?\s*(?P<name1>" + _NAME_CORE + r")"
+    r"|\*?\s*(?P<name2>" + _NAME_CORE + r")"
+    r")"
+    r"(?:\s+(?P<code2>[A-Za-z][A-Za-z0-9\-#%/()]{0,11}))?\s*[:：]?\s*"
     r"(?P<ineq>[<>≤≥])?\s*(?P<val>[-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])"
     r"(?P<rest>.*)$"
 )
-# 纯英文缩写行兜底(如 WBC 6.5 10^9/L (3.5-9.5))
+# 纯英文缩写行兜底(如 WBC 6.5 10^9/L (3.5-9.5) 或 LDL-C 3.8 mmol/L <3.4)
 _EN_LAB_HEAD_RE = re.compile(
-    r"^(?:\d{1,3}\s+)?(?P<code>[A-Za-z][A-Za-z0-9\-#%]{0,11})\s+"
+    r"^(?:\d{1,3}\s+)?(?P<code>[A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+"
     r"(?P<ineq>[<>≤≥])?\s*(?P<val>[-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])"
     r"(?P<rest>.*)$"
 )
-# 第二段:在数值右侧文本中定位参考区间,区间前的 token 用于识别单位或异常标记(含 OCR 将 ↓ 误识为 1/l/I)
+# 双边参考区间(如 4.00~9.20 / 3.5-9.5) 与 单边参考区间(如 <3.4 / <=5.0 / ≥1.04 / >60)
 _REF_IN_REST_RE = re.compile(r"(?P<low>[-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*(?P<high>[-+]?\d+(?:[.,]\d+)?)")
+_ONE_SIDED_REF_RE = re.compile(r"(?P<op><=|>=|<|>|≤|≥)\s*(?P<bound>[-+]?\d+(?:[.,]\d+)?)")
 _UNIT_TOKEN_RE = re.compile(r"^[a-zA-Zμµ/%\.\^°*×²⁹0-9\]\[“\"()]+$")
-_FLAG_ONLY_TOKENS = {"↑", "↓", "+", "-", "*", "H", "L", "h", "l", "1", "I", "|", "!"}
+_FLAG_ONLY_TOKENS = {"↑", "↓", "↑↑", "↓↓", "+", "-", "*", "H", "L", "h", "l", "1", "I", "|", "!", "高", "低", "偏高", "偏低"}
+_HIGH_FLAGS = {"↑", "↑↑", "H", "h", "+", "高", "偏高"}
+_LOW_FLAGS = {"↓", "↓↓", "L", "l", "-", "低", "偏低"}
+# 明确允许的单字母单位(凝血时间 s)
+_SINGLE_CHAR_UNITS = {"s", "%"}
 
-# 定性/文本检验结果行(尿常规、乙肝五项、病原体、便常规等);定性值后须接空白或行尾,避免把负数(-0.5)误拆为"-"
+# 血压专用正则(如 血压: 138/86 mmHg 或 BP 138/86mmHg)
+_BP_RE = re.compile(r"(?:血压|BP)\s*[:：]?\s*(\d{2,3})\s*/\s*(\d{2,3})\s*(?:mmHg)?", re.I)
+
+# 定性/文本检验结果行(尿常规、乙肝五项、病原体、便常规等)
 _QUAL_OBS_RE = re.compile(
-    r"(?P<name>[A-Za-z][A-Za-z0-9\-]{1,10}\s+[一-龥]{2,14}|[一-龥]{2,14}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?)\s*[:：]?\s+"
+    r"(?P<name>[A-Za-z][A-Za-z0-9\-]{1,10}\s+[一-龥]{2,14}|[一-龥][一-龥A-Za-z0-9\-()（）]{1,16}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?)\s*[:：]?\s+"
     r"(?P<val>阴性(?:\(\-\))?|阳性(?:\(\+\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\-]{1,4}|\(\-\)|\(\+\)|\+\-|[1-4]\+)"
     r"(?=\s|$)"
     r"(?:\s+(?P<ref>阴性(?:\(\-\))?|正常|未检出|\(-\)))?"
 )
 
+# 诊断 / 影像印象 / 超声提示 / 体检结论
+_DIAGNOSIS_RE = re.compile(
+    r"(?:初步诊断|临床诊断|出院诊断|主要诊断|门急诊诊断|超声提示|彩超提示|影像印象|影像诊断|检查提示|检查结论|镜下诊断|病理诊断|体检结论|主要阳性发现|诊断)[:：]\s*([^\n]+)"
+)
+
+# 复查/随访待办提取(如 "3个月后复查甲状腺彩超" / "1周后复诊" / "2026-12-20复查血常规")
+_RELATIVE_TODO_RE = re.compile(
+    r"(?:建议|请于|需于|嘱)?\s*(?P<num>\d{1,2}|[一二两三四五六七八九十半])\s*"
+    r"(?P<unit>天|日|周|星期|个月|月|年)\s*(?:后|内|左右)?\s*"
+    r"(?P<action>(?:复查|复诊|随访|回院|门诊随诊|再来院|拆线|换药)[^。；;\n]{0,24})"
+)
+_DATED_TODO_RE = re.compile(
+    r"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?\s*"
+    r"(?:左右|前后)?\s*(?P<action>(?:门诊|回院|来院)?(?:复查|复诊|随访|拆线|换药|取报告)[^。；;\n]{0,24})"
+)
+
+_CN_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+
+_TOTAL_PRIMARY_RE = re.compile(_SHARED["expense_patterns"].get("total_primary") or _SHARED["expense_patterns"]["total"])
 _TOTAL_RE = re.compile(_SHARED["expense_patterns"]["total"])
 _SELF_PAY_RE = re.compile(_SHARED["expense_patterns"]["self_pay"])
 _INSURANCE_RE = re.compile(_SHARED["expense_patterns"]["insurance"])
@@ -79,26 +113,86 @@ _DRUG_SUFFIXES = tuple(_SHARED.get("drug_form_suffixes", []))
 _GUIDANCE_TITLE_RE = re.compile(r"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单")
 
 
-def match_indicator_seed(code: str | None, name: str | None) -> dict | None:
-    """优先按英文缩写精确匹配(区分 RDW-CV/RDW-SD、EO%/EO#),再按中文名与分词匹配别名。"""
-    if code:
-        c = code.strip().lower()
-        for seed in _INDICATOR_SEEDS:
-            names = [seed["canonical"], *seed["aliases"]]
-            if any(n.lower() == c for n in names):
-                return seed
-    if name:
-        full = name.strip().lower()
-        tokens = [t.lower() for t in re.split(r"[\s()（）]+", name) if t.strip()]
+def _strip_parens_code(name: str) -> tuple[str, str | None]:
+    """从 '总胆固醇(TC)' / '低密度脂蛋白（LDL-C）' 拆分中文名与括号内缩写。"""
+    m = re.search(r"[（(]\s*([A-Za-z][A-Za-z0-9\-#%/]{0,11})\s*[)）]", name)
+    if not m:
+        return name.strip(), None
+    inner = m.group(1).strip()
+    outer = (name[: m.start()] + name[m.end() :]).strip()
+    return outer or name.strip(), inner
+
+
+def match_indicator_seed(code: str | None, name: str | None, unit: str | None = None) -> dict | None:
+    """智能匹配标准指标:
+    1) 当中文名存在且能精确命中某指标标准名/别名时优先(区分 PCT 血小板比积 vs 降钙素原、TG 甘油三酯 vs 甲状腺球蛋白);
+    2) 中文名未精确命中时再按英文缩写匹配(如 RDW-CV/RDW-SD、EO%/EO#),存在同名缩写(PCT/TG)时用单位消歧;
+    3) 最后用去括号与分词兜底。
+    """
+    def _matches_by_key(key: str) -> list[dict]:
+        k = key.strip().lower()
+        if not k:
+            return []
+        hits: list[dict] = []
         for seed in _INDICATOR_SEEDS:
             names = [n.lower() for n in [seed["canonical"], *seed["aliases"]]]
-            if full in names or any(t in names for t in tokens):
-                return seed
+            if k in names:
+                hits.append(seed)
+        return hits
+
+    def _pick_with_unit(hits: list[dict]) -> dict | None:
+        if not hits:
+            return None
+        if len(hits) == 1:
+            return hits[0]
+        if unit:
+            u_norm = (normalize_ocr_unit(unit) or unit).strip().lower()
+            for seed in hits:
+                if any(su.lower() == u_norm for su in (seed.get("units") or [])):
+                    return seed
+        return hits[0]
+
+    # 1. 先检查非纯英文的中文全名/去括号名(避免 PCT/TG 等多义缩写覆盖明确中文名)
+    if name:
+        outer, paren_code = _strip_parens_code(name)
+        for candidate_name in (name.strip(), outer):
+            if candidate_name and re.search(r"[一-龥]", candidate_name):
+                picked = _pick_with_unit(_matches_by_key(candidate_name))
+                if picked:
+                    return picked
+        if paren_code and not code:
+            code = paren_code
+
+    # 2. 按英文缩写匹配(区分 RDW-CV/RDW-SD、EO%/EO#),多义缩写用单位消歧
+    if code:
+        picked = _pick_with_unit(_matches_by_key(code))
+        if picked:
+            return picked
+
+    # 3. 兜底:完整名与分词匹配
+    if name:
+        full_hits = _matches_by_key(name)
+        if full_hits:
+            return _pick_with_unit(full_hits)
+        for tok in re.split(r"[\s()（）]+", name):
+            if tok.strip():
+                picked = _pick_with_unit(_matches_by_key(tok))
+                if picked:
+                    return picked
     return None
 
 
 def _clean_yuan(raw: str) -> str:
     return raw.replace(",", "").strip()
+
+
+def _yuan_decimal(raw: str | None) -> Decimal | None:
+    if not raw:
+        return None
+    try:
+        return Decimal(_clean_yuan(raw))
+    except InvalidOperation:
+        return None
 
 
 def _detect_doc_type(text: str) -> tuple[str, str] | None:
@@ -123,61 +217,213 @@ def _detect_doc_type(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _parse_date_match(m: re.Match[str]) -> str | None:
+    groups = [g for g in m.groups() if g is not None]
+    if len(groups) < 3:
+        return None
+    try:
+        dt = datetime(int(groups[0]), int(groups[1]), int(groups[2]))
+        return dt.date().isoformat()
+    except ValueError:
+        return None
+
+
 def _extract_doc_date(text: str) -> tuple[str, str] | None:
-    """优先提取带语义标签的就诊/报告/开票日期;兜底时跳过明确标注为出生日期的日期。"""
+    """优先提取带语义标签的就诊/报告/开票日期;再看打印日期;兜底时跳过出生日期。"""
     for m in _LABELED_DATE_RE.finditer(text):
-        try:
-            dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-            return dt.date().isoformat(), m.group(0)
-        except ValueError:
-            continue
+        iso = _parse_date_match(m)
+        if iso:
+            return iso, m.group(0)
+
+    for m in _PRINT_DATE_RE.finditer(text):
+        iso = _parse_date_match(m)
+        if iso:
+            return iso, m.group(0)
 
     birth_spans = [bm.span() for bm in _BIRTH_DATE_RE.finditer(text)]
     for m in _DATE_RE.finditer(text):
         if any(bs <= m.start() and m.end() <= be for bs, be in birth_spans):
             continue
-        try:
-            dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-            return dt.date().isoformat(), m.group(0)
-        except ValueError:
-            continue
+        iso = _parse_date_match(m)
+        if iso:
+            return iso, m.group(0)
     return None
 
 
-def _parse_rest_for_unit_and_ref(rest: str) -> tuple[str | None, float | None, float | None, str | None, str | None]:
-    """解析数值右侧文本,返回 (unit_raw, ref_low, ref_high, ref_text, explicit_flag)。"""
+def _is_valid_unit_token(tok: str) -> bool:
+    if not tok or tok in _FLAG_ONLY_TOKENS:
+        return False
+    if tok in _SINGLE_CHAR_UNITS:
+        return True
+    if not _UNIT_TOKEN_RE.match(tok):
+        return False
+    if re.match(r"^/\d", tok):
+        return False
+    return bool(re.search(r"[a-zA-Zμµ%]", tok))
+
+
+def _extract_unit_and_flag_from_between(between: str, explicit_flag: str | None) -> tuple[str | None, str | None]:
+    """拆分数值与参考区间之间的片段:同时兼容 '10^12/L ↑'、'H mmol/L'、'偏高' 等混排。"""
+    tokens = [t.strip("()（）•·,，") for t in between.split() if t.strip("()（）•·,，")]
+    unit: str | None = None
+    flag = explicit_flag
+    for tok in tokens:
+        if tok in _FLAG_ONLY_TOKENS:
+            if tok in _HIGH_FLAGS:
+                flag = flag or "↑"
+            elif tok in _LOW_FLAGS:
+                flag = flag or "↓"
+            continue
+        if unit is None and _is_valid_unit_token(tok):
+            unit = tok
+    return unit, flag
+
+
+def _parse_rest_for_unit_and_ref(
+    rest: str,
+) -> tuple[str | None, float | None, float | None, str | None, str | None, int]:
+    """解析数值右侧文本,返回 (unit_raw, ref_low, ref_high, ref_text, explicit_flag, ref_end_idx)。"""
     s = rest.strip()
+    offset = len(rest) - len(rest.lstrip())
     explicit_flag = None
-    # 先抓紧邻数值的 ↑↓ 标记
     if s and s[0] in ("↑", "↓"):
         explicit_flag = s[0]
-        s = s[1:].strip()
+        trimmed = s[1:].lstrip()
+        offset += len(s) - len(trimmed)
+        s = trimmed
 
     rm = _REF_IN_REST_RE.search(s)
-    if rm:
+    om = _ONE_SIDED_REF_RE.search(s)
+    # 优先选更靠左的参考范围(双边优先于同位置单边)
+    if rm and (not om or rm.start() <= om.start()):
         between = s[: rm.start()].strip(" •·\t")
         ref_low = float(rm.group("low").replace(",", "."))
         ref_high = float(rm.group("high").replace(",", "."))
         ref_text = f"{rm.group('low').replace(',', '.')}-{rm.group('high').replace(',', '.')}"
-        if between in _FLAG_ONLY_TOKENS:
-            if between in ("↑", "H", "+"):
-                explicit_flag = explicit_flag or "↑"
-            elif between in ("↓", "L", "-"):
-                explicit_flag = explicit_flag or "↓"
-            return None, ref_low, ref_high, ref_text, explicit_flag
-        if between and _UNIT_TOKEN_RE.match(between) and re.search(r"[a-zA-Zμ%]", between):
-            return between, ref_low, ref_high, ref_text, explicit_flag
-        return None, ref_low, ref_high, ref_text, explicit_flag
+        unit, explicit_flag = _extract_unit_and_flag_from_between(between, explicit_flag)
+        return unit, ref_low, ref_high, ref_text, explicit_flag, offset + rm.end()
 
-    # 无参考区间:尝试提取单位
-    tokens = s.split()
-    if tokens:
-        first = tokens[0].strip("()（）•·")
-        if first in _FLAG_ONLY_TOKENS and len(tokens) >= 2:
-            first = tokens[1].strip("()（）•·")
-        if _UNIT_TOKEN_RE.match(first) and re.search(r"[a-zA-Zμ%]", first) and not re.match(r"^/\d", first):
-            return first, None, None, None, explicit_flag
-    return None, None, None, None, explicit_flag
+    if om:
+        between = s[: om.start()].strip(" •·\t")
+        op = om.group("op")
+        bound_str = om.group("bound").replace(",", ".")
+        bound = float(bound_str)
+        unit, explicit_flag = _extract_unit_and_flag_from_between(between, explicit_flag)
+        if op in ("<", "<=", "≤"):
+            return unit, None, bound, f"{op}{bound_str}", explicit_flag, offset + om.end()
+        return unit, bound, None, f"{op}{bound_str}", explicit_flag, offset + om.end()
+
+    # 无参考区间:尝试提取单位与异常标志
+    unit, explicit_flag = _extract_unit_and_flag_from_between(" ".join(s.split()[:3]), explicit_flag)
+    return unit, None, None, None, explicit_flag, 0
+
+
+def _pick_best_amount(pattern: re.Pattern[str], text: str, *, prefer_last: bool = False) -> tuple[str, str] | None:
+    """从全部匹配中挑出最可信金额:优先非零金额,需要总计时取最后一个(常在单据底部合计栏)。"""
+    matches = list(pattern.finditer(text))
+    if not matches:
+        return None
+    non_zero = [m for m in matches if (_yuan_decimal(m.group(1)) or Decimal(0)) > 0]
+    pool = non_zero or matches
+    chosen = pool[-1] if prefer_last else pool[0]
+    return _clean_yuan(chosen.group(1)), chosen.group(0)
+
+
+def _extract_expense(text: str) -> tuple[dict, str] | None:
+    """优先高权重总计关键词(医疗费总额/费用合计/金额合计),防正文小计抢占;无总计时用自付+医保推断。"""
+    total_pick = _pick_best_amount(_TOTAL_PRIMARY_RE, text, prefer_last=True) or _pick_best_amount(
+        _TOTAL_RE, text, prefer_last=True
+    )
+    self_pick = _pick_best_amount(_SELF_PAY_RE, text, prefer_last=True)
+    ins_pick = _pick_best_amount(_INSURANCE_RE, text, prefer_last=True)
+
+    snippets: list[str] = []
+    value: dict = {}
+    if total_pick:
+        value["amount_yuan"] = total_pick[0]
+        snippets.append(total_pick[1])
+    if self_pick:
+        value["self_pay_yuan"] = self_pick[0]
+        snippets.append(self_pick[1])
+    if ins_pick:
+        value["insurance_paid_yuan"] = ins_pick[0]
+        snippets.append(ins_pick[1])
+
+    if "amount_yuan" not in value:
+        d_self = _yuan_decimal(value.get("self_pay_yuan"))
+        d_ins = _yuan_decimal(value.get("insurance_paid_yuan"))
+        if d_self is not None and d_ins is not None:
+            value["amount_yuan"] = str((d_self + d_ins).quantize(Decimal("0.01")))
+        elif d_self is not None and d_self > 0:
+            value["amount_yuan"] = value["self_pay_yuan"]
+        elif d_ins is not None and d_ins > 0:
+            value["amount_yuan"] = value["insurance_paid_yuan"]
+        else:
+            return None
+
+    return value, "; ".join(snippets)
+
+
+def _extract_action_items(text: str, base_date_iso: str | None) -> list[tuple[dict, str]]:
+    """提取医嘱/出院小结/检查报告中的复查/随访待办,结合单据日期推算截止日。"""
+    base_dt = None
+    if base_date_iso:
+        try:
+            base_dt = datetime.fromisoformat(base_date_iso)
+        except ValueError:
+            base_dt = None
+
+    items: list[tuple[dict, str]] = []
+    seen_titles: set[str] = set()
+    disclaimer_words = ("如有疑问", "有疑问", "有异议", "对本标本", "本标本负责", "仅对本次", "结果仅对", "免责")
+
+    for m in _RELATIVE_TODO_RE.finditer(text):
+        prefix_ctx = text[max(0, m.start() - 24) : m.start()]
+        if any(w in prefix_ctx for w in disclaimer_words):
+            continue
+        raw_num = m.group("num")
+        unit = m.group("unit")
+        action = m.group("action").strip(" ，,、:：")
+        if not action or len(action) < 2:
+            continue
+        title = f"{raw_num}{unit}后{action}" if not action.startswith(raw_num) else action
+        if title in seen_titles:
+            continue
+        seen_titles.add(title)
+
+        due_iso = None
+        if base_dt is not None:
+            days = 0
+            if raw_num == "半":
+                days = 15 if "月" in unit else (180 if unit == "年" else 3)
+            else:
+                n = int(raw_num) if raw_num.isdigit() else _CN_NUM.get(raw_num, 0)
+                if n > 0:
+                    if unit in ("天", "日"):
+                        days = n
+                    elif unit in ("周", "星期"):
+                        days = n * 7
+                    elif unit in ("个月", "月"):
+                        days = n * 30
+                    elif unit == "年":
+                        days = n * 365
+            if days > 0:
+                due_iso = (base_dt + timedelta(days=days)).date().isoformat()
+        action_type = "exam" if "复查" in action else "followup"
+        items.append(
+            ({"title": title[:60], "action_type": action_type, "due_date": due_iso}, m.group(0).strip())
+        )
+
+    for m in _DATED_TODO_RE.finditer(text):
+        iso = _parse_date_match(m)
+        action = m.group("action").strip(" ，,、:：")
+        if not iso or not action or action in seen_titles:
+            continue
+        seen_titles.add(action)
+        action_type = "exam" if "复查" in action else ("document" if "取报告" in action else "followup")
+        items.append(({"title": action[:60], "action_type": action_type, "due_date": iso}, m.group(0).strip()))
+
+    return items
 
 
 class RuleBasedMedicalAnalysisAdapter:
@@ -217,6 +463,7 @@ class RuleBasedMedicalAnalysisAdapter:
             )
 
         detected_date = _extract_doc_date(text)
+        doc_date_iso = detected_date[0] if detected_date else None
         if detected_date is not None:
             iso_date, snippet = detected_date
             candidates.append(
@@ -242,6 +489,43 @@ class RuleBasedMedicalAnalysisAdapter:
             )
 
         seen_obs_keys: set[str] = set()
+
+        # 血压专用提取(如 血压 138/86 mmHg → 收缩压 138 + 舒张压 86)
+        for bpm in _BP_RE.finditer(text):
+            sbp, dbp = int(bpm.group(1)), int(bpm.group(2))
+            if not (60 <= sbp <= 260 and 30 <= dbp <= 160 and sbp > dbp):
+                continue
+            for cname, val, lo, hi, loinc in (
+                ("收缩压", float(sbp), 90.0, 140.0, "8480-6"),
+                ("舒张压", float(dbp), 60.0, 90.0, "8462-4"),
+            ):
+                key = f"num|{cname}|{val}|mmHg"
+                if key in seen_obs_keys:
+                    continue
+                seen_obs_keys.add(key)
+                flag = "↑" if val >= hi else ("↓" if val < lo else None)
+                candidates.append(
+                    Candidate(
+                        kind="observation",
+                        value={
+                            "name": cname,
+                            "canonical_name": cname,
+                            "raw_name": cname,
+                            "value_numeric": val,
+                            "unit": "mmHg",
+                            "reference_low": lo,
+                            "reference_high": hi,
+                            "reference_text": f"{int(lo)}-{int(hi)}",
+                            "loinc": loinc,
+                            **({"flag": flag} if flag else {}),
+                        },
+                        provider=self.provider_name,
+                        provider_version=PROVIDER_VERSION,
+                        confidence=0.65,
+                        source=SourceSpan(snippet=bpm.group(0)),
+                    )
+                )
+
         for raw_line in text.splitlines():
             line = raw_line.strip()
             if len(line) < 4 or len(line) > 320:
@@ -266,10 +550,11 @@ class RuleBasedMedicalAnalysisAdapter:
                     raw_label = cname
                 lower_name = cname.lower()
                 rest = head.group("rest") or ""
-                rm = _REF_IN_REST_RE.search(rest)
-                segment = rest[rm.end():] if rm else ""
+                unit_raw, ref_low, ref_high, ref_text, flag, ref_end = _parse_rest_for_unit_and_ref(rest)
+                segment = rest[ref_end:] if ref_end > 0 else ""
 
-                if (
+                seed = match_indicator_seed(code or None, cname, unit=unit_raw)
+                if seed is None and (
                     cname in _NOISE_NAMES
                     or lower_name in _VITAL_NAMES
                     or is_noise_lab_name(cname)
@@ -279,26 +564,21 @@ class RuleBasedMedicalAnalysisAdapter:
 
                 val_num = float(head.group("val").replace(",", "."))
                 ineq = head.group("ineq") or ""
-                unit_raw, ref_low, ref_high, ref_text, flag = _parse_rest_for_unit_and_ref(rest)
-                seed = match_indicator_seed(code or None, cname)
-                has_ref = ref_low is not None and ref_high is not None
+                has_ref = ref_low is not None or ref_high is not None
 
                 if not (unit_raw or has_ref):
                     continue
-                # 非检验报告单据上,无参考区间且不在标准指标词典中的数字行多为药品剂量/管量/数量
                 if current_doc_type != "lab_report" and not has_ref and seed is None:
                     continue
 
                 canonical_name = seed["canonical"] if seed else cname
                 unit = normalize_ocr_unit(unit_raw, canonical_name)
-                # 报告无单位列时,若标准词典中该指标只有一个常用单位,作为候选单位带出供人工确认
                 if not unit and seed and len(seed.get("units") or []) == 1:
                     unit = seed["units"][0]
-                # 有数值参考上下限时以实际数值比较为准,避免 OCR 把 ↓ 误识为 +/1 导致方向反判
                 if has_ref:
-                    if val_num > ref_high:
+                    if ref_high is not None and val_num > ref_high:
                         flag = "↑"
-                    elif val_num < ref_low:
+                    elif ref_low is not None and val_num < ref_low:
                         flag = "↓"
                     elif flag in ("+", "1", "I", "l", "|", "!"):
                         flag = None
@@ -340,16 +620,17 @@ class RuleBasedMedicalAnalysisAdapter:
                 ref = (qm.group("ref") or "").strip() or None
                 if name in _NOISE_NAMES or name.lower() in _VITAL_NAMES or is_noise_lab_name(name):
                     continue
-                dedup_key = f"qual|{name}|{val}"
+                seed = match_indicator_seed(None, name)
+                canonical_q = seed["canonical"] if seed else name
+                dedup_key = f"qual|{canonical_q}|{val}"
                 if dedup_key in seen_obs_keys:
                     continue
                 seen_obs_keys.add(dedup_key)
-                seed = match_indicator_seed(None, name)
                 candidates.append(
                     Candidate(
                         kind="observation",
                         value={
-                            "name": seed["canonical"] if seed else name,
+                            "name": canonical_q,
                             "raw_name": name,
                             "value_numeric": None,
                             "value_text": val,
@@ -357,6 +638,7 @@ class RuleBasedMedicalAnalysisAdapter:
                             "reference_low": None,
                             "reference_high": None,
                             "reference_text": ref,
+                            **({"loinc": seed["loinc"]} if seed and seed.get("loinc") else {}),
                         },
                         provider=self.provider_name,
                         provider_version=PROVIDER_VERSION,
@@ -365,18 +647,9 @@ class RuleBasedMedicalAnalysisAdapter:
                     )
                 )
 
-        total_m = _TOTAL_RE.search(text)
-        if total_m:
-            expense_value: dict = {"amount_yuan": _clean_yuan(total_m.group(1))}
-            snippet_parts = [total_m.group(0)]
-            self_m = _SELF_PAY_RE.search(text)
-            ins_m = _INSURANCE_RE.search(text)
-            if self_m:
-                expense_value["self_pay_yuan"] = _clean_yuan(self_m.group(1))
-                snippet_parts.append(self_m.group(0))
-            if ins_m:
-                expense_value["insurance_paid_yuan"] = _clean_yuan(ins_m.group(1))
-                snippet_parts.append(ins_m.group(0))
+        extracted_exp = _extract_expense(text)
+        if extracted_exp is not None:
+            expense_value, snippet = extracted_exp
             candidates.append(
                 Candidate(
                     kind="expense",
@@ -384,7 +657,40 @@ class RuleBasedMedicalAnalysisAdapter:
                     provider=self.provider_name,
                     provider_version=PROVIDER_VERSION,
                     confidence=0.6,
-                    source=SourceSpan(snippet="; ".join(snippet_parts)),
+                    source=SourceSpan(snippet=snippet),
+                )
+            )
+
+        # 诊断 / 超声提示 / 影像印象 / 体检结论
+        seen_conds: set[str] = set()
+        for dm in _DIAGNOSIS_RE.finditer(text):
+            body = dm.group(1)
+            cleaned = re.sub(r"\d+\s*[\.、]", ";", body)
+            for part in re.split(r"[;；,，、。]", cleaned):
+                name = part.strip()
+                if 2 <= len(name) <= 28 and name not in seen_conds and not is_noise_lab_name(name):
+                    seen_conds.add(name)
+                    candidates.append(
+                        Candidate(
+                            kind="condition_link",
+                            value={"name": name},
+                            provider=self.provider_name,
+                            provider_version=PROVIDER_VERSION,
+                            confidence=0.5,
+                            source=SourceSpan(snippet=body[:120]),
+                        )
+                    )
+
+        # 复查 / 随访待办
+        for todo_val, snippet in _extract_action_items(text, doc_date_iso):
+            candidates.append(
+                Candidate(
+                    kind="action_item",
+                    value=todo_val,
+                    provider=self.provider_name,
+                    provider_version=PROVIDER_VERSION,
+                    confidence=0.55,
+                    source=SourceSpan(snippet=snippet[:120]),
                 )
             )
 
