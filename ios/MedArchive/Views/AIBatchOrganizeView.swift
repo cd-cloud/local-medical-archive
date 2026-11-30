@@ -67,13 +67,13 @@ struct AIBatchOrganizeView: View {
     var body: some View {
         List {
             Section {
-                Toggle("仅显示待补全的就诊（缺摘要/诊断/指标/费用）", isOn: $onlyIncomplete)
+                Toggle("仅显示待补全的看病记录（缺摘要/诊断/指标/费用）", isOn: $onlyIncomplete)
                     .font(.subheadline)
                 if AISettingsStore.shared.enabled {
                     if running {
                         VStack(alignment: .leading, spacing: 6) {
                             ProgressView(value: Double(progressDone), total: Double(max(progressTotal, 1)))
-                            Text("正在梳理 \(progressDone)/\(progressTotal)：\(currentLabel)")
+                            Text("正在整理 \(progressDone)/\(progressTotal)：\(currentLabel)")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondary)
                             Button("停止后续任务", role: .destructive) { cancelRequested = true }
@@ -85,24 +85,24 @@ struct AIBatchOrganizeView: View {
                         } label: {
                             Label(
                                 selectedIDs.isEmpty
-                                    ? "用 API 批量梳理全部 \(visibleEncounters.count) 次就诊"
-                                    : "用 API 批量梳理选中的 \(selectedIDs.count) 次就诊",
+                                    ? "自动批量整理全部 \(visibleEncounters.count) 次看病"
+                                    : "自动批量整理选中的 \(selectedIDs.count) 次看病",
                                 systemImage: "sparkles"
                             )
                         }
                         .disabled(visibleEncounters.isEmpty)
                     }
                 } else {
-                    Label("未配置 API Key：可在下方每次就诊点「免 Key 接力」，用你已安装的 Kimi / ChatGPT App 会员整理。", systemImage: "info.circle")
+                    Label("可直接点下方「用手机 AI App 整理」，免配置借用你已装的 Kimi / 豆包 / ChatGPT 帮看。", systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
-                    Button("去配置 API Key（可选）") {
+                    Button("配置自动批量整理（可选 API Key）") {
                         state.navigateToMore(.settings)
                     }
                     .font(.caption)
                 }
             } footer: {
-                Text("AI 仅读取已归档单据的 OCR 文本，生成诊断、摘要、指标、费用与待办草稿；你逐次点击「采用并写入」后才会写入正式档案。")
+                Text("AI 仅读取已保存单据里的文字，生成诊断、摘要、指标、费用与待办草稿；由你逐条点「采用并写入」后才进入正式档案。")
             }
 
             if let errorMessage {
@@ -119,9 +119,9 @@ struct AIBatchOrganizeView: View {
                 }
             }
 
-            Section("已归档就诊(\(visibleEncounters.count))") {
+            Section("已归档看病记录(\(visibleEncounters.count))") {
                 if visibleEncounters.isEmpty {
-                    Text("没有需要补全的就诊记录").font(.caption).foregroundStyle(.secondary)
+                    Text("没有需要补全的看病记录").font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(visibleEncounters) { enc in
                     VStack(alignment: .leading, spacing: 6) {
@@ -148,9 +148,9 @@ struct AIBatchOrganizeView: View {
                         }
                         HStack {
                             Spacer()
-                            Button("免 Key 接力") {
+                            Button("用手机 AI App 整理") {
                                 guard !combinedText(for: enc).isEmpty else {
-                                    state.toastMessage = "该就诊单据暂无 OCR 文字"
+                                    state.toastMessage = "这次看病的单据暂无可识别文字"
                                     return
                                 }
                                 externalRequest = ExternalEncounterRequest(id: enc.id, encounter: enc)
@@ -158,7 +158,7 @@ struct AIBatchOrganizeView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             if AISettingsStore.shared.enabled {
-                                Button("API 梳理") {
+                                Button("自动整理") {
                                     startBatch(targets: [enc])
                                 }
                                 .buttonStyle(.borderedProminent)

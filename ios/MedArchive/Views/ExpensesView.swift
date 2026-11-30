@@ -8,15 +8,13 @@ struct ExpensesView: View {
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @Query(sort: \ExpenseRecord.expenseDate, order: .reverse) private var allExpenses: [ExpenseRecord]
-    @State private var encounterID: UUID?
-    @State private var total = ""
-    @State private var selfPay = ""
-    @State private var insurance = ""
-    @State private var reimbursed = ""
-    @State private var reimbStatus: ReimbursementStatus = .notSubmitted
+    @State private var showNew = false
     @State private var editingExpense: ExpenseRecord?
 
-    private var memberEncounters: [Encounter] { encounters.filter { $0.member?.id == member?.id } }
+    private var memberEncounters: [Encounter] {
+        encounters.filter { $0.member?.id == member?.id }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+    }
     private var memberDocIDs: Set<UUID> { Set(documents.filter { $0.member?.id == member?.id }.map(\.id)) }
     /// 包含归属当前成员就诊的费用,也包含尚未归入就诊但发票归属当前成员的费用
     private var items: [ExpenseRecord] {
@@ -43,58 +41,44 @@ struct ExpensesView: View {
                     summaryItem("已报销到账", sumReimb, tint: .green)
                 }
             }
-            Section("录入费用") {
-                Picker("关联就诊", selection: $encounterID) {
-                    Text("请选择就诊").tag(UUID?.none)
-                    ForEach(memberEncounters) { enc in
-                        Text("\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")").tag(UUID?.some(enc.id))
-                    }
+
+            if items.isEmpty {
+                Section {
+                    EmptyStateView(
+                        icon: "yensign.circle",
+                        title: "暂无费用明细",
+                        hint: "扫描发票或缴费凭条会自动汇总，也可点右上角「+」手动记一笔。",
+                        buttonTitle: "记一笔费用",
+                        action: { showNew = true }
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
-                TextField("总费用(元)", text: $total).keyboardType(.decimalPad)
-                TextField("个人自付(元)", text: $selfPay).keyboardType(.decimalPad)
-                TextField("医保支付(元,可选)", text: $insurance).keyboardType(.decimalPad)
-                TextField("已报销(元,可选)", text: $reimbursed).keyboardType(.decimalPad)
-                Picker("报销状态", selection: $reimbStatus) {
-                    ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
-                }
-                Button("保存") {
-                    guard let enc = memberEncounters.first(where: { $0.id == encounterID }),
-                          let cents = MoneyParser.toCents(total) else { return }
-                    context.insert(ExpenseRecord(
-                        encounter: enc, expenseDate: enc.encounterDate,
-                        totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
-                        insurancePaidCents: MoneyParser.toCents(insurance),
-                        reimbursedCents: MoneyParser.toCents(reimbursed),
-                        status: reimbStatus
-                    ))
-                    total = ""; selfPay = ""; insurance = ""; reimbursed = ""; reimbStatus = .notSubmitted
-                    try? context.save()
-                    state.toastMessage = "费用已录入"
-                }
-                .disabled(encounterID == nil || MoneyParser.toCents(total) == nil)
-            }
-            Section("明细(\(items.count)) · 点击可编辑") {
-                ForEach(items) { x in
-                    Button { editingExpense = x } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 4) {
-                                    Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
-                                    if x.encounter == nil {
-                                        BadgeView(text: "待归入就诊", tint: .orange)
+            } else {
+                Section("明细(\(items.count)) · 点击可编辑") {
+                    ForEach(items) { x in
+                        Button { editingExpense = x } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 4) {
+                                        Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
+                                        if x.encounter == nil {
+                                            BadgeView(text: "待归入就诊", tint: .orange)
+                                        }
                                     }
+                                    BadgeView(text: x.status.label, tint: x.status == .reimbursed ? .green : AppTheme.primary)
                                 }
-                                BadgeView(text: x.status.label, tint: x.status == .reimbursed ? .green : AppTheme.primary)
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text(MoneyParser.formatYuan(x.totalCents)).font(.headline).foregroundStyle(AppTheme.ink)
+                                    Text("自付 \(MoneyParser.formatYuan(x.selfPayCents)) · 医保 \(MoneyParser.formatYuan(x.insurancePaidCents))")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(MoneyParser.formatYuan(x.totalCents)).font(.headline).foregroundStyle(AppTheme.ink)
-                                Text("自付 \(MoneyParser.formatYuan(x.selfPayCents)) · 医保 \(MoneyParser.formatYuan(x.insurancePaidCents))")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -102,6 +86,14 @@ struct ExpensesView: View {
         .navigationTitle("费用与报销")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showNew = true } label: { Image(systemName: "plus") }
+                    .disabled(member == nil)
+                    .accessibilityLabel("录入费用")
+            }
+        }
+        .sheet(isPresented: $showNew) {
+            NewExpenseSheet(encounters: memberEncounters) { showNew = false }
         }
         .sheet(item: $editingExpense) { exp in
             ExpenseEditSheet(exp: exp) { editingExpense = nil }
@@ -114,6 +106,80 @@ struct ExpensesView: View {
             Text(MoneyParser.formatYuan(cents)).font(.headline).monospacedDigit().foregroundStyle(tint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct NewExpenseSheet: View {
+    let encounters: [Encounter]
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+
+    @State private var encounterID: UUID?
+    @State private var total = ""
+    @State private var selfPay = ""
+    @State private var insurance = ""
+    @State private var reimbursed = ""
+    @State private var reimbStatus: ReimbursementStatus = .notSubmitted
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if encounters.isEmpty {
+                    Section {
+                        Text("还没有看病记录，请先在病历页拍照录入或新建一次看病后再记费用。")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                } else {
+                    Section("关联看病与金额") {
+                        Picker("关联看病", selection: $encounterID) {
+                            Text("请选择一次看病").tag(UUID?.none)
+                            ForEach(encounters) { enc in
+                                Text("\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")").tag(UUID?.some(enc.id))
+                            }
+                        }
+                        TextField("总费用（元）", text: $total).keyboardType(.decimalPad)
+                        TextField("个人自付（元，可选）", text: $selfPay).keyboardType(.decimalPad)
+                        TextField("医保支付（元，可选）", text: $insurance).keyboardType(.decimalPad)
+                        TextField("已报销（元，可选）", text: $reimbursed).keyboardType(.decimalPad)
+                        Picker("报销状态", selection: $reimbStatus) {
+                            ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
+                        }
+                    }
+                    Section {
+                        Button {
+                            guard let enc = encounters.first(where: { $0.id == encounterID }),
+                                  let cents = MoneyParser.toCents(total) else { return }
+                            context.insert(ExpenseRecord(
+                                encounter: enc, expenseDate: enc.encounterDate,
+                                totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
+                                insurancePaidCents: MoneyParser.toCents(insurance),
+                                reimbursedCents: MoneyParser.toCents(reimbursed),
+                                status: reimbStatus
+                            ))
+                            try? context.save()
+                            state.toastMessage = "费用已录入"
+                            onDone()
+                        } label: {
+                            Text("保存费用")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .disabled(encounterID == nil || MoneyParser.toCents(total) == nil)
+                    }
+                }
+            }
+            .appListBackground()
+            .navigationTitle("录入费用")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                if encounterID == nil { encounterID = encounters.first?.id }
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+            }
+        }
     }
 }
 

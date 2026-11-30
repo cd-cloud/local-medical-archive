@@ -330,7 +330,11 @@ struct RootTabView: View {
                     BatchOrganizeChoiceSheet(
                         member: member,
                         docs: req.docs,
-                        onOrganizeTogether: {
+                        onQuickCreateNew: {
+                            batchChoice = nil
+                            quickCreateEncounter(for: req.docs)
+                        },
+                        onEditBeforeCreate: {
                             batchChoice = nil
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                                 organizeDocs = OrganizeRequest(docs: req.docs, autoPresented: true)
@@ -519,6 +523,24 @@ struct RootTabView: View {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             openBatchReview(docs)
+        }
+    }
+
+    private func quickCreateEncounter(for docs: [MedicalDocument]) {
+        guard let member = currentMember else { return }
+        let date = docs.compactMap(\.documentDate).first ?? Date()
+        let hospital = docs.compactMap(\.hospital).first(where: { !$0.isEmpty }) ?? ""
+        do {
+            _ = try ArchiveRepository(context: context).organize(
+                documents: docs, member: member,
+                draft: OrganizeDraft(date: date, hospital: hospital)
+            )
+            state.toastMessage = "已记为一次看病并归入时间线"
+            state.selectedTab = .records
+            state.recordsSubTab = .encounters
+            state.recordsPath = []
+        } catch {
+            state.toastMessage = error.localizedDescription
         }
     }
 
@@ -885,58 +907,139 @@ struct OnboardingSheet: View {
     @State private var notes = ""
     @State private var errorMessage: String?
 
+    private let quickPresets = ["本人", "妈妈", "爸爸", "宝宝"]
+
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Text(isInitial
-                         ? "先添加一位家庭成员（自己或家人），所有病历资料都会按成员独立归档，仅保存在本机。"
-                         : "为家人建立独立档案，添加后将自动切换到该成员。")
+            if isInitial {
+                initialWelcomeBody
+            } else {
+                addMemberFormBody
+            }
+        }
+    }
+
+    /// 首次打开 3 秒极简建档页：点一下预设称呼或填名字 → 点青绿主按钮立刻开始
+    private var initialWelcomeBody: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                ZStack {
+                    Circle()
+                        .fill(AppTheme.primarySoft)
+                        .frame(width: 78, height: 78)
+                    Image(systemName: "heart.text.square.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(AppTheme.primary)
+                }
+                .padding(.top, 28)
+
+                VStack(spacing: 8) {
+                    Text("给谁建一份健康档案？")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(AppTheme.ink)
+                    Text("拍照存化验单、自动记指标与费用，全部仅存本机")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                Section("家庭成员") {
+
+                VStack(alignment: .leading, spacing: 12) {
                     TextField("姓名或称呼（如：本人 / 妈妈）", text: $name)
-                    TextField("出生年份（可选，如：1958）", text: $birthYear).keyboardType(.numberPad)
-                    if !isInitial {
-                        TextField("备注（过敏史、血型等，可选）", text: $notes)
+                        .font(.body)
+                        .padding(14)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.6)))
+
+                    HStack(spacing: 8) {
+                        ForEach(quickPresets, id: \.self) { preset in
+                            let selected = name == preset
+                            Button {
+                                name = preset
+                            } label: {
+                                Text(preset)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(selected ? .white : AppTheme.primary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(selected ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
                     }
+
                     if let errorMessage {
                         Text(errorMessage).font(.caption).foregroundStyle(.red)
                     }
                 }
-                if isInitial {
-                    Section("权限说明（用到时系统才会弹窗询问）") {
-                        Label("相机：点击「拍照扫描」时申请，用于拍摄单据", systemImage: "camera")
-                        Label("照片：从相册导入或开启「截图感知」时申请", systemImage: "photo")
-                        Label("面容 ID：开启应用锁后，切回 App 解锁时申请", systemImage: "faceid")
-                        Label("通知：在设置中开启「待办到期提醒」时申请", systemImage: "bell.badge")
+
+                VStack(spacing: 12) {
+                    Button {
+                        create()
+                    } label: {
+                        Text("创建并开始使用")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 15)
+                            .background(
+                                name.trimmingCharacters(in: .whitespaces).isEmpty
+                                    ? AppTheme.primary.opacity(0.35)
+                                    : AppTheme.primary,
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            )
+                            .foregroundStyle(.white)
                     }
-                    .font(.caption)
+                    .buttonStyle(.plain)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Button("先看看演示效果") {
+                        ArchiveRepository(context: context).loadDemoIfNeeded()
+                        onDone()
+                    }
+                    .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                 }
-                Section {
-                    Button(isInitial ? "创建并开始使用" : "保存成员") { create() }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if isInitial {
-                        Button("先载入虚构演示数据看看效果") {
-                            ArchiveRepository(context: context).loadDemoIfNeeded()
-                            onDone()
-                        }
-                    }
-                } footer: {
-                    Text("本系统仅用于个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。演示数据均为虚构。")
+
+                Text("资料仅保存在您的手机里，不上传任何服务器；相机、照片与面容 ID 仅在您使用对应功能时才会询问授权。本软件不做诊断或用药建议。")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 8)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 28)
+        }
+        .background(AppTheme.bg)
+        .navigationTitle("欢迎使用就诊档案")
+        .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(true)
+    }
+
+    private var addMemberFormBody: some View {
+        Form {
+            Section {
+                Text("为家人建立独立档案，添加后将自动切换到该成员。")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+            Section("家庭成员") {
+                TextField("姓名或称呼（如：本人 / 妈妈）", text: $name)
+                TextField("出生年份（可选，如：1958）", text: $birthYear).keyboardType(.numberPad)
+                TextField("备注（过敏史、血型等，可选）", text: $notes)
+                if let errorMessage {
+                    Text(errorMessage).font(.caption).foregroundStyle(.red)
                 }
             }
-            .appListBackground()
-            .navigationTitle(isInitial ? "欢迎使用就诊档案" : "添加家庭成员")
-            .interactiveDismissDisabled(isInitial)
-            .toolbar {
-                if !isInitial {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消", action: onDone)
-                    }
-                }
+            Section {
+                Button("保存成员") { create() }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .appListBackground()
+        .navigationTitle("添加家庭成员")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消", action: onDone)
             }
         }
     }

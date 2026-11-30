@@ -136,7 +136,11 @@ struct InboxView: View {
                 BatchOrganizeChoiceSheet(
                     member: member,
                     docs: req.docs,
-                    onOrganizeTogether: {
+                    onQuickCreateNew: {
+                        batchChoice = nil
+                        quickCreateEncounter(for: req.docs)
+                    },
+                    onEditBeforeCreate: {
                         batchChoice = nil
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                             organizeDocs = OrganizeRequest(docs: req.docs, autoPresented: true)
@@ -252,6 +256,24 @@ struct InboxView: View {
         }
     }
 
+    private func quickCreateEncounter(for docs: [MedicalDocument]) {
+        guard let member else { return }
+        let date = docs.compactMap(\.documentDate).first ?? Date()
+        let hospital = docs.compactMap(\.hospital).first(where: { !$0.isEmpty }) ?? ""
+        do {
+            _ = try ArchiveRepository(context: context).organize(
+                documents: docs, member: member,
+                draft: OrganizeDraft(date: date, hospital: hospital)
+            )
+            state.toastMessage = "已记为一次看病并归入时间线"
+            state.selectedTab = .records
+            state.recordsSubTab = .encounters
+            state.recordsPath = []
+        } catch {
+            state.toastMessage = error.localizedDescription
+        }
+    }
+
     private func assignAll(_ docs: [MedicalDocument], to encounter: Encounter) {
         guard let member else { return }
         do {
@@ -268,12 +290,14 @@ struct InboxView: View {
     }
 }
 
-/// 第 2 步极简归档卡：「这 N 张单据属于哪次看病？」
-/// 1 个醒目主按钮（记为一次新看病）+ 最近几次看病一键并入 + 弱化「先放一边」
+/// 第 2 步一步直达归档卡：「这 N 张单据属于哪次看病？」
+/// 已有识别出的日期或医院时，主按钮直接一键创建并归档（不再连弹第二个表单）；
+/// 需要手动微调日期/医院/科室时点下方轻按钮进入编辑表单。
 struct BatchOrganizeChoiceSheet: View {
     let member: FamilyMember
     let docs: [MedicalDocument]
-    let onOrganizeTogether: () -> Void
+    let onQuickCreateNew: () -> Void
+    let onEditBeforeCreate: () -> Void
     let onMergeInto: (Encounter) -> Void
     let onLeaveInInbox: () -> Void
 
@@ -283,16 +307,20 @@ struct BatchOrganizeChoiceSheet: View {
         allEncounters.filter { $0.member?.id == member.id }
     }
 
+    private var hasDetectedSummary: Bool {
+        docs.contains { $0.documentDate != nil || !($0.hospital ?? "").isEmpty }
+    }
+
     private var suggestedSubtitle: String {
         let d = docs.compactMap(\.documentDate).first?.medicalDateString
         let h = docs.compactMap(\.hospital).first(where: { !$0.isEmpty })
         let parts = [d, h].compactMap { $0 }
-        return parts.isEmpty ? "填写日期与医院后保存" : parts.joined(separator: " · ")
+        return parts.isEmpty ? "补充日期与医院后保存" : parts.joined(separator: " · ")
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 VStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 38))
@@ -305,24 +333,38 @@ struct BatchOrganizeChoiceSheet: View {
                 }
                 .padding(.top, 10)
 
-                Button(action: onOrganizeTogether) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("记为一次新看病（推荐）")
-                                .font(.headline)
-                            Text(suggestedSubtitle)
-                                .font(.caption)
-                                .opacity(0.9)
+                VStack(spacing: 8) {
+                    Button {
+                        if hasDetectedSummary {
+                            onQuickCreateNew()
+                        } else {
+                            onEditBeforeCreate()
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.subheadline.weight(.semibold))
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(hasDetectedSummary ? "记为一次新看病（一键归档）" : "记为一次新看病")
+                                    .font(.headline)
+                                Text(suggestedSubtitle)
+                                    .font(.caption)
+                                    .opacity(0.9)
+                            }
+                            Spacer()
+                            Image(systemName: hasDetectedSummary ? "checkmark.circle.fill" : "chevron.right")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(16)
+                        .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
-                    .foregroundStyle(.white)
-                    .padding(16)
-                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .buttonStyle(.plain)
+
+                    if hasDetectedSummary {
+                        Button("修改日期 / 医院后再归档", action: onEditBeforeCreate)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.primary)
+                    }
                 }
-                .buttonStyle(.plain)
 
                 if !memberEncounters.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {

@@ -4,11 +4,9 @@ import SwiftUI
 struct TodosView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
     @Query(sort: \ActionItemRecord.dueDate) private var allTodos: [ActionItemRecord]
-    @State private var title = ""
-    @State private var kind: ActionKind = .followup
-    @State private var hasDue = true
-    @State private var dueDate = Date()
+    @State private var showNew = false
     @State private var editingTodo: ActionItemRecord?
 
     private var items: [ActionItemRecord] {
@@ -18,67 +16,64 @@ struct TodosView: View {
 
     var body: some View {
         List {
-            Section("新建待办") {
-                TextField("如：3个月后复查糖化血红蛋白", text: $title)
-                Picker("类型", selection: $kind) {
-                    ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
-                }
-                Toggle("设置截止日期", isOn: $hasDue)
-                if hasDue {
-                    DatePicker("截止日期", selection: $dueDate, displayedComponents: .date)
-                }
-                Button("添加") {
-                    guard let member, !title.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                    let todo = ActionItemRecord(
-                        member: member,
-                        title: title.trimmingCharacters(in: .whitespaces),
-                        kind: kind,
-                        dueDate: hasDue ? dueDate : nil
+            if items.isEmpty {
+                Section {
+                    EmptyStateView(
+                        icon: "bell.badge",
+                        title: "暂无待办事项",
+                        hint: "复查、取报告、报销等提醒都可以记在这里，点右上角「+」添加。",
+                        buttonTitle: "新建待办",
+                        action: { showNew = true }
                     )
-                    context.insert(todo)
-                    title = ""
-                    try? context.save()
-                    NotificationService.schedule(for: todo)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
-                .disabled(member == nil || title.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            Section("点击可编辑，左滑可删除") {
-                if items.isEmpty {
-                    Text("暂无待办事项").font(.caption).foregroundStyle(.secondary)
-                }
-                ForEach(items) { t in
-                    HStack {
-                        Button {
-                            t.isDone.toggle()
-                            try? context.save()
-                            NotificationService.schedule(for: t)
-                        } label: {
-                            Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(t.isDone ? .green : AppTheme.primary)
-                        }
-                        .buttonStyle(.plain)
-                        Button { editingTodo = t } label: {
-                            VStack(alignment: .leading) {
-                                Text(t.title).strikethrough(t.isDone).foregroundStyle(AppTheme.ink)
-                                HStack(spacing: 6) {
-                                    BadgeView(text: t.kind.label, tint: AppTheme.secondary)
-                                    if let due = t.dueDate {
-                                        Text(t.isOverdue ? "已逾期 · \(due.medicalDateString)" : "截止 \(due.medicalDateString)")
-                                            .font(.caption).foregroundStyle(t.isOverdue ? .red : .secondary)
+            } else {
+                Section("点圆圈打勾，点文字编辑，左滑删除") {
+                    ForEach(items) { t in
+                        HStack(spacing: 12) {
+                            Button {
+                                t.isDone.toggle()
+                                try? context.save()
+                                NotificationService.schedule(for: t)
+                            } label: {
+                                Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(t.isDone ? .green : AppTheme.primary)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button { editingTodo = t } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(t.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .strikethrough(t.isDone)
+                                        .foregroundStyle(t.isDone ? .secondary : AppTheme.ink)
+                                    HStack(spacing: 6) {
+                                        BadgeView(text: t.kind.label, tint: AppTheme.secondary)
+                                        if let due = t.dueDate {
+                                            Text(t.isOverdue ? "已逾期 · \(due.medicalDateString)" : "截止 \(due.medicalDateString)")
+                                                .font(.caption)
+                                                .monospacedDigit()
+                                                .foregroundStyle(t.isOverdue ? .red : .secondary)
+                                        }
                                     }
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.vertical, 2)
                     }
-                }
-                .onDelete { indexSet in
-                    for idx in indexSet {
-                        let todo = items[idx]
-                        NotificationService.cancel(for: todo.id)
-                        context.delete(todo)
+                    .onDelete { indexSet in
+                        for idx in indexSet {
+                            let todo = items[idx]
+                            NotificationService.cancel(for: todo.id)
+                            context.delete(todo)
+                        }
+                        try? context.save()
                     }
-                    try? context.save()
                 }
             }
         }
@@ -86,9 +81,75 @@ struct TodosView: View {
         .navigationTitle("待办事项")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { showNew = true } label: { Image(systemName: "plus") }
+                    .disabled(member == nil)
+                    .accessibilityLabel("新建待办")
+            }
+        }
+        .sheet(isPresented: $showNew) {
+            if let member {
+                NewTodoSheet(member: member) { showNew = false }
+            }
         }
         .sheet(item: $editingTodo) { todo in
             TodoEditSheet(todo: todo) { editingTodo = nil }
+        }
+    }
+}
+
+private struct NewTodoSheet: View {
+    let member: FamilyMember
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @State private var title = ""
+    @State private var kind: ActionKind = .followup
+    @State private var hasDue = true
+    @State private var dueDate = Date()
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("提醒内容") {
+                    TextField("如：3 个月后复查糖化血红蛋白", text: $title)
+                    Picker("类型", selection: $kind) {
+                        ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
+                    }
+                    Toggle("设置截止日期", isOn: $hasDue)
+                    if hasDue {
+                        DatePicker("截止日期", selection: $dueDate, displayedComponents: .date)
+                    }
+                }
+                Section {
+                    Button {
+                        let trimmed = title.trimmingCharacters(in: .whitespaces)
+                        guard !trimmed.isEmpty else { return }
+                        let todo = ActionItemRecord(
+                            member: member,
+                            title: trimmed,
+                            kind: kind,
+                            dueDate: hasDue ? dueDate : nil
+                        )
+                        context.insert(todo)
+                        try? context.save()
+                        NotificationService.schedule(for: todo)
+                        state.toastMessage = "待办已添加"
+                        onDone()
+                    } label: {
+                        Text("保存待办")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .appListBackground()
+            .navigationTitle("新建待办")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+            }
         }
     }
 }

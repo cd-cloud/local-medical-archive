@@ -160,7 +160,19 @@ struct DocumentReviewSheet: View {
                                             isRejected: false,
                                             startEditing: newlyAddedIndex == idx,
                                             onSaveDraft: saveDrafts,
-                                            onReject: { setIgnored(idx, true) }
+                                            onReject: { setIgnored(idx, true) },
+                                            onTapConfirmed: { kind in
+                                                switch kind {
+                                                case .observation:
+                                                    state.toastMessage = "已记入档案，可在「病历 → 指标」中点按修改"
+                                                case .expense:
+                                                    state.toastMessage = "已记入档案，可在「我的 → 费用与报销」中修改"
+                                                case .actionItem:
+                                                    state.toastMessage = "已记入档案，可在「我的 → 待办事项」中修改"
+                                                default:
+                                                    state.toastMessage = "已确认保存；如需重读可点右上角「···」"
+                                                }
+                                            }
                                         )
                                         .swipeActions(edge: .trailing) {
                                             if !doc.confirmedIndices.contains(idx) {
@@ -638,17 +650,20 @@ struct CandidateRow: View {
     var startEditing: Bool = false
     let onSaveDraft: () -> Void
     let onReject: () -> Void
+    var onTapConfirmed: ((CandidateKind) -> Void)? = nil
 
     @State private var editing: Bool
 
     init(candidate: Binding<ParsedCandidate>, isConfirmed: Bool, isRejected: Bool,
-         startEditing: Bool = false, onSaveDraft: @escaping () -> Void, onReject: @escaping () -> Void) {
+         startEditing: Bool = false, onSaveDraft: @escaping () -> Void, onReject: @escaping () -> Void,
+         onTapConfirmed: ((CandidateKind) -> Void)? = nil) {
         self._candidate = candidate
         self.isConfirmed = isConfirmed
         self.isRejected = isRejected
         self.startEditing = startEditing
         self.onSaveDraft = onSaveDraft
         self.onReject = onReject
+        self.onTapConfirmed = onTapConfirmed
         _editing = State(initialValue: startEditing)
     }
 
@@ -672,7 +687,9 @@ struct CandidateRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button {
-                    if !isConfirmed {
+                    if isConfirmed {
+                        onTapConfirmed?(candidate.kind)
+                    } else {
                         if editing { onSaveDraft() }
                         withAnimation(.easeInOut(duration: 0.18)) { editing.toggle() }
                     }

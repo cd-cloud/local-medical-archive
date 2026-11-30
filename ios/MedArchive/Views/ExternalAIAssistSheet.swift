@@ -106,16 +106,23 @@ struct ExternalAIAssistSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(.red)
                             }
-                            Button {
-                                importFromPasteboard()
-                            } label: {
-                                Label("粘贴 AI 回复并填入档案", systemImage: "clipboard")
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 4)
+                            PasteButton(payloadType: String.self) { strings in
+                                importText(strings.first)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .labelStyle(.titleAndIcon)
+                            .buttonBorderShape(.roundedRectangle(radius: 12))
                             .tint(AppTheme.primary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+
+                            Button {
+                                importText(UIPasteboard.general.string)
+                            } label: {
+                                Text("或点这里从剪贴板读取")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -167,8 +174,8 @@ struct ExternalAIAssistSheet: View {
         .appCardBackground(cornerRadius: 14)
     }
 
-    private func importFromPasteboard() {
-        guard let raw = UIPasteboard.general.string, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    private func importText(_ raw: String?) {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             pasteError = "剪贴板是空的，请先在 AI App 中复制它的回复"
             return
         }
