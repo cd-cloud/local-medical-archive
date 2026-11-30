@@ -46,6 +46,13 @@
 	<string>用于在打开就诊档案时验证您的身份，保护家人病历隐私。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>仅在您主动使用「电脑互传」功能时，用于与同一家庭网络下的电脑传输加密备份包。</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>kimi</string>
+		<string>chatgpt</string>
+		<string>doubao</string>
+		<string>deepseek</string>
+	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>UISupportsDocumentBrowser</key>

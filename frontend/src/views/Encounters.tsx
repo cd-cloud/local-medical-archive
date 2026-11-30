@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { api, type Encounter, type Member } from "../api";
+import { api, errorMessage, type Encounter, type Member } from "../api";
+import { useAIStatus } from "../components/AIPanel";
 import { navigate } from "../router";
-import { Badge, Button, Card, EmptyState, Field, inputCls, ListSkeleton, Modal, PageHeader } from "../ui";
+import { Badge, Button, Card, EmptyState, Field, inputCls, ListSkeleton, Modal, PageHeader, toast } from "../ui";
 
 export const ENCOUNTER_TYPE_LABELS: Record<string, string> = {
   outpatient: "门诊", emergency: "急诊", inpatient: "住院", checkup: "体检", other: "其他",
@@ -12,6 +13,8 @@ export default function Encounters({ member, members }: { member: Member | null;
   const [encounters, setEncounters] = useState<Encounter[]>([]);
   const [loading, setLoading] = useState(true);
   const [showNew, setShowNew] = useState(false);
+  const [showAIBatch, setShowAIBatch] = useState(false);
+  const aiStatus = useAIStatus();
 
   async function refresh() {
     if (!member) { setLoading(false); return; }
@@ -37,7 +40,14 @@ export default function Encounters({ member, members }: { member: Member | null;
       <PageHeader
         title={member ? `${member.display_name} 的就诊时间线` : "就诊时间线"}
         desc="按时间组织的就诊记录"
-        actions={<Button onClick={() => setShowNew(true)}>新建就诊</Button>}
+        actions={
+          <div className="flex gap-2">
+            {aiStatus?.enabled && (
+              <Button variant="ghost" onClick={() => setShowAIBatch(true)}>AI 批量整理</Button>
+            )}
+            <Button onClick={() => setShowNew(true)}>新建就诊</Button>
+          </div>
+        }
       />
 
       {loading ? (
@@ -76,7 +86,126 @@ export default function Encounters({ member, members }: { member: Member | null;
         <EncounterForm members={members} defaultMemberId={member?.id} onClose={() => setShowNew(false)}
           onSaved={() => { setShowNew(false); refresh(); }} />
       )}
+      {showAIBatch && member && (
+        <AIBatchModal member={member} encounters={encounters} onClose={() => setShowAIBatch(false)} onApplied={refresh} />
+      )}
     </div>
+  );
+}
+
+type DraftProposal = {
+  id: string; target_id: string;
+  payload: {
+    encounter_date?: string | null; hospital?: string | null;
+    diagnosis_text?: string | null; summary_text?: string | null;
+    conditions?: string[]; observations?: unknown[]; expenses?: unknown[]; action_items?: unknown[];
+  };
+};
+
+function AIBatchModal({ member, encounters, onClose, onApplied }: {
+  member: Member; encounters: Encounter[]; onClose: () => void; onApplied: () => void;
+}) {
+  const [items, setItems] = useState<DraftProposal[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [loadingPending, setLoadingPending] = useState(true);
+  const [ranBatch, setRanBatch] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const encById = new Map(encounters.map((e) => [e.id, e]));
+
+  // 打开弹窗时自动恢复当前成员已生成但尚未处理的 pending 草稿,避免中途关闭后找不到
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const list = await api.get<DraftProposal[]>(
+          "/api/ai/proposals?target_type=encounter&task_type=encounter_organize_draft&status=pending"
+        );
+        if (!active) return;
+        const memberIds = new Set(encounters.map((e) => e.id));
+        setItems(list.filter((p) => memberIds.has(p.target_id)));
+      } catch {
+        // 忽略初始拉取失败,仍可点击开始梳理
+      } finally {
+        if (active) setLoadingPending(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [member.id, encounters.length]);
+
+  async function start() {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.post<{ proposals: DraftProposal[]; errors: string[] }>(
+        "/api/ai/batch-organize", { member_id: member.id, limit: 10 });
+      setItems((prev) => {
+        const ids = new Set(prev.map((x) => x.id));
+        return [...r.proposals.filter((x) => !ids.has(x.id)), ...prev];
+      });
+      setRanBatch(true);
+      if (r.errors.length) setError(r.errors[0]);
+    } catch (e) {
+      setError(errorMessage(e, "批量整理失败"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function review(id: string, action: "accept" | "reject") {
+    try {
+      await api.post(`/api/ai/proposals/${id}/${action}`, action === "accept" ? { overrides: null } : undefined);
+      setItems((prev) => prev.filter((x) => x.id !== id));
+      if (action === "accept") { toast("草稿已采用并写入就诊档案"); onApplied(); }
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+
+  return (
+    <Modal title={`AI 批量整理 · ${member.display_name}`} onClose={onClose} wide>
+      <div className="space-y-3 text-sm">
+        <p className="text-xs text-ink-secondary">
+          自动筛选已归档但缺少诊断、摘要或已确认指标/费用的就诊(单次最多 10 次),调用 AI 生成整理草稿。逐次点击「采用并写入」后才会写入正式档案。
+        </p>
+        <div className="flex items-center gap-2">
+          <Button onClick={start} disabled={busy}>
+            {busy ? "AI 正在逐次梳理…" : items.length > 0 ? "继续批量梳理其他就诊" : "开始批量梳理"}
+          </Button>
+          {items.length > 0 && (
+            <span className="text-xs text-ink-secondary">当前有 {items.length} 份待审草稿</span>
+          )}
+        </div>
+        {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{error}</p>}
+        {!loadingPending && ranBatch && items.length === 0 && !error && (
+          <p className="py-4 text-center text-ink-secondary">本次没有需要新增梳理的就诊(当前就诊均已完整或暂无 OCR 文字)。</p>
+        )}
+        <ul className="space-y-2">
+          {items.map((p) => {
+            const enc = encById.get(p.target_id);
+            const dateLabel = enc?.encounter_date ?? p.payload.encounter_date ?? "未定日期";
+            const hospLabel = enc?.hospital ?? p.payload.hospital ?? "未知医院";
+            return (
+              <li key={p.id} className="rounded-xl border border-line p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-ink-secondary">
+                  <span className="tnum font-medium text-ink">{dateLabel} · {hospLabel}</span>
+                  {enc?.department && <span>{enc.department}</span>}
+                </div>
+                {p.payload.diagnosis_text && <p className="mb-1"><span className="text-ink-secondary">诊断:</span>{p.payload.diagnosis_text}</p>}
+                {p.payload.summary_text && <p className="mb-1 whitespace-pre-wrap text-ink-secondary">{p.payload.summary_text}</p>}
+                <p className="mb-2 text-xs text-primary">
+                  疾病 {p.payload.conditions?.length ?? 0} · 指标 {p.payload.observations?.length ?? 0} · 费用 {p.payload.expenses?.length ?? 0} · 待办 {p.payload.action_items?.length ?? 0}
+                </p>
+                <div className="flex justify-end gap-2">
+                  <Button variant="ghost" className="!px-2.5 !py-1 text-xs" onClick={() => review(p.id, "reject")}>忽略</Button>
+                  <Button className="!px-2.5 !py-1 text-xs" onClick={() => review(p.id, "accept")}>采用并写入</Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </Modal>
   );
 }
 

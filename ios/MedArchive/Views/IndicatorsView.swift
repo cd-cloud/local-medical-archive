@@ -8,7 +8,6 @@ struct IndicatorsView: View {
     @Environment(AppState.self) private var state
     @Query(sort: \IndicatorDefinition.canonicalName) private var indicators: [IndicatorDefinition]
     @Query(sort: \ObservationRecord.observedAt) private var allObservations: [ObservationRecord]
-    @State private var selectedIndicatorID: UUID?
     @State private var showEntry = false
     @State private var editingObs: ObservationRecord?
 
@@ -20,7 +19,7 @@ struct IndicatorsView: View {
         return indicators.filter { usedIDs.contains($0.id) && $0.isActive }
     }
     private var selected: IndicatorDefinition? {
-        memberIndicators.first(where: { $0.id == selectedIndicatorID }) ?? memberIndicators.first
+        memberIndicators.first(where: { $0.id == state.selectedIndicatorID }) ?? memberIndicators.first
     }
     private var selectedRecords: [ObservationRecord] {
         guard let ind = selected else { return [] }
@@ -38,18 +37,35 @@ struct IndicatorsView: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Picker("选择指标", selection: $selectedIndicatorID) {
-                    Text("请选择指标").tag(UUID?.none)
-                    ForEach(memberIndicators) { ind in
-                        let cnt = memberObservations.filter { $0.indicator?.id == ind.id }.count
-                        Text("\(ind.canonicalName) (\(cnt))").tag(UUID?.some(ind.id))
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    if !memberIndicators.isEmpty {
+                        Picker("选择指标", selection: $state.selectedIndicatorID) {
+                            ForEach(memberIndicators) { ind in
+                                let cnt = memberObservations.filter { $0.indicator?.id == ind.id }.count
+                                Text("\(ind.canonicalName) (\(cnt))").tag(UUID?.some(ind.id))
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .appCardBackground(cornerRadius: 12)
                     }
+                    Spacer()
+                    Button {
+                        showEntry = true
+                    } label: {
+                        Label("手动记一项", systemImage: "plus")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(AppTheme.primarySoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .pickerStyle(.menu)
-                .padding(12)
-                .appCardBackground(cornerRadius: 12)
 
                 if let ind = selected {
                     SectionCard(title: "\(ind.canonicalName) 趋势", actionTitle: unitGroups.count > 1 ? "多单位已分组" : "仅含已确认记录") {
@@ -95,25 +111,23 @@ struct IndicatorsView: View {
                         }
                     }
                 } else {
-                    EmptyStateView(icon: "chart.line.uptrend.xyaxis", title: "暂无指标记录",
-                                   hint: "识别化验单并确认候选后会自动生成趋势，也可手动录入。")
+                    EmptyStateView(
+                        icon: "chart.line.uptrend.xyaxis",
+                        title: "还没有指标趋势",
+                        hint: "拍一张化验单确认后会自动绘制变化曲线，也可点右上角手动记录。"
+                    )
                 }
             }
             .padding(16)
         }
         .background(AppTheme.bg)
-        .navigationTitle("指标趋势")
         .onAppear {
-            if selectedIndicatorID == nil { selectedIndicatorID = memberIndicators.first?.id }
+            if state.selectedIndicatorID == nil || !memberIndicators.contains(where: { $0.id == state.selectedIndicatorID }) {
+                state.selectedIndicatorID = memberIndicators.first?.id
+            }
         }
         .onChange(of: member?.id) { _, _ in
-            selectedIndicatorID = memberIndicators.first?.id
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { showEntry = true } label: { Image(systemName: "plus") }
-            }
+            state.selectedIndicatorID = memberIndicators.first?.id
         }
         .sheet(isPresented: $showEntry) {
             if let member {

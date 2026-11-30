@@ -8,6 +8,9 @@ struct ReviewSession: Identifiable {
     let isBatchImport: Bool
 }
 
+/// 极简核对页：
+/// 第一屏直接呈现识别结果（点击任意项即改、点 × 忽略），顶部只留一行缩略原件预览，
+/// 「重扫 / 看原文 / 删除」收进右上角 `···`，底部仅留 1 个悬浮主按钮「没问题，确认保存」。
 struct DocumentReviewSheet: View {
     let session: ReviewSession
     var onBatchFinished: (([MedicalDocument]) -> Void)? = nil
@@ -18,14 +21,18 @@ struct DocumentReviewSheet: View {
     @Environment(AppState.self) private var state
 
     @State private var currentIndex: Int
-    @State private var tab = 0
+    @State private var deletedIDs = Set<UUID>()
     @State private var analyzing = false
     @State private var candidates: [ParsedCandidate] = []
     @State private var showIgnored = false
-    @State private var showInlinePreview = true
     @State private var confirmError: String?
     @State private var showDeleteConfirm = false
     @State private var newlyAddedIndex: Int?
+    @State private var aiExtracting = false
+    @State private var autoAIAttempted = Set<UUID>()
+    @State private var showExternalAI = false
+    @State private var showOriginalPreview = false
+    @State private var showOCRText = false
 
     init(session: ReviewSession,
          onBatchFinished: (([MedicalDocument]) -> Void)? = nil,
@@ -56,6 +63,25 @@ struct DocumentReviewSheet: View {
         }
     }
 
+    private var hasMoreInBatch: Bool {
+        let repo = ArchiveRepository(context: context)
+        return session.docs.indices.contains {
+            $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        }
+    }
+
+    private var primaryActionTitle: String {
+        if analyzing { return "正在识别…" }
+        if aiExtracting { return "AI 正在重读…" }
+        if !pendingIndices.isEmpty {
+            if hasMoreInBatch {
+                return "没问题，确认并看下一张（\(pendingIndices.count) 项）"
+            }
+            return "没问题，确认保存（\(pendingIndices.count) 项）"
+        }
+        return hasMoreInBatch ? "前往下一张 →" : "完成核对 ✓"
+    }
+
     var body: some View {
         @Bindable var doc = currentDoc
         NavigationStack {
@@ -67,109 +93,134 @@ struct DocumentReviewSheet: View {
                             .foregroundStyle(AppTheme.primary)
                         ProgressView(value: Double(currentIndex + 1), total: Double(session.docs.count))
                             .tint(AppTheme.primary)
-                        Text("核对完自动切下一张")
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.secondary)
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.vertical, 8)
                 }
 
-                Picker("查看方式", selection: $tab) {
-                    Text("识别候选(\(pendingIndices.count))").tag(0)
-                    Text("原件预览").tag(1)
-                    Text("识别原文").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .padding(12)
-
-                if tab == 0 {
-                    List {
-                        Section {
-                            DisclosureGroup("原件对照（点这里展开/收起）", isExpanded: $showInlinePreview) {
-                                VStack(spacing: 6) {
-                                    DocumentPreview(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
-                                        .frame(height: 210)
-                                    Button("全屏查看原件 ↗") { tab = 1 }
-                                        .buttonStyle(.plain)
+                List {
+                    // 1. 紧凑单行原件条：不占半屏，点击全屏放大核对
+                    Section {
+                        Button {
+                            showOriginalPreview = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                DocumentThumbnail(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
+                                    .frame(width: 44, height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.line.opacity(0.4)))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(doc.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.ink)
+                                        .lineLimit(1)
+                                    Text(doc.kind?.label ?? "点击查看清晰原件")
                                         .font(.caption)
-                                        .foregroundStyle(AppTheme.primary)
+                                        .foregroundStyle(AppTheme.secondary)
                                 }
-                                .padding(.vertical, 4)
+                                Spacer()
+                                Label("看原图", systemImage: "arrow.up.left.and.arrow.down.right")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.primary)
                             }
-                            .font(.caption)
+                            .padding(.vertical, 2)
                         }
+                        .buttonStyle(.plain)
+                    }
 
-                        if !doc.isReady {
-                            Section {
-                                HStack(spacing: 10) {
-                                    ProgressView()
-                                    Text("正在本机识别第 \(currentIndex + 1) 张单据…")
-                                        .font(.subheadline)
-                                        .foregroundStyle(AppTheme.secondary)
-                                }
-                                .padding(.vertical, 8)
+                    if !doc.isReady {
+                        Section {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("正在本机识别第 \(currentIndex + 1) 张单据…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.secondary)
                             }
-                        } else {
-                            Section {
-                                HStack {
-                                    Button(analyzing ? "识别中…" : "重新识别") { runAnalysis() }
-                                        .buttonStyle(.plain)
-                                        .foregroundStyle(AppTheme.primary)
-                                        .disabled(analyzing)
-                                    Spacer()
-                                    if !pendingIndices.isEmpty {
-                                        Button("全部确认(\(pendingIndices.count))") { confirmAll() }
-                                            .buttonStyle(.borderedProminent)
-                                            .controlSize(.small)
-                                            .disabled(analyzing)
-                                    }
-                                }
-                            } footer: {
-                                Text("点「修改」改正识别偏差，点「忽略」跳过无关项；漏掉的内容可在下方手动补充。")
-                            }
-
-                            Section {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("有遗漏？手动补充：")
+                            .padding(.vertical, 12)
+                        }
+                    } else {
+                        // 2. 识别结果清单：点任意项直接改，点 × 忽略，无需逐条点确认
+                        Section {
+                            if candidates.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("本机规则暂未提取到明确字段")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("可点下方「让 AI 帮我重读」或「手动补一条」，也可直接确认先存档原件。")
                                         .font(.caption)
                                         .foregroundStyle(AppTheme.secondary)
-                                    ScrollView(.horizontal, showsIndicators: false) {
-                                        HStack(spacing: 8) {
-                                            addButton("指标", kind: .observation)
-                                            addButton("费用", kind: .expense)
-                                            addButton("疾病", kind: .conditionLink)
-                                            addButton("单据类型", kind: .documentType)
-                                            addButton("日期", kind: .date)
-                                            addButton("医院", kind: .hospital)
+                                }
+                                .padding(.vertical, 6)
+                            } else {
+                                ForEach(candidates.indices, id: \.self) { idx in
+                                    if !doc.rejectedIndices.contains(idx) {
+                                        CandidateRow(
+                                            candidate: $candidates[idx],
+                                            isConfirmed: doc.confirmedIndices.contains(idx),
+                                            isRejected: false,
+                                            startEditing: newlyAddedIndex == idx,
+                                            onSaveDraft: saveDrafts,
+                                            onReject: { setIgnored(idx, true) }
+                                        )
+                                        .swipeActions(edge: .trailing) {
+                                            if !doc.confirmedIndices.contains(idx) {
+                                                Button("不要", role: .destructive) {
+                                                    setIgnored(idx, true)
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                                .padding(.vertical, 2)
                             }
+                        } header: {
+                            Text(candidates.isEmpty ? "识别结果" : "识别结果（点任意项可修改，点 × 跳过）")
+                        }
 
-                            if let confirmError {
-                                Text(confirmError).font(.caption).foregroundStyle(.red)
-                            }
-
-                            if candidates.isEmpty {
-                                Text("未能自动提取到字段。可点上方「+ 指标 / 费用」等手动补充，或直接关闭后归入就诊存档。")
-                                    .font(.subheadline).foregroundStyle(AppTheme.secondary)
-                            }
-
-                            ForEach(candidates.indices, id: \.self) { idx in
-                                if !doc.rejectedIndices.contains(idx) {
-                                    CandidateRow(
-                                        candidate: $candidates[idx],
-                                        isConfirmed: doc.confirmedIndices.contains(idx),
-                                        isRejected: false,
-                                        startEditing: newlyAddedIndex == idx,
-                                        onSaveDraft: saveDrafts,
-                                        onConfirm: { confirm(at: idx) },
-                                        onReject: { setIgnored(idx, true) },
-                                        onRestore: {}
-                                    )
+                        // 3. 轻量辅助区：1 个合并的 AI 入口 + 1 个手动补充菜单
+                        Section {
+                            if !(doc.ocrText ?? "").isEmpty {
+                                Button {
+                                    triggerSmartAI()
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if aiExtracting {
+                                            ProgressView().controlSize(.small)
+                                        } else {
+                                            Image(systemName: "sparkles")
+                                                .foregroundStyle(AppTheme.primary)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(aiExtracting ? "AI 正在重读单据…" : "识别不准？让 AI 帮我重读")
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(AppTheme.ink)
+                                            Text(AISettingsStore.shared.enabled
+                                                 ? "将用你配置的 AI 模型补充提取"
+                                                 : "免 API Key：自动脱敏后发给 Kimi / 豆包 / ChatGPT 帮看")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
                                 }
+                                .buttonStyle(.plain)
+                                .disabled(analyzing || aiExtracting)
+                            }
+
+                            Menu {
+                                Button { addCandidate(of: .observation) } label: { Label("补一条检验指标", systemImage: "waveform.path.ecg") }
+                                Button { addCandidate(of: .expense) } label: { Label("补一条费用金额", systemImage: "yensign.circle") }
+                                Button { addCandidate(of: .conditionLink) } label: { Label("补一条诊断 / 疾病", systemImage: "cross.case") }
+                                Button { addCandidate(of: .actionItem) } label: { Label("补一条复查待办", systemImage: "bell") }
+                                Divider()
+                                Button { addCandidate(of: .documentType) } label: { Label("改单据类型", systemImage: "doc.text") }
+                                Button { addCandidate(of: .date) } label: { Label("补单据日期", systemImage: "calendar") }
+                                Button { addCandidate(of: .hospital) } label: { Label("补医院名称", systemImage: "building.2") }
+                            } label: {
+                                Label("漏了项目？手动补一条", systemImage: "plus.circle")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(AppTheme.primary)
                             }
                         }
 
@@ -179,57 +230,74 @@ struct DocumentReviewSheet: View {
                                     withAnimation { showIgnored.toggle() }
                                 } label: {
                                     HStack {
-                                        Text("已忽略 \(doc.rejectedIndices.count) 项")
-                                            .foregroundStyle(AppTheme.ink)
+                                        Text("已跳过 \(doc.rejectedIndices.count) 项")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
                                         Spacer()
                                         Image(systemName: showIgnored ? "chevron.up" : "chevron.down")
+                                            .font(.caption2)
                                             .foregroundStyle(AppTheme.secondary)
                                     }
                                 }
                                 .buttonStyle(.plain)
+
                                 if showIgnored {
-                                    ForEach(doc.rejectedIndices.sorted(), id: \.self) { idx in
-                                        if candidates.indices.contains(idx) {
+                                    ForEach(doc.rejectedIndices, id: \.self) { idx in
+                                        if idx < candidates.count {
                                             HStack {
                                                 Text(candidates[idx].displaySummary)
-                                                    .font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .strikethrough()
                                                 Spacer()
                                                 Button("恢复") { setIgnored(idx, false) }
-                                                    .buttonStyle(.plain)
-                                                    .font(.caption)
-                                                    .foregroundStyle(AppTheme.primary)
+                                                    .buttonStyle(.bordered)
+                                                    .controlSize(.mini)
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-
-                        if doc.isReady && pendingIndices.isEmpty && !candidates.isEmpty {
-                            Section {
-                                Button(currentIndex + 1 < session.docs.count ? "本张已核对完，前往下一张 →" : "完成本批核对 ✓") {
+                    }
+                }
+                .appListBackground()
+            }
+            .safeAreaInset(edge: .bottom) {
+                if doc.isReady {
+                    VStack(spacing: 0) {
+                        Divider().opacity(0.6)
+                        VStack(spacing: 8) {
+                            if let confirmError {
+                                Text(confirmError)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            Button {
+                                if !pendingIndices.isEmpty {
+                                    confirmAll()
+                                } else {
                                     handleCurrentDocCompleted()
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .frame(maxWidth: .infinity)
+                            } label: {
+                                Text(primaryActionTitle)
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .foregroundStyle(.white)
                             }
+                            .buttonStyle(.plain)
+                            .disabled(analyzing || aiExtracting)
                         }
-                    }
-                    .appListBackground()
-                } else if tab == 1 {
-                    DocumentPreview(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
-                        .padding(12)
-                } else {
-                    ScrollView {
-                        Text(doc.ocrText?.isEmpty == false ? doc.ocrText! : (doc.isReady ? "暂无识别原文" : "正在识别中…"))
-                            .font(.system(.footnote, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial)
                     }
                 }
             }
-            .background(AppTheme.bg)
-            .navigationTitle(doc.title)
+            .navigationTitle("核对单据")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -238,35 +306,114 @@ struct DocumentReviewSheet: View {
                         dismiss()
                     }
                 }
-                ToolbarItem(placement: .destructiveAction) {
-                    Button("删除", role: .destructive) {
-                        showDeleteConfirm = true
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { showOriginalPreview = true } label: {
+                            Label("全屏查看原件", systemImage: "doc.viewfinder")
+                        }
+                        Button { showOCRText = true } label: {
+                            Label("查看识别原文", systemImage: "doc.plaintext")
+                        }
+                        Button { runAnalysis() } label: {
+                            Label("重新本机识别", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(analyzing || aiExtracting)
+                        if !(doc.ocrText ?? "").isEmpty && AISettingsStore.shared.enabled {
+                            Button { showExternalAI = true } label: {
+                                Label("用手机 AI App 识别（免 Key）", systemImage: "arrow.up.forward.app")
+                            }
+                        }
+                        Divider()
+                        Button(role: .destructive) { showDeleteConfirm = true } label: {
+                            Label("删除这张单据", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
                     }
+                    .accessibilityLabel("更多操作")
                 }
             }
             .confirmationDialog("确定删除单据「\(doc.title)」吗？本地原件与未归档识别记录将被移除。",
                                 isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除单据", role: .destructive) {
+                    let removedID = doc.id
+                    deletedIDs.insert(removedID)
                     ArchiveRepository(context: context).deleteDocument(doc)
-                    state.toastMessage = "单据已删除"
-                    dismiss()
+                    handleAfterDelete()
                 }
                 Button("取消", role: .cancel) {}
             }
-            .onAppear { loadCandidatesForCurrent() }
-            .onChange(of: currentIndex) { _, _ in loadCandidatesForCurrent() }
+            .sheet(isPresented: $showOriginalPreview) {
+                NavigationStack {
+                    DocumentPreview(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
+                        .padding(12)
+                        .background(AppTheme.bg)
+                        .navigationTitle("原件预览")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { showOriginalPreview = false }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showOCRText) {
+                NavigationStack {
+                    ScrollView {
+                        Text(doc.ocrText?.isEmpty == false ? doc.ocrText! : "暂无识别原文")
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                    }
+                    .background(AppTheme.bg)
+                    .navigationTitle("识别原文")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { showOCRText = false }
+                        }
+                    }
+                }
+            }
+            .sheet(isPresented: $showExternalAI) {
+                ExternalAIAssistSheet(
+                    promptText: ExternalAIBridgeService.buildDocumentPrompt(ocrText: currentDoc.ocrText ?? ""),
+                    onImportJSON: { raw in
+                        saveDrafts()
+                        let aiCands = try ExternalAIBridgeService.parseDocumentReply(raw)
+                        let merged = AIService.mergeCandidates(rule: candidates, ai: aiCands)
+                        ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
+                        candidates = merged
+                        newlyAddedIndex = nil
+                        return aiCands.count
+                    },
+                    onDone: { showExternalAI = false }
+                )
+            }
+            .onAppear {
+                loadCandidatesForCurrent()
+                maybeAutoRunAI()
+            }
+            .onChange(of: currentIndex) { _, _ in
+                loadCandidatesForCurrent()
+                maybeAutoRunAI()
+            }
             .onChange(of: doc.isReady) { _, ready in
-                if ready { loadCandidatesForCurrent() }
+                if ready {
+                    loadCandidatesForCurrent()
+                    maybeAutoRunAI()
+                }
             }
         }
     }
 
-    private func addButton(_ title: String, kind: CandidateKind) -> some View {
-        Button("+ \(title)") {
-            addCandidate(of: kind)
+    private func triggerSmartAI() {
+        if AISettingsStore.shared.enabled {
+            runAIExtraction()
+        } else {
+            showExternalAI = true
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
     }
 
     private func addCandidate(of kind: CandidateKind) {
@@ -285,6 +432,8 @@ struct DocumentReviewSheet: View {
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", amountYuan: "")
         case .conditionLink:
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "")
+        case .actionItem:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "", actionType: ActionKind.followup.rawValue)
         }
         candidates.append(fresh)
         saveDrafts()
@@ -310,9 +459,6 @@ struct DocumentReviewSheet: View {
             currentDoc.rejectedIndices.removeAll { $0 == idx }
         }
         try? context.save()
-        if currentDoc.isReady && pendingIndices.isEmpty {
-            handleCurrentDocCompleted()
-        }
     }
 
     private func runAnalysis() {
@@ -338,140 +484,222 @@ struct DocumentReviewSheet: View {
                 candidates = result.2
                 newlyAddedIndex = nil
                 analyzing = false
-                state.toastMessage = "识别完成，待核对 \(pendingIndices.count) 项（已保留此前的确认与忽略）"
+                state.toastMessage = "识别完成，共 \(pendingIndices.count) 项待确认"
             }
         }
     }
 
-    private func confirm(at idx: Int) {
-        do {
-            confirmError = nil
-            newlyAddedIndex = nil
-            try ArchiveRepository(context: context).confirmCandidate(on: currentDoc, at: idx, override: candidates[idx])
-            if pendingIndices.isEmpty {
-                handleCurrentDocCompleted()
+    private func maybeAutoRunAI() {
+        let s = AISettingsStore.shared
+        guard s.enabled, s.autoExtractOnScan, currentDoc.isReady,
+              !(currentDoc.ocrText ?? "").isEmpty,
+              !autoAIAttempted.contains(currentDoc.id) else { return }
+        autoAIAttempted.insert(currentDoc.id)
+        runAIExtraction()
+    }
+
+    private func runAIExtraction() {
+        let text = currentDoc.ocrText ?? ""
+        guard !text.isEmpty, !aiExtracting else { return }
+        saveDrafts()
+        aiExtracting = true
+        confirmError = nil
+        let targetID = currentDoc.id
+        Task { @MainActor in
+            defer { aiExtracting = false }
+            do {
+                let result = try await AIService().extractDocument(ocrText: text)
+                guard currentDoc.id == targetID else { return }
+                let aiCands = AIService.candidates(from: result, provider: "ai:\(AISettingsStore.shared.model)")
+                let merged = AIService.mergeCandidates(rule: candidates, ai: aiCands)
+                ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
+                candidates = merged
+                newlyAddedIndex = nil
+                state.toastMessage = "AI 已补充提取 \(aiCands.count) 项"
+            } catch {
+                confirmError = "AI 提取失败：\(error.localizedDescription)"
             }
-        } catch {
-            confirmError = error.localizedDescription
         }
     }
 
     private func confirmAll() {
         saveDrafts()
         var overrides: [Int: ParsedCandidate] = [:]
-        for idx in pendingIndices { overrides[idx] = candidates[idx] }
+        for idx in candidates.indices {
+            overrides[idx] = candidates[idx]
+        }
         let errors = ArchiveRepository(context: context).confirmAll(on: currentDoc, overrides: overrides)
         if errors.isEmpty {
             confirmError = nil
             newlyAddedIndex = nil
             handleCurrentDocCompleted()
         } else {
-            confirmError = "\(errors.count) 项确认失败：\(errors.values.first ?? "请检查字段")"
+            confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 跳过")"
+        }
+    }
+
+    private func handleAfterDelete() {
+        let repo = ArchiveRepository(context: context)
+        if let nextIdx = session.docs.indices.first(where: {
+            $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        }) ?? session.docs.indices.first(where: {
+            !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        }) {
+            currentIndex = nextIdx
+            state.toastMessage = "已删除，继续核对第 \(nextIdx + 1) / \(session.docs.count) 张"
+            return
+        }
+        dismiss()
+        if session.isBatchImport {
+            let remaining = session.docs.filter { !deletedIDs.contains($0.id) && $0.encounter == nil }
+            if remaining.isEmpty {
+                state.toastMessage = "单据已删除"
+            } else {
+                onBatchFinished?(remaining)
+            }
+        } else {
+            state.toastMessage = "单据已删除"
         }
     }
 
     /// 当前张核对完成:同批还有下一张则原位切换(不退出弹窗),全部完成才关闭并交由用户决定如何归档本批单据
     private func handleCurrentDocCompleted() {
         let repo = ArchiveRepository(context: context)
-        if let nextIdx = session.docs.indices.first(where: { $0 > currentIndex && !repo.isReviewComplete(session.docs[$0]) }) {
+        if let nextIdx = session.docs.indices.first(where: {
+            $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        }) {
             let finishedNo = currentIndex + 1
-            tab = 0
             currentIndex = nextIdx
-            state.toastMessage = "第 \(finishedNo) 张已核对，请核对第 \(nextIdx + 1) / \(session.docs.count) 张"
+            state.toastMessage = "第 \(finishedNo) 张已保存，请核对第 \(nextIdx + 1) / \(session.docs.count) 张"
             return
         }
         dismiss()
         if session.isBatchImport {
-            let unfiled = session.docs.filter { $0.encounter == nil }
+            let unfiled = session.docs.filter { !deletedIDs.contains($0.id) && $0.encounter == nil }
             onBatchFinished?(unfiled)
         } else {
-            state.toastMessage = "本张单据已核对完成"
+            state.toastMessage = "单据已保存"
             onSingleFinished?()
         }
     }
 }
 
+/// 单行原件缩略图
+private struct DocumentThumbnail: View {
+    let data: Data?
+    let mimeType: String
+
+    var body: some View {
+        ZStack {
+            AppTheme.surface
+            if let data, mimeType.hasPrefix("image/"), let img = UIImage(data: data) {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: mimeType == "application/pdf" ? "doc.richtext.fill" : "doc.text.fill")
+                    .font(.title3)
+                    .foregroundStyle(AppTheme.primary)
+            }
+        }
+    }
+}
+
+/// 精简后的单条候选行：默认选中准备确认；点击整行展开编辑，右侧仅 1 个轻量 × 跳过。
 struct CandidateRow: View {
     @Binding var candidate: ParsedCandidate
     let isConfirmed: Bool
     let isRejected: Bool
     var startEditing: Bool = false
     let onSaveDraft: () -> Void
-    let onConfirm: () -> Void
     let onReject: () -> Void
-    let onRestore: () -> Void
 
     @State private var editing: Bool
 
     init(candidate: Binding<ParsedCandidate>, isConfirmed: Bool, isRejected: Bool,
-         startEditing: Bool = false, onSaveDraft: @escaping () -> Void,
-         onConfirm: @escaping () -> Void, onReject: @escaping () -> Void, onRestore: @escaping () -> Void) {
+         startEditing: Bool = false, onSaveDraft: @escaping () -> Void, onReject: @escaping () -> Void) {
         self._candidate = candidate
         self.isConfirmed = isConfirmed
         self.isRejected = isRejected
         self.startEditing = startEditing
         self.onSaveDraft = onSaveDraft
-        self.onConfirm = onConfirm
         self.onReject = onReject
-        self.onRestore = onRestore
         _editing = State(initialValue: startEditing)
     }
 
     private var kindLabel: String {
         switch candidate.kind {
-        case .documentType: "单据类型"
+        case .documentType: "类型"
         case .date: "日期"
         case .hospital: "医院"
         case .observation: "指标"
         case .expense: "费用"
-        case .conditionLink: "疾病关联"
+        case .conditionLink: "诊断"
+        case .actionItem: "待办"
         }
+    }
+
+    private var isAbnormal: Bool {
+        candidate.flag == "↑" || candidate.flag == "↓"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                BadgeView(text: kindLabel, tint: candidate.kind == .observation ? .blue : AppTheme.primary)
-                Text(candidate.displaySummary.isEmpty ? "（待填写）" : candidate.displaySummary)
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                if isConfirmed {
-                    BadgeView(text: "已确认", tint: .green)
-                }
-            }
-            if !isConfirmed && !isRejected {
-                if editing {
-                    editFields
-                }
-                // List 行内按钮必须显式指定独立 buttonStyle,避免热区合并导致点「修改」误触「忽略」
-                HStack(spacing: 16) {
-                    Button(editing ? "完成修改" : "修改") {
+            HStack(spacing: 8) {
+                Button {
+                    if !isConfirmed {
                         if editing { onSaveDraft() }
-                        withAnimation { editing.toggle() }
+                        withAnimation(.easeInOut(duration: 0.18)) { editing.toggle() }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        BadgeView(
+                            text: kindLabel,
+                            tint: isAbnormal ? .red : (candidate.kind == .observation ? .blue : AppTheme.primary)
+                        )
+                        Text(candidate.displaySummary.isEmpty ? "点击填写内容" : candidate.displaySummary)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(candidate.displaySummary.isEmpty ? AppTheme.secondary : (isAbnormal ? .red : AppTheme.ink))
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isConfirmed {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } else {
+                    Button {
+                        onReject()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.body)
+                            .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(AppTheme.primary)
-                    .padding(.vertical, 6)
-
-                    Spacer()
-
-                    Button("忽略", action: onReject)
-                        .buttonStyle(.plain)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 6)
-
-                    Button("确认") {
-                        onSaveDraft()
-                        onConfirm()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .accessibilityLabel("跳过此项")
                 }
             }
+
+            if !isConfirmed && !isRejected && editing {
+                VStack(alignment: .leading, spacing: 8) {
+                    editFields
+                    HStack {
+                        Spacer()
+                        Button("收起") {
+                            onSaveDraft()
+                            withAnimation { editing = false }
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                    }
+                }
+                .padding(.top, 4)
+            }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
     }
 
     @ViewBuilder
@@ -513,6 +741,28 @@ struct CandidateRow: View {
             TextField("医院", text: binding(\.hospital))
         case .conditionLink:
             TextField("疾病名称", text: binding(\.name))
+        case .actionItem:
+            TextField("待办事项(如 3个月后复查)", text: binding(\.name))
+            Picker("待办类型", selection: Binding(
+                get: { ActionKind(rawValue: candidate.actionType ?? "") ?? .followup },
+                set: { candidate.actionType = $0.rawValue }
+            )) {
+                ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
+            }
+            Toggle("有截止日期", isOn: Binding(
+                get: { candidate.dateString != nil },
+                set: { candidate.dateString = $0 ? (candidate.dateString ?? Date().medicalDateString) : nil }
+            ))
+            if candidate.dateString != nil {
+                DatePicker(
+                    "截止日期",
+                    selection: Binding(
+                        get: { candidate.dateString.flatMap(ArchiveRepository.parseISODate) ?? Date() },
+                        set: { candidate.dateString = $0.medicalDateString }
+                    ),
+                    displayedComponents: .date
+                )
+            }
         }
     }
 

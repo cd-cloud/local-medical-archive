@@ -34,6 +34,13 @@ DOC_TYPES_VALID = {
     "reimbursement", "guidance", "other",
 }
 
+ACTION_TYPES_VALID = {"followup", "exam", "document", "reimbursement", "other"}
+
+
+def normalize_action_type(raw: str | None, default: str = "other") -> str:
+    val = (raw or "").strip().lower()
+    return val if val in ACTION_TYPES_VALID else default
+
 
 def _serialize(result: AnalysisResult) -> dict:
     return {
@@ -71,6 +78,8 @@ def candidate_fingerprint(cand: dict) -> str:
         return f"exp:{v.get('amount_yuan') or ''}|{v.get('self_pay_yuan') or ''}|{v.get('insurance_paid_yuan') or ''}"
     if kind == "condition_link":
         return f"cond:{v.get('name') or ''}"
+    if kind == "action_item":
+        return f"todo:{v.get('title') or ''}|{v.get('due_date') or ''}"
     return f"{kind}:{v}"
 
 
@@ -353,6 +362,44 @@ def _apply_candidate(
         db.add(expense)
         db.commit()
         return {"created": "expense", "id": expense.id}
+
+    if cand["kind"] == "action_item":
+        title = (value.get("title") or "").strip()
+        if not title:
+            raise ValueError("待办标题不能为空")
+        if not doc.member_id:
+            raise ValueError("该单据未指定家庭成员,请先设置后再确认待办")
+        from ..models import ActionItem
+
+        due_raw = value.get("due_date")
+        due_dt = None
+        if due_raw:
+            try:
+                due_dt = datetime.fromisoformat(str(due_raw)[:10])
+            except ValueError:
+                due_dt = None
+        existing_todo = db.query(ActionItem).filter(
+            ActionItem.member_id == doc.member_id,
+            ActionItem.title == title,
+            ActionItem.due_at == due_dt,
+        ).first()
+        if existing_todo is not None:
+            return {"created": "action_item", "id": existing_todo.id, "duplicate": True}
+        todo = ActionItem(
+            member_id=doc.member_id,
+            encounter_id=doc.encounter_id,
+            source_document_id=doc.id,
+            action_type=normalize_action_type(value.get("action_type"), default="followup"),
+            title=title,
+            due_at=due_dt,
+            source_page=source.get("page"),
+            source_snippet=source.get("snippet"),
+            source_type=cand.get("provider", "rule"),
+            is_confirmed=True,
+        )
+        db.add(todo)
+        db.commit()
+        return {"created": "action_item", "id": todo.id}
 
     raise ValueError(f"不支持确认的候选类型: {cand['kind']}")
 

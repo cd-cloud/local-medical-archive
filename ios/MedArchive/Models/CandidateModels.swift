@@ -7,6 +7,7 @@ enum CandidateKind: String, Codable, Sendable {
     case observation
     case expense
     case conditionLink = "condition_link"
+    case actionItem = "action_item"
 }
 
 struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
@@ -33,6 +34,8 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
     var selfPayYuan: String?
     var insurancePaidYuan: String?
 
+    var actionType: String?
+
     var snippet: String?
 
     init(id: UUID = UUID(), kind: CandidateKind, provider: String, documentType: String? = nil,
@@ -40,7 +43,8 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
          valueNumeric: Double? = nil, valueText: String? = nil, unit: String? = nil,
          referenceLow: Double? = nil, referenceHigh: Double? = nil, referenceText: String? = nil,
          loinc: String? = nil, flag: String? = nil, amountYuan: String? = nil,
-         selfPayYuan: String? = nil, insurancePaidYuan: String? = nil, snippet: String? = nil) {
+         selfPayYuan: String? = nil, insurancePaidYuan: String? = nil, actionType: String? = nil,
+         snippet: String? = nil) {
         self.id = id
         self.kind = kind
         self.provider = provider
@@ -60,6 +64,7 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
         self.amountYuan = amountYuan
         self.selfPayYuan = selfPayYuan
         self.insurancePaidYuan = insurancePaidYuan
+        self.actionType = actionType
         self.snippet = snippet
     }
 
@@ -84,6 +89,7 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
         amountYuan = try c.decodeIfPresent(String.self, forKey: .amountYuan)
         selfPayYuan = try c.decodeIfPresent(String.self, forKey: .selfPayYuan)
         insurancePaidYuan = try c.decodeIfPresent(String.self, forKey: .insurancePaidYuan)
+        actionType = try c.decodeIfPresent(String.self, forKey: .actionType)
         snippet = try c.decodeIfPresent(String.self, forKey: .snippet)
     }
 
@@ -117,6 +123,9 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
             return s
         case .conditionLink:
             return name ?? ""
+        case .actionItem:
+            let due = dateString.map { "（\($0)）" } ?? ""
+            return "\(name ?? "待办")\(due)"
         }
     }
 
@@ -132,6 +141,7 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
         case .expense:
             return "exp:\(amountYuan ?? "")|\(selfPayYuan ?? "")|\(insurancePaidYuan ?? "")"
         case .conditionLink: return "cond:\(name ?? "")"
+        case .actionItem: return "todo:\(name ?? "")|\(dateString ?? "")"
         }
     }
 }

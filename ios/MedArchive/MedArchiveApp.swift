@@ -43,11 +43,13 @@ struct MedArchiveApp: App {
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
-                        lockService.lock()
+                        if !appState.isScannerActive {
+                            lockService.lock()
+                        }
                     } else if newPhase == .active {
                         let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
                             appState.pendingReviewBatchIDs = docs.map(\.id)
-                            appState.selectedTab = .inbox
+                            appState.selectedTab = .records
                             appState.autoReviewDocID = docs[0].id
                         }
                         if sharedCount > 0 {
@@ -63,13 +65,13 @@ struct MedArchiveApp: App {
                     }
                 }
                 .overlay {
-                    // iOS 在上滑进入多任务(.inactive)阶段即截取后台快照,必须在非 active 时立即盖上隐私遮罩;
-                    // 取消上滑回到 active 时遮罩自动消失,不会误触发 Face ID。
-                    if scenePhase != .active {
-                        PrivacyShieldView()
-                    } else if lockService.isLocked {
+                    // 锁屏页本身即全屏遮罩,优先保持渲染,避免 Face ID 系统弹窗引发 .inactive 时视图来回切换白屏;
+                    // 未锁定时进入多任务/后台盖隐私遮罩,但扫描相机打开期间(含首次权限弹窗)不遮挡。
+                    if lockService.isLocked {
                         AppLockScreen()
                             .environment(lockService)
+                    } else if scenePhase != .active && !appState.isScannerActive {
+                        PrivacyShieldView()
                     }
                 }
         }

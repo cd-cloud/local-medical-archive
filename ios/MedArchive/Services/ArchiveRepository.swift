@@ -358,6 +358,26 @@ struct ArchiveRepository {
             if let encID = doc.encounter?.id, !tag.encounterIDs.contains(encID) {
                 tag.encounterIDs.append(encID)
             }
+        case .actionItem:
+            guard let member = doc.member else { throw RepositoryError.memberRequired }
+            let title = (cand.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { throw RepositoryError.missingValue }
+            let due = cand.dateString.flatMap(Self.parseISODate)
+            let kind = ActionKind(rawValue: cand.actionType ?? "") ?? .followup
+            let allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+            let exists = allTodos.contains {
+                $0.member?.id == member.id && $0.title == title
+                    && $0.dueDate?.medicalDateString == due?.medicalDateString
+            }
+            if !exists {
+                let todo = ActionItemRecord(
+                    member: member, title: title, kind: kind, dueDate: due,
+                    encounter: doc.encounter, sourceDocument: doc,
+                    sourceSnippet: cand.snippet, sourceType: cand.provider
+                )
+                context.insert(todo)
+                NotificationService.schedule(for: todo)
+            }
         }
         if updated != nil {
             var mutableList = list
@@ -387,6 +407,116 @@ struct ArchiveRepository {
         guard let raw, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
         guard let cents = MoneyParser.toCents(raw) else { throw RepositoryError.invalidAmount(raw) }
         return cents
+    }
+
+    /// 应用经用户确认的 AI 就诊整理草稿:仅补全空缺字段,指标/费用/待办/疾病按内容幂等去重
+    @discardableResult
+    func applyEncounterDraft(_ draft: AIEncounterDraft, to encounter: Encounter) -> Int {
+        guard let member = encounter.member else { return 0 }
+        var added = 0
+        var touched = false
+
+        if encounter.encounterDate == nil, let d = draft.encounter_date.flatMap(Self.parseISODate) {
+            encounter.encounterDate = d
+            touched = true
+        }
+        if encounter.hospital?.isEmpty != false, let h = draft.hospital?.trimmingCharacters(in: .whitespaces), !h.isEmpty {
+            encounter.hospital = h
+            touched = true
+        }
+        if encounter.department?.isEmpty != false, let dep = draft.department?.trimmingCharacters(in: .whitespaces), !dep.isEmpty {
+            encounter.department = dep
+            touched = true
+        }
+        if encounter.diagnosisText?.isEmpty != false, let diag = draft.diagnosis_text?.trimmingCharacters(in: .whitespaces), !diag.isEmpty {
+            encounter.diagnosisText = diag
+            touched = true
+        }
+        if encounter.summaryText?.isEmpty != false, let sum = draft.summary_text?.trimmingCharacters(in: .whitespaces), !sum.isEmpty {
+            encounter.summaryText = sum
+            touched = true
+        }
+
+        for name in draft.conditions ?? [] {
+            let cleaned = name.trimmingCharacters(in: .whitespaces)
+            guard !cleaned.isEmpty else { continue }
+            let tag = findOrCreateCondition(name: cleaned)
+            if !tag.encounterIDs.contains(encounter.id) {
+                tag.encounterIDs.append(encounter.id)
+                added += 1
+            }
+        }
+
+        let obsDate = encounter.encounterDate ?? Date()
+        var allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        for o in draft.observations ?? [] {
+            guard let cand = AIService.observationCandidate(o, provider: "ai_confirmed") else { continue }
+            let indicator = findOrCreateIndicator(name: cand.name ?? "未命名指标")
+            let valText = cand.valueText ?? ""
+            let dup = allObs.contains {
+                $0.member?.id == member.id && $0.indicator?.id == indicator.id
+                    && $0.observedAt.medicalDateString == obsDate.medicalDateString
+                    && $0.valueNumeric == cand.valueNumeric && ($0.valueText ?? "") == valText
+            }
+            if !dup {
+                let obs = ObservationRecord(
+                    member: member, indicator: indicator, observedAt: obsDate,
+                    valueNumeric: cand.valueNumeric, valueText: cand.valueText, unit: cand.unit,
+                    referenceLow: cand.referenceLow, referenceHigh: cand.referenceHigh,
+                    hospitalOrLab: encounter.hospital, encounter: encounter,
+                    sourceType: "ai_confirmed", isConfirmed: true
+                )
+                context.insert(obs)
+                allObs.append(obs)
+                added += 1
+            }
+        }
+
+        var allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        for e in draft.expenses ?? [] {
+            guard let totalStr = e.total_yuan, let totalCents = MoneyParser.toCents(totalStr) else { continue }
+            let dup = allExp.contains { $0.encounter?.id == encounter.id && $0.totalCents == totalCents }
+            if !dup {
+                let exp = ExpenseRecord(
+                    encounter: encounter, expenseDate: encounter.encounterDate,
+                    totalCents: totalCents,
+                    selfPayCents: MoneyParser.toCents(e.self_pay_yuan),
+                    insurancePaidCents: MoneyParser.toCents(e.insurance_paid_yuan),
+                    sourceType: "ai_confirmed", isConfirmed: true
+                )
+                context.insert(exp)
+                allExp.append(exp)
+                added += 1
+            }
+        }
+
+        var allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        for t in draft.action_items ?? [] {
+            let title = t.title?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !title.isEmpty else { continue }
+            let due = t.due_date.flatMap(Self.parseISODate)
+            let dup = allTodos.contains {
+                $0.member?.id == member.id && $0.title == title
+                    && $0.dueDate?.medicalDateString == due?.medicalDateString
+            }
+            if !dup {
+                let todo = ActionItemRecord(
+                    member: member, title: title,
+                    kind: ActionKind(rawValue: t.action_type ?? "") ?? .followup,
+                    dueDate: due, encounter: encounter, sourceType: "ai_confirmed"
+                )
+                context.insert(todo)
+                allTodos.append(todo)
+                NotificationService.schedule(for: todo)
+                added += 1
+            }
+        }
+
+        if touched || added > 0 {
+            encounter.sourceType = encounter.sourceType == "manual" ? "mixed" : "ai_confirmed"
+        }
+        try? context.save()
+        return added
     }
 
     static func refreshAutoTitleIfGeneric(_ doc: MedicalDocument) {

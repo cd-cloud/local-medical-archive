@@ -149,6 +149,49 @@ struct MedicalTextParserTests {
         let c5 = parser.parse(text: rx)
         #expect(c5.filter { $0.kind == .observation }.isEmpty)
     }
+
+    @Test func parsesRealScreenshotCBCWithoutUnitColumnAndAsteriskNames() {
+        let ocr = """
+        北京大学医院检验科报告单
+        姓名：吴奇 门诊/住院号：2101211393 科室：内科 病区： 床号：
+        项目 结果 参考值 项目 结果 参考值
+        WBC *白细胞数 6.35 4.00~9.20 PCT 血小板比积
+        RBC *红细胞数 6.99 14.09~5.74
+        HGB *血红蛋白测定 137.0 131.0~172.0
+        HCT *红细胞比积 46.5 38.0~50.8
+        MCV *平均红细胞体积 66.5 + 82.6~99.1
+        MCH *平均红细胞血红蛋白量 19.6 •26.9~33.8 PLT
+        MCHC *平均红细胞血红蛋白浓度295 1 320～362
+        PLT# *血小板数 271 100~320
+        LYMPH%Y 淋巴细胞比值 45.8 120.0~40.0
+        MONO% 单核细胞比值 6.6 3.0~10.0
+        NEUT% 中性粒细胞比值 43.4 150.0~70.0
+        EO% 嗜酸性粒细胞比值 3.60 0.50～5.00
+        BASO% 嗜碱性粒细胞比值 0.60 0.00～1.00
+        LYMPH# 淋巴细胞数 2.9 0.8~4.0
+        MO# 单核细胞数 0.42 0.12~1.01
+        NEUT# 中性粒细胞数 2.8 2.0~7.0 RBC
+        EO# 嗜酸性粒细胞数 0.23 0.02~0.50 DIFF
+        BASO# 嗜碱性粒细胞数 0.04 0.00~1.00
+        RDW-CV 红细胞体积分布宽度 18.6 1 11.5~14.5
+        RDW-SD 红细胞体积分布宽度 38.8 37.0～54.0
+        MPV 平均血小板体积 9.4~12.5
+        P-LCR 血小板大细胞率 13.0~43.0
+        标本接收时间：2023-03-20 9:26 报告时间：2023-03-20 9:30
+        """
+        let cands = parser.parse(text: ocr)
+        #expect(cands.first { $0.kind == .documentType }?.documentType == "lab_report")
+        #expect(cands.first { $0.kind == .date }?.dateString == "2023-03-20")
+        let obs = cands.filter { $0.kind == .observation }
+        #expect(obs.count >= 19)
+        #expect(obs.first { $0.name == "白细胞计数" }?.valueNumeric == 6.35)
+        #expect(obs.first { $0.name == "白细胞计数" }?.unit == "10^9/L")
+        #expect(obs.first { $0.name == "平均红细胞体积" }?.flag == "↓")
+        #expect(obs.first { $0.name == "平均红细胞血红蛋白浓度" }?.valueNumeric == 295)
+        #expect(obs.first { $0.name == "红细胞体积分布宽度CV" }?.unit == "%")
+        #expect(obs.first { $0.name == "红细胞体积分布宽度SD" }?.unit == "fL")
+        #expect(!obs.contains { $0.name == "平均血小板体积" })
+    }
 }
 
 @MainActor
@@ -533,6 +576,120 @@ struct ArchiveRepositoryTests {
         repo.saveCandidates([ParsedCandidate(kind: .expense, provider: "manual_add", amountYuan: "")], on: emptyExpDoc)
         #expect(throws: RepositoryError.self) {
             try repo.confirmCandidate(on: emptyExpDoc, at: 0)
+        }
+    }
+
+    @Test func aiCandidatesMergeAndEncounterDraftApplyIdempotently() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "妈妈")
+        repo.context.insert(m)
+        let enc = Encounter(member: m, encounterDate: ArchiveRepository.parseISODate("2026-11-20"))
+        repo.context.insert(enc)
+        try repo.context.save()
+
+        let extraction = AIDocumentExtraction(
+            document_type: "lab_report",
+            document_date: "2026-11-20",
+            hospital: "北京大学医院",
+            department: "内科",
+            diagnoses: ["高脂血症"],
+            observations: [
+                .init(name: "白细胞计数", value_numeric: 6.35, value_text: nil, unit: nil, reference_low: 4.0, reference_high: 9.2, flag: nil),
+                .init(name: "尿蛋白", value_numeric: nil, value_text: "阴性", unit: nil, reference_low: nil, reference_high: nil, flag: nil),
+            ],
+            expense: .init(total_yuan: "120.00", self_pay_yuan: "40.00", insurance_paid_yuan: "80.00"),
+            action_items: [.init(title: "1个月后复查", action_type: "exam", due_date: "2026-12-20")]
+        )
+        let aiCands = AIService.candidates(from: extraction, provider: "ai:stub")
+        #expect(aiCands.filter { $0.kind == .observation }.count == 2)
+        #expect(aiCands.first { $0.name == "白细胞计数" }?.unit == "10^9/L")
+        #expect(aiCands.filter { $0.kind == .actionItem }.count == 1)
+
+        let ruleCands = [
+            ParsedCandidate(kind: .documentType, provider: "swift_rules", documentType: "other"),
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "白细胞计数", valueNumeric: 6.35, unit: "10^9/L"),
+        ]
+        let merged = AIService.mergeCandidates(rule: ruleCands, ai: aiCands)
+        #expect(Set(merged.map(\.fingerprint)).count == merged.count)
+        #expect(merged.first { $0.kind == .documentType }?.documentType == "lab_report")
+
+        let draft = AIEncounterDraft(
+            encounter_date: "2026-11-20",
+            hospital: "北京大学医院",
+            department: "内科",
+            diagnosis_text: "高脂血症",
+            summary_text: "定期复查。",
+            conditions: ["高脂血症"],
+            observations: extraction.observations,
+            expenses: [extraction.expense!],
+            action_items: extraction.action_items
+        )
+        let first = repo.applyEncounterDraft(draft, to: enc)
+        #expect(first >= 4)
+        let second = repo.applyEncounterDraft(draft, to: enc)
+        #expect(second == 0)
+        #expect(enc.diagnosisText == "高脂血症")
+        #expect(try repo.context.fetch(FetchDescriptor<ExpenseRecord>()).count == 1)
+        #expect(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
+        #expect(try repo.context.fetch(FetchDescriptor<ActionItemRecord>()).count == 1)
+        #expect(AIService.stripCodeFences("```json\n{\"a\":1}\n```") == "{\"a\":1}")
+    }
+
+    @Test func externalAIBridgeDeidentifiesPIIAndParsesChattyReplies() throws {
+        let raw = """
+        北京大学医院检验科报告单
+        姓名：吴奇 患者：李明 门诊/住院号：2101211393 电话：13812345678 身份证：110101200305201234
+        报告日期：20230320 WBC *白细胞数 6.35 4.00~9.20
+        标本接收时间：2023-03-20 9:26
+        """
+        let masked = ExternalAIBridgeService.deidentify(raw)
+        #expect(!masked.contains("吴奇"))
+        #expect(!masked.contains("李明"))
+        #expect(!masked.contains("2101211393"))
+        #expect(!masked.contains("13812345678"))
+        #expect(!masked.contains("110101200305201234"))
+        #expect(masked.contains("20230320"))
+        #expect(masked.contains("6.35"))
+        #expect(masked.contains("2023-03-20"))
+        #expect(masked.contains("北京大学医院"))
+
+        // 正文带 {示例} 干扰花括号 + 数值/金额类型混写(字符串/数字)均应稳健解析
+        let chattyReply = """
+        好的，说明：格式参考 {示例}，以下是为您提取的结构化结果：
+        ```json
+        {"document_type":"lab_report","document_date":"2023-03-20","hospital":"北京大学医院","observations":[{"name":"白细胞计数","value_numeric":"6.35","unit":"10^9/L","reference_low":"4.0","reference_high":9.2}],"expense":{"total_yuan":128.5,"self_pay_yuan":40,"insurance_paid_yuan":"88.50"}}
+        ```
+        请核对后使用（如有疑问可回复 {重跑}）。
+        """
+        let cands = try ExternalAIBridgeService.parseDocumentReply(chattyReply)
+        #expect(cands.count == 5)
+        #expect(cands.contains { $0.name == "白细胞计数" && $0.valueNumeric == 6.35 })
+        #expect(cands.contains { $0.kind == .expense && $0.amountYuan == "128.5" })
+
+        let encReply = """
+        整理结果如下（模板 {略}）：
+        {"diagnosis_text":"高脂血症","summary_text":"定期复查","conditions":["高脂血症"],"observations":[{"name":"白细胞计数","value_numeric":6.35},{"name":"白细胞计数","value_numeric":6.35}],"expenses":[{"total_yuan":120},{"total_yuan":"120.00"}],"action_items":[{"title":"复查","action_type":"exam","due_date":"2026-12-20"},{"title":"复查","action_type":"exam","due_date":"2026-12-20"}]}
+        """
+        let draft = try ExternalAIBridgeService.parseEncounterReply(encReply)
+        #expect(draft.diagnosis_text == "高脂血症")
+
+        // 同一份草稿内含重复指标/费用/待办时,applyEncounterDraft 应去重只写一次
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let member = FamilyMember(displayName: "测试成员")
+        repo.context.insert(member)
+        let enc = Encounter(member: member, encounterDate: ArchiveRepository.parseISODate("2026-11-20"))
+        repo.context.insert(enc)
+        try repo.context.save()
+        let inserted = repo.applyEncounterDraft(draft, to: enc)
+        #expect(inserted == 4)
+        #expect(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).count == 1)
+        #expect(try repo.context.fetch(FetchDescriptor<ExpenseRecord>()).count == 1)
+        #expect(try repo.context.fetch(FetchDescriptor<ActionItemRecord>()).count == 1)
+
+        #expect(throws: AIConfigError.self) {
+            _ = try ExternalAIBridgeService.parseDocumentReply("这不是有效的 JSON 回复")
         }
     }
 }

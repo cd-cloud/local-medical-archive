@@ -54,6 +54,9 @@ def test_shared_rules_and_indicators_match_ios_bundle():
     assert (repo_root / "shared" / "indicators.json").read_text(encoding="utf-8") == (
         repo_root / "ios" / "MedArchive" / "Resources" / "indicators.json"
     ).read_text(encoding="utf-8")
+    assert (repo_root / "shared" / "ai_extraction_prompt.json").read_text(encoding="utf-8") == (
+        repo_root / "ios" / "MedArchive" / "Resources" / "ai_extraction_prompt.json"
+    ).read_text(encoding="utf-8")
     assert len(load_shared_rules()["doc_type_rules"]) >= 9
     assert len(load_shared_indicators()) >= 30
 
@@ -419,5 +422,66 @@ def test_rules_parser_real_world_ocr_enhancements():
     res5 = adapter.analyze_document(DocumentReference(document_id="d5", ocr_text=text5))
     obs5 = [c.value for c in res5.candidates if c.kind == "observation"]
     assert obs5 == [], f"处方药品剂量不应提取为指标,实际:{obs5}"
+
+
+def test_real_screenshot_cbc_no_unit_asterisk_and_hash_codes():
+    """真实设备截图样本:北京大学医院血常规(无单位列、*中文名、#/%缩写、粘连数值、误识↓为1)。"""
+    from app.adapters.analysis.base import DocumentReference
+    from app.adapters.analysis.rules import RuleBasedMedicalAnalysisAdapter
+
+    ocr = """北京大学医院检验科报告单
+姓名：吴奇 门诊/住院号：2101211393 科室：内科 病区： 床号：
+性别：男 年龄： 23岁 标本种类：血 标本说明： 标本编号：29
+项目 结果 参考值 项目 结果 参考值
+WBC *白细胞数 6.35 4.00~9.20 PCT 血小板比积
+RBC *红细胞数 6.99 14.09~5.74
+HGB *血红蛋白测定 137.0 131.0~172.0
+HCT *红细胞比积 46.5 38.0~50.8
+MCV *平均红细胞体积 66.5 + 82.6~99.1
+MCH *平均红细胞血红蛋白量 19.6 •26.9~33.8 PLT
+MCHC *平均红细胞血红蛋白浓度295 1 320～362
+PLT# *血小板数 271 100~320
+LYMPH%Y 淋巴细胞比值 45.8 120.0~40.0
+MONO% 单核细胞比值 6.6 3.0~10.0
+NEUT% 中性粒细胞比值 43.4 150.0~70.0
+EO% 嗜酸性粒细胞比值 3.60 0.50～5.00
+BASO% 嗜碱性粒细胞比值 0.60 0.00～1.00
+LYMPH# 淋巴细胞数 2.9 0.8~4.0
+MO# 单核细胞数 0.42 0.12~1.01
+NEUT# 中性粒细胞数 2.8 2.0~7.0 RBC
+EO# 嗜酸性粒细胞数 0.23 0.02~0.50 DIFF
+BASO# 嗜碱性粒细胞数 0.04 0.00~1.00
+RDW-CV 红细胞体积分布宽度 18.6 1 11.5~14.5
+RDW-SD 红细胞体积分布宽度 38.8 37.0～54.0
+PDW 血小板体积分布宽度 1 9.0~17.0
+MPV 平均血小板体积 9.4~12.5
+P-LCR 血小板大细胞率 13.0~43.0
+送检医生 崔彦军 检验医笙 刘林林 审核医生 刘林林
+标本接收时间：2023-03-20 9:26 报告时间：2023-03-20 9:30
+此结果只对本标本负责 如有疑问请两日内复查"""
+
+    res = RuleBasedMedicalAnalysisAdapter().analyze_document(DocumentReference(document_id="cbc", ocr_text=ocr))
+    obs = {c.value["canonical_name"]: c.value for c in res.candidates if c.kind == "observation"}
+    types = [c.value["document_type"] for c in res.candidates if c.kind == "document_type"]
+    dates = [c.value["date"] for c in res.candidates if c.kind == "date"]
+
+    assert types == ["lab_report"]
+    assert dates == ["2023-03-20"]
+    assert len(obs) >= 18, f"应至少提取 18 项有效指标,实际 {len(obs)} 项: {list(obs)}"
+    assert obs["白细胞计数"]["value_numeric"] == 6.35
+    assert obs["白细胞计数"]["unit"] == "10^9/L"
+    assert obs["血红蛋白"]["value_numeric"] == 137.0
+    assert obs["平均红细胞体积"]["flag"] == "↓"
+    assert obs["平均红细胞体积"]["unit"] == "fL"
+    assert obs["平均红细胞血红蛋白浓度"]["value_numeric"] == 295.0
+    assert obs["平均红细胞血红蛋白浓度"]["flag"] == "↓"
+    assert obs["血小板计数"]["value_numeric"] == 271.0
+    assert obs["淋巴细胞百分比"]["value_numeric"] == 45.8
+    assert obs["嗜酸性粒细胞计数"]["value_numeric"] == 0.23
+    assert obs["红细胞体积分布宽度CV"]["unit"] == "%"
+    assert obs["红细胞体积分布宽度SD"]["unit"] == "fL"
+    # MPV / P-LCR 的 OCR 原文缺失结果列,只有参考区间,不应把区间下限误当检测值
+    assert "平均血小板体积" not in obs
+    assert "血小板大细胞率" not in obs
 
 

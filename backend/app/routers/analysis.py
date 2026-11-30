@@ -61,6 +61,52 @@ def analyze(doc_id: str, db: Session = Depends(get_db),
     return run_to_dict(run)
 
 
+@router.post("/documents/{doc_id}/analyze-ai", status_code=201)
+def analyze_with_ai(doc_id: str, db: Session = Depends(get_db),
+                    archive: DocumentArchiveAdapter = Depends(get_archive_adapter),
+                    analyzer: MedicalAnalysisAdapter = Depends(get_analyzer),
+                    _=Depends(require_auth)):
+    """先跑本地规则/MedMe 解析,再调用已配置的 AI 对 OCR 文本做结构化提取并合并候选。
+    结果仍只是 AnalysisRun 候选,需人工确认后才写入正式记录。
+    """
+    from ..adapters.ai import AIUnavailableError
+    from ..services import ai as ai_svc
+    from ..services import runtime_config
+
+    doc = db.get(DocumentRef, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="单据不存在")
+    try:
+        provider = runtime_config.get_ai_provider_for_db(db)
+    except AIUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    if provider.provider_name == "none":
+        raise HTTPException(status_code=503, detail="AI 未启用,请先在「设置 → AI 接入」中配置")
+
+    run = analysis_svc.run_analysis(db, archive, analyzer, doc)
+    ocr_text = None
+    if doc.archive_document_id:
+        try:
+            ocr_text = archive.get_ocr_text(doc.archive_document_id)
+        except Exception:
+            ocr_text = None
+    if not ocr_text:
+        return run_to_dict(run)
+
+    try:
+        ai_cands = ai_svc.extract_document_candidates(provider, ocr_text)
+    except AIUnavailableError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+
+    out = ai_svc.merge_ai_and_rule_candidates(run.output_json or {}, ai_cands)
+    run.output_json = out
+    run.provider = f"{run.provider}+ai"
+    db.commit()
+    audit(db, "analysis_run_ai", "document", doc.id,
+          {"provider": run.provider, "ai_candidates": len(ai_cands)})
+    return run_to_dict(run)
+
+
 @router.get("/documents/{doc_id}/analysis")
 def list_runs(doc_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
     runs = (

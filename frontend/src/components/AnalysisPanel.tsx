@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, DOC_TYPE_LABELS, errorMessage, type DocumentRef } from "../api";
+import { useAIStatus } from "./AIPanel";
 import { Badge, Button, Modal, toast } from "../ui";
 
 type Candidate = {
@@ -37,7 +38,7 @@ const PROVIDER_LABELS: Record<string, string> = {
 
 const KIND_LABELS: Record<string, string> = {
   document_type: "单据类型", date: "日期", hospital: "医院",
-  observation: "指标", condition_link: "疾病关联", expense: "费用",
+  observation: "指标", condition_link: "疾病关联", expense: "费用", action_item: "后续待办",
 };
 
 /** 分析候选面板:左侧原件/OCR 对照,右侧执行分析与逐条确认/驳回。 */
@@ -55,6 +56,7 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
   );
   const [ocrText, setOcrText] = useState<string | null>(null);
   const [ocrLoading, setOcrLoading] = useState(false);
+  const aiStatus = useAIStatus();
 
   function applyRun(r: Run) {
     setRun(r);
@@ -222,6 +224,8 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
         return `总费用 ${v.amount_yuan ?? "?"} 元` +
           (v.self_pay_yuan != null ? ` · 自付 ${v.self_pay_yuan} 元` : "") +
           (v.insurance_paid_yuan != null ? ` · 医保 ${v.insurance_paid_yuan} 元` : "");
+      case "action_item":
+        return `${v.title ?? ""}${v.due_date ? ` (截止 ${v.due_date})` : ""}`;
       default: return JSON.stringify(v);
     }
   }
@@ -282,6 +286,23 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
             <Button variant={pendingCount > 0 ? "ghost" : "primary"} onClick={analyze} disabled={busy}>
               {busy ? "处理中…" : run ? "重新分析" : "开始分析"}
             </Button>
+            {aiStatus?.enabled && (
+              <Button variant="ghost" disabled={busy} onClick={async () => {
+                setBusy(true);
+                setError(null);
+                try {
+                  const r = await api.post<Run>(`/api/documents/${docId}/analyze-ai`);
+                  applyRun(r);
+                  toast("AI 结构化提取完成,已与本地结果合并,请核对候选");
+                } catch (e) {
+                  setError(errorMessage(e, "AI 提取失败"));
+                } finally {
+                  setBusy(false);
+                }
+              }}>
+                AI 提取
+              </Button>
+            )}
             {pendingCount > 0 && (
               <Button onClick={confirmAll} disabled={busy}>
                 全部确认({pendingCount})

@@ -102,7 +102,7 @@ def test_connection(body: AIConfigBody, db: Session = Depends(get_db), _=Depends
 
 
 class ProposalBody(BaseModel):
-    task_type: str = Field(pattern="^(document_classification|encounter_summary|action_item_candidates)$")
+    task_type: str = Field(pattern="^(document_classification|encounter_summary|action_item_candidates|encounter_organize_draft)$")
     target_type: str = Field(pattern="^(document|encounter)$")
     target_id: str
 
@@ -112,7 +112,84 @@ _ALLOWED_COMBOS = {
     ("document_classification", "document"),
     ("encounter_summary", "encounter"),
     ("action_item_candidates", "encounter"),
+    ("encounter_organize_draft", "encounter"),
 }
+
+
+class BatchOrganizeBody(BaseModel):
+    member_id: str | None = None
+    limit: int = Field(default=10, ge=1, le=50)
+
+
+@router.post("/batch-organize")
+def batch_organize(body: BatchOrganizeBody, db: Session = Depends(get_db),
+                   archive: DocumentArchiveAdapter = Depends(get_archive_adapter),
+                   _=Depends(require_auth)):
+    """批量梳理已归档但缺少诊断/摘要/已确认指标或费用的就诊,为每次就诊生成一份待确认 AI 整理草稿。"""
+    from ..models import Expense, Observation
+
+    try:
+        provider = runtime_config.get_ai_provider_for_db(db)
+    except AIUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    if provider.provider_name == "none":
+        raise HTTPException(status_code=503, detail="AI 未启用,请先在「设置 → AI 接入」中配置")
+
+    eq = db.query(Encounter).order_by(Encounter.encounter_date.desc().nullslast())
+    if body.member_id:
+        eq = eq.filter(Encounter.member_id == body.member_id)
+    encounters = eq.limit(200).all()
+
+    created: list[dict] = []
+    errors: list[str] = []
+    for enc in encounters:
+        if len(created) >= body.limit:
+            break
+        has_obs = db.query(Observation).filter(
+            Observation.encounter_id == enc.id, Observation.is_confirmed.is_(True)
+        ).count() > 0
+        has_exp = db.query(Expense).filter(
+            Expense.encounter_id == enc.id, Expense.is_confirmed.is_(True)
+        ).count() > 0
+        incomplete = not enc.summary_text or not enc.diagnosis_text or (not has_obs and not has_exp)
+        if not incomplete:
+            continue
+        existing = db.query(AIProposal).filter(
+            AIProposal.task_type == "encounter_organize_draft",
+            AIProposal.target_id == enc.id,
+            AIProposal.status == "pending",
+        ).first()
+        if existing is not None:
+            continue
+
+        docs = db.query(DocumentRef).filter(DocumentRef.encounter_id == enc.id).all()
+        parts: list[str] = []
+        for d in docs:
+            if not d.archive_document_id:
+                continue
+            try:
+                txt = archive.get_ocr_text(d.archive_document_id)
+            except Exception:
+                txt = None
+            if txt:
+                parts.append(f"【{d.title or d.original_filename}】\n{txt}")
+        combined = "\n\n".join(parts)
+        if not combined.strip():
+            continue
+        try:
+            p = ai_svc.create_proposal(
+                db, provider,
+                task_type="encounter_organize_draft",
+                target_type="encounter",
+                target_id=enc.id,
+                context={"ocr_text": combined},
+            )
+            created.append(proposal_to_dict(p))
+        except AIUnavailableError as exc:
+            errors.append(f"{enc.hospital or enc.id}: {exc}")
+
+    audit(db, "ai_batch_organize", detail={"created": len(created), "failed": len(errors)})
+    return {"ok": True, "created_count": len(created), "proposals": created, "errors": errors}
 
 
 @router.post("/proposals", status_code=201)
@@ -203,10 +280,10 @@ def proposal_to_dict(p: AIProposal) -> dict:
 
 @router.get("/proposals")
 def list_proposals(target_type: str | None = None, target_id: str | None = None,
-                   status: str | None = None, db: Session = Depends(get_db),
-                   _=Depends(require_auth)):
+                   task_type: str | None = None, status: str | None = None,
+                   db: Session = Depends(get_db), _=Depends(require_auth)):
     return [proposal_to_dict(p) for p in ai_svc.list_proposals(
-        db, target_type=target_type, target_id=target_id, status=status)]
+        db, target_type=target_type, target_id=target_id, task_type=task_type, status=status)]
 
 
 class ReviewBody(BaseModel):

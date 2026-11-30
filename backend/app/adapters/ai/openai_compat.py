@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import re
 from urllib.parse import urlparse
 
 import httpx
@@ -102,8 +103,15 @@ class OpenAICompatProvider:
             raise AIUnavailableError(f"AI 服务返回 HTTP {resp.status_code},请检查模型名称与服务状态")
         try:
             content = resp.json()["choices"][0]["message"]["content"]
-            payload = json.loads(content)
-        except (KeyError, IndexError, json.JSONDecodeError) as exc:
+            if isinstance(content, str):
+                cleaned = content.strip()
+                if cleaned.startswith("```"):
+                    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+                    cleaned = re.sub(r"\s*```$", "", cleaned)
+                payload = json.loads(cleaned)
+            else:
+                raise AIUnavailableError("AI 返回格式异常,未产生建议")
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
             raise AIUnavailableError("AI 返回格式异常,未产生建议") from exc
         if not isinstance(payload, dict):
             raise AIUnavailableError("AI 返回格式异常(非 JSON 对象),未产生建议")

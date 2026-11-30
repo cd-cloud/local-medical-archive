@@ -24,3 +24,8 @@ def load_shared_rules() -> dict:
 @lru_cache(maxsize=1)
 def load_shared_indicators() -> list[dict]:
     return json.loads((_shared_dir() / "indicators.json").read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
+def load_ai_prompt_pack() -> dict:
+    return json.loads((_shared_dir() / "ai_extraction_prompt.json").read_text(encoding="utf-8"))

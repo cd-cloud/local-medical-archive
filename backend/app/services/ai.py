@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
@@ -19,8 +19,13 @@ from ..adapters.ai import AIProvider, AIUnavailableError
 from ..models import (
     AIProposal,
     ActionItem,
+    Condition,
     DocumentRef,
     Encounter,
+    EncounterCondition,
+    Expense,
+    Indicator,
+    Observation,
 )
 
 PROMPT_VERSION = "v1"
@@ -32,13 +37,203 @@ _SYSTEM = (
 
 _DOC_TYPES = (
     "outpatient_record/emergency_record/discharge_summary/prescription/"
-    "lab_report/imaging_report/pathology_report/invoice/reimbursement/other"
+    "lab_report/imaging_report/pathology_report/invoice/reimbursement/guidance/other"
 )
+
+
+def _as_float(v) -> float | None:
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        return float(str(v).strip())
+    except (ValueError, TypeError):
+        return None
+
+
+def _clean_amount(v) -> str | None:
+    from decimal import Decimal, InvalidOperation
+
+    if v is None:
+        return None
+    s = str(v).strip().replace(",", "").replace("¥", "").replace("￥", "").replace("元", "")
+    if not s:
+        return None
+    try:
+        d = Decimal(s)
+        if d < 0:
+            return None
+        return str(d)
+    except InvalidOperation:
+        return None
+
+
+def _valid_iso_date(v) -> str | None:
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(str(v)[:10]).date().isoformat()
+    except ValueError:
+        return None
+
+
+def extract_document_candidates(provider: AIProvider, ocr_text: str) -> list[dict]:
+    """调用 LLM 将单据 OCR 文本提取为与规则解析器一致的候选结构(仅候选,须人工确认)。"""
+    from ..adapters.analysis.rules import match_indicator_seed
+    from ..services.analysis import DOC_TYPES_VALID
+    from ..shared_rules import load_ai_prompt_pack
+
+    pack = load_ai_prompt_pack()
+    prompt = pack["document_prompt_template"].replace("{{OCR_TEXT}}", ocr_text[:8000])
+    draft = provider.propose(
+        "document_structured_extraction",
+        {"prompt": prompt, "system": pack["system"]},
+        {},
+    )
+    p = draft.payload
+    prov = f"ai:{draft.model}"
+    out: list[dict] = []
+
+    def add(kind: str, value: dict) -> None:
+        out.append({
+            "kind": kind,
+            "value": value,
+            "provider": prov,
+            "provider_version": pack.get("version", "v2"),
+            "confidence": 0.8,
+            "source": {"page": None, "snippet": None},
+        })
+
+    dt = p.get("document_type")
+    if dt in DOC_TYPES_VALID:
+        add("document_type", {"document_type": dt})
+    iso = _valid_iso_date(p.get("document_date"))
+    if iso:
+        add("date", {"date": iso})
+    hosp = (p.get("hospital") or "").strip() if isinstance(p.get("hospital"), str) else ""
+    if hosp:
+        add("hospital", {"hospital": hosp})
+    for diag in p.get("diagnoses") or []:
+        if isinstance(diag, str) and diag.strip():
+            add("condition_link", {"name": diag.strip()})
+    for o in p.get("observations") or []:
+        if not isinstance(o, dict):
+            continue
+        name = (o.get("name") or "").strip()
+        vnum = _as_float(o.get("value_numeric"))
+        vtext = (str(o["value_text"]).strip() if o.get("value_text") is not None else None) or None
+        if not name or (vnum is None and not vtext):
+            continue
+        seed = match_indicator_seed(None, name)
+        unit = (o.get("unit") or "").strip() or None
+        if not unit and seed and len(seed.get("units") or []) == 1:
+            unit = seed["units"][0]
+        add("observation", {
+            "name": seed["canonical"] if seed else name,
+            "raw_name": name,
+            "value_numeric": vnum,
+            "value_text": vtext,
+            "unit": unit,
+            "reference_low": _as_float(o.get("reference_low")),
+            "reference_high": _as_float(o.get("reference_high")),
+            "flag": o.get("flag") if o.get("flag") in ("↑", "↓") else None,
+        })
+    exp = p.get("expense")
+    if isinstance(exp, dict):
+        total = _clean_amount(exp.get("total_yuan"))
+        if total is not None:
+            add("expense", {
+                "amount_yuan": total,
+                "self_pay_yuan": _clean_amount(exp.get("self_pay_yuan")),
+                "insurance_paid_yuan": _clean_amount(exp.get("insurance_paid_yuan")),
+            })
+    for t in p.get("action_items") or []:
+        if not isinstance(t, dict):
+            continue
+        title = (t.get("title") or "").strip()
+        if title:
+            from ..services.analysis import normalize_action_type
+
+            add("action_item", {
+                "title": title,
+                "action_type": normalize_action_type(t.get("action_type"), default="followup"),
+                "due_date": _valid_iso_date(t.get("due_date")),
+            })
+    return out
+
+
+def merge_ai_and_rule_candidates(rule_out: dict, ai_cands: list[dict]) -> dict:
+    """单据类型/日期/医院优先 AI 结果,其余候选按语义指纹去重合并,并重新映射已确认/已驳回索引。"""
+    from ..services.analysis import candidate_fingerprint
+
+    old_cands = rule_out.get("candidates") or []
+    old_confirmed_fps = {
+        candidate_fingerprint(old_cands[i])
+        for i in (rule_out.get("confirmed_indices") or [])
+        if 0 <= i < len(old_cands)
+    }
+    old_rejected_fps = {
+        candidate_fingerprint(old_cands[i])
+        for i in (rule_out.get("rejected_indices") or [])
+        if 0 <= i < len(old_cands)
+    }
+
+    merged: list[dict] = []
+    covered_kinds: set[str] = set()
+    seen: set[str] = set()
+    for kind in ("document_type", "date", "hospital"):
+        chosen = next((c for c in ai_cands if c["kind"] == kind), None)
+        if chosen is not None:
+            merged.append(chosen)
+            covered_kinds.add(kind)
+            seen.add(candidate_fingerprint(chosen))
+    for c in old_cands:
+        if c["kind"] in covered_kinds:
+            continue
+        fp = candidate_fingerprint(c)
+        if fp not in seen:
+            seen.add(fp)
+            merged.append(c)
+    for c in ai_cands:
+        if c["kind"] in covered_kinds:
+            continue
+        fp = candidate_fingerprint(c)
+        if fp not in seen:
+            seen.add(fp)
+            merged.append(c)
+
+    new_confirmed: list[int] = []
+    new_rejected: list[int] = []
+    used_c: set[str] = set()
+    used_r: set[str] = set()
+    for idx, c in enumerate(merged):
+        fp = candidate_fingerprint(c)
+        if fp in old_confirmed_fps and fp not in used_c:
+            new_confirmed.append(idx)
+            used_c.add(fp)
+        elif fp in old_rejected_fps and fp not in used_r:
+            new_rejected.append(idx)
+            used_r.add(fp)
+
+    out = {k: v for k, v in rule_out.items() if k not in ("confirmed_indices", "rejected_indices")}
+    out["candidates"] = merged
+    if new_confirmed:
+        out["confirmed_indices"] = new_confirmed
+    if new_rejected:
+        out["rejected_indices"] = new_rejected
+    return out
 
 
 def build_prompt(task_type: str, context: dict) -> tuple[str, dict]:
     """返回 (prompt, output_schema)。context 含 OCR 文本等,只在后端使用。"""
     text = (context.get("ocr_text") or "")[:6000]
+    if task_type == "encounter_organize_draft":
+        from ..shared_rules import load_ai_prompt_pack
+
+        pack = load_ai_prompt_pack()
+        return (
+            pack["encounter_prompt_template"].replace("{{OCR_TEXT}}", (context.get("ocr_text") or "")[:12000]),
+            {"type": "object"},
+        )
     if task_type == "document_classification":
         return (
             f"判断以下医疗单据的类型,输出 JSON {{\"document_type\": \"<类型>\", \"reason\": \"<一句话>\"}}。"
@@ -73,9 +268,12 @@ def create_proposal(
     source_document_id: str | None = None,
 ) -> AIProposal:
     prompt, _schema = build_prompt(task_type, context)
+    from ..shared_rules import load_ai_prompt_pack
+
+    system = load_ai_prompt_pack()["system"] if task_type == "encounter_organize_draft" else _SYSTEM
     draft = provider.propose(
         task_type,
-        {"prompt": prompt, "system": _SYSTEM},
+        {"prompt": prompt, "system": system},
         {},
     )
     proposal = AIProposal(
@@ -96,12 +294,15 @@ def create_proposal(
 
 
 def list_proposals(db: Session, *, target_type: str | None = None,
-                   target_id: str | None = None, status: str | None = None) -> list[AIProposal]:
+                   target_id: str | None = None, task_type: str | None = None,
+                   status: str | None = None) -> list[AIProposal]:
     q = db.query(AIProposal)
     if target_type:
         q = q.filter(AIProposal.target_type == target_type)
     if target_id:
         q = q.filter(AIProposal.target_id == target_id)
+    if task_type:
+        q = q.filter(AIProposal.task_type == task_type)
     if status:
         q = q.filter(AIProposal.status == status)
     return q.order_by(AIProposal.created_at.desc()).all()
@@ -161,6 +362,8 @@ def accept_proposal(db: Session, proposal: AIProposal,
         enc = db.get(Encounter, proposal.target_id)
         if enc is None:
             raise ValueError("目标就诊不存在")
+        from ..services.analysis import normalize_action_type
+
         created = []
         for item in payload.get("items", []):
             title = (item.get("title") or "").strip()
@@ -176,7 +379,7 @@ def accept_proposal(db: Session, proposal: AIProposal,
                 member_id=enc.member_id,  # 归属字段只能来自就诊,不取 AI 输出
                 encounter_id=enc.id,
                 source_document_id=proposal.source_document_id,
-                action_type=item.get("action_type") or "other",
+                action_type=normalize_action_type(item.get("action_type"), default="other"),
                 title=title,
                 due_at=due,
                 source_snippet=item.get("source_snippet"),
@@ -186,6 +389,130 @@ def accept_proposal(db: Session, proposal: AIProposal,
             db.add(t)
             created.append(title)
         result = {"created": "action_items", "titles": created}
+
+    elif proposal.task_type == "encounter_organize_draft":
+        enc = db.get(Encounter, proposal.target_id)
+        if enc is None:
+            raise ValueError("目标就诊不存在")
+        from decimal import Decimal
+        from ..services.analysis import _match_condition, _match_indicator, normalize_action_type
+
+        added = 0
+        if enc.encounter_date is None and (d := _valid_iso_date(payload.get("encounter_date"))):
+            enc.encounter_date = datetime.fromisoformat(d)
+        for field, key in (
+            ("hospital", "hospital"),
+            ("department", "department"),
+            ("diagnosis_text", "diagnosis_text"),
+            ("summary_text", "summary_text"),
+        ):
+            val = payload.get(key)
+            if not getattr(enc, field) and isinstance(val, str) and val.strip():
+                setattr(enc, field, val.strip())
+
+        for cname in payload.get("conditions") or []:
+            if not isinstance(cname, str) or not cname.strip():
+                continue
+            cond = _match_condition(db, cname.strip()) or Condition(name=cname.strip(), aliases=[])
+            if cond.id is None:
+                db.add(cond)
+                db.flush()
+            exists = db.query(EncounterCondition).filter_by(
+                encounter_id=enc.id, condition_id=cond.id
+            ).first()
+            if exists is None:
+                db.add(EncounterCondition(
+                    encounter_id=enc.id, condition_id=cond.id,
+                    source_type="ai_confirmed", is_confirmed=True, confirmed_at=now,
+                ))
+                db.flush()
+                added += 1
+
+        obs_date = enc.encounter_date or datetime.now()
+        day_start = datetime(obs_date.year, obs_date.month, obs_date.day)
+        day_end = day_start + timedelta(days=1)
+        for o in payload.get("observations") or []:
+            if not isinstance(o, dict):
+                continue
+            name = (o.get("name") or "").strip()
+            vnum = _as_float(o.get("value_numeric"))
+            vtext = (str(o["value_text"]).strip() if o.get("value_text") is not None else None) or None
+            if not name or (vnum is None and not vtext):
+                continue
+            ind = _match_indicator(db, name) or Indicator(canonical_name=name, aliases=[], common_units=[])
+            if ind.id is None:
+                db.add(ind)
+                db.flush()
+            dup = db.query(Observation).filter(
+                Observation.member_id == enc.member_id,
+                Observation.indicator_id == ind.id,
+                Observation.value_numeric == vnum,
+                Observation.value_text == vtext,
+                Observation.is_confirmed.is_(True),
+            ).filter(
+                Observation.observed_at >= day_start,
+                Observation.observed_at < day_end,
+            ).first()
+            if dup is None:
+                db.add(Observation(
+                    member_id=enc.member_id, encounter_id=enc.id, indicator_id=ind.id,
+                    observed_at=obs_date, value_numeric=vnum, value_text=vtext,
+                    unit=(o.get("unit") or None), reference_low=_as_float(o.get("reference_low")),
+                    reference_high=_as_float(o.get("reference_high")),
+                    hospital_or_lab=enc.hospital, source_type="ai_confirmed",
+                    is_confirmed=True, confirmed_at=now,
+                ))
+                db.flush()
+                added += 1
+
+        for e in payload.get("expenses") or []:
+            if not isinstance(e, dict):
+                continue
+            total = _clean_amount(e.get("total_yuan"))
+            if total is None:
+                continue
+            cents = int((Decimal(total) * 100).quantize(Decimal("1")))
+            dup = db.query(Expense).filter(
+                Expense.encounter_id == enc.id, Expense.total_amount_cents == cents
+            ).first()
+            if dup is None:
+                def _c(key: str):
+                    v = _clean_amount(e.get(key))
+                    return int((Decimal(v) * 100).quantize(Decimal("1"))) if v is not None else None
+
+                db.add(Expense(
+                    encounter_id=enc.id, expense_date=enc.encounter_date,
+                    total_amount_cents=cents, self_pay_amount_cents=_c("self_pay_yuan"),
+                    insurance_paid_amount_cents=_c("insurance_paid_yuan"),
+                    source_type="ai_confirmed", is_confirmed=True,
+                ))
+                db.flush()
+                added += 1
+
+        for t in payload.get("action_items") or []:
+            if not isinstance(t, dict):
+                continue
+            title = (t.get("title") or "").strip()
+            if not title:
+                continue
+            due = _valid_iso_date(t.get("due_date"))
+            due_dt = datetime.fromisoformat(due) if due else None
+            dup = db.query(ActionItem).filter(
+                ActionItem.member_id == enc.member_id,
+                ActionItem.title == title,
+                ActionItem.due_at == due_dt,
+            ).first()
+            if dup is None:
+                db.add(ActionItem(
+                    member_id=enc.member_id, encounter_id=enc.id,
+                    action_type=normalize_action_type(t.get("action_type"), default="followup"),
+                    title=title, due_at=due_dt, source_type="ai_confirmed", is_confirmed=True,
+                ))
+                db.flush()
+                added += 1
+
+        enc.source_type = "mixed" if enc.source_type == "manual" else "ai_confirmed"
+        result = {"updated": "encounter", "id": enc.id, "added": added}
 
     else:
         raise ValueError(f"未知任务类型: {proposal.task_type}")

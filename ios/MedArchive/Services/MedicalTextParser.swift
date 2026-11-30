@@ -36,13 +36,14 @@ struct MedicalTextParser: Sendable {
             }
         }
         return [
+            (rx(#"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单"#), .guidance),
             (rx(#"发票|收费票据|电子票据|缴费凭条|收费凭条|结算凭条|预交金|门诊收费|住院收费|费用清单|收费明细|结算单|缴费回执|支付凭证|门诊收据|住院收据|医疗收据"#), .invoice),
-            (rx(#"检验报告|化验单|检验单|检验结果报告"#), .labReport),
+            (rx(#"检验科报告|检验报告单|检验报告|化验单|检验单|检验结果报告"#), .labReport),
             (rx(#"门诊病历|门诊记录|门急诊病历"#), .outpatientRecord),
             (rx(#"急诊病历|急诊记录"#), .emergencyRecord),
             (rx(#"出院小结|出院记录|住院病历|入院记录|住院病案|出院诊断证明"#), .dischargeSummary),
             (rx(#"处方笺|处方单|处方|医嘱单|医嘱"#), .prescription),
-            (rx(#"影像诊断报告|影像报告|CT报告|MRI报告|磁共振|超声检查报告|超声报告|彩超|X线|DR报告|心电图报告|内镜报告|胃镜|肠镜|影像|CT|MRI|超声"#), .imagingReport),
+            (rx(#"影像诊断报告|影像报告|CT报告|MRI报告|磁共振报告|超声检查报告|超声报告|彩超报告|X线报告|DR报告|心电图报告|内镜报告|胃镜报告|肠镜报告|磁共振|彩超|影像|CT|MRI|超声|X线"#), .imagingReport),
             (rx(#"病理诊断报告|病理报告|病理检查|病理"#), .pathologyReport),
             (rx(#"医保结算单|异地就医结算|报销单|理赔单|报销|医保结算|异地就医|理赔"#), .reimbursement),
         ]
@@ -64,7 +65,7 @@ struct MedicalTextParser: Sendable {
     private static let dateCore = #"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?"#
     private static let dateRegex = rx(dateCore)
     private static let labeledDateRegex = rx(
-        #"(?:报告日期|检验日期|采样日期|采样时间|核收日期|审核日期|就诊日期|门诊日期|看诊日期|开票日期|收费日期|结算日期|出院日期|检查日期|体检日期|打印日期|(?<![出生])日期)[:：]?\s*"# + dateCore
+        #"(?:报告日期|检验日期|采样日期|采样时间|核收日期|审核日期|就诊日期|门诊日期|看诊日期|开票日期|收费日期|结算日期|出院日期|检查日期|体检日期|打印日期|报告时间|标本接收时间|接收时间|(?<![出生])日期)[:：]?\s*"# + dateCore
     )
     private static let birthDateRegex = rx(#"(?:出生日期|出生年月|生日)[:：]?\s*"# + dateCore)
 
@@ -73,11 +74,19 @@ struct MedicalTextParser: Sendable {
     )
     private static let diagnosisRegex = rx(#"(?:初步诊断|临床诊断|出院诊断|诊断)[:：]\s*([^\n]+)"#)
 
-    private static let labLineRegex = rx(
-        #"([A-Za-z][A-Za-z0-9\-]{1,11}\s+[\p{Han}]{1,14}|[A-Za-z][\p{Han}]{1,14}(?:\s+[A-Za-z][A-Za-z0-9%]{0,10})?|[\p{Han}]{2,14}(?:\s*[A-Za-z][A-Za-z0-9%]{0,10})?|[A-Za-z][A-Za-z0-9\-]{1,11})\s*[:：]?\s+([<>≤≥])?\s*([-+]?\d+(?:\.\d+)?)\s*([↑↓])?\s*([a-zA-Zμµ/%\.\^°*×²⁹0-9\]]+)?\s*(?:[(（]?\s*(\d+(?:\.\d+)?)\s*[\-~～—]\s*(\d+(?:\.\d+)?)\s*[)）]?|[(（]?\s*([<>])\s*(\d+(?:\.\d+)?)\s*[)）]?)?"#
+    // 两段式数值指标解析:支持 *中文名、PLT#/LYMPH%Y/RDW-CV 缩写、中文名与数值粘连、无单位列
+    private static let labHeadRegex = rx(
+        #"^(?:\d{1,3}\s+)?(?:([A-Za-z][A-Za-z0-9\-#%]{0,11})\s+\*?\s*([\p{Han}]{1,16})|\*?\s*([\p{Han}]{2,16}))(?:\s+([A-Za-z][A-Za-z0-9\-#%]{0,11}))?\s*[:：]?\s*([<>≤≥])?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
     )
+    private static let enLabHeadRegex = rx(
+        #"^(?:\d{1,3}\s+)?([A-Za-z][A-Za-z0-9\-#%]{0,11})\s+([<>≤≥])?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
+    )
+    private static let refInRestRegex = rx(#"([-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:[.,]\d+)?)"#)
+    private static let unitTokenRegex = rx(#"^[a-zA-Zμµ/%\.\^°*×²⁹0-9\]\[“"()]+$"#)
+    private static let letterOrPercentRegex = rx(#"[a-zA-Zμ%]"#)
+    private static let flagOnlyTokens: Set<String> = ["↑", "↓", "+", "-", "*", "H", "L", "h", "l", "1", "I", "|", "!"]
 
-    // 定性/文本检验结果(尿常规、乙肝五项、病原体、便常规等);定性值后须接空白或行尾,避免把负数(-0.5)误拆为"-"
+    // 定性/文本检验结果(尿常规、乙肝五项、病原体、便常规等)
     private static let qualLineRegex = rx(
         #"([A-Za-z][A-Za-z0-9\-]{1,10}\s+[\p{Han}]{2,14}|[\p{Han}]{2,14}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?)\s*[:：]?\s+(阴性(?:\(\-\))?|阳性(?:\(\+\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\-]{1,4}|\(\-\)|\(\+\)|\+\-|[1-4]\+)(?=\s|$)(?:\s+(阴性(?:\(\-\))?|正常|未检出|\(-\)))?"#
     )
@@ -89,6 +98,7 @@ struct MedicalTextParser: Sendable {
     private static let noiseTokens: [String] = sharedRules?.noise_lab_tokens ?? [
         "日期", "时间", "年龄", "条码", "编号", "序号", "参考范围", "参考值", "门诊号", "住院号", "病历号",
         "电话", "结果", "提示", "项目", "单位", "诊断", "检查", "姓名", "性别", "科室", "床号", "标本", "样本",
+        "患者", "医保", "采血管", "血凝管", "抗凝管", "促凝管", "试管", "医师", "医生", "送检", "用法", "用量",
     ]
     private static let vitalNames: Set<String> = Set(sharedRules?.vital_names ?? [
         "bp", "血压", "收缩压", "舒张压", "脉搏", "心率", "体温", "呼吸",
@@ -107,19 +117,17 @@ struct MedicalTextParser: Sendable {
         raw.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
     }
 
-    /// 标题区(前 2 行 → 前 6 行 → 全文)逐级匹配单据类型,避免正文提及"处方/费用清单"干扰主类型判定
     private func detectDocType(in text: String) -> (DocumentKind, String)? {
         let nonEmpty = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        // 导引单/申请单/预约单常含"超声检查""CT"等预约项目词,在标题区(前 6 行)优先识别为导引/申请单
         let header6 = nonEmpty.prefix(6).joined(separator: "\n")
         if let gm = Self.guidanceTitleRegex.firstMatch(in: header6, range: header6.fullNSRange) {
             return (.guidance, header6.substring(nsRange: gm.range))
         }
         let scopes = [
             nonEmpty.prefix(2).joined(separator: "\n"),
-            nonEmpty.prefix(6).joined(separator: "\n"),
+            header6,
             text,
         ]
         for scope in scopes where !scope.isEmpty {
@@ -132,7 +140,6 @@ struct MedicalTextParser: Sendable {
         return nil
     }
 
-    /// 优先提取带语义标签的就诊/报告/开票日期;兜底时跳过明确标注为出生日期的日期
     private func extractDocDate(in text: String) -> (String, String)? {
         for m in Self.labeledDateRegex.matches(in: text, range: text.fullNSRange) {
             if let iso = Self.buildISODate(match: m, in: text) {
@@ -189,12 +196,17 @@ struct MedicalTextParser: Sendable {
         for rawLine in trimmed.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             guard line.count >= 4, line.count <= 320 else { continue }
-            for m in Self.labLineRegex.matches(in: line, range: line.fullNSRange) {
-                guard let cand = buildObservation(match: m, in: line, docKind: detected?.0) else { continue }
-                let key = "num|\(cand.name ?? "")|\(cand.valueNumeric ?? -999999)"
+
+            var segment = Substring(line)
+            while !segment.isEmpty {
+                let current = String(segment).trimmingCharacters(in: .whitespaces)
+                if current.isEmpty { break }
+                guard let parsed = buildNumericObservation(from: current, docKind: detected?.0) else { break }
+                let key = "num|\(parsed.candidate.name ?? "")|\(parsed.candidate.valueNumeric ?? -999999)|\(parsed.candidate.unit ?? "")"
                 if seenLineKeys.insert(key).inserted {
-                    out.append(cand)
+                    out.append(parsed.candidate)
                 }
+                segment = parsed.nextSegment
             }
             for qm in Self.qualLineRegex.matches(in: line, range: line.fullNSRange) {
                 guard let cand = buildQualitativeObservation(match: qm, in: line) else { continue }
@@ -241,64 +253,128 @@ struct MedicalTextParser: Sendable {
         return out
     }
 
-    private func buildObservation(match m: NSTextCheckingResult, in line: String, docKind: DocumentKind?) -> ParsedCandidate? {
-        let rawName = line.substring(nsRange: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
-        let lowerName = rawName.lowercased()
-        if Self.vitalNames.contains(lowerName) || Self.noiseTokens.contains(where: { rawName.contains($0) }) {
-            return nil
-        }
-        // 药品剂型/采血管(如 阿司匹林肠溶片 100mg、血凝管 2ml)不是检验指标
-        if Self.drugSuffixes.contains(where: { rawName.hasSuffix($0) }) {
-            return nil
-        }
-        let valueStr = line.substring(nsRange: m.range(at: 3))
-        guard let valueNum = Double(valueStr) else { return nil }
-        let unitStr = m.range(at: 5).location != NSNotFound ? line.substring(nsRange: m.range(at: 5)) : ""
-        if unitStr.range(of: #"^/\d"#, options: .regularExpression) != nil {
-            return nil
-        }
-        if !unitStr.isEmpty && unitStr.range(of: #"[a-zA-Zμ%]"#, options: .regularExpression) == nil {
-            return nil
-        }
-        let refLowStr = m.range(at: 6).location != NSNotFound ? line.substring(nsRange: m.range(at: 6)) : nil
-        let refHighStr = m.range(at: 7).location != NSNotFound ? line.substring(nsRange: m.range(at: 7)) : nil
-        let refIneq = m.range(at: 8).location != NSNotFound ? line.substring(nsRange: m.range(at: 8)) : nil
-        let refBoundStr = m.range(at: 9).location != NSNotFound ? line.substring(nsRange: m.range(at: 9)) : nil
-        if unitStr.isEmpty && refLowStr == nil && refBoundStr == nil {
-            return nil
-        }
-        // 非检验报告单据上,无参考区间且不在标准指标词典中的数字行多为药品剂量/管量/数量
-        if docKind != .labReport && refLowStr == nil && refBoundStr == nil
-            && Self.canonicalIndicator(for: rawName) == nil {
+    private func buildNumericObservation(from line: String, docKind: DocumentKind?) -> (candidate: ParsedCandidate, nextSegment: Substring)? {
+        var code = ""
+        var cname = ""
+        var ineq = ""
+        var valStr = ""
+        var rest = ""
+        var nextSegment: Substring = ""
+
+        if let m = Self.labHeadRegex.firstMatch(in: line, range: line.fullNSRange) {
+            let c1 = m.range(at: 1).location != NSNotFound ? line.substring(nsRange: m.range(at: 1)) : ""
+            let c2 = m.range(at: 4).location != NSNotFound ? line.substring(nsRange: m.range(at: 4)) : ""
+            code = !c1.isEmpty ? c1 : c2
+            let n1 = m.range(at: 2).location != NSNotFound ? line.substring(nsRange: m.range(at: 2)) : ""
+            let n2 = m.range(at: 3).location != NSNotFound ? line.substring(nsRange: m.range(at: 3)) : ""
+            cname = (!n1.isEmpty ? n1 : (!n2.isEmpty ? n2 : code)).trimmingCharacters(in: .whitespaces)
+            ineq = m.range(at: 5).location != NSNotFound ? line.substring(nsRange: m.range(at: 5)) : ""
+            valStr = line.substring(nsRange: m.range(at: 6))
+            rest = line.substring(nsRange: m.range(at: 7))
+            if let rm = Self.refInRestRegex.firstMatch(in: rest, range: rest.fullNSRange),
+               let rr = Range(rm.range, in: rest) {
+                nextSegment = rest[rr.upperBound...]
+            }
+        } else if let em = Self.enLabHeadRegex.firstMatch(in: line, range: line.fullNSRange) {
+            code = line.substring(nsRange: em.range(at: 1))
+            cname = code
+            ineq = em.range(at: 2).location != NSNotFound ? line.substring(nsRange: em.range(at: 2)) : ""
+            valStr = line.substring(nsRange: em.range(at: 3))
+            rest = line.substring(nsRange: em.range(at: 4))
+            if let rm = Self.refInRestRegex.firstMatch(in: rest, range: rest.fullNSRange),
+               let rr = Range(rm.range, in: rest) {
+                nextSegment = rest[rr.upperBound...]
+            }
+        } else {
             return nil
         }
 
-        let canonical = Self.canonicalIndicator(for: rawName)
-        let unit = Self.normalizeUnit(unitStr, name: canonical?.canonical ?? rawName)
+        let lowerName = cname.lowercased()
+        if Self.vitalNames.contains(lowerName)
+            || Self.noiseTokens.contains(where: { cname.contains($0) })
+            || Self.drugSuffixes.contains(where: { cname.hasSuffix($0) }) {
+            return nil
+        }
+        guard let valueNum = Double(valStr.replacingOccurrences(of: ",", with: ".")) else { return nil }
 
-        var refLow = refLowStr.flatMap(Double.init)
-        var refHigh = refHighStr.flatMap(Double.init)
-        if let ineq = refIneq, let bound = refBoundStr.flatMap(Double.init) {
-            if ineq == "<" { refHigh = bound } else { refLow = bound }
+        let (unitRaw, refLow, refHigh, refText, explicitFlag) = Self.parseRest(rest)
+        let hasRef = refLow != nil && refHigh != nil
+        let seed = Self.matchIndicatorSeed(code: code.isEmpty ? nil : code, name: cname)
+        guard unitRaw != nil || hasRef else { return nil }
+        if docKind != .labReport && !hasRef && seed == nil {
+            return nil
         }
 
-        var flag = m.range(at: 4).location != NSNotFound ? line.substring(nsRange: m.range(at: 4)) : nil
-        if flag == nil {
-            if let high = refHigh, valueNum > high { flag = "↑" }
-            else if let low = refLow, valueNum < low { flag = "↓" }
+        let canonicalName = seed?.canonical ?? cname
+        var unit = unitRaw.map { Self.normalizeUnit($0, name: canonicalName) }
+        if (unit == nil || unit?.isEmpty == true), let onlyUnit = seed?.units.first, seed?.units.count == 1 {
+            unit = onlyUnit
         }
 
-        let ineq = m.range(at: 2).location != NSNotFound ? line.substring(nsRange: m.range(at: 2)) : ""
-        return ParsedCandidate(
+        // 有数值参考上下限时以实际数值比较为准,避免 OCR 把 ↓ 误识为 +/1 导致方向反判
+        var flag = explicitFlag
+        if let low = refLow, let high = refHigh {
+            if valueNum > high { flag = "↑" }
+            else if valueNum < low { flag = "↓" }
+            else if let f = flag, ["+", "1", "I", "l", "|", "!"].contains(f) { flag = nil }
+        }
+
+        let rawLabel = [code, cname].filter { !$0.isEmpty }.joined(separator: " ")
+        let cand = ParsedCandidate(
             kind: .observation, provider: "swift_rules",
-            name: canonical?.canonical ?? rawName, rawName: rawName,
-            valueNumeric: valueNum, valueText: ineq.isEmpty ? nil : "\(ineq)\(valueStr)",
-            unit: unit.isEmpty ? nil : unit,
+            name: canonicalName, rawName: rawLabel,
+            valueNumeric: valueNum, valueText: ineq.isEmpty ? nil : "\(ineq)\(valStr)",
+            unit: unit,
             referenceLow: refLow, referenceHigh: refHigh,
-            referenceText: refLowStr != nil && refHighStr != nil ? "\(refLowStr!)-\(refHighStr!)" : nil,
-            loinc: canonical?.loinc, flag: flag,
-            snippet: line.substring(nsRange: m.range)
+            referenceText: refText,
+            loinc: seed?.loinc, flag: flag,
+            snippet: String(line.prefix(120))
         )
+        return (cand, nextSegment)
+    }
+
+    private static func parseRest(_ rest: String) -> (unit: String?, low: Double?, high: Double?, refText: String?, flag: String?) {
+        var s = rest.trimmingCharacters(in: .whitespaces)
+        var explicitFlag: String?
+        if let first = s.first, first == "↑" || first == "↓" {
+            explicitFlag = String(first)
+            s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+
+        if let rm = refInRestRegex.firstMatch(in: s, range: s.fullNSRange) {
+            let betweenRaw = String(s[s.startIndex..<Range(rm.range, in: s)!.lowerBound])
+            let between = betweenRaw.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "•·\t")))
+            let lowRaw = s.substring(nsRange: rm.range(at: 1)).replacingOccurrences(of: ",", with: ".")
+            let highRaw = s.substring(nsRange: rm.range(at: 2)).replacingOccurrences(of: ",", with: ".")
+            let low = Double(lowRaw)
+            let high = Double(highRaw)
+            let refText = "\(lowRaw)-\(highRaw)"
+            if flagOnlyTokens.contains(between) {
+                if ["↑", "H", "+"].contains(between) { explicitFlag = explicitFlag ?? "↑" }
+                else if ["↓", "L", "-"].contains(between) { explicitFlag = explicitFlag ?? "↓" }
+                return (nil, low, high, refText, explicitFlag)
+            }
+            if !between.isEmpty,
+               unitTokenRegex.firstMatch(in: between, range: between.fullNSRange) != nil,
+               letterOrPercentRegex.firstMatch(in: between, range: between.fullNSRange) != nil {
+                return (between, low, high, refText, explicitFlag)
+            }
+            return (nil, low, high, refText, explicitFlag)
+        }
+
+        var tokens = s.split(whereSeparator: \.isWhitespace).map {
+            $0.trimmingCharacters(in: CharacterSet(charactersIn: "()（）•·"))
+        }
+        if let first = tokens.first, flagOnlyTokens.contains(first), tokens.count >= 2 {
+            tokens.removeFirst()
+        }
+        if let tok = tokens.first,
+           !tok.hasPrefix("/"),
+           unitTokenRegex.firstMatch(in: tok, range: tok.fullNSRange) != nil,
+           letterOrPercentRegex.firstMatch(in: tok, range: tok.fullNSRange) != nil {
+            return (tok, nil, nil, nil, explicitFlag)
+        }
+        return (nil, nil, nil, nil, explicitFlag)
     }
 
     private func buildQualitativeObservation(match m: NSTextCheckingResult, in line: String) -> ParsedCandidate? {
@@ -311,30 +387,43 @@ struct MedicalTextParser: Sendable {
         let refText = m.range(at: 3).location != NSNotFound
             ? line.substring(nsRange: m.range(at: 3)).trimmingCharacters(in: .whitespaces)
             : nil
-        let canonical = Self.canonicalIndicator(for: rawName)
+        let seed = Self.matchIndicatorSeed(code: nil, name: rawName)
         return ParsedCandidate(
             kind: .observation, provider: "swift_rules",
-            name: canonical?.canonical ?? rawName, rawName: rawName,
+            name: seed?.canonical ?? rawName, rawName: rawName,
             valueNumeric: nil, valueText: valText, unit: nil,
             referenceLow: nil, referenceHigh: nil, referenceText: refText,
-            loinc: canonical?.loinc, flag: nil,
+            loinc: seed?.loinc, flag: nil,
             snippet: line.substring(nsRange: m.range)
         )
     }
 
-    static func canonicalIndicator(for rawName: String) -> IndicatorSeed? {
-        let tokens = rawName
-            .replacingOccurrences(of: "(", with: " ")
-            .replacingOccurrences(of: ")", with: " ")
-            .split(whereSeparator: \.isWhitespace)
-            .map { String($0).lowercased() }
-        let full = rawName.lowercased()
-        for seed in IndicatorCatalog.defaults {
-            let names = ([seed.canonical] + seed.aliases).map { $0.lowercased() }
-            if names.contains(full) { return seed }
-            if tokens.contains(where: { names.contains($0) }) { return seed }
+    static func matchIndicatorSeed(code: String?, name: String?) -> IndicatorSeed? {
+        if let code {
+            let c = code.trimmingCharacters(in: .whitespaces).lowercased()
+            for seed in IndicatorCatalog.defaults {
+                let names = ([seed.canonical] + seed.aliases).map { $0.lowercased() }
+                if names.contains(c) { return seed }
+            }
+        }
+        if let name {
+            let full = name.trimmingCharacters(in: .whitespaces).lowercased()
+            let tokens = name
+                .replacingOccurrences(of: "(", with: " ")
+                .replacingOccurrences(of: ")", with: " ")
+                .split(whereSeparator: \.isWhitespace)
+                .map { String($0).lowercased() }
+            for seed in IndicatorCatalog.defaults {
+                let names = ([seed.canonical] + seed.aliases).map { $0.lowercased() }
+                if names.contains(full) { return seed }
+                if tokens.contains(where: { names.contains($0) }) { return seed }
+            }
         }
         return nil
+    }
+
+    static func canonicalIndicator(for rawName: String) -> IndicatorSeed? {
+        matchIndicatorSeed(code: nil, name: rawName)
     }
 
     static func normalizeUnit(_ raw: String, name: String) -> String {

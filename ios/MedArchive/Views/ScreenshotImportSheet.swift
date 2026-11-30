@@ -194,7 +194,7 @@ struct ScreenshotImportSheet: View {
             }
             if !batchIDs.isEmpty {
                 state.pendingReviewBatchIDs = batchIDs
-                state.selectedTab = .inbox
+                state.selectedTab = .records
                 state.autoReviewDocID = batchIDs[0]
             }
         }

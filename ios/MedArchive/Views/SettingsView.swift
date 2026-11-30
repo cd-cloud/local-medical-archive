@@ -2,28 +2,92 @@ import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 分层精简后的「设置」主页：只展示 5 个清晰分类入口，按需点进二级子页配置。
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
-    @Environment(AppLockService.self) private var lockService
     @Environment(AppState.self) private var state
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
-    @State private var editingMember: FamilyMember?
     @State private var showClearDemoConfirm = false
-    @State private var backupPassword = ""
-    @State private var exportURL: URL?
-    @State private var showImporter = false
-    @State private var pendingImportData: Data?
-    @State private var importPassword = ""
-    @State private var showImportPasswordAlert = false
-    @State private var notifyEnabled = NotificationService.isEnabled
-    @State private var screenshotSenseEnabled = ScreenshotSenseService.isEnabled
 
     private var hasDemo: Bool { members.contains { $0.notes == "虚构演示数据" } }
 
     var body: some View {
-        @Bindable var lock = lockService
+        List {
+            Section {
+                NavigationLink {
+                    FamilyMembersSettingsView()
+                } label: {
+                    HStack {
+                        Label("家庭成员管理", systemImage: "person.2")
+                        Spacer()
+                        Text("\(members.count) 人")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                }
+
+                NavigationLink {
+                    AISettingsPage()
+                } label: {
+                    HStack {
+                        Label("AI 辅助识别", systemImage: "sparkles")
+                        Spacer()
+                        Text(AISettingsStore.shared.enabled ? "已开启 API" : "免 Key 模式")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                }
+
+                NavigationLink {
+                    PrivacyAndAlertsSettingsView()
+                } label: {
+                    Label("隐私锁与提醒", systemImage: "lock.shield")
+                }
+
+                NavigationLink {
+                    BackupSettingsView()
+                } label: {
+                    Label("备份与换机", systemImage: "externaldrive.badge.icloud")
+                }
+            }
+
+            Section {
+                if hasDemo {
+                    Button("清除虚构演示数据", role: .destructive) { showClearDemoConfirm = true }
+                } else {
+                    Button("载入虚构演示数据") {
+                        ArchiveRepository(context: context).loadDemoIfNeeded()
+                        state.toastMessage = "演示数据已载入"
+                    }
+                }
+                LabeledContent("版本", value: AppConfig.appVersionDisplay)
+            } header: {
+                Text("演示数据与关于")
+            } footer: {
+                Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。所有数据默认仅保存在本机。")
+            }
+        }
+        .appListBackground()
+        .navigationTitle("设置与备份")
+        .confirmationDialog("确定清除虚构演示数据吗？你自己的家庭成员与记录不受影响。",
+                            isPresented: $showClearDemoConfirm, titleVisibility: .visible) {
+            Button("清除演示数据", role: .destructive) {
+                ArchiveRepository(context: context).clearDemoData()
+                state.toastMessage = "演示数据已清除"
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+}
+
+private struct FamilyMembersSettingsView: View {
+    @Environment(AppState.self) private var state
+    @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
+    @State private var editingMember: FamilyMember?
+
+    var body: some View {
         Form {
-            Section("家庭成员（点击可编辑或删除）") {
+            Section("点击成员可编辑或删除") {
                 ForEach(members) { m in
                     Button { editingMember = m } label: {
                         HStack {
@@ -50,7 +114,45 @@ struct SettingsView: View {
                     Label("添加家庭成员", systemImage: "person.badge.plus")
                 }
             }
-            Section("安全与提醒") {
+        }
+        .appListBackground()
+        .navigationTitle("家庭成员")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $editingMember) { m in
+            MemberEditSheet(member: m) { editingMember = nil }
+        }
+    }
+}
+
+private struct AISettingsPage: View {
+    var body: some View {
+        Form {
+            Section {
+                Text("不配置 API Key 也可以直接用 AI：在单据核对页点「让 AI 帮我重读」会自动把病历隐私打码后交给手机里已装的 Kimi / 豆包 / ChatGPT 识别。")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+            } header: {
+                Text("免 Key 模式（默认可用）")
+            }
+            AISettingsSection()
+        }
+        .appListBackground()
+        .navigationTitle("AI 辅助识别")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct PrivacyAndAlertsSettingsView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(AppLockService.self) private var lockService
+    @Environment(AppState.self) private var state
+    @State private var notifyEnabled = NotificationService.isEnabled
+    @State private var screenshotSenseEnabled = ScreenshotSenseService.isEnabled
+
+    var body: some View {
+        @Bindable var lock = lockService
+        Form {
+            Section {
                 Toggle("启动时使用面容 / 密码锁定", isOn: $lock.isEnabled)
                 Toggle("切回 App 时感知微信新截图", isOn: Binding(
                     get: { screenshotSenseEnabled },
@@ -82,45 +184,49 @@ struct SettingsView: View {
                         }
                     }
                 ))
-                Text("所有原件与结构化数据仅保存在本机，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK。截图感知仅检查最近 5 分钟的新截图，需授权访问照片。")
-                    .font(.caption).foregroundStyle(.secondary)
+            } footer: {
+                Text("所有原件与结构化数据仅保存在本机，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK。截图感知仅检查最近 5 分钟的新截图。")
             }
-            Section("备份与电脑互传") {
-                SecureField("备份密码(可选,设置后使用 AES-GCM 加密)", text: $backupPassword)
-                Button("导出备份包(AirDrop / 文件 / 电脑)") {
+        }
+        .appListBackground()
+        .navigationTitle("隐私锁与提醒")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct BackupSettingsView: View {
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @State private var backupPassword = ""
+    @State private var exportURL: URL?
+    @State private var showImporter = false
+    @State private var pendingImportData: Data?
+    @State private var importPassword = ""
+    @State private var showImportPasswordAlert = false
+
+    var body: some View {
+        Form {
+            Section {
+                SecureField("备份密码（可选，设置后使用 AES-GCM 加密）", text: $backupPassword)
+                Button("导出备份包（AirDrop / 文件 / 电脑）") {
                     do {
                         exportURL = try BackupService(context: context).exportBackup(password: backupPassword)
                     } catch {
                         state.toastMessage = error.localizedDescription
                     }
                 }
-                Button("从备份包导入(自动去重合并)") {
+                Button("从备份包导入（自动去重合并）") {
                     showImporter = true
                 }
-                Text("备份包(.lma-backup)包含全部档案数据与原始单据，可通过 AirDrop 发送到 Mac，或保存到「文件」App 换机迁移。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("演示数据") {
-                if hasDemo {
-                    Button("清除虚构演示数据", role: .destructive) { showClearDemoConfirm = true }
-                } else {
-                    Button("载入虚构演示数据") {
-                        ArchiveRepository(context: context).loadDemoIfNeeded()
-                        state.toastMessage = "演示数据已载入"
-                    }
-                }
-            }
-            Section("关于") {
-                LabeledContent("版本", value: AppConfig.appVersionDisplay)
-                Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。字段级医疗信息请人工核对确认。")
-                    .font(.caption).foregroundStyle(.secondary)
+            } header: {
+                Text("导出与导入")
+            } footer: {
+                Text("备份包（.lma-backup）包含全部档案数据与原始单据，可通过 AirDrop 发送到 Mac，或保存到「文件」App 换机迁移。")
             }
         }
         .appListBackground()
-        .navigationTitle("设置")
-        .sheet(item: $editingMember) { m in
-            MemberEditSheet(member: m) { editingMember = nil }
-        }
+        .navigationTitle("备份与换机")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $exportURL) { url in
             ShareSheet(items: [url])
         }
@@ -145,14 +251,6 @@ struct SettingsView: View {
                 pendingImportData = nil
             }
         }
-        .confirmationDialog("确定清除虚构演示数据吗？你自己的家庭成员与记录不受影响。",
-                            isPresented: $showClearDemoConfirm, titleVisibility: .visible) {
-            Button("清除演示数据", role: .destructive) {
-                ArchiveRepository(context: context).clearDemoData()
-                state.toastMessage = "演示数据已清除"
-            }
-            Button("取消", role: .cancel) {}
-        }
     }
 
     private func performImport(data: Data, password: String) {
@@ -161,6 +259,126 @@ struct SettingsView: View {
             state.toastMessage = "备份导入完成，新增 \(count) 条记录"
         } catch {
             state.toastMessage = error.localizedDescription
+        }
+    }
+}
+
+/// AI 辅助识别配置(API Key 仅存 Keychain,远程服务须显式勾选授权)
+struct AISettingsSection: View {
+    @Environment(AppState.self) private var state
+    @State private var store = AISettingsStore.shared
+    @State private var apiKeyInput = ""
+    @State private var testing = false
+    @State private var testMessage: String?
+    @State private var testOK = false
+
+    var body: some View {
+        @Bindable var s = store
+        Section {
+            Toggle("启用自定义 API 识别", isOn: $s.enabled)
+            if s.enabled {
+                Picker("提供方", selection: $s.provider) {
+                    ForEach(AIPreset.all, id: \.id) { p in
+                        Text(p.label).tag(p.id)
+                    }
+                }
+                .onChange(of: s.provider) { _, newID in
+                    if let preset = AIPreset.all.first(where: { $0.id == newID }), !preset.baseURL.isEmpty {
+                        s.baseURL = preset.baseURL
+                        s.model = preset.model
+                    }
+                    testMessage = nil
+                }
+                TextField("API 地址 (Base URL)", text: $s.baseURL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("模型名称（如 kimi-k2-0905-preview / gpt-4o-mini）", text: $s.model)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField(
+                    s.hasAPIKey ? "API Key（已保存 \(s.maskedAPIKey)，输入新 Key 后点保存）" : "API Key（仅存本机钥匙串）",
+                    text: $apiKeyInput
+                )
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .onSubmit { saveEnteredKey() }
+
+                if !AISettingsStore.isLocalEndpoint(s.baseURL) {
+                    Toggle("我授权将单据 OCR 文本发送至该远程服务（病历内容将离开本机）", isOn: $s.allowRemote)
+                        .font(.caption)
+                }
+
+                Toggle("扫描识别后自动调用 AI 补充提取", isOn: $s.autoExtractOnScan)
+                    .font(.subheadline)
+
+                if let testMessage {
+                    Text(testMessage)
+                        .font(.caption)
+                        .foregroundStyle(testOK ? .green : .red)
+                }
+
+                HStack(spacing: 12) {
+                    Button(testing ? "测试中…" : "测试连接") {
+                        runTest()
+                    }
+                    .disabled(testing)
+                    Spacer()
+                    if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button("保存 Key") { saveEnteredKey() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        Button("清空输入") { apiKeyInput = "" }
+                            .font(.caption)
+                    } else if s.hasAPIKey {
+                        Button("清除已存 Key", role: .destructive) {
+                            store.clearAPIKey()
+                            testMessage = nil
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+        } header: {
+            Text("API Key 接入（可选）")
+        } footer: {
+            Text("仅将 OCR 文字发送给你配置的模型提取指标、费用与诊断候选，不上传原图；所有结果均需人工核对确认后才写入档案。")
+        }
+    }
+
+    private func saveEnteredKey() {
+        let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        store.saveAPIKey(trimmed)
+        apiKeyInput = ""
+        testOK = true
+        testMessage = "API Key 已保存到本机钥匙串（\(store.maskedAPIKey)）"
+    }
+
+    private func runTest() {
+        let pending = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pending.isEmpty {
+            store.saveAPIKey(pending)
+            apiKeyInput = ""
+        }
+        testing = true
+        testMessage = nil
+        let base = store.baseURL
+        let mdl = store.model
+        let allow = store.allowRemote
+        Task {
+            do {
+                let ms = try await AIService().testConnection(
+                    baseURL: base, model: mdl,
+                    apiKey: AIKeychainStore.load(), allowRemote: allow
+                )
+                testOK = true
+                testMessage = "连接成功（\(mdl)，耗时 \(ms) ms）"
+            } catch {
+                testOK = false
+                testMessage = error.localizedDescription
+            }
+            testing = false
         }
     }
 }

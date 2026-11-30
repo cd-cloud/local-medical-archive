@@ -1,182 +1,370 @@
 import SwiftData
 import SwiftUI
-import VisionKit
 
+/// 极简聚焦主屏（「病历」Tab）：
+/// 顶部像短视频 App 一样极简：左成员切换 · 中「看病 | 指标」轻切 · 右搜索；
+/// 无数据时只给一个清晰引导行动；有数据时仅在有待办/待整理单据时出现动态提醒条，其余空间留给干净的病历时间线。
 struct HomeView: View {
     let member: FamilyMember?
     var onAddMember: (() -> Void)? = nil
+
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
-    @State private var showScanner = false
-    @State private var scanningCount = 0
     @Query private var documents: [MedicalDocument]
     @Query private var encounters: [Encounter]
     @Query private var todos: [ActionItemRecord]
-    @Query private var expenses: [ExpenseRecord]
+    @Query private var observations: [ObservationRecord]
+
+    @State private var showManualEncounter = false
 
     private var memberEncounters: [Encounter] {
         encounters.filter { $0.member?.id == member?.id }
             .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
+
+    private var groupedByYear: [(year: String, items: [Encounter])] {
+        let grouped = Dictionary(grouping: memberEncounters) { enc -> String in
+            guard let d = enc.encounterDate else { return "未定日期" }
+            return "\(Calendar.current.component(.year, from: d)) 年"
+        }
+        return grouped.keys.sorted(by: >).map { ($0, grouped[$0]!) }
+    }
+
     private var inboxCount: Int {
         documents.filter { $0.encounter == nil && ($0.member?.id == member?.id) }.count
     }
+
     private var pendingTodos: [ActionItemRecord] {
         todos.filter { $0.member?.id == member?.id && !$0.isDone && !$0.isCancelled }
             .sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
     }
-    /// 包含归属该成员就诊的已确认费用,以及尚未归入就诊但发票原件归属该成员的已确认费用
-    private var yearExpenseCents: Int {
-        let year = Calendar.current.component(.year, from: Date())
-        let encIDs = Set(memberEncounters.map(\.id))
-        let docIDs = Set(documents.filter { $0.member?.id == member?.id }.map(\.id))
-        return expenses.filter { exp in
-            guard exp.isConfirmed, let d = exp.expenseDate else { return false }
-            let belongs = exp.encounter.map({ encIDs.contains($0.id) })
-                ?? exp.document.map({ docIDs.contains($0.id) })
-                ?? false
-            return belongs && Calendar.current.component(.year, from: d) == year
-        }.reduce(0) { $0 + ($1.totalCents ?? 0) }
+
+    private func abnormalCount(for enc: Encounter) -> Int {
+        observations.filter { obs in
+            guard obs.encounter?.id == enc.id, obs.isConfirmed, let v = obs.valueNumeric else { return false }
+            if let hi = obs.referenceHigh, v > hi { return true }
+            if let lo = obs.referenceLow, v < lo { return true }
+            return false
+        }.count
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if member == nil {
-                    VStack(spacing: 16) {
-                        EmptyStateView(icon: "person.crop.circle.badge.plus", title: "先添加一位家庭成员",
-                                       hint: "所有病历资料都挂在成员名下，仅保存在本机。")
-                        if let onAddMember {
-                            Button(action: onAddMember) {
-                                Label("添加家庭成员", systemImage: "person.badge.plus")
-                                    .font(.headline)
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 10)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 48)
-                } else {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("\(member!.displayName) 的档案")
-                                .font(.title2.weight(.bold))
-                            MemberSwitcher(current: member)
-                        }
-                        Spacer()
-                        Button {
-                            if VNDocumentCameraViewController.isSupported {
-                                showScanner = true
-                            } else {
-                                state.selectedTab = .inbox
-                            }
-                        } label: {
-                            Label(scanningCount > 0 ? "识别中…" : "扫描单据", systemImage: "doc.viewfinder")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(scanningCount > 0)
-                    }
+        VStack(spacing: 0) {
+            topHeader
 
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        StatCard(title: "待整理单据", value: "\(inboxCount)", icon: "tray.full",
-                                 tint: inboxCount > 0 ? .orange : AppTheme.ink) { state.selectedTab = .inbox }
-                        StatCard(title: "逾期待办", value: "\(pendingTodos.filter(\.isOverdue).count)", icon: "bell.badge",
-                                 tint: pendingTodos.contains(where: \.isOverdue) ? .red : AppTheme.ink) {
-                            state.navigateToMore(.todos)
-                        }
-                        StatCard(title: "今年医疗费用", value: MoneyParser.formatYuan(yearExpenseCents), icon: "yensign.circle",
-                                 tint: AppTheme.primary) {
-                            state.navigateToMore(.expenses)
-                        }
-                        StatCard(title: "累计就诊记录", value: "\(memberEncounters.count) 次", icon: "clock.arrow.circlepath") {
-                            state.selectedTab = .encounters
-                        }
-                    }
-
-                    SectionCard(title: "近期待办", actionTitle: "全部待办 →", onAction: { state.navigateToMore(.todos) }) {
-                        if pendingTodos.isEmpty {
-                            Text("暂无待办事项").font(.subheadline).foregroundStyle(AppTheme.secondary).frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 12)
-                        } else {
-                            ForEach(pendingTodos.prefix(3)) { t in
-                                Button {
-                                    state.navigateToMore(.todos)
-                                } label: {
-                                    HStack {
-                                        BadgeView(text: t.kind.label, tint: t.isOverdue ? .red : AppTheme.secondary)
-                                        Text(t.title).font(.subheadline).foregroundStyle(AppTheme.ink).lineLimit(1)
-                                        Spacer()
-                                        if let due = t.dueDate {
-                                            Text(due.medicalDateString).font(.caption).monospacedDigit()
-                                                .foregroundStyle(t.isOverdue ? .red : AppTheme.secondary)
-                                        }
-                                    }
-                                    .padding(.vertical, 4)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    SectionCard(title: "近期就诊", actionTitle: "时间线 →", onAction: { state.selectedTab = .encounters }) {
-                        if memberEncounters.isEmpty {
-                            Text("还没有就诊记录，去收件箱扫描第一份单据吧").font(.subheadline).foregroundStyle(AppTheme.secondary).padding(.vertical, 12)
-                        } else {
-                            ForEach(memberEncounters.prefix(3)) { enc in
-                                NavigationLink {
-                                    EncounterDetailView(encounter: enc)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 6) {
-                                            Text(enc.encounterDate?.medicalDateString ?? "未定日期")
-                                                .font(.caption).monospacedDigit().foregroundStyle(AppTheme.secondary)
-                                            BadgeView(text: enc.kind.label)
-                                            Spacer()
-                                            Text("\(enc.documents.count) 份单据").font(.caption2).foregroundStyle(AppTheme.secondary)
-                                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
-                                        }
-                                        Text("\(enc.hospital ?? "未知医院")\(enc.department.map { " · \($0)" } ?? "")")
-                                            .font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
-                                        if let diag = enc.diagnosisText, !diag.isEmpty {
-                                            Text(diag).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
-                                        }
-                                    }
-                                    .padding(.vertical, 4)
-                                }
-                            }
-                        }
-                    }
-                }
+            if member == nil {
+                noMemberView
+            } else if state.recordsSubTab == .indicators {
+                IndicatorsView(member: member)
+            } else {
+                encountersFeed
             }
-            .padding(16)
         }
         .background(AppTheme.bg)
         .navigationBarHidden(true)
-        .sheet(isPresented: $showScanner) {
-            DocumentScannerView(onFinish: { pages in
-                guard let member else { return }
-                var batchIDs: [UUID] = []
-                for (idx, data) in pages.enumerated() {
-                    DocumentIngestService.importAndRecognize(
-                        data: data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg",
-                        member: member, context: context,
-                        onStart: { scanningCount += 1 },
-                        onFinish: { scanningCount = max(0, scanningCount - 1) },
-                        onIngested: { doc in batchIDs.append(doc.id) },
-                        onReady: { _ in },
-                        onError: { state.toastMessage = $0 }
-                    )
-                }
-                if !batchIDs.isEmpty {
-                    state.pendingReviewBatchIDs = batchIDs
-                    state.selectedTab = .inbox
-                    state.autoReviewDocID = batchIDs[0]
-                }
-            }, onCancel: {})
-            .ignoresSafeArea()
+        .sheet(isPresented: $showManualEncounter) {
+            if let member {
+                EncounterEditSheet(member: member) { showManualEncounter = false }
+            }
         }
+    }
+
+    // MARK: - 极简顶栏：成员切换 | 看病/指标 | 搜索
+    private var topHeader: some View {
+        HStack(spacing: 8) {
+            MemberSwitcher(current: member)
+
+            Spacer(minLength: 4)
+
+            if member != nil {
+                HStack(spacing: 4) {
+                    subTabButton("看病", tab: .encounters)
+                    subTabButton("指标", tab: .indicators)
+                }
+                .fixedSize()
+                .padding(3)
+                .background(AppTheme.surface, in: Capsule())
+                .overlay(Capsule().stroke(AppTheme.line.opacity(0.45)))
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                state.recordsPath.append(.search)
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(AppTheme.ink)
+                    .frame(width: 34, height: 34)
+                    .background(AppTheme.surface, in: Circle())
+                    .overlay(Circle().stroke(AppTheme.line.opacity(0.45)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("搜索病历")
+            .disabled(member == nil)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .background(AppTheme.bg)
+    }
+
+    private func subTabButton(_ title: String, tab: RecordsSubTab) -> some View {
+        let active = state.recordsSubTab == tab
+        return Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                state.recordsSubTab = tab
+            }
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? .white : AppTheme.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(active ? AppTheme.primary : .clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 无成员态
+    private var noMemberView: some View {
+        VStack(spacing: 18) {
+            Spacer()
+            Image(systemName: "person.crop.circle.badge.plus")
+                .font(.system(size: 56))
+                .foregroundStyle(AppTheme.primary.opacity(0.85))
+            Text("先建立一位家人的档案")
+                .font(.title3.weight(.bold))
+            Text("所有化验单、病历和费用都按人分开保存，全部仅存本机。")
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 28)
+            if let onAddMember {
+                Button(action: onAddMember) {
+                    Text("添加家庭成员")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.primary)
+                .padding(.horizontal, 36)
+                .padding(.top, 6)
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - 看病主时间线（空态极致聚焦；有数据时只显必要动态提醒）
+    private var encountersFeed: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if memberEncounters.isEmpty && inboxCount == 0 && pendingTodos.isEmpty {
+                    freshEmptyHero
+                } else {
+                    if inboxCount > 0 {
+                        Button {
+                            state.navigateToInbox()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "tray.and.arrow.down.fill")
+                                    .font(.headline)
+                                    .foregroundStyle(.orange)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("有 \(inboxCount) 张单据待整理")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.ink)
+                                    Text("核对后归入看病记录，自动汇总指标与费用")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                            }
+                            .padding(14)
+                            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.orange.opacity(0.3)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let nextTodo = pendingTodos.first {
+                        Button {
+                            state.navigateToRecordsTodos()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: nextTodo.isOverdue ? "bell.badge.fill" : "bell.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(nextTodo.isOverdue ? .red : AppTheme.primary)
+                                Text(nextTodo.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(AppTheme.ink)
+                                    .lineLimit(1)
+                                Spacer()
+                                if let due = nextTodo.dueDate {
+                                    Text(due.medicalDateString)
+                                        .font(.caption)
+                                        .monospacedDigit()
+                                        .foregroundStyle(nextTodo.isOverdue ? .red : AppTheme.secondary)
+                                }
+                                if pendingTodos.count > 1 {
+                                    BadgeView(text: "共\(pendingTodos.count)项", tint: nextTodo.isOverdue ? .red : AppTheme.primary)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
+                            .appCardBackground(cornerRadius: 12)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if memberEncounters.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 32))
+                                .foregroundStyle(AppTheme.primary.opacity(0.75))
+                            Text("还没有看病记录")
+                                .font(.subheadline.weight(.semibold))
+                            Text("点上方「待整理单据」归档，或点底部「+」拍一张新单据")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                        .padding(.horizontal, 20)
+                        .appCardBackground(cornerRadius: 16)
+                    } else {
+                        ForEach(groupedByYear, id: \.year) { group in
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(group.year)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .padding(.leading, 4)
+                                    .padding(.top, 4)
+
+                                ForEach(group.items) { enc in
+                                    NavigationLink(value: RecordsDestination.encounter(enc.id)) {
+                                        encounterCard(enc)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    Button {
+                        showManualEncounter = true
+                    } label: {
+                        Label("没带单据？手动记一次看病", systemImage: "square.and.pencil")
+                            .font(.footnote)
+                            .foregroundStyle(AppTheme.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 24)
+        }
+    }
+
+    /// 新用户空档案时的极简聚焦首屏：只讲清「这是干嘛的」和「下一步点这里」
+    private var freshEmptyHero: some View {
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .fill(AppTheme.primarySoft)
+                    .frame(width: 84, height: 84)
+                Image(systemName: "doc.viewfinder")
+                    .font(.system(size: 38, weight: .medium))
+                    .foregroundStyle(AppTheme.primary)
+            }
+            .padding(.top, 36)
+
+            VStack(spacing: 8) {
+                Text("把化验单和病历，整理成\n\(member?.displayName ?? "你")的健康时间线")
+                    .font(.title3.weight(.bold))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(AppTheme.ink)
+                Text("全部仅存本机 · 不上传云端")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+
+            Button {
+                state.showCaptureSheet = true
+            } label: {
+                Label("拍第一张单据 / 传报告", systemImage: "plus.circle.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+
+            Text("支持拍照扫描、相册选图、导入 PDF，也可从微信直接转发")
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
+    }
+
+    private func encounterCard(_ enc: Encounter) -> some View {
+        let abnormal = abnormalCount(for: enc)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(enc.encounterDate?.medicalDateString ?? "未定日期")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(AppTheme.secondary)
+                BadgeView(text: enc.kind.label)
+                if abnormal > 0 {
+                    BadgeView(text: "\(abnormal) 项异常", tint: .red)
+                }
+                Spacer()
+                Text("\(enc.documents.count) 份单据")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+
+            Text("\(enc.hospital ?? "未知医院")\(enc.department.map { " · \($0)" } ?? "")")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(AppTheme.ink)
+
+            if let diag = enc.diagnosisText, !diag.isEmpty {
+                Text(diag)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                    .lineLimit(2)
+            } else if let sum = enc.summaryText, !sum.isEmpty {
+                Text(sum)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(14)
+        .appCardBackground(cornerRadius: 16)
     }
 }
 

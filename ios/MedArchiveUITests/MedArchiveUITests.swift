@@ -8,67 +8,59 @@ final class MedArchiveUITests: XCTestCase {
         return app
     }
 
-    func testFreshInstallShowsOnboardingSheet() {
+    func testFreshInstallShowsOnboardingSheetAndEmptyHero() {
         let app = launchApp()
         let welcome = app.navigationBars["欢迎使用就诊档案"]
         XCTAssertTrue(
             welcome.waitForExistence(timeout: 3),
             "全新安装、尚无家庭成员时，应自动弹出「欢迎使用就诊档案」引导页"
         )
+        let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
+        nameField.tap()
+        nameField.typeText("爷爷")
+        app.buttons["创建并开始使用"].tap()
+
+        // 新用户进入后应直接看到极简空态聚焦引导与单一主按钮，而非一堆 0 仪表盘
+        XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 3))
     }
 
-    func testManualMemberCreationFromSettings() {
-        let app = launchApp()
-        if app.navigationBars["欢迎使用就诊档案"].waitForExistence(timeout: 2) {
-            let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
-            nameField.tap()
-            nameField.typeText("爷爷")
-            app.buttons["创建并开始使用"].tap()
-        } else {
-            app.tabBars.buttons["更多"].tap()
-            app.buttons["设置与隐私"].tap()
-            let nameField = app.textFields["姓名/称呼"]
-            XCTAssertTrue(nameField.waitForExistence(timeout: 3))
-            nameField.tap()
-            nameField.typeText("爷爷")
-            app.buttons["添加"].tap()
-            app.navigationBars.buttons["全部功能"].tap()
-            app.tabBars.buttons["首页"].tap()
-        }
-        XCTAssertTrue(app.staticTexts["爷爷 的档案"].waitForExistence(timeout: 3))
-    }
-
-    func testAllTabsAndBackupShareSheet() {
+    func testMinimalThreeSlotNavigationAndQuickCaptureSheet() {
         let app = launchApp(extraArgs: ["-DemoMode"])
 
-        app.tabBars.buttons["收件箱"].tap()
-        XCTAssertTrue(app.navigationBars["收件箱"].waitForExistence(timeout: 3))
+        // 1. 底部中间「+」弹出极简录入卡片
+        let addBtn = app.buttons["tab_add"]
+        XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
+        addBtn.tap()
+        XCTAssertTrue(app.staticTexts["记录新单据"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍照扫描单据'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["从相册选图"].exists)
+        XCTAssertTrue(app.buttons["导入 PDF"].exists)
+        app.staticTexts["记录新单据"].swipeDown()
 
-        app.tabBars.buttons["就诊"].tap()
-        let encountersBar = app.navigationBars.matching(
-            NSPredicate(format: "identifier CONTAINS '的就诊'")).firstMatch
-        XCTAssertTrue(encountersBar.waitForExistence(timeout: 3))
+        // 2. 顶部轻切「指标」查看趋势
+        let indBtn = app.buttons["指标"]
+        XCTAssertTrue(indBtn.waitForExistence(timeout: 3))
+        indBtn.tap()
+        XCTAssertTrue(app.buttons["手动记一项"].waitForExistence(timeout: 3))
+        app.buttons["看病"].tap()
 
-        app.tabBars.buttons["指标"].tap()
-        XCTAssertTrue(app.navigationBars["指标趋势"].waitForExistence(timeout: 3))
+        // 3. 点「我的」进入分层设置并导出备份包
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
+        app.buttons["设置与备份"].tap()
+        XCTAssertTrue(app.navigationBars["设置与备份"].waitForExistence(timeout: 3))
+        app.buttons["备份与换机"].tap()
+        XCTAssertTrue(app.navigationBars["备份与换机"].waitForExistence(timeout: 3))
 
-        app.tabBars.buttons["更多"].tap()
-        XCTAssertTrue(app.navigationBars["全部功能"].waitForExistence(timeout: 3))
-        app.buttons["设置与隐私"].tap()
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
-
-        let exportButton = app.buttons["导出备份包(AirDrop / 文件 / 电脑)"]
-        app.swipeUp()
+        let exportButton = app.buttons["导出备份包（AirDrop / 文件 / 电脑）"]
         XCTAssertTrue(exportButton.waitForExistence(timeout: 3))
         exportButton.tap()
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5)
                       || app.collectionViews.firstMatch.waitForExistence(timeout: 3))
     }
 
-    func testAddAndSwitchMemberAcrossTabsInDarkMode() {
+    func testAddAndSwitchMemberInDarkMode() {
         let app = launchApp(extraArgs: ["-DemoMode", "-uiStyleDark"])
-        XCTAssertTrue(app.staticTexts["妈妈(演示) 的档案"].waitForExistence(timeout: 3))
-
         let switcher = app.buttons["切换家庭成员"].firstMatch
         XCTAssertTrue(switcher.waitForExistence(timeout: 3))
         switcher.tap()
@@ -80,20 +72,18 @@ final class MedArchiveUITests: XCTestCase {
         nameField.typeText("爸爸")
         app.buttons["保存成员"].tap()
 
-        XCTAssertTrue(app.staticTexts["爸爸 的档案"].waitForExistence(timeout: 3))
-        app.tabBars.buttons["收件箱"].tap()
-        XCTAssertTrue(app.navigationBars["收件箱"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["3 归入就诊"].waitForExistence(timeout: 2)
-                      || app.staticTexts["3 归入就诊"].exists)
+        // 新成员尚无记录，应展示极简空态聚焦引导
+        XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 3))
 
-        app.tabBars.buttons["就诊"].tap()
-        XCTAssertTrue(app.navigationBars["爸爸 的就诊"].waitForExistence(timeout: 3))
+        // 切到「我的」确认成员同步生效
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.staticTexts["爸爸 的档案"].waitForExistence(timeout: 3))
     }
 
     func testConditionDetailTodoAndExpenseEditFlows() {
         let app = launchApp(extraArgs: ["-DemoMode"])
-        app.tabBars.buttons["更多"].tap()
-        XCTAssertTrue(app.navigationBars["全部功能"].waitForExistence(timeout: 3))
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
 
         // 1. 疾病详情页可点进关联就诊
         app.buttons["疾病档案"].tap()
@@ -106,18 +96,18 @@ final class MedArchiveUITests: XCTestCase {
                       || app.staticTexts["医保支付"].exists)
         app.navigationBars.buttons["2型糖尿病"].tap()
         app.navigationBars.buttons["疾病档案"].tap()
-        app.navigationBars.buttons["全部功能"].tap()
+        app.navigationBars.buttons["我的"].tap()
 
         // 2. 待办点击可编辑
-        app.buttons["待办事项"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '待办事项'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["待办事项"].waitForExistence(timeout: 3))
         app.buttons.matching(NSPredicate(format: "label CONTAINS '3 个月后复查糖化血红蛋白'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["编辑待办"].waitForExistence(timeout: 3))
         app.buttons["取消"].tap()
-        app.navigationBars.buttons["全部功能"].tap()
+        app.navigationBars.buttons["我的"].tap()
 
         // 3. 费用汇总与编辑医保/报销
-        app.buttons["费用与报销"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["合计汇总"].waitForExistence(timeout: 3))
         app.buttons.matching(NSPredicate(format: "label CONTAINS '486.50'")).firstMatch.tap()
@@ -126,19 +116,30 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["取消"].tap()
     }
 
-    func testHomeQuickLinksNavigateDirectlyToTodosAndExpenses() {
+    func testDynamicTodoBannerEncounterDetailAndSearchOnRecordsTab() {
         let app = launchApp(extraArgs: ["-DemoMode"])
-        XCTAssertTrue(app.staticTexts["妈妈(演示) 的档案"].waitForExistence(timeout: 3))
 
-        let allTodosBtn = app.buttons["全部待办 →"]
-        XCTAssertTrue(allTodosBtn.waitForExistence(timeout: 3))
-        allTodosBtn.tap()
+        // 1. 有待办时顶部出现轻量动态提醒条，点进待办后返回应直接回到病历页（不跨 Tab 掉进「我的」）
+        let todoBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '复查糖化血红蛋白'")).firstMatch
+        XCTAssertTrue(todoBanner.waitForExistence(timeout: 3))
+        todoBanner.tap()
         XCTAssertTrue(app.navigationBars["待办事项"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["tab_add"].exists, "进入二级页时底部三格导航栏应自动隐藏")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        app.tabBars.buttons["首页"].tap()
-        let expenseCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '今年医疗费用'")).firstMatch
-        XCTAssertTrue(expenseCard.waitForExistence(timeout: 3))
-        expenseCard.tap()
-        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 3))
+        // 2. 点进就诊详情页，底栏应自动隐藏，返回后底栏恢复
+        let encCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院'")).firstMatch
+        XCTAssertTrue(encCard.waitForExistence(timeout: 3))
+        encCard.tap()
+        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["tab_add"].exists, "进入就诊详情页时底部三格导航栏应自动隐藏")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 3))
+
+        // 3. 点右上角搜索直达统一搜索
+        let searchBtn = app.buttons["搜索病历"]
+        XCTAssertTrue(searchBtn.waitForExistence(timeout: 3))
+        searchBtn.tap()
+        XCTAssertTrue(app.navigationBars["统一搜索"].waitForExistence(timeout: 3))
     }
 }

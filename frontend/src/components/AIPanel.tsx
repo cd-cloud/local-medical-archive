@@ -144,5 +144,21 @@ function ProposalPayload({ proposal }: { proposal: Proposal }) {
       </ul>
     );
   }
+  if (proposal.task_type === "encounter_organize_draft") {
+    const obs = (p.observations as unknown[]) ?? [];
+    const exps = (p.expenses as unknown[]) ?? [];
+    const todos = (p.action_items as unknown[]) ?? [];
+    const conds = (p.conditions as string[]) ?? [];
+    return (
+      <div className="space-y-1.5 text-sm">
+        {Boolean(p.diagnosis_text) && <p><span className="text-ink-secondary">诊断:</span>{String(p.diagnosis_text)}</p>}
+        {Boolean(p.summary_text) && <p className="whitespace-pre-wrap">{String(p.summary_text)}</p>}
+        <p className="text-xs text-primary">
+          疾病 {conds.length} · 指标 {obs.length} · 费用 {exps.length} · 待办 {todos.length}
+          {conds.length > 0 ? `（${conds.join("、")}）` : ""}
+        </p>
+      </div>
+    );
+  }
   return <pre className="text-xs">{JSON.stringify(p, null, 2)}</pre>;
 }

@@ -11,7 +11,7 @@
     },
     {
       "type": "lab_report",
-      "pattern": "检验报告|化验单|检验单|检验结果报告"
+      "pattern": "检验科报告|检验报告单|检验报告|化验单|检验单|检验结果报告"
     },
     {
       "type": "outpatient_record",

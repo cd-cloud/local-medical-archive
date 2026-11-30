@@ -1,27 +1,101 @@
 import SwiftData
 import SwiftUI
 
+/// 「我的」Tab：收敛全部低频与管理工具（待办、费用、疾病标签、AI 批量整理、家人与隐私设置）
 struct MoreView: View {
     let member: FamilyMember?
+    @Environment(AppState.self) private var state
+    @Query private var todos: [ActionItemRecord]
+    @Query private var expenses: [ExpenseRecord]
+    @Query private var documents: [MedicalDocument]
+    @Query private var encounters: [Encounter]
+
+    private var pendingTodoCount: Int {
+        todos.filter { $0.member?.id == member?.id && !$0.isDone && !$0.isCancelled }.count
+    }
+
+    private var yearExpenseCents: Int {
+        let year = Calendar.current.component(.year, from: Date())
+        let encIDs = Set(encounters.filter { $0.member?.id == member?.id }.map(\.id))
+        let docIDs = Set(documents.filter { $0.member?.id == member?.id }.map(\.id))
+        return expenses.filter { exp in
+            guard exp.isConfirmed, let d = exp.expenseDate else { return false }
+            let belongs = exp.encounter.map({ encIDs.contains($0.id) })
+                ?? exp.document.map({ docIDs.contains($0.id) })
+                ?? false
+            return belongs && Calendar.current.component(.year, from: d) == year
+        }.reduce(0) { $0 + ($1.totalCents ?? 0) }
+    }
+
     var body: some View {
         List {
-            Section("档案管理") {
-                NavigationLink("疾病档案", value: MoreDestination.conditions)
-                NavigationLink("待办事项", value: MoreDestination.todos)
-                NavigationLink("费用与报销", value: MoreDestination.expenses)
-                NavigationLink("统一搜索", value: MoreDestination.search)
+            if let member {
+                Section {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(AppTheme.primarySoft)
+                                .frame(width: 44, height: 44)
+                            Text(String(member.displayName.prefix(1)))
+                                .font(.headline)
+                                .foregroundStyle(AppTheme.primary)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(member.displayName) 的档案")
+                                .font(.headline)
+                            Text("全部数据仅保存在本机")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                        }
+                        Spacer()
+                        MemberSwitcher(current: member)
+                    }
+                    .padding(.vertical, 4)
+                }
             }
+
+            Section("健康工具") {
+                NavigationLink(value: MoreDestination.todos) {
+                    HStack {
+                        Label("待办事项", systemImage: "bell.badge")
+                        Spacer()
+                        if pendingTodoCount > 0 {
+                            Text("\(pendingTodoCount)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.primary)
+                        }
+                    }
+                }
+                NavigationLink(value: MoreDestination.expenses) {
+                    HStack {
+                        Label("费用与报销", systemImage: "yensign.circle")
+                        Spacer()
+                        if yearExpenseCents > 0 {
+                            Text(MoneyParser.formatYuan(yearExpenseCents))
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(AppTheme.secondary)
+                        }
+                    }
+                }
+                NavigationLink(value: MoreDestination.conditions) {
+                    Label("疾病档案", systemImage: "cross.case")
+                }
+                NavigationLink(value: MoreDestination.aiOrganize) {
+                    Label("AI 批量整理旧病历", systemImage: "sparkles")
+                }
+            }
+
             Section {
-                NavigationLink("设置与隐私", value: MoreDestination.settings)
+                NavigationLink(value: MoreDestination.settings) {
+                    Label("设置与备份", systemImage: "gearshape")
+                }
             } footer: {
                 Text("数据仅保存在本机 · 本系统不提供诊断、治疗或用药建议")
             }
         }
         .appListBackground()
-        .navigationTitle("全部功能")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
-        }
+        .navigationTitle("我的")
     }
 }
 

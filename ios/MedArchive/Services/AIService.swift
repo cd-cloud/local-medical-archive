@@ -1,0 +1,475 @@
+import Foundation
+import Security
+
+enum AIConfigError: Error, LocalizedError {
+    case disabled
+    case missingBaseURL
+    case missingModel
+    case remoteNotAuthorized
+    case missingAPIKey
+    case invalidResponse
+    case httpError(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .disabled: "AI 未启用，请先在「设置 → AI 辅助识别」中开启并配置"
+        case .missingBaseURL: "请填写 AI API 地址(Base URL)"
+        case .missingModel: "请填写模型名称"
+        case .remoteNotAuthorized: "远程服务需勾选授权：单据 OCR 文本将发送至该服务"
+        case .missingAPIKey: "远程服务需要填写 API Key"
+        case .invalidResponse: "AI 返回格式异常，请检查模型是否支持 JSON 输出"
+        case .httpError(let code): "AI 服务返回 HTTP \(code)，请检查 API Key、模型名称与额度"
+        }
+    }
+}
+
+/// API Key 仅存 iOS Keychain,不进入 UserDefaults / SwiftData / 备份包
+enum AIKeychainStore {
+    private static let service = "com.cdcloud.localmedicalarchive.ai"
+    private static let account = "api_key"
+
+    static func load() -> String {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    static func save(_ key: String) {
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        if key.isEmpty {
+            SecItemDelete(base as CFDictionary)
+            return
+        }
+        let data = Data(key.utf8)
+        let status = SecItemCopyMatching(base as CFDictionary, nil)
+        if status == errSecSuccess {
+            SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        } else {
+            var attrs = base
+            attrs[kSecValueData as String] = data
+            attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            SecItemAdd(attrs as CFDictionary, nil)
+        }
+    }
+}
+
+struct AIPreset: Sendable {
+    let id: String
+    let label: String
+    let baseURL: String
+    let model: String
+
+    static let all: [AIPreset] = [
+        .init(id: "kimi", label: "Kimi (Moonshot)", baseURL: "https://api.moonshot.cn/v1", model: "kimi-k2-0905-preview"),
+        .init(id: "deepseek", label: "DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat"),
+        .init(id: "openai", label: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini"),
+        .init(id: "custom", label: "自定义 OpenAI 兼容端点", baseURL: "", model: ""),
+    ]
+}
+
+@MainActor
+@Observable
+final class AISettingsStore {
+    static let shared = AISettingsStore()
+
+    var enabled: Bool {
+        didSet { UserDefaults.standard.set(enabled, forKey: "lma_ai_enabled") }
+    }
+    var provider: String {
+        didSet { UserDefaults.standard.set(provider, forKey: "lma_ai_provider") }
+    }
+    var baseURL: String {
+        didSet { UserDefaults.standard.set(baseURL, forKey: "lma_ai_base_url") }
+    }
+    var model: String {
+        didSet { UserDefaults.standard.set(model, forKey: "lma_ai_model") }
+    }
+    var allowRemote: Bool {
+        didSet { UserDefaults.standard.set(allowRemote, forKey: "lma_ai_allow_remote") }
+    }
+    var autoExtractOnScan: Bool {
+        didSet { UserDefaults.standard.set(autoExtractOnScan, forKey: "lma_ai_auto_extract") }
+    }
+
+    /// Keychain 变更版本号,让 SwiftUI 在保存/清除 API Key 时自动刷新界面
+    private(set) var keyRevision: Int = 0
+
+    private init() {
+        let d = UserDefaults.standard
+        enabled = d.bool(forKey: "lma_ai_enabled")
+        provider = d.string(forKey: "lma_ai_provider") ?? "kimi"
+        baseURL = d.string(forKey: "lma_ai_base_url") ?? "https://api.moonshot.cn/v1"
+        model = d.string(forKey: "lma_ai_model") ?? "kimi-k2-0905-preview"
+        allowRemote = d.bool(forKey: "lma_ai_allow_remote")
+        autoExtractOnScan = d.bool(forKey: "lma_ai_auto_extract")
+    }
+
+    func saveAPIKey(_ key: String) {
+        AIKeychainStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines))
+        keyRevision += 1
+    }
+
+    func clearAPIKey() {
+        AIKeychainStore.save("")
+        keyRevision += 1
+    }
+
+    var hasAPIKey: Bool {
+        _ = keyRevision
+        return !AIKeychainStore.load().isEmpty
+    }
+
+    var maskedAPIKey: String {
+        _ = keyRevision
+        let k = AIKeychainStore.load()
+        if k.isEmpty { return "" }
+        if k.count <= 6 { return "****" }
+        return "\(k.prefix(3))****\(k.suffix(4))"
+    }
+
+    nonisolated static func isLocalEndpoint(_ raw: String) -> Bool {
+        guard let host = URL(string: raw)?.host?.lowercased(), !host.isEmpty else { return false }
+        if ["localhost", "127.0.0.1", "::1"].contains(host) || host.hasSuffix(".local") || host.hasSuffix(".internal") {
+            return true
+        }
+        if host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasPrefix("127.") { return true }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count > 1, let second = Int(parts[1]), (16...31).contains(second) { return true }
+        }
+        return false
+    }
+
+    nonisolated static func validate(baseURL: String, model: String, apiKey: String, allowRemote: Bool) throws {
+        let url = baseURL.trimmingCharacters(in: .whitespaces)
+        guard !url.isEmpty else { throw AIConfigError.missingBaseURL }
+        guard !model.trimmingCharacters(in: .whitespaces).isEmpty else { throw AIConfigError.missingModel }
+        if !Self.isLocalEndpoint(url) {
+            guard allowRemote else { throw AIConfigError.remoteNotAuthorized }
+            guard !apiKey.isEmpty else { throw AIConfigError.missingAPIKey }
+        }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    /// 兼容大模型返回数字或字符串形式的数值(例如 6.35 与 "6.35")
+    func decodeFlexibleDouble(forKey key: Key) -> Double? {
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return d }
+        if let s = try? decodeIfPresent(String.self, forKey: key) {
+            let cleaned = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: ",", with: "")
+            return Double(cleaned)
+        }
+        return nil
+    }
+
+    /// 兼容大模型返回字符串或数字形式的文本/金额(例如 "128.50" 与 128.5)
+    func decodeFlexibleString(forKey key: Key) -> String? {
+        if let s = try? decodeIfPresent(String.self, forKey: key) { return s }
+        if let i = try? decodeIfPresent(Int.self, forKey: key) { return String(i) }
+        if let d = try? decodeIfPresent(Double.self, forKey: key) { return String(d) }
+        return nil
+    }
+}
+
+struct AIDocumentExtraction: Codable, Sendable {
+    struct Obs: Codable, Sendable {
+        var name: String?
+        var value_numeric: Double?
+        var value_text: String?
+        var unit: String?
+        var reference_low: Double?
+        var reference_high: Double?
+        var flag: String?
+
+        init(
+            name: String? = nil, value_numeric: Double? = nil, value_text: String? = nil,
+            unit: String? = nil, reference_low: Double? = nil, reference_high: Double? = nil, flag: String? = nil
+        ) {
+            self.name = name
+            self.value_numeric = value_numeric
+            self.value_text = value_text
+            self.unit = unit
+            self.reference_low = reference_low
+            self.reference_high = reference_high
+            self.flag = flag
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case name, value_numeric, value_text, unit, reference_low, reference_high, flag
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = c.decodeFlexibleString(forKey: .name)
+            value_numeric = c.decodeFlexibleDouble(forKey: .value_numeric)
+            value_text = c.decodeFlexibleString(forKey: .value_text)
+            unit = c.decodeFlexibleString(forKey: .unit)
+            reference_low = c.decodeFlexibleDouble(forKey: .reference_low)
+            reference_high = c.decodeFlexibleDouble(forKey: .reference_high)
+            flag = c.decodeFlexibleString(forKey: .flag)
+        }
+    }
+    struct Exp: Codable, Sendable {
+        var total_yuan: String?
+        var self_pay_yuan: String?
+        var insurance_paid_yuan: String?
+
+        init(total_yuan: String? = nil, self_pay_yuan: String? = nil, insurance_paid_yuan: String? = nil) {
+            self.total_yuan = total_yuan
+            self.self_pay_yuan = self_pay_yuan
+            self.insurance_paid_yuan = insurance_paid_yuan
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case total_yuan, self_pay_yuan, insurance_paid_yuan
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            total_yuan = c.decodeFlexibleString(forKey: .total_yuan)
+            self_pay_yuan = c.decodeFlexibleString(forKey: .self_pay_yuan)
+            insurance_paid_yuan = c.decodeFlexibleString(forKey: .insurance_paid_yuan)
+        }
+    }
+    struct Todo: Codable, Sendable {
+        var title: String?
+        var action_type: String?
+        var due_date: String?
+    }
+
+    var document_type: String?
+    var document_date: String?
+    var hospital: String?
+    var department: String?
+    var diagnoses: [String]?
+    var observations: [Obs]?
+    var expense: Exp?
+    var action_items: [Todo]?
+}
+
+struct AIEncounterDraft: Codable, Sendable {
+    var encounter_date: String?
+    var hospital: String?
+    var department: String?
+    var diagnosis_text: String?
+    var summary_text: String?
+    var conditions: [String]?
+    var observations: [AIDocumentExtraction.Obs]?
+    var expenses: [AIDocumentExtraction.Exp]?
+    var action_items: [AIDocumentExtraction.Todo]?
+}
+
+/// iOS 端 OpenAI 兼容 AI 提取服务:仅发送 OCR 文本(不发原图),所有结果先作为候选经人工确认后入库
+struct AIService: Sendable {
+    struct PromptPack: Codable {
+        let system: String
+        let document_prompt_template: String
+        let encounter_prompt_template: String
+    }
+
+    static let sharedPromptPack: PromptPack = {
+        for bundle in ([Bundle.main] + Bundle.allBundles) {
+            if let url = bundle.url(forResource: "ai_extraction_prompt", withExtension: "json"),
+               let data = try? Data(contentsOf: url),
+               let pack = try? JSONDecoder().decode(PromptPack.self, from: data) {
+                return pack
+            }
+        }
+        return PromptPack(
+            system: "你是医疗档案结构化整理助手。仅输出合法 JSON,不做诊断建议,不臆测数值。",
+            document_prompt_template: "提取单据类型、日期、医院、诊断、检验指标、费用、待办为 JSON:\n{{OCR_TEXT}}",
+            encounter_prompt_template: "整理本次就诊的诊断、摘要、疾病、指标、费用与待办为 JSON:\n{{OCR_TEXT}}"
+        )
+    }()
+
+    static func candidates(from result: AIDocumentExtraction, provider: String) -> [ParsedCandidate] {
+        var out: [ParsedCandidate] = []
+        if let raw = result.document_type, DocumentKind(rawValue: raw) != nil {
+            out.append(ParsedCandidate(kind: .documentType, provider: provider, documentType: raw))
+        }
+        if let d = result.document_date, CachedDateFormatters.parseISODate(d) != nil {
+            out.append(ParsedCandidate(kind: .date, provider: provider, dateString: d))
+        }
+        if let h = result.hospital?.trimmingCharacters(in: .whitespaces), !h.isEmpty {
+            out.append(ParsedCandidate(kind: .hospital, provider: provider, hospital: h))
+        }
+        for diag in result.diagnoses ?? [] {
+            let name = diag.trimmingCharacters(in: .whitespaces)
+            if !name.isEmpty {
+                out.append(ParsedCandidate(kind: .conditionLink, provider: provider, name: name))
+            }
+        }
+        for o in result.observations ?? [] {
+            guard let cand = observationCandidate(o, provider: provider) else { continue }
+            out.append(cand)
+        }
+        if let exp = result.expense, let total = exp.total_yuan, MoneyParser.toCents(total) != nil {
+            out.append(ParsedCandidate(
+                kind: .expense, provider: provider,
+                amountYuan: total,
+                selfPayYuan: exp.self_pay_yuan,
+                insurancePaidYuan: exp.insurance_paid_yuan
+            ))
+        }
+        for t in result.action_items ?? [] {
+            let title = t.title?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !title.isEmpty else { continue }
+            let due = t.due_date.flatMap { CachedDateFormatters.parseISODate($0) != nil ? $0 : nil }
+            out.append(ParsedCandidate(
+                kind: .actionItem, provider: provider,
+                dateString: due, name: title, actionType: t.action_type
+            ))
+        }
+        return out
+    }
+
+    static func observationCandidate(_ o: AIDocumentExtraction.Obs, provider: String) -> ParsedCandidate? {
+        let name = o.name?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !name.isEmpty, o.value_numeric != nil || !(o.value_text ?? "").isEmpty else { return nil }
+        let seed = MedicalTextParser.matchIndicatorSeed(code: nil, name: name)
+        var unit = o.unit?.trimmingCharacters(in: .whitespaces)
+        if (unit == nil || unit?.isEmpty == true), let only = seed?.units.first, seed?.units.count == 1 {
+            unit = only
+        }
+        var flag = o.flag
+        if flag == nil, let v = o.value_numeric {
+            if let high = o.reference_high, v > high { flag = "↑" }
+            else if let low = o.reference_low, v < low { flag = "↓" }
+        }
+        return ParsedCandidate(
+            kind: .observation, provider: provider,
+            name: seed?.canonical ?? name,
+            valueNumeric: o.value_numeric, valueText: o.value_text,
+            unit: unit,
+            referenceLow: o.reference_low, referenceHigh: o.reference_high,
+            loinc: seed?.loinc, flag: flag
+        )
+    }
+
+    /// 将 AI 提取结果与本地规则候选按指纹合并去重,AI 补充规则漏掉的项目
+    static func mergeCandidates(rule: [ParsedCandidate], ai: [ParsedCandidate]) -> [ParsedCandidate] {
+        var merged: [ParsedCandidate] = []
+        var seenTypes = Set<String>()
+        var seenFingerprints = Set<String>()
+
+        // 单据类型/日期/医院优先采用 AI(语义理解更准),若无则回退规则
+        for kind in [CandidateKind.documentType, .date, .hospital] {
+            if let a = ai.first(where: { $0.kind == kind }) {
+                merged.append(a)
+                seenTypes.insert(kind.rawValue)
+                seenFingerprints.insert(a.fingerprint)
+            }
+        }
+        for r in rule {
+            if seenTypes.contains(r.kind.rawValue) { continue }
+            if seenFingerprints.insert(r.fingerprint).inserted {
+                merged.append(r)
+            }
+        }
+        for a in ai where !seenTypes.contains(a.kind.rawValue) {
+            if seenFingerprints.insert(a.fingerprint).inserted {
+                merged.append(a)
+            }
+        }
+        return merged
+    }
+
+    @MainActor
+    func extractDocument(ocrText: String) async throws -> AIDocumentExtraction {
+        let prompt = Self.sharedPromptPack.document_prompt_template.replacingOccurrences(
+            of: "{{OCR_TEXT}}", with: String(ocrText.prefix(8000))
+        )
+        return try await chatJSON(prompt: prompt)
+    }
+
+    @MainActor
+    func organizeEncounter(ocrText: String) async throws -> AIEncounterDraft {
+        let prompt = Self.sharedPromptPack.encounter_prompt_template.replacingOccurrences(
+            of: "{{OCR_TEXT}}", with: String(ocrText.prefix(12000))
+        )
+        return try await chatJSON(prompt: prompt)
+    }
+
+    @MainActor
+    func testConnection(baseURL: String, model: String, apiKey: String, allowRemote: Bool) async throws -> Int {
+        let start = Date()
+        let _: [String: Bool] = try await chatJSON(
+            system: "你是连通性测试助手,只输出 JSON。",
+            prompt: "请仅返回 JSON {\"ok\": true}。",
+            baseURL: baseURL, model: model, apiKey: apiKey, allowRemote: allowRemote
+        )
+        return Int(Date().timeIntervalSince(start) * 1000)
+    }
+
+    @MainActor
+    private func chatJSON<T: Decodable>(system: String? = nil, prompt: String) async throws -> T {
+        let s = AISettingsStore.shared
+        guard s.enabled else { throw AIConfigError.disabled }
+        return try await chatJSON(
+            system: system ?? Self.sharedPromptPack.system,
+            prompt: prompt,
+            baseURL: s.baseURL, model: s.model, apiKey: AIKeychainStore.load(), allowRemote: s.allowRemote
+        )
+    }
+
+    private func chatJSON<T: Decodable>(
+        system: String, prompt: String, baseURL: String, model: String, apiKey: String, allowRemote: Bool
+    ) async throws -> T {
+        try AISettingsStore.validate(baseURL: baseURL, model: model, apiKey: apiKey, allowRemote: allowRemote)
+        let endpoint = baseURL.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            + "/chat/completions"
+        guard let url = URL(string: endpoint) else { throw AIConfigError.missingBaseURL }
+
+        var req = URLRequest(url: url, timeoutInterval: 75)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !apiKey.isEmpty {
+            req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        let body: [String: Any] = [
+            "model": model.trimmingCharacters(in: .whitespaces),
+            "messages": [
+                ["role": "system", "content": system],
+                ["role": "user", "content": prompt],
+            ],
+            "response_format": ["type": "json_object"],
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse else { throw AIConfigError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else { throw AIConfigError.httpError(http.statusCode) }
+
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = root["choices"] as? [[String: Any]],
+              let msg = choices.first?["message"] as? [String: Any],
+              let content = msg["content"] as? String else {
+            throw AIConfigError.invalidResponse
+        }
+        let cleaned = Self.stripCodeFences(content)
+        guard let jsonData = cleaned.data(using: .utf8) else { throw AIConfigError.invalidResponse }
+        return try JSONDecoder().decode(T.self, from: jsonData)
+    }
+
+    static func stripCodeFences(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("```") {
+            s = s.replacingOccurrences(of: #"^```(?:json)?\s*"#, with: "", options: .regularExpression)
+            s = s.replacingOccurrences(of: #"\s*```$"#, with: "", options: .regularExpression)
+        }
+        return s
+    }
+}

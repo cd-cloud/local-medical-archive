@@ -4,6 +4,7 @@ import UIKit
 import VisionKit
 
 /// VisionKit 原生文档扫描相机:自动检测纸张边缘、透视矫正、去阴影、多页连拍,输出 JPEG 数据。
+/// 注意:由外层 SwiftUI .sheet 通过绑定状态负责关闭,此处不直接调用 controller.dismiss,避免弹窗状态冲突。
 @MainActor
 struct DocumentScannerView: UIViewControllerRepresentable {
     var onFinish: @MainActor @Sendable ([Data]) -> Void
@@ -22,37 +23,41 @@ struct DocumentScannerView: UIViewControllerRepresentable {
     final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
         let onFinish: @MainActor @Sendable ([Data]) -> Void
         let onCancel: @MainActor @Sendable () -> Void
+        private let lock = NSLock()
+        private var didComplete = false
 
         init(onFinish: @escaping @MainActor @Sendable ([Data]) -> Void, onCancel: @escaping @MainActor @Sendable () -> Void) {
             self.onFinish = onFinish
             self.onCancel = onCancel
         }
 
+        private func claimCompletion() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if didComplete { return false }
+            didComplete = true
+            return true
+        }
+
         nonisolated func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
-            let pages: [Data] = (0..<scan.pageCount).compactMap {
-                scan.imageOfPage(at: $0).jpegData(compressionQuality: 0.85)
+            guard claimCompletion() else { return }
+            let pages: [Data] = (0..<scan.pageCount).compactMap { idx in
+                autoreleasepool { scan.imageOfPage(at: idx).jpegData(compressionQuality: 0.85) }
             }
             let finish = onFinish
-            Task { @MainActor in
-                controller.dismiss(animated: true)
-                finish(pages)
-            }
+            Task { @MainActor in finish(pages) }
         }
 
         nonisolated func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+            guard claimCompletion() else { return }
             let cancel = onCancel
-            Task { @MainActor in
-                controller.dismiss(animated: true)
-                cancel()
-            }
+            Task { @MainActor in cancel() }
         }
 
         nonisolated func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
+            guard claimCompletion() else { return }
             let cancel = onCancel
-            Task { @MainActor in
-                controller.dismiss(animated: true)
-                cancel()
-            }
+            Task { @MainActor in cancel() }
         }
     }
 }

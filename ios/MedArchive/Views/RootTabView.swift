@@ -1,8 +1,19 @@
+import PhotosUI
 import SwiftData
 import SwiftUI
+import UniformTypeIdentifiers
+import VisionKit
 
 enum MoreDestination: Hashable {
-    case conditions, todos, expenses, search, settings
+    case conditions, todos, expenses, search, aiOrganize, settings
+}
+
+enum RecordsDestination: Hashable {
+    case inbox, search, todos, encounter(UUID)
+}
+
+enum RecordsSubTab: String, Hashable {
+    case encounters, indicators
 }
 
 @MainActor
@@ -19,19 +30,36 @@ final class AppState {
             }
         }
     }
-    var selectedTab: AppTab = .home
+    var selectedTab: AppTab = .records
+    var recordsSubTab: RecordsSubTab = .encounters
+    var selectedIndicatorID: UUID?
+    var recordsPath: [RecordsDestination] = []
     var morePath: [MoreDestination] = []
     var toastMessage: String?
     var showAddMember = false
+    /// 全局「+」录入弹层开关（任意页面点击底部中间 + 弹出）
+    var showCaptureSheet = false
     var autoReviewDocID: UUID?
     var pendingReviewBatchIDs: [UUID] = []
     var pendingBackupURL: URL?
     var screenshotCandidates: [ScreenshotCandidate] = []
     var lastExternalImportAt: Date?
+    /// 文档扫描相机打开期间抑制 .inactive 遮罩与锁定,避免首次相机权限弹窗打断扫描器启动
+    var isScannerActive = false
 
     func navigateToMore(_ dest: MoreDestination) {
         selectedTab = .more
         morePath = [dest]
+    }
+
+    func navigateToInbox() {
+        selectedTab = .records
+        recordsPath = [.inbox]
+    }
+
+    func navigateToRecordsTodos() {
+        selectedTab = .records
+        recordsPath = [.todos]
     }
 
     init() {
@@ -54,7 +82,7 @@ final class AppState {
 }
 
 enum AppTab: String, Hashable {
-    case home, inbox, encounters, indicators, more
+    case records, more
 }
 
 private extension Array {
@@ -63,12 +91,21 @@ private extension Array {
     }
 }
 
+/// 极简三格根容器：底部只有「病历 | + 录入 | 我的」。
+/// 任何来源导入的单据（底部 + / 微信截图感知 / 系统分享）均在此统一弹出核对 → 归档两步直达流程。
 struct RootTabView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppState.self) private var state
     @Environment(AppLockService.self) private var lockService
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
+    @Query(sort: \MedicalDocument.createdAt, order: .reverse) private var allDocs: [MedicalDocument]
+    @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
+
+    private enum PendingCaptureAction {
+        case scan, photos, pdf
+    }
+
     @State private var showOnboarding = false
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
@@ -77,43 +114,93 @@ struct RootTabView: View {
     @State private var returnedFromBackground = false
     @State private var showScreenshotSenseIntro = false
 
+    // 全局录入（拍照 / 相册 / PDF）与统一两步核对归档流程
+    @State private var pendingCaptureAction: PendingCaptureAction?
+    @State private var pendingReviewDocs: [MedicalDocument] = []
+    @State private var showScanner = false
+    @State private var showFileImporter = false
+    @State private var showPhotoPicker = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var reviewSession: ReviewSession?
+    @State private var batchChoice: BatchChoiceRequest?
+    @State private var organizeDocs: OrganizeRequest?
+
     private var currentMember: FamilyMember? {
         members.first(where: { $0.id == state.selectedMemberID }) ?? members.first
     }
 
+    private var inboxBadgeCount: Int {
+        guard let mid = currentMember?.id else { return 0 }
+        return allDocs.filter { $0.encounter == nil && $0.member?.id == mid }.count
+    }
+
     var body: some View {
+        withReviewAndSystemSheets(
+            withCaptureSheets(
+                mainTabContent
+            )
+        )
+    }
+
+    private var showBottomBar: Bool {
+        (state.selectedTab == .records && state.recordsPath.isEmpty)
+            || (state.selectedTab == .more && state.morePath.isEmpty)
+    }
+
+    private var mainTabContent: some View {
         @Bindable var state = state
-        TabView(selection: $state.selectedTab) {
-            NavigationStack { HomeView(member: currentMember, onAddMember: { state.showAddMember = true }) }
-                .tabItem { Label("首页", systemImage: "house") }
-                .tag(AppTab.home)
-
-            NavigationStack { InboxView(member: currentMember) }
-                .tabItem { Label("收件箱", systemImage: "tray") }
-                .tag(AppTab.inbox)
-
-            NavigationStack { EncountersView(member: currentMember) }
-                .tabItem { Label("就诊", systemImage: "clock") }
-                .tag(AppTab.encounters)
-
-            NavigationStack { IndicatorsView(member: currentMember) }
-                .tabItem { Label("指标", systemImage: "chart.line.uptrend.xyaxis") }
-                .tag(AppTab.indicators)
-
-            NavigationStack(path: $state.morePath) {
-                MoreView(member: currentMember)
-                    .navigationDestination(for: MoreDestination.self) { dest in
-                        switch dest {
-                        case .conditions: ConditionsView(member: currentMember)
-                        case .todos: TodosView(member: currentMember)
-                        case .expenses: ExpensesView(member: currentMember)
-                        case .search: GlobalSearchView(member: currentMember)
-                        case .settings: SettingsView()
+        return Group {
+            switch state.selectedTab {
+            case .records:
+                NavigationStack(path: $state.recordsPath) {
+                    HomeView(member: currentMember, onAddMember: { state.showAddMember = true })
+                        .navigationDestination(for: RecordsDestination.self) { dest in
+                            switch dest {
+                            case .inbox: InboxView(member: currentMember)
+                            case .search: GlobalSearchView(member: currentMember)
+                            case .todos: TodosView(member: currentMember)
+                            case .encounter(let id):
+                                if let enc = allEncounters.first(where: { $0.id == id }) {
+                                    EncounterDetailView(encounter: enc)
+                                } else {
+                                    ContentUnavailableView("该看病记录已删除", systemImage: "doc.text")
+                                }
+                            }
+                        }
+                }
+            case .more:
+                NavigationStack(path: $state.morePath) {
+                    MoreView(member: currentMember)
+                        .navigationDestination(for: MoreDestination.self) { dest in
+                            switch dest {
+                            case .conditions: ConditionsView(member: currentMember)
+                            case .todos: TodosView(member: currentMember)
+                            case .expenses: ExpensesView(member: currentMember)
+                            case .search: GlobalSearchView(member: currentMember)
+                            case .aiOrganize: AIBatchOrganizeView(member: currentMember)
+                            case .settings: SettingsView()
+                            }
+                        }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if showBottomBar {
+                MinimalBottomBar(
+                    selectedTab: $state.selectedTab,
+                    badgeCount: inboxBadgeCount,
+                    onTapRecordsAgain: { state.recordsPath = [] },
+                    onTapMoreAgain: { state.morePath = [] },
+                    onTapPlus: {
+                        if currentMember == nil {
+                            state.showAddMember = true
+                        } else {
+                            state.showCaptureSheet = true
                         }
                     }
+                )
             }
-                .tabItem { Label("更多", systemImage: "ellipsis.circle") }
-                .tag(AppTab.more)
         }
         .environment(state)
         .toast($state.toastMessage)
@@ -121,11 +208,13 @@ struct RootTabView: View {
             state.selectMember(from: members)
             checkInitialOnboarding()
             handleIncomingBackupIfNeeded()
+            consumeAutoReviewIfNeeded()
         }
         .onChange(of: members.map(\.id)) { _, _ in
             state.selectMember(from: members)
         }
         .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
+        .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 returnedFromBackground = true
@@ -148,71 +237,295 @@ struct RootTabView: View {
         .onChange(of: showOnboarding) { _, showing in
             if !showing { handleIncomingBackupIfNeeded() }
         }
-        .sheet(isPresented: Binding(
-            get: { !state.screenshotCandidates.isEmpty && !showOnboarding && !lockService.isLocked },
-            set: { newValue in
-                if !newValue {
-                    ScreenshotSenseService.markSeen(state.screenshotCandidates.map(\.id))
-                    state.screenshotCandidates = []
-                }
-            }
-        )) {
-            ScreenshotImportSheet(
-                candidates: state.screenshotCandidates,
-                defaultMember: currentMember,
-                onDismiss: { state.screenshotCandidates = [] }
-            )
-            .environment(\.modelContext, context)
-            .presentationDetents([.medium, .large])
-        }
-        .sheet(isPresented: $showOnboarding) {
-            OnboardingSheet(isInitial: true, onCreated: { m in
-                state.selectedMemberID = m.id
-                showOnboarding = false
-            }, onDone: { showOnboarding = false })
-            .environment(\.modelContext, context)
-        }
-        .sheet(isPresented: $state.showAddMember) {
-            OnboardingSheet(isInitial: false, onCreated: { m in
-                state.selectedMemberID = m.id
-                state.showAddMember = false
-            }, onDone: { state.showAddMember = false })
-            .environment(\.modelContext, context)
-        }
         .onChange(of: members.isEmpty, initial: true) { _, _ in
             checkInitialOnboarding()
         }
-        .sheet(isPresented: $showScreenshotSenseIntro) {
-            ScreenshotSenseIntroSheet(
-                onEnable: {
-                    ScreenshotSenseService.hasSeenIntro = true
-                    showScreenshotSenseIntro = false
-                    Task { @MainActor in
-                        let granted = await ScreenshotSenseService.requestAccessIfNeeded()
-                        if granted {
-                            detectScreenshotsIfNeeded(requestPermission: false)
-                        } else {
-                            state.toastMessage = "未获得照片访问权限，可稍后在系统设置中开启"
+    }
+
+    private func withCaptureSheets<Content: View>(_ content: Content) -> some View {
+        @Bindable var state = state
+        return content
+            .sheet(isPresented: $state.showCaptureSheet, onDismiss: {
+                guard let action = pendingCaptureAction else { return }
+                pendingCaptureAction = nil
+                switch action {
+                case .scan:
+                    if VNDocumentCameraViewController.isSupported {
+                        showScanner = true
+                    } else {
+                        showFileImporter = true
+                    }
+                case .photos:
+                    showPhotoPicker = true
+                case .pdf:
+                    showFileImporter = true
+                }
+            }) {
+                QuickCaptureSheet(
+                    memberName: currentMember?.displayName ?? "",
+                    onScan: {
+                        pendingCaptureAction = .scan
+                        state.showCaptureSheet = false
+                    },
+                    onPhotos: {
+                        pendingCaptureAction = .photos
+                        state.showCaptureSheet = false
+                    },
+                    onPDF: {
+                        pendingCaptureAction = .pdf
+                        state.showCaptureSheet = false
+                    }
+                )
+                .presentationDetents([.height(320)])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showScanner, onDismiss: {
+                state.isScannerActive = false
+                if !pendingReviewDocs.isEmpty {
+                    let docs = pendingReviewDocs
+                    pendingReviewDocs = []
+                    openBatchReview(docs)
+                }
+            }) {
+                DocumentScannerView(onFinish: { pages in
+                    handleScannedPages(pages)
+                }, onCancel: {
+                    showScanner = false
+                    state.isScannerActive = false
+                })
+                .onAppear { state.isScannerActive = true }
+                .onDisappear { state.isScannerActive = false }
+            }
+            .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems, maxSelectionCount: 20, matching: .images)
+            .onChange(of: photoItems) { _, items in
+                handlePickedPhotos(items)
+            }
+            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pdf, .jpeg, .png], allowsMultipleSelection: true) { result in
+                handleImportedFiles(result)
+            }
+    }
+
+    private func withReviewAndSystemSheets<Content: View>(_ content: Content) -> some View {
+        @Bindable var state = state
+        return content
+            .sheet(item: $reviewSession) { session in
+                DocumentReviewSheet(
+                    session: session,
+                    onBatchFinished: { unfiled in
+                        guard !unfiled.isEmpty else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            batchChoice = BatchChoiceRequest(docs: unfiled)
                         }
                     }
-                },
-                onDecline: {
-                    ScreenshotSenseService.hasSeenIntro = true
-                    ScreenshotSenseService.isEnabled = false
-                    showScreenshotSenseIntro = false
-                }
-            )
-            .presentationDetents([.medium])
-        }
-        .alert("导入备份包", isPresented: $showImportPasswordAlert) {
-            SecureField("备份密码", text: $importPassword)
-            Button("取消", role: .cancel) { pendingImportData = nil }
-            Button("解密并导入") {
-                if let data = pendingImportData { importBackupData(data, password: importPassword) }
-                pendingImportData = nil
+                )
             }
-        } message: {
-            Text("请输入导出时设置的备份密码")
+            .sheet(item: $batchChoice) { req in
+                if let member = currentMember {
+                    BatchOrganizeChoiceSheet(
+                        member: member,
+                        docs: req.docs,
+                        onOrganizeTogether: {
+                            batchChoice = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                organizeDocs = OrganizeRequest(docs: req.docs, autoPresented: true)
+                            }
+                        },
+                        onMergeInto: { enc in
+                            batchChoice = nil
+                            assignAll(req.docs, to: enc)
+                        },
+                        onLeaveInInbox: {
+                            batchChoice = nil
+                            state.toastMessage = "已暂存到待整理，可随时继续归档"
+                        }
+                    )
+                    .presentationDetents([.medium, .large])
+                }
+            }
+            .sheet(item: $organizeDocs) { req in
+                if let member = currentMember {
+                    OrganizeSheet(
+                        member: member, docs: req.docs,
+                        isAutoPresented: req.autoPresented,
+                        onDone: {
+                            organizeDocs = nil
+                            state.selectedTab = .records
+                            state.recordsSubTab = .encounters
+                            state.recordsPath = []
+                        },
+                        onCancel: { organizeDocs = nil }
+                    )
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { !state.screenshotCandidates.isEmpty && !showOnboarding && !lockService.isLocked },
+                set: { newValue in
+                    if !newValue {
+                        ScreenshotSenseService.markSeen(state.screenshotCandidates.map(\.id))
+                        state.screenshotCandidates = []
+                    }
+                }
+            )) {
+                ScreenshotImportSheet(
+                    candidates: state.screenshotCandidates,
+                    defaultMember: currentMember,
+                    onDismiss: { state.screenshotCandidates = [] }
+                )
+                .environment(\.modelContext, context)
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showOnboarding) {
+                OnboardingSheet(isInitial: true, onCreated: { m in
+                    state.selectedMemberID = m.id
+                    showOnboarding = false
+                }, onDone: { showOnboarding = false })
+                .environment(\.modelContext, context)
+            }
+            .sheet(isPresented: $state.showAddMember) {
+                OnboardingSheet(isInitial: false, onCreated: { m in
+                    state.selectedMemberID = m.id
+                    state.showAddMember = false
+                }, onDone: { state.showAddMember = false })
+                .environment(\.modelContext, context)
+            }
+            .sheet(isPresented: $showScreenshotSenseIntro) {
+                ScreenshotSenseIntroSheet(
+                    onEnable: {
+                        ScreenshotSenseService.hasSeenIntro = true
+                        showScreenshotSenseIntro = false
+                        Task { @MainActor in
+                            let granted = await ScreenshotSenseService.requestAccessIfNeeded()
+                            if granted {
+                                detectScreenshotsIfNeeded(requestPermission: false)
+                            } else {
+                                state.toastMessage = "未获得照片访问权限，可稍后在系统设置中开启"
+                            }
+                        }
+                    },
+                    onDecline: {
+                        ScreenshotSenseService.hasSeenIntro = true
+                        ScreenshotSenseService.isEnabled = false
+                        showScreenshotSenseIntro = false
+                    }
+                )
+                .presentationDetents([.medium])
+            }
+            .alert("导入备份包", isPresented: $showImportPasswordAlert) {
+                SecureField("备份密码", text: $importPassword)
+                Button("取消", role: .cancel) { pendingImportData = nil }
+                Button("解密并导入") {
+                    if let data = pendingImportData { importBackupData(data, password: importPassword) }
+                    pendingImportData = nil
+                }
+            } message: {
+                Text("请输入导出时设置的备份密码")
+            }
+    }
+
+    private func handleScannedPages(_ pages: [Data]) {
+        guard let member = currentMember, !pages.isEmpty else {
+            showScanner = false
+            state.isScannerActive = false
+            return
+        }
+        var batch: [MedicalDocument] = []
+        for (idx, data) in pages.enumerated() {
+            DocumentIngestService.importAndRecognize(
+                data: data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg",
+                member: member, context: context,
+                onIngested: { batch.append($0) },
+                onReady: { _ in },
+                onError: { state.toastMessage = $0 }
+            )
+        }
+        // 等扫描器 sheet 真正关闭(onDismiss)后再拉起核对页，彻底避免双 sheet 动画撞车
+        pendingReviewDocs = batch
+        showScanner = false
+        state.isScannerActive = false
+    }
+
+    private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
+        guard let member = currentMember, !items.isEmpty else { return }
+        photoItems = []
+        Task { @MainActor in
+            var batch: [MedicalDocument] = []
+            for (idx, item) in items.enumerated() {
+                if let raw = try? await item.loadTransferable(type: Data.self) {
+                    let data = OCRService.normalizePhotoToJPEG(raw) ?? raw
+                    DocumentIngestService.importAndRecognize(
+                        data: data, name: "相册照片-\(idx + 1).jpg", mime: "image/jpeg",
+                        member: member, context: context,
+                        onIngested: { batch.append($0) },
+                        onReady: { _ in },
+                        onError: { state.toastMessage = $0 }
+                    )
+                }
+            }
+            if !batch.isEmpty {
+                try? await Task.sleep(for: .milliseconds(350))
+                openBatchReview(batch)
+            }
+        }
+    }
+
+    private func handleImportedFiles(_ result: Result<[URL], Error>) {
+        guard let member = currentMember, case .success(let urls) = result else { return }
+        var batch: [MedicalDocument] = []
+        for url in urls {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url) {
+                let mime = url.pathExtension.lowercased() == "pdf" ? "application/pdf" : "image/jpeg"
+                DocumentIngestService.importAndRecognize(
+                    data: data, name: url.lastPathComponent, mime: mime,
+                    member: member, context: context,
+                    onIngested: { batch.append($0) },
+                    onReady: { _ in },
+                    onError: { state.toastMessage = $0 }
+                )
+            }
+        }
+        if !batch.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                openBatchReview(batch)
+            }
+        }
+    }
+
+    private func openBatchReview(_ docs: [MedicalDocument]) {
+        guard !docs.isEmpty, reviewSession == nil else { return }
+        reviewSession = ReviewSession(docs: docs, isBatchImport: true)
+    }
+
+    private func consumeAutoReviewIfNeeded() {
+        guard let id = state.autoReviewDocID else { return }
+        let batchIDs = state.pendingReviewBatchIDs
+        state.pendingReviewBatchIDs = []
+        state.autoReviewDocID = nil
+
+        let ids = batchIDs.isEmpty ? [id] : batchIDs
+        let docs = ids.compactMap { targetID in allDocs.first(where: { $0.id == targetID }) }
+        guard !docs.isEmpty else { return }
+        if docs[0].member?.id != currentMember?.id, let owner = docs[0].member {
+            state.selectedMemberID = owner.id
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            openBatchReview(docs)
+        }
+    }
+
+    private func assignAll(_ docs: [MedicalDocument], to encounter: Encounter) {
+        guard let member = currentMember else { return }
+        do {
+            _ = try ArchiveRepository(context: context).organize(
+                documents: docs, member: member, draft: OrganizeDraft(encounterID: encounter.id)
+            )
+            state.toastMessage = "已并入 \(encounter.encounterDate?.medicalDateString ?? "该次") 看病记录"
+            state.selectedTab = .records
+            state.recordsSubTab = .encounters
+            state.recordsPath = []
+        } catch {
+            state.toastMessage = error.localizedDescription
         }
     }
 
@@ -266,6 +579,7 @@ struct RootTabView: View {
               state.pendingBackupURL == nil,
               pendingImportData == nil,
               state.autoReviewDocID == nil,
+              reviewSession == nil,
               state.screenshotCandidates.isEmpty else { return }
         if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
             return
@@ -281,12 +595,167 @@ struct RootTabView: View {
             )
             guard !Task.isCancelled, !found.isEmpty else { return }
             guard !showOnboarding, !lockService.isLocked, state.pendingBackupURL == nil,
-                  state.autoReviewDocID == nil, state.screenshotCandidates.isEmpty else { return }
+                  state.autoReviewDocID == nil, reviewSession == nil, state.screenshotCandidates.isEmpty else { return }
             if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
                 return
             }
             state.screenshotCandidates = found
         }
+    }
+}
+
+/// 仿抖音极简三格底栏：左「病历」、中超大「+」、右「我的」
+struct MinimalBottomBar: View {
+    @Binding var selectedTab: AppTab
+    let badgeCount: Int
+    let onTapRecordsAgain: () -> Void
+    let onTapMoreAgain: () -> Void
+    let onTapPlus: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider().opacity(0.6)
+            HStack(spacing: 0) {
+                Button {
+                    if selectedTab == .records { onTapRecordsAgain() }
+                    selectedTab = .records
+                } label: {
+                    VStack(spacing: 3) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: selectedTab == .records ? "doc.text.fill" : "doc.text")
+                                .font(.system(size: 20, weight: .medium))
+                            if badgeCount > 0 {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 8, height: 8)
+                                    .offset(x: 6, y: -2)
+                            }
+                        }
+                        Text("病历")
+                            .font(.caption2.weight(selectedTab == .records ? .semibold : .regular))
+                    }
+                    .foregroundStyle(selectedTab == .records ? AppTheme.primary : AppTheme.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tab_records")
+
+                Button(action: onTapPlus) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(AppTheme.primary)
+                            .frame(width: 58, height: 40)
+                            .shadow(color: AppTheme.primary.opacity(0.28), radius: 6, y: 3)
+                        Image(systemName: "plus")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("添加单据")
+                .accessibilityIdentifier("tab_add")
+
+                Button {
+                    if selectedTab == .more { onTapMoreAgain() }
+                    selectedTab = .more
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: selectedTab == .more ? "person.fill" : "person")
+                            .font(.system(size: 20, weight: .medium))
+                        Text("我的")
+                            .font(.caption2.weight(selectedTab == .more ? .semibold : .regular))
+                    }
+                    .foregroundStyle(selectedTab == .more ? AppTheme.primary : AppTheme.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("tab_more")
+            }
+            .padding(.horizontal, 12)
+            .background(.ultraThinMaterial)
+        }
+    }
+}
+
+/// 点击中间「+」弹出的傻瓜式录入面板：1 个超大主按钮（拍照）+ 2 个轻量按钮（相册 / PDF）
+struct QuickCaptureSheet: View {
+    let memberName: String
+    let onScan: () -> Void
+    let onPhotos: () -> Void
+    let onPDF: () -> Void
+
+    var body: some View {
+        VStack(spacing: 16) {
+            VStack(spacing: 4) {
+                Text("记录新单据")
+                    .font(.headline)
+                if !memberName.isEmpty {
+                    Text("将保存到「\(memberName)」的本机档案")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            }
+            .padding(.top, 14)
+
+            Button(action: onScan) {
+                HStack(spacing: 12) {
+                    Image(systemName: "doc.viewfinder.fill")
+                        .font(.title2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("拍照扫描单据")
+                            .font(.headline)
+                        Text("自动拉直去阴影，支持连拍多页")
+                            .font(.caption)
+                            .opacity(0.88)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
+                .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 12) {
+                Button(action: onPhotos) {
+                    Label("从相册选图", systemImage: "photo.on.rectangle")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.ink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onPDF) {
+                    Label("导入 PDF", systemImage: "doc.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.ink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                }
+                .buttonStyle(.plain)
+            }
+
+            Label("微信里的报告可直接点「转发 → 其他应用打开」导入", systemImage: "lightbulb")
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondary)
+                .padding(.top, 2)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .background(AppTheme.bg)
     }
 }
 
@@ -350,7 +819,7 @@ struct ScreenshotSenseIntroSheet: View {
     }
 }
 
-/// 全局成员切换菜单:可在首页、收件箱、就诊、指标、更多任一页面直接切换就诊人
+/// 全局成员切换胶囊:任意页面一键切换就诊人或新增家人
 struct MemberSwitcher: View {
     let current: FamilyMember?
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
@@ -376,15 +845,20 @@ struct MemberSwitcher: View {
                 Label("添加家庭成员", systemImage: "person.badge.plus")
             }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "person.crop.circle")
-                Text(current?.displayName ?? "选择成员").lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            HStack(spacing: 5) {
+                Image(systemName: "person.crop.circle.fill")
+                    .font(.subheadline)
+                Text(current?.displayName ?? "选择成员")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.caption2.weight(.semibold))
             }
-            .font(.subheadline.weight(.medium))
+            .frame(maxWidth: 132, alignment: .leading)
             .foregroundStyle(AppTheme.primary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
             .background(AppTheme.primarySoft, in: Capsule())
         }
         .accessibilityLabel("切换家庭成员")
