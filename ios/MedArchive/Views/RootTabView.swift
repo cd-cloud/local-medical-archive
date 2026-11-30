@@ -46,6 +46,8 @@ final class AppState {
     var lastExternalImportAt: Date?
     /// 文档扫描相机打开期间抑制 .inactive 遮罩与锁定,避免首次相机权限弹窗打断扫描器启动
     var isScannerActive = false
+    /// 免 Key AI App 接力窗口打开期间抑制微信截图感知弹窗,避免从 Kimi/ChatGPT 切回时被打断
+    var isExternalAIAssistActive = false
 
     func navigateToMore(_ dest: MoreDestination) {
         selectedTab = .more
@@ -229,13 +231,17 @@ struct RootTabView: View {
         .onChange(of: lockService.isLocked) { _, isLocked in
             if !isLocked {
                 handleIncomingBackupIfNeeded()
+                consumeAutoReviewIfNeeded()
                 let canRequest = returnedFromBackground
                 detectScreenshotsIfNeeded(requestPermission: canRequest)
                 returnedFromBackground = false
             }
         }
         .onChange(of: showOnboarding) { _, showing in
-            if !showing { handleIncomingBackupIfNeeded() }
+            if !showing {
+                handleIncomingBackupIfNeeded()
+                consumeAutoReviewIfNeeded()
+            }
         }
         .onChange(of: members.isEmpty, initial: true) { _, _ in
             checkInitialOnboarding()
@@ -498,13 +504,15 @@ struct RootTabView: View {
     }
 
     private func consumeAutoReviewIfNeeded() {
-        guard let id = state.autoReviewDocID else { return }
+        guard !lockService.isLocked, !showOnboarding, reviewSession == nil,
+              let id = state.autoReviewDocID else { return }
         let batchIDs = state.pendingReviewBatchIDs
         state.pendingReviewBatchIDs = []
         state.autoReviewDocID = nil
 
         let ids = batchIDs.isEmpty ? [id] : batchIDs
-        let docs = ids.compactMap { targetID in allDocs.first(where: { $0.id == targetID }) }
+        let freshDocs = (try? context.fetch(FetchDescriptor<MedicalDocument>())) ?? allDocs
+        let docs = ids.compactMap { targetID in freshDocs.first(where: { $0.id == targetID }) }
         guard !docs.isEmpty else { return }
         if docs[0].member?.id != currentMember?.id, let owner = docs[0].member {
             state.selectedMemberID = owner.id
@@ -574,6 +582,7 @@ struct RootTabView: View {
               !lockService.isLocked,
               !showOnboarding,
               !state.showAddMember,
+              !state.isExternalAIAssistActive,
               !showScreenshotSenseIntro,
               !members.isEmpty,
               state.pendingBackupURL == nil,
@@ -594,7 +603,8 @@ struct RootTabView: View {
                 requestPermission: false
             )
             guard !Task.isCancelled, !found.isEmpty else { return }
-            guard !showOnboarding, !lockService.isLocked, state.pendingBackupURL == nil,
+            guard !showOnboarding, !lockService.isLocked, !state.isExternalAIAssistActive,
+                  state.pendingBackupURL == nil,
                   state.autoReviewDocID == nil, reviewSession == nil, state.screenshotCandidates.isEmpty else { return }
             if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
                 return

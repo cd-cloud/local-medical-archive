@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftData
 import SwiftUI
 
@@ -105,7 +106,7 @@ struct DocumentReviewSheet: View {
                             showOriginalPreview = true
                         } label: {
                             HStack(spacing: 12) {
-                                DocumentThumbnail(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
+                                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
                                     .frame(width: 44, height: 56)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.line.opacity(0.4)))
@@ -584,22 +585,46 @@ struct DocumentReviewSheet: View {
     }
 }
 
-/// 单行原件缩略图
+/// 单行原件缩略图：后台按 180px 降采样解码并缓存，避免编辑候选时在主线程重复解码几 MB 原图造成掉帧。
 private struct DocumentThumbnail: View {
-    let data: Data?
+    let storedFileName: String
     let mimeType: String
+    @State private var image: UIImage?
 
     var body: some View {
         ZStack {
             AppTheme.surface
-            if let data, mimeType.hasPrefix("image/"), let img = UIImage(data: data) {
-                Image(uiImage: img)
+            if let image {
+                Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
             } else {
                 Image(systemName: mimeType == "application/pdf" ? "doc.richtext.fill" : "doc.text.fill")
                     .font(.title3)
                     .foregroundStyle(AppTheme.primary)
+            }
+        }
+        .task(id: storedFileName) {
+            guard mimeType.hasPrefix("image/") else {
+                image = nil
+                return
+            }
+            let fileName = storedFileName
+            let decoded: UIImage? = await Task.detached(priority: .utility) {
+                guard let data = DocumentStore().data(for: fileName),
+                      let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 180,
+                ]
+                guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+                    return UIImage(data: data)
+                }
+                return UIImage(cgImage: cg)
+            }.value
+            if !Task.isCancelled {
+                image = decoded
             }
         }
     }

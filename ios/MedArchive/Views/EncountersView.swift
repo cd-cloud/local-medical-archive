@@ -22,7 +22,8 @@ struct EncounterDetailView: View {
     @State private var showNewTodo = false
     @State private var newTodoTitle = ""
     @State private var newTodoDue = Date()
-    @State private var reviewDoc: MedicalDocument?
+    @State private var reviewSession: ReviewSession?
+    @State private var pendingReviewDocs: [MedicalDocument] = []
 
     private var encObs: [ObservationRecord] {
         observations.filter { $0.encounter?.id == encounter.id && $0.isConfirmed }
@@ -127,7 +128,7 @@ struct EncounterDetailView: View {
                         .foregroundStyle(AppTheme.secondary)
                 }
                 ForEach(encounter.documents) { doc in
-                    Button { reviewDoc = doc } label: {
+                    Button { reviewSession = ReviewSession(docs: [doc], isBatchImport: false) } label: {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(doc.title).font(.subheadline).foregroundStyle(AppTheme.ink)
@@ -279,16 +280,27 @@ struct EncounterDetailView: View {
                 EncounterEditSheet(member: m, existing: encounter) { showEdit = false }
             }
         }
-        .sheet(isPresented: $showScanner) {
+        .sheet(isPresented: $showScanner, onDismiss: {
+            state.isScannerActive = false
+            if !pendingReviewDocs.isEmpty {
+                let docs = pendingReviewDocs
+                pendingReviewDocs = []
+                reviewSession = ReviewSession(docs: docs, isBatchImport: false)
+            }
+        }) {
             DocumentScannerView(onFinish: { pages in
+                guard !pages.isEmpty else {
+                    showScanner = false
+                    state.isScannerActive = false
+                    return
+                }
+                var batch: [MedicalDocument] = []
+                for (idx, data) in pages.enumerated() {
+                    importDirect(data: data, name: "补拍单据-\(idx + 1).jpg", mime: "image/jpeg") { batch.append($0) }
+                }
+                pendingReviewDocs = batch
                 showScanner = false
                 state.isScannerActive = false
-                guard !pages.isEmpty else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    for (idx, data) in pages.enumerated() {
-                        importDirect(data: data, name: "补拍单据-\(idx + 1).jpg", mime: "image/jpeg", autoOpen: idx == 0)
-                    }
-                }
             }, onCancel: {
                 showScanner = false
                 state.isScannerActive = false
@@ -298,26 +310,35 @@ struct EncounterDetailView: View {
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pdf, .jpeg, .png], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
-            for (idx, url) in urls.enumerated() {
+            var batch: [MedicalDocument] = []
+            for url in urls {
                 let accessing = url.startAccessingSecurityScopedResource()
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url) {
                     let mime = url.pathExtension.lowercased() == "pdf" ? "application/pdf" : "image/jpeg"
-                    importDirect(data: data, name: url.lastPathComponent, mime: mime, autoOpen: idx == 0)
+                    importDirect(data: data, name: url.lastPathComponent, mime: mime) { batch.append($0) }
+                }
+            }
+            if !batch.isEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    if reviewSession == nil {
+                        reviewSession = ReviewSession(docs: batch, isBatchImport: false)
+                    }
                 }
             }
         }
-        .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
+        .sheet(item: $reviewSession) { session in
+            DocumentReviewSheet(session: session)
+        }
     }
 
-    private func importDirect(data: Data, name: String, mime: String, autoOpen: Bool) {
+    private func importDirect(data: Data, name: String, mime: String, onIngested: @escaping (MedicalDocument) -> Void) {
         guard let member = encounter.member else { return }
         DocumentIngestService.importAndRecognize(
             data: data, name: name, mime: mime, member: member, encounter: encounter, context: context,
             onStart: { state.toastMessage = "已加入本次就诊，正在本机识别…" },
-            onReady: { doc in
-                if autoOpen && reviewDoc == nil { reviewDoc = doc }
-            },
+            onIngested: onIngested,
+            onReady: { _ in },
             onError: { state.toastMessage = $0 }
         )
     }

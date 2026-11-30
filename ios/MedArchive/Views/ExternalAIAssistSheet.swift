@@ -130,12 +130,16 @@ struct ExternalAIAssistSheet: View {
                 }
             }
             .onAppear {
+                state.isExternalAIAssistActive = true
                 installed = ExternalAIBridgeService.installedApps()
                 if !didAutoCopy {
                     UIPasteboard.general.string = promptText
                     copied = true
                     didAutoCopy = true
                 }
+            }
+            .onDisappear {
+                state.isExternalAIAssistActive = false
             }
             .sheet(isPresented: $showShare) {
                 ShareSheet(items: [promptText])
