@@ -93,10 +93,20 @@ def list_expenses(
 
 
 def _validate_refs(db: Session, encounter_id: str | None, document_id: str | None) -> None:
-    if encounter_id and db.get(Encounter, encounter_id) is None:
-        raise HTTPException(status_code=400, detail="关联就诊不存在")
-    if document_id and db.get(DocumentRef, document_id) is None:
-        raise HTTPException(status_code=400, detail="关联单据不存在")
+    enc = None
+    doc = None
+    if encounter_id:
+        enc = db.get(Encounter, encounter_id)
+        if enc is None:
+            raise HTTPException(status_code=400, detail="关联就诊不存在")
+    if document_id:
+        doc = db.get(DocumentRef, document_id)
+        if doc is None:
+            raise HTTPException(status_code=400, detail="关联单据不存在")
+        if doc.member_id is not None and doc.member_id != enc.member_id:
+            raise HTTPException(status_code=400, detail="关联单据与就诊属于不同家庭成员")
+        if doc.encounter_id and doc.encounter_id != encounter_id:
+            raise HTTPException(status_code=400, detail="关联单据已归属于其他就诊")
 
 
 @router.post("", status_code=201)

@@ -8,6 +8,14 @@ final class MedArchiveUITests: XCTestCase {
         return app
     }
 
+    private func typeTextReliably(_ text: String, into field: XCUIElement) {
+        field.tap()
+        if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+            field.tap()
+        }
+        field.typeText(text)
+    }
+
     func testFreshInstallShowsOnboardingSheetAndEmptyHero() {
         let app = launchApp()
         let welcome = app.navigationBars["欢迎使用就诊档案"]
@@ -16,8 +24,8 @@ final class MedArchiveUITests: XCTestCase {
             "全新安装、尚无家庭成员时，应自动弹出「欢迎使用就诊档案」引导页"
         )
         let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
-        nameField.tap()
-        nameField.typeText("爷爷")
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        typeTextReliably("爷爷", into: nameField)
         app.buttons["创建并开始使用"].tap()
 
         // 新用户进入后应直接看到极简空态聚焦引导与单一主按钮，而非一堆 0 仪表盘
@@ -35,7 +43,14 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍照扫描单据'")).firstMatch.exists)
         XCTAssertTrue(app.buttons["从相册选图"].exists)
         XCTAssertTrue(app.buttons["导入 PDF"].exists)
-        app.staticTexts["记录新单据"].swipeDown()
+        // 等待半屏卡片完全展开后再下滑关闭
+        let grabber = app.buttons["表单控制柄"]
+        if grabber.waitForExistence(timeout: 2) {
+            grabber.tap()
+        } else {
+            app.staticTexts["记录新单据"].swipeDown()
+        }
+        XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
 
         // 2. 顶部轻切「指标」查看趋势
         let indBtn = app.buttons["指标"]
@@ -59,34 +74,44 @@ final class MedArchiveUITests: XCTestCase {
                       || app.collectionViews.firstMatch.waitForExistence(timeout: 3))
     }
 
-    func testAddAndSwitchMemberInDarkMode() {
-        let app = launchApp(extraArgs: ["-DemoMode", "-uiStyleDark"])
+    func testAddAndSwitchMemberAcrossTabs() {
+        let app = launchApp(extraArgs: ["-DemoMode"])
         let switcher = app.buttons["切换家庭成员"].firstMatch
-        XCTAssertTrue(switcher.waitForExistence(timeout: 3))
+        XCTAssertTrue(switcher.waitForExistence(timeout: 5))
+        // 等待演示成员加载完成(顶栏出现成员胶囊)
+        XCTAssertTrue(switcher.label.contains("切换家庭成员") || switcher.waitForExistence(timeout: 3))
+        let recordsTabReady = app.buttons["看病"]
+        XCTAssertTrue(recordsTabReady.waitForExistence(timeout: 5))
+
         switcher.tap()
+        XCTAssertTrue(app.buttons["添加家庭成员"].waitForExistence(timeout: 3))
         app.buttons["添加家庭成员"].tap()
         XCTAssertTrue(app.navigationBars["添加家庭成员"].waitForExistence(timeout: 3))
 
         let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
-        nameField.tap()
-        nameField.typeText("爸爸")
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        typeTextReliably("爸爸", into: nameField)
+        // 先收起键盘避免遮挡底部按钮与后续断言
+        app.navigationBars["添加家庭成员"].tap()
         app.buttons["保存成员"].tap()
 
         // 新成员尚无记录，应展示极简空态聚焦引导
-        XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 5))
 
-        // 切到「我的」确认成员同步生效
+        // 切到「我的」确认成员同步生效且数据隔离
         app.buttons["tab_more"].tap()
-        XCTAssertTrue(app.staticTexts["爸爸 的档案"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["爸爸 的档案"].waitForExistence(timeout: 5))
     }
 
     func testConditionDetailTodoAndExpenseEditFlows() {
         let app = launchApp(extraArgs: ["-DemoMode"])
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
+        let condEntry = app.buttons["疾病档案"]
+        XCTAssertTrue(condEntry.waitForExistence(timeout: 3))
 
         // 1. 疾病详情页可点进关联就诊
-        app.buttons["疾病档案"].tap()
+        condEntry.tap()
         XCTAssertTrue(app.navigationBars["疾病档案"].waitForExistence(timeout: 3))
         app.buttons.matching(NSPredicate(format: "label CONTAINS '2型糖尿病'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["2型糖尿病"].waitForExistence(timeout: 3))

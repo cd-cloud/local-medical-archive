@@ -777,4 +777,48 @@ struct ArchiveRepositoryTests {
         #expect(disCands.contains { $0.kind == .observation && $0.name == "甘油三酯" && $0.valueNumeric == 2.40 })
         #expect(disCands.filter { $0.kind == .actionItem }.isEmpty)
     }
+
+    @Test func seedIndicatorsUpgradeAddsMissingAndMergesAliasesIdempotently() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        // 模拟老版本已有一条无新别名的旧指标:清空后仅插入一条再触发升级
+        let existing = try repo.context.fetch(FetchDescriptor<IndicatorDefinition>())
+        for item in existing { repo.context.delete(item) }
+        let legacy = IndicatorDefinition(categoryName: "炎症指标", canonicalName: "降钙素原", aliases: [], commonUnits: [])
+        repo.context.insert(legacy)
+        try repo.context.save()
+
+        repo.ensureSeedIndicators()
+        repo.ensureSeedIndicators()
+
+        let all = try repo.context.fetch(FetchDescriptor<IndicatorDefinition>())
+        #expect(all.count == IndicatorCatalog.defaults.count)
+        #expect(all.filter { $0.canonicalName == "降钙素原" }.count == 1)
+        #expect(legacy.aliases.contains("PCT"))
+        #expect(legacy.commonUnits.contains("ng/mL"))
+    }
+
+    @Test func sameDayDifferentEncountersKeepIdenticalValuedObservations() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "妈妈")
+        repo.context.insert(m)
+        let day = ArchiveRepository.parseISODate("2026-11-22")
+        let e1 = Encounter(member: m, encounterDate: day, hospital: "医院A")
+        let e2 = Encounter(member: m, encounterDate: day, hospital: "医院B")
+        repo.context.insert(e1)
+        repo.context.insert(e2)
+        try repo.context.save()
+
+        let draft = AIEncounterDraft(
+            encounter_date: "2026-11-22", hospital: nil, department: nil,
+            diagnosis_text: nil, summary_text: nil, conditions: nil,
+            observations: [.init(name: "白细胞计数", value_numeric: 6.35, value_text: nil, unit: "10^9/L", reference_low: nil, reference_high: nil, flag: nil)],
+            expenses: nil, action_items: nil
+        )
+        #expect(repo.applyEncounterDraft(draft, to: e1) == 1)
+        #expect(repo.applyEncounterDraft(draft, to: e2) == 1)
+        #expect(repo.applyEncounterDraft(draft, to: e2) == 0)
+        #expect(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
+    }
 }

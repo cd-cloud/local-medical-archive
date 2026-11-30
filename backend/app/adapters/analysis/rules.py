@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
+from ...shared_rules import load_shared_indicators, load_shared_rules
 from .base import (
     AnalysisResult,
     Candidate,
@@ -19,7 +20,6 @@ from .base import (
     is_noise_lab_name,
     normalize_ocr_unit,
 )
-from ...shared_rules import load_shared_indicators, load_shared_rules
 
 PROVIDER_VERSION = "rules-0.5.0"
 

@@ -321,7 +321,7 @@ function AICard({ onSaved }: { onSaved: () => void }) {
         {saved?.enabled ? <Badge tone="green">已启用</Badge> : <Badge tone="gray">未启用</Badge>}
       </div>
       <p className="mb-3 text-xs text-ink-secondary">
-        支持单据分类建议、就诊摘要草稿与待办候选;指标数值不交给 AI。所有 AI 输出均需人工确认后才生效。
+        支持单据类型/日期/指标/费用/待办结构化提取、就诊摘要草稿与已归档就诊批量整理;所有 AI 输出均需人工确认后才写入正式记录。
       </p>
       <div className="space-y-3">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

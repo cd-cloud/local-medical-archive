@@ -217,8 +217,15 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
       case "hospital": return String(v.hospital ?? "");
       case "observation":
         return `${v.name} ${v.value_numeric ?? v.value_text ?? ""} ${v.unit ?? ""}` +
-          (v.reference_low != null || v.reference_text
-            ? ` (参考 ${v.reference_low ?? ""}–${v.reference_high ?? v.reference_text ?? ""})` : "");
+          (v.reference_low != null && v.reference_high != null
+            ? ` (参考 ${v.reference_low}–${v.reference_high})`
+            : v.reference_text
+              ? ` (参考 ${v.reference_text})`
+              : v.reference_low != null
+                ? ` (参考 ≥${v.reference_low})`
+                : v.reference_high != null
+                  ? ` (参考 ≤${v.reference_high})`
+                  : "");
       case "condition_link": return String(v.name ?? "");
       case "expense":
         return `总费用 ${v.amount_yuan ?? "?"} 元` +

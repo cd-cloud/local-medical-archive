@@ -39,14 +39,30 @@ struct ArchiveRepository {
 
     func ensureSeedIndicators() {
         let existing = (try? context.fetch(FetchDescriptor<IndicatorDefinition>())) ?? []
-        guard existing.isEmpty else { return }
+        let existingNames = Set(existing.map { $0.canonicalName.lowercased() })
+        var inserted = 0
         for seed in IndicatorCatalog.defaults {
+            let key = seed.canonical.lowercased()
+            if existingNames.contains(key) {
+                // 老库升级时补全已有种子指标的新增别名与单位(不覆盖用户自建指标)
+                if let current = existing.first(where: { $0.canonicalName.lowercased() == key }) {
+                    let mergedAliases = Array(Set(current.aliases + seed.aliases)).sorted()
+                    let mergedUnits = Array(Set(current.commonUnits + seed.units)).sorted()
+                    if mergedAliases != current.aliases { current.aliases = mergedAliases }
+                    if mergedUnits != current.commonUnits { current.commonUnits = mergedUnits }
+                    if current.loinc == nil, let loinc = seed.loinc { current.loinc = loinc }
+                }
+                continue
+            }
             context.insert(IndicatorDefinition(
                 categoryName: seed.category, canonicalName: seed.canonical,
                 aliases: seed.aliases, commonUnits: seed.units, loinc: seed.loinc
             ))
+            inserted += 1
         }
-        try? context.save()
+        if inserted > 0 || !existing.isEmpty {
+            try? context.save()
+        }
     }
 
     func findOrCreateIndicator(name rawName: String) -> IndicatorDefinition {
@@ -454,7 +470,8 @@ struct ArchiveRepository {
             let indicator = findOrCreateIndicator(name: cand.name ?? "未命名指标")
             let valText = cand.valueText ?? ""
             let dup = allObs.contains {
-                $0.member?.id == member.id && $0.indicator?.id == indicator.id
+                $0.member?.id == member.id && $0.encounter?.id == encounter.id
+                    && $0.indicator?.id == indicator.id
                     && $0.observedAt.medicalDateString == obsDate.medicalDateString
                     && $0.valueNumeric == cand.valueNumeric && ($0.valueText ?? "") == valText
             }

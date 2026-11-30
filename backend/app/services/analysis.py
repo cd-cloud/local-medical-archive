@@ -9,14 +9,12 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import asdict
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from ..adapters.analysis.base import AnalysisResult, MedicalAnalysisAdapter
+from ..adapters.analysis.base import AnalysisResult, DocumentReference, MedicalAnalysisAdapter
 from ..adapters.archive.base import DocumentArchiveAdapter
-from ..adapters.analysis.base import DocumentReference
 from ..models import (
     AnalysisRun,
     Condition,
@@ -285,6 +283,8 @@ def _apply_candidate(
         return {"created": "observation", "id": obs.id}
 
     if cand["kind"] == "condition_link":
+        from ..models import EncounterCondition
+
         name = (value.get("name") or "").strip()
         if not name:
             raise ValueError("疾病名不能为空")
@@ -293,6 +293,27 @@ def _apply_candidate(
             condition = Condition(name=name, aliases=[])
             db.add(condition)
             db.flush()
+        existing_link = db.query(DocumentCondition).filter_by(
+            document_id=doc.id, condition_id=condition.id
+        ).first()
+        if existing_link is not None:
+            if doc.encounter_id:
+                enc_link = db.query(EncounterCondition).filter_by(
+                    encounter_id=doc.encounter_id, condition_id=condition.id
+                ).first()
+                if enc_link is None:
+                    db.add(EncounterCondition(
+                        encounter_id=doc.encounter_id,
+                        condition_id=condition.id,
+                        source_type=cand.get("provider", "rule"),
+                        source_document_id=doc.id,
+                        source_snippet=source.get("snippet"),
+                        is_confirmed=True,
+                        confirmed_at=now,
+                    ))
+                    db.commit()
+            return {"created": "document_condition", "id": existing_link.id,
+                    "condition_id": condition.id, "duplicate": True}
         link = DocumentCondition(
             document_id=doc.id,
             condition_id=condition.id,
@@ -302,13 +323,21 @@ def _apply_candidate(
             is_confirmed=True,
             confirmed_at=now,
         )
-        existing_link = db.query(DocumentCondition).filter_by(
-            document_id=doc.id, condition_id=condition.id
-        ).first()
-        if existing_link is not None:
-            return {"created": "document_condition", "id": existing_link.id,
-                    "condition_id": condition.id, "duplicate": True}
         db.add(link)
+        if doc.encounter_id:
+            enc_exists = db.query(EncounterCondition).filter_by(
+                encounter_id=doc.encounter_id, condition_id=condition.id
+            ).first()
+            if enc_exists is None:
+                db.add(EncounterCondition(
+                    encounter_id=doc.encounter_id,
+                    condition_id=condition.id,
+                    source_type=cand.get("provider", "rule"),
+                    source_document_id=doc.id,
+                    source_snippet=source.get("snippet"),
+                    is_confirmed=True,
+                    confirmed_at=now,
+                ))
         db.commit()
         return {"created": "document_condition", "id": link.id, "condition_id": condition.id}
 

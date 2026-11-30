@@ -34,6 +34,7 @@ const TASK_LABELS: Record<string, string> = {
   document_classification: "单据分类",
   encounter_summary: "就诊摘要",
   action_item_candidates: "待办候选",
+  encounter_organize_draft: "就诊整理草稿",
 };
 
 /** AI 建议面板:生成提案 → 展示 → 确认/驳回。提案不直接生效。 */

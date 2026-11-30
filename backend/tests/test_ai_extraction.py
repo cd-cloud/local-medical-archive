@@ -270,6 +270,61 @@ def test_encounter_draft_creates_brand_new_indicator_dedups_and_sanitizes_action
     assert summary["action_items"][0]["action_type"] == "followup"
 
 
+def test_encounter_draft_same_day_different_encounters_not_deduped_across_encounters(client_env, monkeypatch):
+    """对抗性验证:同一成员同一天两家不同医院、数值恰好相同的指标,在分别采用两次就诊草稿时不得互相吞掉。"""
+    client, fake, _ = client_env
+    from app.services import runtime_config
+
+    payload = {
+        "encounter_date": "2026-11-22",
+        "hospital": "医院A",
+        "observations": [{"name": "白细胞计数", "value_numeric": 6.35, "unit": "10^9/L"}],
+        "expenses": [],
+        "action_items": [],
+    }
+
+    class _StubOpenAI:
+        provider_name = "kimi"
+        model_name = "kimi-k2-stub"
+
+        def __init__(self, **kwargs):
+            pass
+
+        def propose(self, task_type, context, output_schema):
+            return AIProposalDraft(
+                task_type=task_type, payload=payload, provider="kimi",
+                model="kimi-k2-stub", prompt_version="v2",
+            )
+
+    monkeypatch.setattr(runtime_config, "OpenAICompatProvider", _StubOpenAI)
+    assert client.put("/api/ai/config", json={
+        "enabled": True, "provider": "kimi", "base_url": "https://api.moonshot.cn/v1",
+        "model": "kimi-k2-stub", "api_key": "sk-test-stub", "allow_remote": True,
+    }).status_code == 200
+
+    m = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    e1 = client.post("/api/encounters", json={"member_id": m["id"], "encounter_date": "2026-11-22"}).json()
+    e2 = client.post("/api/encounters", json={"member_id": m["id"], "encounter_date": "2026-11-22"}).json()
+    for idx, enc in enumerate((e1, e2), start=1):
+        doc = client.post(
+            "/api/documents/upload",
+            params={"member_id": m["id"], "encounter_id": enc["id"]},
+            files=[("files", (f"lab{idx}.pdf", io.BytesIO(f"%PDF-lab-{idx}".encode()), "application/pdf"))],
+        ).json()["results"][0]["document"]
+        fake.set_ocr_text(doc["archive_document_id"], "白细胞计数 6.35 10^9/L")
+
+    batch = client.post("/api/ai/batch-organize", json={"member_id": m["id"], "limit": 5}).json()
+    assert batch["created_count"] == 2
+    for p in batch["proposals"]:
+        r = client.post(f"/api/ai/proposals/{p['id']}/accept", json={"overrides": None})
+        assert r.status_code == 200 and r.json()["result"]["added"] == 1
+
+    s1 = client.get(f"/api/encounters/{e1['id']}/summary").json()
+    s2 = client.get(f"/api/encounters/{e2['id']}/summary").json()
+    assert len(s1["observations"]) == 1
+    assert len(s2["observations"]) == 1, "同日不同就诊的同数值指标不应被跨就诊去重吞掉"
+
+
 def test_openai_compat_strips_markdown_code_fences(monkeypatch):
     from app.adapters.ai.openai_compat import OpenAICompatProvider
 

@@ -1,15 +1,16 @@
 """AI 提案服务:生成 → ai_proposals(待审)→ 人工确认 → 正式记录。
 
-任务类型(首版):
+任务类型:
+- document_structured_extraction:单据类型/日期/医院/指标/费用/待办结构化提取;
 - document_classification:单据类型建议;
 - encounter_summary:就诊摘要草稿;
-- action_item_candidates:医嘱待办候选。
+- action_item_candidates:医嘱待办候选;
+- encounter_organize_draft:已归档就诊批量整理草稿。
 
 铁律:AI 不直接写正式记录;确认时记录 provider/model/prompt_version/确认时间。
 """
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -17,8 +18,8 @@ from sqlalchemy.orm import Session
 
 from ..adapters.ai import AIProvider, AIUnavailableError
 from ..models import (
-    AIProposal,
     ActionItem,
+    AIProposal,
     Condition,
     DocumentRef,
     Encounter,
@@ -395,6 +396,7 @@ def accept_proposal(db: Session, proposal: AIProposal,
         if enc is None:
             raise ValueError("目标就诊不存在")
         from decimal import Decimal
+
         from ..services.analysis import _match_condition, _match_indicator, normalize_action_type
 
         added = 0
@@ -445,6 +447,7 @@ def accept_proposal(db: Session, proposal: AIProposal,
                 db.flush()
             dup = db.query(Observation).filter(
                 Observation.member_id == enc.member_id,
+                Observation.encounter_id == enc.id,
                 Observation.indicator_id == ind.id,
                 Observation.value_numeric == vnum,
                 Observation.value_text == vtext,

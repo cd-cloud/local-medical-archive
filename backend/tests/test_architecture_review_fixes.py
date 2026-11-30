@@ -574,4 +574,48 @@ TG 2.40 mmol/L <1.7
     assert dis_todos == [], f"页脚免责声明不应误抓待办,实际: {dis_todos}"
 
 
+def test_cross_member_reference_guards_and_condition_link_encounter_sync(client_env):
+    """对抗性验证:禁止跨成员挂载指标/费用;单据确认疾病关联后,所属就诊必须同步出现在疾病档案(AC-05)。"""
+    client, fake, _ = client_env
+    m1 = client.post("/api/members", json={"display_name": "妈妈"}).json()
+    m2 = client.post("/api/members", json={"display_name": "爸爸"}).json()
+    enc1 = client.post("/api/encounters", json={
+        "member_id": m1["id"], "encounter_date": "2026-11-20", "hospital": "虚构市第一医院",
+    }).json()
+    enc2 = client.post("/api/encounters", json={
+        "member_id": m2["id"], "encounter_date": "2026-11-20", "hospital": "虚构市第二医院",
+    }).json()
+    ind = client.post("/api/indicators", json={"canonical_name": "白细胞计数"}).json()
+
+    # 1. 跨成员创建指标记录(妈妈的指标挂到爸爸的就诊)必须返回 400
+    r_bad_obs = client.post("/api/observations", json={
+        "member_id": m1["id"], "indicator_id": ind["id"], "encounter_id": enc2["id"],
+        "observed_at": "2026-11-20", "value_numeric": 6.5,
+    })
+    assert r_bad_obs.status_code == 400 and "成员不一致" in r_bad_obs.json()["detail"]
+
+    # 2. 跨成员费用关联(爸爸就诊的费用挂到妈妈的单据)必须返回 400
+    doc1 = client.post(
+        "/api/documents/upload",
+        params={"member_id": m1["id"], "encounter_id": enc1["id"]},
+        files=[("files", ("cbc.pdf", io.BytesIO(b"%PDF-cbc-cross"), "application/pdf"))],
+    ).json()["results"][0]["document"]
+    r_bad_exp = client.post("/api/expenses", json={
+        "encounter_id": enc2["id"], "document_id": doc1["id"], "total_amount_cents": 10000,
+    })
+    assert r_bad_exp.status_code == 400 and "不同家庭成员" in r_bad_exp.json()["detail"]
+
+    # 3. 单据归入就诊后,确认诊断候选应同时写入 DocumentCondition 与 EncounterCondition
+    fake.set_ocr_text(doc1["archive_document_id"], "虚构市第一医院检验报告 临床诊断：高脂血症 WBC 6.35 4.0~9.2")
+    run = client.post(f"/api/documents/{doc1['id']}/analyze").json()
+    r_all = client.post(f"/api/analysis-runs/{run['id']}/confirm-all").json()
+    assert r_all["ok"] is True, r_all
+
+    conds = client.get("/api/conditions").json()
+    hyper = next(c for c in conds if "高脂血症" in c["name"])
+    archive = client.get(f"/api/conditions/{hyper['id']}/archive").json()
+    linked_enc_ids = [e["id"] for e in archive["encounters"]]
+    assert enc1["id"] in linked_enc_ids, "确认单据疾病候选后,其所属就诊也应出现在疾病档案中"
+
+
 

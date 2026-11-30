@@ -222,10 +222,22 @@ def _validate_observation_refs(db: Session, member_id: str, indicator_id: str,
         raise HTTPException(status_code=400, detail="家庭成员不存在")
     if db.get(Indicator, indicator_id) is None:
         raise HTTPException(status_code=400, detail="指标不存在")
-    if encounter_id and db.get(Encounter, encounter_id) is None:
-        raise HTTPException(status_code=400, detail="就诊不存在")
-    if document_id and db.get(DocumentRef, document_id) is None:
-        raise HTTPException(status_code=400, detail="单据不存在")
+    if encounter_id:
+        enc = db.get(Encounter, encounter_id)
+        if enc is None:
+            raise HTTPException(status_code=400, detail="就诊不存在")
+        if enc.member_id != member_id:
+            raise HTTPException(status_code=400, detail="指标记录与关联就诊的成员不一致")
+    if document_id:
+        doc = db.get(DocumentRef, document_id)
+        if doc is None:
+            raise HTTPException(status_code=400, detail="单据不存在")
+        if doc.member_id is not None and doc.member_id != member_id:
+            raise HTTPException(status_code=400, detail="指标记录与关联单据的成员不一致")
+        if not encounter_id and doc.encounter_id:
+            enc = db.get(Encounter, doc.encounter_id)
+            if enc and enc.member_id != member_id:
+                raise HTTPException(status_code=400, detail="指标记录与单据所属就诊的成员不一致")
 
 
 @router.post("/observations", status_code=201)

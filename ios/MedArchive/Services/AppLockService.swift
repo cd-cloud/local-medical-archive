@@ -27,7 +27,12 @@ final class AppLockService {
     }
 
     func lock() {
+        #if targetEnvironment(simulator)
+        // 模拟器无生物识别硬件且无法设置系统锁屏密码,前后台切换不锁定,避免自动化测试与预览卡死
+        isLocked = false
+        #else
         if isEnabled { isLocked = true }
+        #endif
     }
 
     func unlock() {
