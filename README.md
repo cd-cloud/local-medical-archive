@@ -24,7 +24,7 @@
 就诊助手(React + FastAPI + SQLite)        ← 唯一入口,默认 127.0.0.1:8088
    ├─ DocumentArchiveAdapter → Paperless-ngx(唯一原件库:原件、OCR、全文索引)
    ├─ MedicalAnalysisAdapter → MedMe parser(容器内置,默认)/ 规则兜底(自动降级)
-   └─ AIProvider → 默认关闭;支持界面在线配置 Kimi / OpenAI / 本地 Ollama
+   └─ AIProvider → 默认关闭;支持界面在线配置 Kimi / DeepSeek / OpenAI / 本地 Ollama
    │
    ▼
 Paperless-ngx + PostgreSQL + Redis(容器)
@@ -169,8 +169,12 @@ BIND_ADDR=0.0.0.0
 
 ## AI 接入(可选,默认关闭)
 
-支持 **Kimi / OpenAI 及自定义 OpenAI 兼容端点(含本地 Ollama)**(ADR-0004)。
+支持 **Kimi / DeepSeek / OpenAI 及自定义 OpenAI 兼容端点(含本地 Ollama)**(ADR-0004)。
 
+- **DeepSeek 接入**:提供方选择 `DeepSeek`,自动填入官方地址 `https://api.deepseek.com` 与模型
+  `deepseek-flash`(也可改为 `deepseek-v4-pro`);旧模型 `deepseek-chat` / `deepseek-reasoner`
+  已被官方下线,请勿沿用。结构化提取默认对 DeepSeek 官方端点关闭思考模式以降低延迟与费用;
+  账户需有余额(`HTTP 402` 表示余额不足,`429` 表示触发限流);
 - **界面配置(推荐,免重启)**:登录后进入「设置 → AI 接入」,选择提供方、填写模型与
   API Key,点击「测试连接」确认可用后保存即可,**无需修改 `.env` 或重建容器**。
   配置保存在后端本地 SQLite,API Key 仅以脱敏形式回显,不进入前端状态或日志;

@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-enum AIConfigError: Error, LocalizedError {
+enum AIConfigError: Error, LocalizedError, Equatable {
     case disabled
     case missingBaseURL
     case missingModel
@@ -9,6 +9,11 @@ enum AIConfigError: Error, LocalizedError {
     case missingAPIKey
     case invalidResponse
     case httpError(Int)
+    case insufficientBalance
+    case rateLimited
+    case retiredModel(String)
+    case emptyContent
+    case truncatedOutput
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +24,11 @@ enum AIConfigError: Error, LocalizedError {
         case .missingAPIKey: "远程服务需要填写 API Key"
         case .invalidResponse: "AI 返回格式异常，请检查模型是否支持 JSON 输出"
         case .httpError(let code): "AI 服务返回 HTTP \(code)，请检查 API Key、模型名称与额度"
+        case .insufficientBalance: "AI 服务账户余额不足（HTTP 402），请前往对应平台充值后重试"
+        case .rateLimited: "AI 服务请求过于频繁（HTTP 429），请稍后重试"
+        case .retiredModel(let model): "模型 \(model) 已从 DeepSeek 官方下线，请改用 deepseek-flash 或 deepseek-v4-pro"
+        case .emptyContent: "AI 返回内容为空，请确认模型支持 JSON 输出且提示词包含 JSON 要求"
+        case .truncatedOutput: "AI 输出达到长度上限被截断，请减少单次整理的单据数量后重试"
         }
     }
 }
@@ -73,7 +83,7 @@ struct AIPreset: Sendable {
 
     static let all: [AIPreset] = [
         .init(id: "kimi", label: "Kimi (Moonshot)", baseURL: "https://api.moonshot.cn/v1", model: "kimi-k2-0905-preview"),
-        .init(id: "deepseek", label: "DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat"),
+        .init(id: "deepseek", label: "DeepSeek", baseURL: "https://api.deepseek.com", model: "deepseek-flash"),
         .init(id: "openai", label: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini"),
         .init(id: "custom", label: "自定义 OpenAI 兼容端点", baseURL: "", model: ""),
     ]
@@ -425,13 +435,53 @@ struct AIService: Sendable {
         )
     }
 
+    static func isDeepSeekOfficial(_ baseURL: String) -> Bool {
+        URL(string: baseURL.trimmingCharacters(in: .whitespaces))?.host?.lowercased() == "api.deepseek.com"
+    }
+
+    static func chatCompletionsURL(baseURL: String) -> String {
+        baseURL.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            + "/chat/completions"
+    }
+
+    static func requestBody(system: String, prompt: String, model: String, baseURL: String) -> [String: Any] {
+        let trimmedModel = model.trimmingCharacters(in: .whitespaces)
+        var body: [String: Any] = [
+            "model": trimmedModel,
+            "messages": [
+                ["role": "system", "content": system],
+                ["role": "user", "content": prompt],
+            ],
+            "response_format": ["type": "json_object"],
+        ]
+        if isDeepSeekOfficial(baseURL),
+           !trimmedModel.hasPrefix("deepseek-reasoner"),
+           !trimmedModel.lowercased().contains("r1") {
+            body["thinking"] = ["type": "disabled"]
+        }
+        return body
+    }
+
+    static func mapHTTPError(statusCode: Int, baseURL: String, model: String) -> AIConfigError {
+        switch statusCode {
+        case 402: return .insufficientBalance
+        case 429: return .rateLimited
+        case 400, 422:
+            let trimmed = model.trimmingCharacters(in: .whitespaces)
+            if isDeepSeekOfficial(baseURL), ["deepseek-chat", "deepseek-reasoner"].contains(trimmed) {
+                return .retiredModel(trimmed)
+            }
+            return .httpError(statusCode)
+        default: return .httpError(statusCode)
+        }
+    }
+
+    @MainActor
     private func chatJSON<T: Decodable>(
         system: String, prompt: String, baseURL: String, model: String, apiKey: String, allowRemote: Bool
     ) async throws -> T {
         try AISettingsStore.validate(baseURL: baseURL, model: model, apiKey: apiKey, allowRemote: allowRemote)
-        let endpoint = baseURL.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            + "/chat/completions"
-        guard let url = URL(string: endpoint) else { throw AIConfigError.missingBaseURL }
+        guard let url = URL(string: Self.chatCompletionsURL(baseURL: baseURL)) else { throw AIConfigError.missingBaseURL }
 
         var req = URLRequest(url: url, timeoutInterval: 75)
         req.httpMethod = "POST"
@@ -439,19 +489,15 @@ struct AIService: Sendable {
         if !apiKey.isEmpty {
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         }
-        let body: [String: Any] = [
-            "model": model.trimmingCharacters(in: .whitespaces),
-            "messages": [
-                ["role": "system", "content": system],
-                ["role": "user", "content": prompt],
-            ],
-            "response_format": ["type": "json_object"],
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.httpBody = try JSONSerialization.data(withJSONObject: Self.requestBody(
+            system: system, prompt: prompt, model: model, baseURL: baseURL
+        ))
 
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw AIConfigError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw AIConfigError.httpError(http.statusCode) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw Self.mapHTTPError(statusCode: http.statusCode, baseURL: baseURL, model: model)
+        }
 
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = root["choices"] as? [[String: Any]],
@@ -459,9 +505,18 @@ struct AIService: Sendable {
               let content = msg["content"] as? String else {
             throw AIConfigError.invalidResponse
         }
+        let finishReason = choices.first?["finish_reason"] as? String
         let cleaned = Self.stripCodeFences(content)
+        if cleaned.isEmpty {
+            throw finishReason == "length" ? AIConfigError.truncatedOutput : AIConfigError.emptyContent
+        }
         guard let jsonData = cleaned.data(using: .utf8) else { throw AIConfigError.invalidResponse }
-        return try JSONDecoder().decode(T.self, from: jsonData)
+        do {
+            return try JSONDecoder().decode(T.self, from: jsonData)
+        } catch {
+            if finishReason == "length" { throw AIConfigError.truncatedOutput }
+            throw error
+        }
     }
 
     static func stripCodeFences(_ raw: String) -> String {

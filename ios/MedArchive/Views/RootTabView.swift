@@ -856,6 +856,7 @@ struct MemberSwitcher: View {
     let current: FamilyMember?
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @Environment(AppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Menu {
@@ -880,14 +881,16 @@ struct MemberSwitcher: View {
             HStack(spacing: 5) {
                 Image(systemName: "person.crop.circle.fill")
                     .font(.subheadline)
-                Text(current?.displayName ?? "选择成员")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text(current?.displayName ?? "选择成员")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
             }
-            .frame(maxWidth: 132, alignment: .leading)
+            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 52 : 132, alignment: .leading)
             .foregroundStyle(AppTheme.primary)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)

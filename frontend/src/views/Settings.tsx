@@ -28,6 +28,7 @@ type AIConfig = {
 const PRESETS: Record<string, { label: string; base_url: string; model: string; hint: string }> = {
   none: { label: "关闭 AI", base_url: "", model: "", hint: "所有核心功能均可在无 AI 下正常使用。" },
   kimi: { label: "Kimi (Moonshot)", base_url: "https://api.moonshot.cn/v1", model: "kimi-k2-0905-preview", hint: "远程调用需勾选授权,病历文本将发送至 Moonshot。" },
+  deepseek: { label: "DeepSeek", base_url: "https://api.deepseek.com", model: "deepseek-flash", hint: "远程调用需勾选授权,病历文本将发送至 DeepSeek;请确保账户有余额(HTTP 402 表示余额不足)。" },
   openai: { label: "OpenAI", base_url: "https://api.openai.com/v1", model: "gpt-4o-mini", hint: "远程调用需勾选授权,病历文本将发送至 OpenAI。" },
   custom: { label: "本地 Ollama / 自定义", base_url: "http://host.docker.internal:11434/v1", model: "qwen3:8b", hint: "本机或局域网地址无需远程授权;容器内访问宿主机 Ollama 请用 host.docker.internal(Mac/Windows)或宿主机局域网 IP。" },
 };
@@ -331,7 +332,7 @@ function AICard({ onSaved }: { onSaved: () => void }) {
             </select>
           </Field>
           <Field label="模型名称">
-            <input className={inputCls} placeholder="如 kimi-k2-0905-preview / qwen3:8b"
+            <input className={inputCls} placeholder="如 kimi-k2-0905-preview / deepseek-flash / qwen3:8b"
               disabled={form.provider === "none"} value={form.model}
               onChange={(e) => setForm({ ...form, model: e.target.value })} />
           </Field>

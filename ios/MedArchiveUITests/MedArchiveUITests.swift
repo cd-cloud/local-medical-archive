@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class MedArchiveUITests: XCTestCase {
     private func launchApp(extraArgs: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()

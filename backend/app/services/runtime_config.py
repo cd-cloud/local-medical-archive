@@ -12,7 +12,7 @@ from ..config import get_settings
 from ..models import AppSetting
 
 AI_SETTING_KEY = "ai_config"
-_VALID_PROVIDERS = {"none", "openai", "kimi", "custom"}
+_VALID_PROVIDERS = {"none", "openai", "kimi", "deepseek", "custom"}
 
 
 def get_effective_ai_config(db: Session) -> dict:

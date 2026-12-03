@@ -98,6 +98,7 @@ struct MedicalTextParser: Sendable {
     private static let unitTokenRegex = rx(#"^[a-zA-Zμµ/%\.\^°*×²⁹0-9\]\[“"()]+$"#)
     private static let letterOrPercentRegex = rx(#"[a-zA-Zμµ%]"#)
     private static let parensCodeRegex = rx(#"[（(]\s*([A-Za-z][A-Za-z0-9\-#%/]{0,11})\s*[)）]"#)
+    private static let gluedNameRegex = rx(#"^([\p{Han}αβγ][\p{Han}αβγ/\-]{0,15})([A-Za-z][A-Za-z0-9#%\-]{0,7})$"#)
 
     private static let flagOnlyTokens: Set<String> = ["↑", "↓", "↑↑", "↓↓", "+", "-", "*", "H", "L", "h", "l", "1", "I", "|", "!", "高", "低", "偏高", "偏低"]
     private static let highFlags: Set<String> = ["↑", "↑↑", "H", "h", "+", "高", "偏高"]
@@ -390,8 +391,8 @@ struct MedicalTextParser: Sendable {
             }
         }
 
-        for rawLine in trimmed.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
+        let rawLines = Self.mergeOrphanLabelLines(trimmed.components(separatedBy: .newlines))
+        for line in rawLines {
             guard line.count >= 4, line.count <= 320 else { continue }
 
             var segment = Substring(line)
@@ -435,6 +436,39 @@ struct MedicalTextParser: Sendable {
         }
 
         out.append(contentsOf: extractActionItems(in: trimmed, baseDateISO: detectedDate?.0))
+        return out
+    }
+
+    private static let orphanValueLineRegex = rx(#"^([-+]?\d+(?:[.,]\d+)?)\s*(?:([a-zA-Zμµ%/][a-zA-Zμµ/%\.\^°*×²⁹0-9\]\[“"()]*)|[<>≤≥])"#)
+
+    /// 安全合并被表格行高错位拆开的「孤儿项目名行 + 下一行数值单位行」:
+    /// 仅当项目名能命中标准指标词典,且下一行以数值开头、单位与该指标常用单位兼容时才合并,防止跨指标错配。
+    static func mergeOrphanLabelLines(_ rawLines: [String]) -> [String] {
+        var out: [String] = []
+        var i = 0
+        while i < rawLines.count {
+            let current = rawLines[i].trimmingCharacters(in: .whitespaces)
+            if (2...26).contains(current.count),
+               current.range(of: #"\d"#, options: .regularExpression) == nil,
+               !current.hasSuffix(":"), !current.hasSuffix("："),
+               !noiseTokens.contains(where: { current.contains($0) }),
+               let seed = matchIndicatorSeed(code: nil, name: current),
+               i + 1 < rawLines.count {
+                let next = rawLines[i + 1].trimmingCharacters(in: .whitespaces)
+                if let m = orphanValueLineRegex.firstMatch(in: next, range: next.fullNSRange) {
+                    let unitToken = m.range(at: 2).location != NSNotFound ? next.substring(nsRange: m.range(at: 2)) : ""
+                    let normalized = unitToken.isEmpty ? "" : normalizeUnit(unitToken, name: seed.canonical)
+                    let units = seed.units.map { $0.lowercased() }
+                    if unitToken.isEmpty || units.isEmpty || units.contains(normalized.lowercased()) {
+                        out.append("\(current) \(next)")
+                        i += 2
+                        continue
+                    }
+                }
+            }
+            out.append(current)
+            i += 1
+        }
         return out
     }
 
@@ -646,6 +680,24 @@ struct MedicalTextParser: Sendable {
         // 2. 按英文缩写匹配(区分 RDW-CV/RDW-SD、EO%/EO#),多义缩写用单位消歧
         if let resolvedCode, let picked = pick(matches(for: resolvedCode)) {
             return picked
+        }
+
+        // 2.5 中文与英文缩写无空格连写拆分(如 肌酐Cr / 血红蛋白Hb / 白细胞WBC)
+        if let name, name.range(of: #"\p{Han}"#, options: .regularExpression) != nil {
+            let trimmed = name.trimmingCharacters(in: .whitespaces)
+            if let gm = gluedNameRegex.firstMatch(in: trimmed, range: trimmed.fullNSRange) {
+                let prefix = trimmed.substring(nsRange: gm.range(at: 1))
+                let suffix = trimmed.substring(nsRange: gm.range(at: 2))
+                let suffixHits = matches(for: suffix)
+                if let picked = pick(suffixHits) {
+                    if suffixHits.count == 1 || unit == nil || picked.units.contains(where: { $0.lowercased() == normalizeUnit(unit ?? "", name: picked.canonical).lowercased() }) {
+                        return picked
+                    }
+                }
+                if let picked = pick(matches(for: prefix)) {
+                    return picked
+                }
+            }
         }
 
         // 3. 兜底:完整名与分词匹配

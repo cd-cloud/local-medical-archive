@@ -158,7 +158,6 @@ struct BackupAndShareTests {
 
     @Test func shareExtensionDropBoxDrainsIntoInboxAndCleansUp() throws {
         let container = try makeContainer()
-        let repo = ArchiveRepository(context: container.mainContext)
         let member = FamilyMember(displayName: "本人")
         container.mainContext.insert(member)
         try container.mainContext.save()

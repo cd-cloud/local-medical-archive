@@ -618,4 +618,29 @@ def test_cross_member_reference_guards_and_condition_link_encounter_sync(client_
     assert enc1["id"] in linked_enc_ids, "确认单据疾病候选后,其所属就诊也应出现在疾病档案中"
 
 
+def test_orphan_label_line_pairing_and_glued_cn_en_names():
+    """真实 Vision 错行兜底:孤儿项目名与下一行同单位数值行安全合并;中英文无空格连写归一化。"""
+    from app.adapters.analysis.base import DocumentReference
+    from app.adapters.analysis.rules import RuleBasedMedicalAnalysisAdapter
+
+    misaligned_ocr = """检验报告单
+报告日期：2026年11月1日
+项目 结果 单位 参考区间
+肌酐Cr
+87 umol/L 57-97
+尿素氮 BUN
+5.2 mmol/L 2.6-7.5
+血红蛋白Hb
+138g/L 130-175
+白细胞计数
+5.2 mmol/L 3.5-9.5"""
+    res = RuleBasedMedicalAnalysisAdapter().analyze_document(DocumentReference(document_id="orphan", ocr_text=misaligned_ocr))
+    obs = {c.value["canonical_name"]: c.value for c in res.candidates if c.kind == "observation"}
+    assert obs["肌酐"]["value_numeric"] == 87.0
+    assert obs["尿素氮"]["value_numeric"] == 5.2
+    assert obs["血红蛋白"]["value_numeric"] == 138.0
+    # 白细胞计数与下一行 mmol/L 单位不兼容,严禁跨指标错配
+    assert "白细胞计数" not in obs
+
+
 

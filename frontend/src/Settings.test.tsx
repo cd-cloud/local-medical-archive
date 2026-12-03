@@ -113,4 +113,55 @@ describe("Settings", () => {
     expect(JSON.parse(exportCalls[0].body!)).toEqual({ password: "portable-secret-1" });
     clickSpy.mockRestore();
   });
+
+  it("切换 DeepSeek 预设自动填充官方地址与模型并保存", async () => {
+    const putBodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/ai/config" && method === "GET") {
+        return new Response(JSON.stringify({
+          enabled: false, provider: "none", base_url: "", model: "",
+          allow_remote: false, has_api_key: false, api_key_masked: "", source: "env",
+        }));
+      }
+      if (url === "/api/ai/config" && method === "PUT") {
+        putBodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({
+          enabled: true, provider: "deepseek", base_url: "https://api.deepseek.com",
+          model: "deepseek-flash", allow_remote: true,
+          has_api_key: true, api_key_masked: "sk-****abcd", source: "database",
+        }));
+      }
+      if (url === "/api/meta") {
+        return new Response(JSON.stringify({
+          archive_backend: "paperless", medical_analysis_provider: "medme",
+          fhir_mapping_version: "r4-local-v1", ai: { enabled: true, provider: "deepseek", remote_allowed: true },
+        }));
+      }
+      if (url === "/api/system/info") {
+        return new Response(JSON.stringify({
+          version: "0.2.15", archive: { backend: "paperless", ok: true, detail: null },
+          analysis: { active_provider: "rules", medme_available: false },
+          storage: { db_size_bytes: 1024, disk_free_bytes: 1024 ** 3, documents: 0, encounters: 0, observations: 0 },
+          demo_loaded: false,
+        }));
+      }
+      return new Response(JSON.stringify([]));
+    }));
+    render(<Settings members={[]} onMembersChange={() => {}} />);
+    const user = userEvent.setup();
+    const providerSelect = await screen.findByRole("combobox");
+    await user.selectOptions(providerSelect, "deepseek");
+    expect(screen.getByDisplayValue("https://api.deepseek.com")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("deepseek-flash")).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("远程服务必填,仅存于后端本地数据库"), "sk-deepseek-test-1234");
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("button", { name: "保存 AI 设置" }));
+    await waitFor(() => expect(putBodies.length).toBe(1));
+    expect(putBodies[0]).toMatchObject({
+      enabled: true, provider: "deepseek", base_url: "https://api.deepseek.com",
+      model: "deepseek-flash", api_key: "sk-deepseek-test-1234", allow_remote: true,
+    });
+  });
 });

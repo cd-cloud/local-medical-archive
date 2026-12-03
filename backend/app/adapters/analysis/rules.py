@@ -169,6 +169,18 @@ def match_indicator_seed(code: str | None, name: str | None, unit: str | None = 
         if picked:
             return picked
 
+    # 2.5 中文与英文缩写无空格连写拆分(如 肌酐Cr / 血红蛋白Hb / 白细胞WBC)
+    if name and re.search(r"[一-龥]", name):
+        glued = re.match(r"^([一-龥αβγ][一-龥αβγ/\-]{0,15})([A-Za-z][A-Za-z0-9#%\-]{0,7})$", name.strip())
+        if glued:
+            prefix, suffix = glued.group(1), glued.group(2)
+            picked = _pick_with_unit(_matches_by_key(suffix))
+            if picked and (not unit or any(su.lower() == (normalize_ocr_unit(unit) or unit).lower() for su in (picked.get("units") or [])) or len(_matches_by_key(suffix)) == 1):
+                return picked
+            picked = _pick_with_unit(_matches_by_key(prefix))
+            if picked:
+                return picked
+
     # 3. 兜底:完整名与分词匹配
     if name:
         full_hits = _matches_by_key(name)
@@ -426,6 +438,40 @@ def _extract_action_items(text: str, base_date_iso: str | None) -> list[tuple[di
     return items
 
 
+_ORPHAN_VALUE_LINE_RE = re.compile(r"^([-+]?\d+(?:[.,]\d+)?)\s*(?:([a-zA-Zμµ%/][a-zA-Zμµ/%\.\^°*×²⁹0-9\]\[“\"()]*)|[<>≤≥])")
+
+
+def _merge_orphan_label_lines(raw_lines: list[str]) -> list[str]:
+    """安全合并被表格行高错位拆开的「孤儿项目名行 + 下一行数值单位行」:
+    仅当项目名命中标准指标词典,且下一行以数值开头、单位与该指标常用单位兼容时才合并,防止跨指标错配。
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(raw_lines):
+        current = raw_lines[i].strip()
+        if (
+            2 <= len(current) <= 26
+            and not re.search(r"\d", current)
+            and not current.endswith((":", "："))
+            and not is_noise_lab_name(current)
+            and i + 1 < len(raw_lines)
+        ):
+            seed = match_indicator_seed(None, current)
+            nxt = raw_lines[i + 1].strip()
+            vm = _ORPHAN_VALUE_LINE_RE.match(nxt) if seed else None
+            if seed and vm:
+                unit_token = vm.group(2) or ""
+                normalized = (normalize_ocr_unit(unit_token, seed["canonical"]) or "").lower() if unit_token else ""
+                units = [u.lower() for u in (seed.get("units") or [])]
+                if not unit_token or not units or normalized in units:
+                    out.append(f"{current} {nxt}")
+                    i += 2
+                    continue
+        out.append(current)
+        i += 1
+    return out
+
+
 class RuleBasedMedicalAnalysisAdapter:
     provider_name = "rule"
 
@@ -526,8 +572,7 @@ class RuleBasedMedicalAnalysisAdapter:
                     )
                 )
 
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
+        for line in _merge_orphan_label_lines(text.splitlines()):
             if len(line) < 4 or len(line) > 320:
                 continue
 

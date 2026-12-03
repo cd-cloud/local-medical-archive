@@ -17,9 +17,13 @@ struct MedArchiveApp: App {
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory)
         do {
             let container = try ModelContainer(for: schema, configurations: [config])
+            if !inMemory {
+                applyDatabaseFileProtection()
+            }
             if ProcessInfo.processInfo.arguments.contains("-DemoMode") {
                 Task { @MainActor in
                     ArchiveRepository(context: container.mainContext).loadDemoIfNeeded()
+                    applyDatabaseFileProtection()
                 }
             }
             return container
@@ -27,6 +31,18 @@ struct MedArchiveApp: App {
             fatalError("无法初始化本地数据库: \(error)")
         }
     }()
+
+    /// 为 SwiftData 结构化数据库主文件与 WAL/SHM 启用锁屏即加密(NSFileProtectionComplete),与原件保护级别一致。
+    private static func applyDatabaseFileProtection() {
+        let fm = FileManager.default
+        guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        for name in ["default.store", "default.store-wal", "default.store-shm"] {
+            let url = appSupport.appendingPathComponent(name)
+            if fm.fileExists(atPath: url.path) {
+                try? fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+            }
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -37,6 +53,7 @@ struct MedArchiveApp: App {
                 .tint(AppTheme.primary)
                 .task { @MainActor in
                     ArchiveRepository(context: container.mainContext).ensureSeedIndicators()
+                    Self.applyDatabaseFileProtection()
                 }
                 .onOpenURL { url in
                     appState.pendingBackupURL = url

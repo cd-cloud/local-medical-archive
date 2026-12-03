@@ -29,7 +29,7 @@ enum SharedInboxService {
         guard let dir = inboxDirectory else { return [] }
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
-            .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
+            .protectionKey: FileProtectionType.complete
         ])
         guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
         let repo = ArchiveRepository(context: context)

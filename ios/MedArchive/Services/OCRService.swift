@@ -114,22 +114,55 @@ struct OCRService: Sendable {
         return Double(verticalCount) / Double(multiChar.count) >= 0.6
     }
 
-    /// 估计页面整体倾斜斜率(dy/dx):手机斜拍时,长行左右两端高度差可能超过单行高度,需先去倾斜再聚类。
+    /// 估计页面整体倾斜斜率(dy/dx):排除超高斜向水印后,仅把「垂直区间重叠(垂直差 ≤ 0.65 倍行高)」的块对
+    /// 作为同行锚点(跨行块对垂直间距 > 1.3 倍行高,无法混入),再用一致性投票寻找最优斜率。
+    /// 可避免宽列距表格中「上一行左列 ↔ 下一行中列」构成的伪对角线压过真实水平行。
     static func estimateSkewSlope(of blocks: [OCRTextBlock]) -> CGFloat {
-        var slopes: [CGFloat] = []
-        for (i, a) in blocks.enumerated() {
-            for b in blocks[(i + 1)...] {
+        let normalBlocks = blocks.filter { $0.height > 0 && $0.height < 0.06 }
+        var anchors: [(dx: CGFloat, dy: CGFloat, minHeight: CGFloat)] = []
+        var allPairs: [(dx: CGFloat, dy: CGFloat, maxHeight: CGFloat)] = []
+        for (i, a) in normalBlocks.enumerated() {
+            for b in normalBlocks[(i + 1)...] {
                 let dx = b.minX - a.minX
                 let dy = b.midY - a.midY
-                if abs(dx) > 0.18 && abs(dy) < 0.08 {
-                    slopes.append(dy / dx)
+                let minH = min(a.height, b.height)
+                let maxH = max(a.height, b.height)
+                if abs(dx) >= 0.04, abs(dy) <= minH * 0.65, abs(dy) < abs(dx) * 0.20 {
+                    anchors.append((dx, dy, minH))
+                }
+                if abs(dx) >= 0.08, abs(dy) < 0.09 {
+                    allPairs.append((dx, dy, maxH))
                 }
             }
         }
-        guard !slopes.isEmpty else { return 0 }
-        slopes.sort()
-        let median = slopes[slopes.count / 2]
-        return max(-0.35, min(0.35, median))
+        guard !anchors.isEmpty else { return 0 }
+
+        var candidates: [CGFloat] = [0]
+        candidates.append(contentsOf: anchors.map { $0.dy / $0.dx })
+        let step = max(1, candidates.count / 250)
+        var bestSlope: CGFloat = 0
+        var bestAnchorScore = -1
+        var bestTotalScore = -1
+        for idx in stride(from: 0, to: candidates.count, by: step) {
+            let slope = candidates[idx]
+            guard abs(slope) < 0.20 else { continue }
+            var anchorScore = 0
+            for p in anchors where abs(p.dy - slope * p.dx) <= min(0.006, p.minHeight * 0.35) {
+                anchorScore += 1
+            }
+            var totalScore = 0
+            for p in allPairs where abs(p.dy - slope * p.dx) <= min(0.010, p.maxHeight * 0.55) {
+                totalScore += 1
+            }
+            if anchorScore > bestAnchorScore
+                || (anchorScore == bestAnchorScore && totalScore > bestTotalScore)
+                || (anchorScore == bestAnchorScore && totalScore == bestTotalScore && abs(slope) < abs(bestSlope)) {
+                bestAnchorScore = anchorScore
+                bestTotalScore = totalScore
+                bestSlope = slope
+            }
+        }
+        return max(-0.35, min(0.35, bestSlope))
     }
 
     /// 先做 90° 横竖拍自适应与去倾斜校正,再按垂直中心聚类成行、按水平坐标从左到右拼接,保留斜拍多列表格的行结构。
@@ -162,9 +195,10 @@ struct OCRService: Sendable {
         for item in sorted {
             if let lastIdx = rows.indices.last {
                 let currentRow = rows[lastIdx]
-                let avgY = currentRow.map(\.adjY).reduce(0, +) / CGFloat(currentRow.count)
+                let sortedYs = currentRow.map(\.adjY).sorted()
+                let anchorY = sortedYs[sortedYs.count / 2]
                 let refHeight = max(rowHeights[lastIdx], item.block.height, 0.008)
-                if abs(item.adjY - avgY) <= refHeight * 0.55 {
+                if abs(item.adjY - anchorY) <= refHeight * 0.75 {
                     rows[lastIdx].append(item)
                     rowHeights[lastIdx] = max(rowHeights[lastIdx], item.block.height)
                     continue

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.adapters.ai import AIProposalDraft
+from app.adapters.ai import AIProposalDraft, AIUnavailableError
 from app.adapters.archive.fake import FakeAdapter
 from app.db import Base, get_db, make_engine
 from app.deps import get_archive_adapter
@@ -341,3 +341,102 @@ def test_openai_compat_strips_markdown_code_fences(monkeypatch):
     )
     draft = provider.propose("document_classification", {"prompt": "hi"}, {})
     assert draft.payload == {"ok": True}
+
+
+def test_deepseek_preset_config_and_request_adaptation(client_env, monkeypatch):
+    from app.adapters.ai.openai_compat import OpenAICompatProvider
+    from app.services.ai import _SYSTEM
+
+    client, _, _ = client_env
+    saved = client.put("/api/ai/config", json={
+        "enabled": True, "provider": "deepseek", "base_url": "",
+        "model": "", "api_key": "sk-deepseek-stub", "allow_remote": True,
+    })
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["provider"] == "deepseek"
+    assert body["base_url"] == "https://api.deepseek.com"
+    assert body["model"] == "deepseek-flash"
+    assert "sk-deepseek-stub" not in saved.text
+
+    captured = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured.update({"url": url, "headers": headers, "json": json})
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={"choices": [{"finish_reason": "stop", "message": {
+                "role": "assistant", "reasoning_content": "思考过程不应混入结果",
+                "content": '{"ok": true}',
+            }}]},
+        )
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    r = client.post("/api/ai/test", json={
+        "enabled": True, "provider": "deepseek", "base_url": "",
+        "model": "", "allow_remote": True,
+    })
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True and r.json()["provider"] == "deepseek"
+    assert captured["url"] == "https://api.deepseek.com/chat/completions"
+    assert captured["headers"]["Authorization"] == "Bearer sk-deepseek-stub"
+    assert captured["json"]["model"] == "deepseek-flash"
+    assert captured["json"]["thinking"] == {"type": "disabled"}
+    assert captured["json"]["response_format"] == {"type": "json_object"}
+
+    # Kimi 与旧版 reasoner 不携带 thinking 字段,避免 400
+    OpenAICompatProvider(
+        provider="kimi", base_url="", api_key="sk-k", model="", allow_remote=True
+    ).propose("connection_test", {"prompt": "hi", "system": _SYSTEM}, {})
+    assert "thinking" not in captured["json"]
+    OpenAICompatProvider(
+        provider="deepseek", base_url="", api_key="sk-d", model="deepseek-reasoner", allow_remote=True
+    ).propose("connection_test", {"prompt": "hi", "system": _SYSTEM}, {})
+    assert "thinking" not in captured["json"]
+
+
+def test_deepseek_error_codes_and_response_guards(monkeypatch):
+    from app.adapters.ai.openai_compat import OpenAICompatProvider
+
+    provider = OpenAICompatProvider(
+        provider="deepseek", base_url="", api_key="sk-d",
+        model="deepseek-flash", allow_remote=True,
+    )
+    secret_body = "患者张三 肌酐 87 病历原文不应出现在错误信息中"
+
+    for code, expected in ((402, "余额不足"), (429, "过于频繁"), (503, "过载")):
+        monkeypatch.setattr(httpx, "post", lambda *a, _c=code, **kw: httpx.Response(
+            _c, request=httpx.Request("POST", "https://api.deepseek.com/chat/completions"),
+            text=secret_body,
+        ))
+        with pytest.raises(AIUnavailableError) as exc_info:
+            provider.propose("connection_test", {"prompt": "hi"}, {})
+        assert expected in str(exc_info.value)
+        assert secret_body not in str(exc_info.value)
+
+    legacy = OpenAICompatProvider(
+        provider="deepseek", base_url="", api_key="sk-d", model="deepseek-chat", allow_remote=True,
+    )
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(
+        400, request=httpx.Request("POST", "https://api.deepseek.com/chat/completions"),
+        json={"error": {"message": "Model Not Exist"}},
+    ))
+    with pytest.raises(AIUnavailableError, match="已从 DeepSeek 官方下线"):
+        legacy.propose("connection_test", {"prompt": "hi"}, {})
+
+    # JSON 模式未命中指令时 DeepSeek 可能返回纯空白字符
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(
+        200, request=httpx.Request("POST", "https://api.deepseek.com/chat/completions"),
+        json={"choices": [{"finish_reason": "stop", "message": {"content": "   \n  "}}]},
+    ))
+    with pytest.raises(AIUnavailableError, match="返回内容为空"):
+        provider.propose("connection_test", {"prompt": "hi"}, {})
+
+    # 输出达到 max_tokens 被截断
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: httpx.Response(
+        200, request=httpx.Request("POST", "https://api.deepseek.com/chat/completions"),
+        json={"choices": [{"finish_reason": "length", "message": {"content": '{"observations": ['}}]},
+    ))
+    with pytest.raises(AIUnavailableError, match="被截断"):
+        provider.propose("connection_test", {"prompt": "hi"}, {})

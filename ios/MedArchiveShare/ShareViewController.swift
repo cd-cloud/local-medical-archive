@@ -33,7 +33,9 @@ final class ShareViewController: UIViewController {
             throw ShareError.containerUnavailable
         }
         let dir = base.appendingPathComponent("SharedInbox", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
+            .protectionKey: FileProtectionType.complete
+        ])
         return dir
     }
 
@@ -83,9 +85,9 @@ final class ShareViewController: UIViewController {
             "id": id, "originalFileName": name, "mimeType": mime,
             "createdAt": ISO8601DateFormatter().string(from: Date()),
         ]
-        try data.write(to: dir.appendingPathComponent("\(id).bin"), options: .atomic)
+        try data.write(to: dir.appendingPathComponent("\(id).bin"), options: [.atomic, .completeFileProtection])
         let metaData = try JSONSerialization.data(withJSONObject: meta)
-        try metaData.write(to: dir.appendingPathComponent("\(id).json"), options: .atomic)
+        try metaData.write(to: dir.appendingPathComponent("\(id).json"), options: [.atomic, .completeFileProtection])
     }
 
     private func loadData(from provider: NSItemProvider, type: UTType) async throws -> Data {

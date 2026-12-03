@@ -243,6 +243,25 @@ struct AppStateTests {
         s2.selectMember(from: [m1])
         #expect(s2.selectedMemberID == m1.id)
     }
+
+    @MainActor
+    @Test func notificationBodyHidesSensitiveDetailByDefaultAndRestoresWhenDisabled() {
+        let key = "medarchive.notifications.hideDetail"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        UserDefaults.standard.removeObject(forKey: key)
+        #expect(NotificationService.hideSensitiveDetail)
+        let hidden = NotificationService.notificationBody(member: "妈妈", title: "复查甲状腺")
+        #expect(!hidden.contains("妈妈"))
+        #expect(!hidden.contains("甲状腺"))
+
+        NotificationService.hideSensitiveDetail = false
+        #expect(NotificationService.notificationBody(member: "妈妈", title: "复查甲状腺") == "妈妈：复查甲状腺")
+    }
 }
 
 struct OCRReconstructionTests {
@@ -283,6 +302,26 @@ struct OCRReconstructionTests {
         #expect(lines[0] == "血红蛋白 Hb 128 g/L 115-150")
         #expect(lines[1] == "血小板计数 PLT 216 1029/L 125-350")
         #expect(MedicalTextParser.normalizeUnit("1029/L", name: "血小板计数") == "10^9/L")
+    }
+
+    @Test func estimatesSkewByConsensusOnDenseTiltedMultiColumnTable() {
+        // 6 列密集表格(行距 0.032)斜拍约 3.1°(斜率 0.055):跨行相邻列高度差也小于单行高,不能被跨行块对拉偏
+        let slope: CGFloat = 0.055
+        let pitch: CGFloat = 0.032
+        let xs: [CGFloat] = [0.08, 0.24, 0.42, 0.56, 0.68, 0.84]
+        var blocks: [OCRTextBlock] = []
+        for row in 0..<5 {
+            let baseY = 0.80 - CGFloat(row) * pitch
+            for (col, x) in xs.enumerated() {
+                blocks.append(OCRTextBlock(text: "r\(row)c\(col)", minX: x, midY: baseY + slope * x, height: 0.016))
+            }
+        }
+        let estimated = OCRService.estimateSkewSlope(of: blocks)
+        #expect(abs(estimated - slope) < 0.005)
+        let lines = OCRService.reconstructLines(from: blocks).components(separatedBy: .newlines)
+        #expect(lines.count == 5)
+        #expect(lines[0] == "r0c0 r0c1 r0c2 r0c3 r0c4 r0c5")
+        #expect(lines[4] == "r4c0 r4c1 r4c2 r4c3 r4c4 r4c5")
     }
 
     @Test func detectsGarbledNativePDFAndRotated90DegreeBlocks() {
@@ -820,5 +859,121 @@ struct ArchiveRepositoryTests {
         #expect(repo.applyEncounterDraft(draft, to: e2) == 1)
         #expect(repo.applyEncounterDraft(draft, to: e2) == 0)
         #expect(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
+    }
+
+    @Test func reconstructsWideColumnLabTableFromRealVisionBlocksAndPairsOrphanLines() {
+        // 真实 Apple Vision 坐标(修复前被错误斜率 -0.091 拆成错行,5 项指标漏抓 4 项)
+        let blocks: [OCRTextBlock] = [
+            .init(text: "检验报告单（虚构演示）", minX: 0.366, midY: 0.9310, height: 0.0216, width: 0.262),
+            .init(text: "报告日期：2026年11月1日", minX: 0.095, midY: 0.7985, height: 0.0151, width: 0.207),
+            .init(text: "项目", minX: 0.091, midY: 0.7435, height: 0.0172, width: 0.040),
+            .init(text: "肌酐Cr", minX: 0.094, midY: 0.7184, height: 0.0146, width: 0.068),
+            .init(text: "结果", minX: 0.204, midY: 0.7435, height: 0.0172, width: 0.040),
+            .init(text: "单位 参考区间", minX: 0.253, midY: 0.7457, height: 0.0129, width: 0.165),
+            .init(text: "87", minX: 0.220, midY: 0.7198, height: 0.0132, width: 0.027),
+            .init(text: "umol/L 57-97", minX: 0.268, midY: 0.7193, height: 0.0174, width: 0.147),
+            .init(text: "尿素氮 BUN", minX: 0.095, midY: 0.6907, height: 0.0151, width: 0.101),
+            .init(text: "5.2", minX: 0.241, midY: 0.6918, height: 0.0129, width: 0.034),
+            .init(text: "mmol/L 2.6-7.5", minX: 0.280, midY: 0.6918, height: 0.0129, width: 0.171),
+            .init(text: "估算肾小球滤过率 eGFR 78.5 ml/min/1.73m2>90", minX: 0.095, midY: 0.6368, height: 0.0151, width: 0.439),
+            .init(text: "血红蛋白 Hb", minX: 0.094, midY: 0.6110, height: 0.0153, width: 0.107),
+            .init(text: "138", minX: 0.241, midY: 0.6121, height: 0.0130, width: 0.043),
+            .init(text: "g/L", minX: 0.287, midY: 0.6099, height: 0.0130, width: 0.055),
+            .init(text: "130-175", minX: 0.366, midY: 0.6121, height: 0.0130, width: 0.079),
+            .init(text: "虚构演", minX: 0.354, midY: 0.5009, height: 0.1156, width: 0.215),
+        ]
+        let slope = OCRService.estimateSkewSlope(of: blocks)
+        #expect(abs(slope) < 0.02)
+        let text = OCRService.reconstructLines(from: blocks)
+        let obs = MedicalTextParser().parse(text: text).filter { $0.kind == .observation }
+        #expect(Set(obs.compactMap(\.name)) == ["肌酐", "尿素氮", "估算肾小球滤过率", "血红蛋白"])
+        #expect(obs.first { $0.name == "肌酐" }?.valueNumeric == 87.0)
+
+        // 跨行配对兜底:仅命中词典且单位兼容时合并,禁止跨指标错配
+        let misaligned = """
+        检验报告单
+        报告日期：2026年11月1日
+        肌酐Cr
+        87 umol/L 57-97
+        血红蛋白Hb
+        138g/L 130-175
+        白细胞计数
+        5.2 mmol/L 3.5-9.5
+        """
+        let fallbackObs = MedicalTextParser().parse(text: misaligned).filter { $0.kind == .observation }
+        #expect(fallbackObs.contains { $0.name == "肌酐" && $0.valueNumeric == 87.0 })
+        #expect(fallbackObs.contains { $0.name == "血红蛋白" && $0.valueNumeric == 138.0 })
+        #expect(!fallbackObs.contains { $0.name == "白细胞计数" })
+    }
+
+    @Test func ignoresCrossRowDiagonalPairsWhenColumnsAreNarrowlySpaced() {
+        // 真实复测现场:列间距 0.11~0.146(< 0.15),且 138g/L 被 Vision 合并为单块;
+        // 「上一行左列 ↔ 下一行中列」构成斜率约 +0.18 的伪对角线,绝不能把右列数值推给下一行项目名
+        let blocks: [OCRTextBlock] = [
+            .init(text: "检验报告单（虚构演示）", minX: 0.366, midY: 0.9310, height: 0.0216, width: 0.265),
+            .init(text: "虚构市第一人民医院 检验报告单", minX: 0.098, midY: 0.8804, height: 0.0151, width: 0.262),
+            .init(text: "姓名：测试甲科室：肾内科 样本类型：血清", minX: 0.095, midY: 0.8265, height: 0.0151, width: 0.348),
+            .init(text: "报告日期：2026年11月1日", minX: 0.095, midY: 0.7985, height: 0.0151, width: 0.207),
+            .init(text: "项目", minX: 0.095, midY: 0.7446, height: 0.0151, width: 0.040),
+            .init(text: "肌酐Cr", minX: 0.094, midY: 0.7185, height: 0.0146, width: 0.071),
+            .init(text: "结果", minX: 0.207, midY: 0.7446, height: 0.0151, width: 0.046),
+            .init(text: "单位 参考区间", minX: 0.250, midY: 0.7446, height: 0.0151, width: 0.168),
+            .init(text: "87", minX: 0.220, midY: 0.7198, height: 0.0132, width: 0.027),
+            .init(text: "umol/L 57-97", minX: 0.265, midY: 0.7193, height: 0.0175, width: 0.150),
+            .init(text: "尿素氮 BUN", minX: 0.095, midY: 0.6907, height: 0.0151, width: 0.101),
+            .init(text: "5.2", minX: 0.241, midY: 0.6918, height: 0.0129, width: 0.037),
+            .init(text: "mmol/L 2.6-7.5", minX: 0.277, midY: 0.6918, height: 0.0129, width: 0.174),
+            .init(text: "尿酸 UA", minX: 0.095, midY: 0.6638, height: 0.0130, width: 0.070),
+            .init(text: "356 umol/L 208-428", minX: 0.225, midY: 0.6641, height: 0.0168, width: 0.220),
+            .init(text: "估算肾小球滤过率 eGFR 78.5 ml/min/1.73m2>90", minX: 0.095, midY: 0.6368, height: 0.0151, width: 0.439),
+            .init(text: "血红蛋白 Hb", minX: 0.094, midY: 0.6110, height: 0.0152, width: 0.107),
+            .init(text: "138g/L", minX: 0.240, midY: 0.6108, height: 0.0180, width: 0.111),
+            .init(text: "130-175", minX: 0.354, midY: 0.6121, height: 0.0130, width: 0.091),
+            .init(text: "检验者：虚构检验师 审核者：虚构审核师", minX: 0.095, midY: 0.5571, height: 0.0151, width: 0.326),
+            .init(text: "（本报告为虚构演示数据，数值无医学意义）", minX: 0.095, midY: 0.5280, height: 0.0175, width: 0.335),
+            .init(text: "虚构演", minX: 0.354, midY: 0.5010, height: 0.1170, width: 0.212),
+            .init(text: "虚构演示数据·不构成医疗建议•SYNTHETIC DEMO", minX: 0.335, midY: 0.0323, height: 0.0132, width: 0.329),
+        ]
+        let slope = OCRService.estimateSkewSlope(of: blocks)
+        #expect(abs(slope) < 0.02)
+        let text = OCRService.reconstructLines(from: blocks)
+        let obs = MedicalTextParser().parse(text: text).filter { $0.kind == .observation }
+        #expect(obs.count == 5)
+        #expect(obs.first { $0.name == "肌酐" }?.valueNumeric == 87.0)
+        #expect(obs.first { $0.name == "尿素氮" }?.valueNumeric == 5.2)
+        #expect(obs.first { $0.name == "尿酸" }?.valueNumeric == 356.0)
+        #expect(obs.first { $0.name == "估算肾小球滤过率" }?.valueNumeric == 78.5)
+        #expect(obs.first { $0.name == "血红蛋白" }?.valueNumeric == 138.0)
+    }
+
+    @Test func deepSeekPresetRequestBodyAndErrorMapping() {
+        let preset = AIPreset.all.first { $0.id == "deepseek" }
+        #expect(preset?.baseURL == "https://api.deepseek.com")
+        #expect(preset?.model == "deepseek-flash")
+        #expect(AIService.chatCompletionsURL(baseURL: "https://api.deepseek.com/") == "https://api.deepseek.com/chat/completions")
+        #expect(AIService.chatCompletionsURL(baseURL: "https://api.deepseek.com/v1") == "https://api.deepseek.com/v1/chat/completions")
+
+        let dsBody = AIService.requestBody(system: "只输出 JSON", prompt: "测试", model: "deepseek-flash", baseURL: "https://api.deepseek.com")
+        #expect((dsBody["thinking"] as? [String: String])?["type"] == "disabled")
+        #expect((dsBody["response_format"] as? [String: String])?["type"] == "json_object")
+
+        let kimiBody = AIService.requestBody(system: "只输出 JSON", prompt: "测试", model: "kimi-k2-0905-preview", baseURL: "https://api.moonshot.cn/v1")
+        #expect(kimiBody["thinking"] == nil)
+
+        let r1Body = AIService.requestBody(system: "只输出 JSON", prompt: "测试", model: "deepseek-reasoner", baseURL: "https://api.deepseek.com")
+        #expect(r1Body["thinking"] == nil)
+
+        #expect(AIService.mapHTTPError(statusCode: 402, baseURL: "https://api.deepseek.com", model: "deepseek-flash") == .insufficientBalance)
+        #expect(AIService.mapHTTPError(statusCode: 429, baseURL: "https://api.deepseek.com", model: "deepseek-flash") == .rateLimited)
+        #expect(AIService.mapHTTPError(statusCode: 400, baseURL: "https://api.deepseek.com", model: "deepseek-chat") == .retiredModel("deepseek-chat"))
+        #expect(AIService.mapHTTPError(statusCode: 401, baseURL: "https://api.deepseek.com", model: "deepseek-flash") == .httpError(401))
+
+        #expect(AIConfigError.insufficientBalance.errorDescription?.contains("余额不足") == true)
+        #expect(AIConfigError.retiredModel("deepseek-chat").errorDescription?.contains("deepseek-flash") == true)
+
+        // DeepSeek JSON 模式要求提示词必须包含 JSON 指令,否则可能返回纯空白字符
+        #expect(AIService.sharedPromptPack.system.contains("JSON"))
+        #expect(AIService.sharedPromptPack.document_prompt_template.contains("JSON"))
+        #expect(AIService.sharedPromptPack.encounter_prompt_template.contains("JSON"))
     }
 }

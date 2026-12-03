@@ -10,6 +10,7 @@ struct HomeView: View {
 
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query private var documents: [MedicalDocument]
     @Query private var encounters: [Encounter]
     @Query private var todos: [ActionItemRecord]
@@ -69,44 +70,60 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - 极简顶栏：成员切换 | 看病/指标 | 搜索
+    // MARK: - 极简顶栏：成员切换 | 看病/指标 | 搜索（大字体放不下时自动折为两行，绝不横向溢出）
     private var topHeader: some View {
-        HStack(spacing: 8) {
-            MemberSwitcher(current: member)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                MemberSwitcher(current: member)
+                Spacer(minLength: 4)
+                recordsSubTabPicker
+                Spacer(minLength: 4)
+                searchButton
+            }
 
-            Spacer(minLength: 4)
-
-            if member != nil {
-                HStack(spacing: 4) {
-                    subTabButton("看病", tab: .encounters)
-                    subTabButton("指标", tab: .indicators)
+            VStack(spacing: 8) {
+                HStack {
+                    MemberSwitcher(current: member)
+                    Spacer()
+                    searchButton
                 }
-                .fixedSize()
-                .padding(3)
-                .background(AppTheme.surface, in: Capsule())
-                .overlay(Capsule().stroke(AppTheme.line.opacity(0.45)))
+                recordsSubTabPicker
             }
-
-            Spacer(minLength: 4)
-
-            Button {
-                state.recordsPath.append(.search)
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(AppTheme.ink)
-                    .frame(width: 34, height: 34)
-                    .background(AppTheme.surface, in: Circle())
-                    .overlay(Circle().stroke(AppTheme.line.opacity(0.45)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("搜索病历")
-            .disabled(member == nil)
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 10)
         .background(AppTheme.bg)
+    }
+
+    @ViewBuilder
+    private var recordsSubTabPicker: some View {
+        if member != nil {
+            HStack(spacing: 4) {
+                subTabButton("看病", tab: .encounters)
+                subTabButton("指标", tab: .indicators)
+            }
+            .fixedSize()
+            .padding(3)
+            .background(AppTheme.surface, in: Capsule())
+            .overlay(Capsule().stroke(AppTheme.line.opacity(0.45)))
+        }
+    }
+
+    private var searchButton: some View {
+        Button {
+            state.recordsPath.append(.search)
+        } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(AppTheme.ink)
+                .frame(width: 34, height: 34)
+                .background(AppTheme.surface, in: Circle())
+                .overlay(Circle().stroke(AppTheme.line.opacity(0.45)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("搜索病历")
+        .disabled(member == nil)
     }
 
     private func subTabButton(_ title: String, tab: RecordsSubTab) -> some View {
@@ -119,7 +136,7 @@ struct HomeView: View {
             Text(title)
                 .font(.subheadline.weight(active ? .semibold : .regular))
                 .foregroundStyle(active ? .white : AppTheme.secondary)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 10 : 14)
                 .padding(.vertical, 6)
                 .background(active ? AppTheme.primary : .clear, in: Capsule())
         }
@@ -196,27 +213,29 @@ struct HomeView: View {
                         Button {
                             state.navigateToRecordsTodos()
                         } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: nextTodo.isOverdue ? "bell.badge.fill" : "bell.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(nextTodo.isOverdue ? .red : AppTheme.primary)
-                                Text(nextTodo.title)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(AppTheme.ink)
-                                    .lineLimit(1)
-                                Spacer()
-                                if let due = nextTodo.dueDate {
-                                    Text(due.medicalDateString)
-                                        .font(.caption)
-                                        .monospacedDigit()
-                                        .foregroundStyle(nextTodo.isOverdue ? .red : AppTheme.secondary)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 10) {
+                                    todoLeadingIcon(nextTodo)
+                                    Text(nextTodo.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.ink)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    todoTrailingMeta(nextTodo, count: pendingTodos.count)
                                 }
-                                if pendingTodos.count > 1 {
-                                    BadgeView(text: "共\(pendingTodos.count)项", tint: nextTodo.isOverdue ? .red : AppTheme.primary)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 10) {
+                                        todoLeadingIcon(nextTodo)
+                                        Text(nextTodo.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(AppTheme.ink)
+                                            .lineLimit(2)
+                                    }
+                                    HStack(spacing: 8) {
+                                        Spacer(minLength: 0)
+                                        todoTrailingMeta(nextTodo, count: pendingTodos.count)
+                                    }
                                 }
-                                Image(systemName: "chevron.right")
-                                    .font(.caption2)
-                                    .foregroundStyle(AppTheme.secondary)
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 11)
@@ -329,22 +348,45 @@ struct HomeView: View {
     private func encounterCard(_ enc: Encounter) -> some View {
         let abnormal = abnormalCount(for: enc)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(enc.encounterDate?.medicalDateString ?? "未定日期")
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(AppTheme.secondary)
-                BadgeView(text: enc.kind.label)
-                if abnormal > 0 {
-                    BadgeView(text: "\(abnormal) 项异常", tint: .red)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        encounterDateText(enc)
+                        Spacer(minLength: 4)
+                        encounterHeaderDocCount(enc)
+                    }
+                    HStack(spacing: 8) {
+                        BadgeView(text: enc.kind.label)
+                        if abnormal > 0 {
+                            BadgeView(text: "\(abnormal) 项异常", tint: .red)
+                        }
+                    }
                 }
-                Spacer()
-                Text("\(enc.documents.count) 份单据")
-                    .font(.caption2)
-                    .foregroundStyle(AppTheme.secondary)
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        encounterDateText(enc)
+                        BadgeView(text: enc.kind.label)
+                        if abnormal > 0 {
+                            BadgeView(text: "\(abnormal) 项异常", tint: .red)
+                        }
+                        Spacer(minLength: 4)
+                        encounterHeaderDocCount(enc)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            encounterDateText(enc)
+                            Spacer(minLength: 4)
+                            encounterHeaderDocCount(enc)
+                        }
+                        HStack(spacing: 8) {
+                            BadgeView(text: enc.kind.label)
+                            if abnormal > 0 {
+                                BadgeView(text: "\(abnormal) 项异常", tint: .red)
+                            }
+                        }
+                    }
+                }
             }
 
             Text("\(enc.hospital ?? "未知医院")\(enc.department.map { " · \($0)" } ?? "")")
@@ -365,6 +407,92 @@ struct HomeView: View {
         }
         .padding(14)
         .appCardBackground(cornerRadius: 16)
+    }
+
+    @ViewBuilder
+    private func encounterDateText(_ enc: Encounter) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Text(enc.encounterDate?.medicalDateString ?? "未定日期")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.secondary)
+                .lineLimit(2)
+        } else {
+            Text(enc.encounterDate?.medicalDateString ?? "未定日期")
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(AppTheme.secondary)
+                .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func encounterHeaderDocCount(_ enc: Encounter) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            HStack(spacing: 6) {
+                Text("\(enc.documents.count) 份单据")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        } else {
+            HStack(spacing: 8) {
+                Text("\(enc.documents.count) 份单据")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+                    .fixedSize()
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func todoLeadingIcon(_ todo: ActionItemRecord) -> some View {
+        Image(systemName: todo.isOverdue ? "bell.badge.fill" : "bell.fill")
+            .font(.subheadline)
+            .foregroundStyle(todo.isOverdue ? .red : AppTheme.primary)
+    }
+
+    @ViewBuilder
+    private func todoTrailingMeta(_ todo: ActionItemRecord, count: Int) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            HStack(spacing: 6) {
+                if let due = todo.dueDate {
+                    Text(due.medicalDateString)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(todo.isOverdue ? .red : AppTheme.secondary)
+                        .lineLimit(1)
+                }
+                if count > 1 {
+                    BadgeView(text: "共\(count)项", tint: todo.isOverdue ? .red : AppTheme.primary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+        } else {
+            HStack(spacing: 8) {
+                if let due = todo.dueDate {
+                    Text(due.medicalDateString)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(todo.isOverdue ? .red : AppTheme.secondary)
+                        .fixedSize()
+                }
+                if count > 1 {
+                    BadgeView(text: "共\(count)项", tint: todo.isOverdue ? .red : AppTheme.primary)
+                        .fixedSize()
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+        }
     }
 }
 

@@ -147,6 +147,7 @@ private struct PrivacyAndAlertsSettingsView: View {
     @Environment(AppLockService.self) private var lockService
     @Environment(AppState.self) private var state
     @State private var notifyEnabled = NotificationService.isEnabled
+    @State private var hideNotifyDetail = NotificationService.hideSensitiveDetail
     @State private var screenshotSenseEnabled = ScreenshotSenseService.isEnabled
 
     var body: some View {
@@ -181,11 +182,21 @@ private struct PrivacyAndAlertsSettingsView: View {
                         } else {
                             NotificationService.isEnabled = false
                             notifyEnabled = false
+                            NotificationService.cancelAll()
                         }
                     }
                 ))
+                Toggle("锁屏通知隐藏病情详情", isOn: Binding(
+                    get: { hideNotifyDetail },
+                    set: { newVal in
+                        NotificationService.hideSensitiveDetail = newVal
+                        hideNotifyDetail = newVal
+                        NotificationService.rescheduleAll(context: context)
+                    }
+                ))
+                .disabled(!notifyEnabled)
             } footer: {
-                Text("所有原件与结构化数据仅保存在本机，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK。截图感知仅检查最近 5 分钟的新截图。")
+                Text("所有原件与结构化数据仅保存在本机，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK，默认不在锁屏通知中显示成员姓名与病情。截图感知仅检查最近 5 分钟的新截图。")
             }
         }
         .appListBackground()
@@ -282,18 +293,25 @@ struct AISettingsSection: View {
                         Text(p.label).tag(p.id)
                     }
                 }
-                .onChange(of: s.provider) { _, newID in
+                .onChange(of: s.provider) { oldID, newID in
                     if let preset = AIPreset.all.first(where: { $0.id == newID }), !preset.baseURL.isEmpty {
                         s.baseURL = preset.baseURL
                         s.model = preset.model
                     }
-                    testMessage = nil
+                    if oldID != newID, store.hasAPIKey {
+                        store.clearAPIKey()
+                        apiKeyInput = ""
+                        testOK = true
+                        testMessage = "已切换提供方，请填写该服务对应的 API Key（旧密钥不会跨服务复用）"
+                    } else {
+                        testMessage = nil
+                    }
                 }
                 TextField("API 地址 (Base URL)", text: $s.baseURL)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("模型名称（如 kimi-k2-0905-preview / gpt-4o-mini）", text: $s.model)
+                TextField("模型名称（如 kimi-k2-0905-preview / deepseek-flash）", text: $s.model)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField(
