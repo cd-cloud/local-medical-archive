@@ -141,6 +141,7 @@ struct HomeView: View {
                 .background(active ? AppTheme.primary : .clear, in: Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: - 无成员态
@@ -180,6 +181,12 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if memberEncounters.isEmpty && inboxCount == 0 && pendingTodos.isEmpty {
                     freshEmptyHero
+                    Button { showManualEncounter = true } label: {
+                        Label("没有单据？记一次看病", systemImage: "calendar.badge.plus")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("empty_manual_visit")
                 } else {
                     if inboxCount > 0 {
                         Button {

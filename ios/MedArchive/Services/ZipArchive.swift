@@ -44,14 +44,25 @@ enum ZipArchive {
     // MARK: - Write
 
     static func write(entries: [(name: String, data: Data)]) throws -> Data {
+        guard entries.count <= 5000 else { throw ZipArchiveError.invalidArchive }
+        let maxBytes = 2 * 1024 * 1024 * 1024
+        var total = 0
+        var names = Set<String>()
+        for entry in entries {
+            guard entry.data.count <= maxBytes - total else { throw ZipArchiveError.invalidArchive }
+            total += entry.data.count
+            guard !entry.name.isEmpty, !entry.name.hasPrefix("/"), !entry.name.contains(".."),
+                  !entry.name.contains("\\"), names.insert(entry.name).inserted,
+                  entry.name.utf8.count <= UInt16.max else { throw ZipArchiveError.invalidArchive }
+        }
         var out = Data()
         var central = Data()
         var count: UInt16 = 0
 
         for entry in entries {
             let safeName = entry.name.replacingOccurrences(of: "\\", with: "/")
-            guard !safeName.hasPrefix("/"), !safeName.contains("..") else { continue }
-            guard let nameData = safeName.data(using: .utf8), nameData.count <= UInt16.max else { continue }
+            guard let nameData = safeName.data(using: .utf8), out.count <= maxBytes,
+                  central.count <= maxBytes - out.count else { throw ZipArchiveError.invalidArchive }
             let offset = UInt32(out.count)
             let crc = crc32(of: entry.data)
             let size = UInt32(entry.data.count)
@@ -103,6 +114,7 @@ enum ZipArchive {
         out.appendLE(centralSize)
         out.appendLE(centralOffset)
         out.appendLE(UInt16(0))
+        guard out.count <= maxBytes else { throw ZipArchiveError.invalidArchive }
         return out
     }
 
@@ -154,7 +166,8 @@ enum ZipArchive {
             let nameEnd = nameStart + Int(nameLen)
             guard nameEnd <= data.count,
                   let name = String(data: data[nameStart..<nameEnd], encoding: .utf8),
-                  !name.hasPrefix("/"), !name.contains("..") else {
+                  !name.isEmpty, !name.hasPrefix("/"), !name.contains(".."), !name.contains("\\"),
+                  result[name] == nil else {
                 throw ZipArchiveError.invalidArchive
             }
 

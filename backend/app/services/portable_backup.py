@@ -1,7 +1,8 @@
 """lma-portable-v1:与 iOS 独立版双向互通的备份包(.lma-backup)导出/导入。
 
 格式见 docs/portable-backup-format.md:
-- ZIP(Stored):manifest.json + (data.json | data.enc) + originals/<file> + checksums.txt;
+- v2 加密 ZIP:manifest.json + payload.enc(完整内层 ZIP) + checksums.txt;
+- 明文及旧 v1 导入兼容: data.json / data.enc + originals/<file>;
 - 加密:100,000 轮 SHA-256 口令拉伸 + HKDF-SHA256(info="lma-backup-v1") → AES-256-GCM;
 - 导入按 UUID 与原件 SHA-256 幂等合并,新原件写入唯一活动归档后端(Paperless)。
 """
@@ -22,6 +23,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sqlalchemy.orm import Session
 
 from .. import APP_VERSION
+from ..validation import validate_observation_values
 from ..adapters.archive.base import ArchiveDocumentMeta, DocumentArchiveAdapter
 from ..models import (
     ActionItem,
@@ -39,6 +41,8 @@ from ..models import (
 )
 
 FORMAT = "lma-portable-v1"
+ENCRYPTED_FORMAT = "lma-portable-v2"
+LEGACY_WARNING = "旧版加密备份的原始单据未受密码保护；请重新导出新版加密备份并妥善处理旧包。"
 KDF_INFO = b"lma-backup-v1"
 KDF_NAME = "HKDF-SHA256-128bit-info-lma-backup-v1"
 MAX_ZIP_ENTRIES = 5000
@@ -179,13 +183,19 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
     for d in docs:
         ext = Path(d.original_filename or "").suffix.lstrip(".").lower() or "bin"
         arc_rel = f"originals/{d.sha256}.{ext}"
-        if arc_rel not in files and d.archive_document_id:
+        if not d.archive_document_id:
+            raise PortableBackupError("有单据尚未完成归档，请完成后再导出完整备份")
+        if arc_rel not in files:
             try:
                 stream, _ = adapter.stream_original_or_archive(d.archive_document_id)
-                files[arc_rel] = stream.read()
-                stream.close()
-            except Exception:
-                arc_rel = ""
+                try:
+                    files[arc_rel] = stream.read()
+                finally:
+                    stream.close()
+            except Exception as exc:
+                raise PortableBackupError("原始单据读取失败，未生成不完整备份") from exc
+            if hashlib.sha256(files[arc_rel]).hexdigest() != d.sha256:
+                raise PortableBackupError("原始单据与档案哈希不一致，未生成备份")
         ocr_text = None
         if d.archive_document_id and hasattr(adapter, "get_ocr_text"):
             try:
@@ -265,76 +275,156 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
     }
     json_bytes = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
+    files["data.json"] = json_bytes
     encrypted = bool(password)
     salt_hex = None
     if encrypted:
         salt = os.urandom(16)
         key = _derive_key(password, salt)
         nonce = os.urandom(12)
-        files["data.enc"] = nonce + AESGCM(key).encrypt(nonce, json_bytes, None)
+        # Encrypt the entire inner archive, including every original and filename.
+        inner = _write_zip(_with_checksums(files))
+        files = {"payload.enc": nonce + AESGCM(key).encrypt(nonce, inner, None)}
         salt_hex = salt.hex()
-    else:
-        files["data.json"] = json_bytes
-
     manifest = {
-        "format": FORMAT, "createdAt": now, "appVersion": APP_VERSION,
+        "format": ENCRYPTED_FORMAT if encrypted else FORMAT,
+        "createdAt": now, "appVersion": APP_VERSION,
         "encrypted": encrypted, "kdf": KDF_NAME if encrypted else None,
         "saltHex": salt_hex, "documentsCount": len(docs),
     }
     files["manifest.json"] = json.dumps(manifest, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    files["checksums.txt"] = (
-        "\n".join(f"{hashlib.sha256(b).hexdigest()}  {k}" for k, b in sorted(files.items())) + "\n"
-    ).encode("utf-8")
+    return _write_zip(_with_checksums(files))
 
+
+def _with_checksums(files: dict[str, bytes]) -> dict[str, bytes]:
+    return {**files, "checksums.txt": (
+        "\n".join(f"{hashlib.sha256(b).hexdigest()}  {k}" for k, b in sorted(files.items())) + "\n"
+    ).encode("utf-8")}
+
+
+def _write_zip(files: dict[str, bytes]) -> bytes:
+    if len(files) > MAX_ZIP_ENTRIES or sum(len(content) for content in files.values()) > MAX_BACKUP_BYTES:
+        raise PortableBackupError("备份包内文件数量或大小超过限制")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
         for name, content in files.items():
-            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-            info.flag_bits |= 0x800
-            zf.writestr(info, content)
-    return buf.getvalue()
+            zf.writestr(name, content)
+    blob = buf.getvalue()
+    if len(blob) > MAX_BACKUP_BYTES:
+        raise PortableBackupError("备份包超过大小限制")
+    return blob
+
+
+def _read_zip(blob: bytes) -> dict[str, bytes]:
+    if len(blob) > MAX_BACKUP_BYTES:
+        raise PortableBackupError("备份包超过大小限制")
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            infos = [i for i in zf.infolist() if not i.is_dir()]
+            if len(infos) > MAX_ZIP_ENTRIES or sum(i.file_size for i in infos) > MAX_BACKUP_BYTES:
+                raise PortableBackupError("备份包内文件数量或大小异常")
+            names = [i.filename for i in infos]
+            if len(names) != len(set(names)) or any(
+                n.startswith("/") or ".." in n or "\\" in n for n in names
+            ):
+                raise PortableBackupError("备份包内文件路径无效或重复")
+            return {i.filename: zf.read(i) for i in infos}
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError) as exc:
+        raise PortableBackupError("备份包不是有效的 ZIP 文件") from exc
+
+
+def _verify_checksums(files: dict[str, bytes], required: bool = False) -> None:
+    if "checksums.txt" not in files:
+        if required:
+            raise PortableBackupError("备份包缺少完整性清单")
+        return  # Legacy plaintext packages did not always include a checksum list.
+    listed = set()
+    try:
+        lines = files["checksums.txt"].decode("utf-8").splitlines()
+    except UnicodeError as exc:
+        raise PortableBackupError("备份包校验清单无效") from exc
+    for line in lines:
+        parts = line.split(maxsplit=1)
+        if len(parts) != 2:
+            raise PortableBackupError("备份包校验清单无效")
+        digest, name = parts[0], parts[1].strip()
+        if name in listed or name not in files or hashlib.sha256(files[name]).hexdigest() != digest:
+            raise PortableBackupError("备份包文件缺失或校验和不匹配")
+        listed.add(name)
+    if listed != set(files) - {"checksums.txt"}:
+        raise PortableBackupError("备份包校验清单不完整")
 
 
 def import_portable(db: Session, adapter: DocumentArchiveAdapter,
                     archive_bytes: bytes, password: str = "") -> dict:
+    files = _read_zip(archive_bytes)
+    _verify_checksums(files)
+    warnings = []
     try:
-        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
-            infos = [i for i in zf.infolist() if not i.is_dir()]
-            if len(infos) > MAX_ZIP_ENTRIES:
-                raise PortableBackupError("备份包内文件数量异常")
-            if sum(i.file_size for i in infos) > MAX_BACKUP_BYTES:
-                raise PortableBackupError("备份包超过大小限制")
-            files = {i.filename: zf.read(i) for i in infos}
-    except zipfile.BadZipFile as exc:
-        raise PortableBackupError("备份包不是有效的 ZIP 文件") from exc
-
-    if "checksums.txt" in files:
-        for line in files["checksums.txt"].decode("utf-8").splitlines():
-            parts = line.split()
-            if len(parts) >= 2:
-                rel = parts[-1]
-                if rel in files and hashlib.sha256(files[rel]).hexdigest() != parts[0]:
-                    raise PortableBackupError(f"校验和不匹配: {rel}")
-
-    if "data.enc" in files:
         manifest = json.loads(files.get("manifest.json", b"{}"))
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest must be an object")
+    except (ValueError, UnicodeError) as exc:
+        raise PortableBackupError("备份清单格式无效") from exc
+    encrypted_entry = "payload.enc" if "payload.enc" in files else "data.enc"
+    if encrypted_entry in files:
         salt_hex = manifest.get("saltHex")
         if not password or not salt_hex:
             raise PortableBackupError("该备份包已加密,请输入正确的备份密码")
         try:
-            key = _derive_key(password, bytes.fromhex(salt_hex))
-            blob = files["data.enc"]
-            json_bytes = AESGCM(key).decrypt(blob[:12], blob[12:], None)
+            salt = bytes.fromhex(salt_hex)
+            if len(salt) != 16:
+                raise ValueError("invalid salt")
+            key = _derive_key(password, salt)
+            blob = files[encrypted_entry]
+            decrypted = AESGCM(key).decrypt(blob[:12], blob[12:], None)
         except Exception as exc:
             raise PortableBackupError("备份密码不正确或数据已损坏") from exc
-    elif "data.json" in files:
-        json_bytes = files["data.json"]
+        if encrypted_entry == "payload.enc":
+            if manifest.get("format") != ENCRYPTED_FORMAT:
+                raise PortableBackupError("不支持的加密备份版本")
+            files = _read_zip(decrypted)
+            _verify_checksums(files, required=True)
+            json_bytes = files.get("data.json")
+        else:
+            warnings.append(LEGACY_WARNING)
+            json_bytes = decrypted
     else:
+        json_bytes = files.get("data.json")
+    if json_bytes is None:
         raise PortableBackupError("备份包中缺少数据文件")
-
-    backup = json.loads(json_bytes)
-    if backup.get("format") != FORMAT:
+    try:
+        backup = json.loads(json_bytes)
+    except (ValueError, UnicodeError) as exc:
+        raise PortableBackupError("备份档案数据格式无效") from exc
+    if not isinstance(backup, dict) or backup.get("format") != FORMAT:
         raise PortableBackupError("不支持的备份包格式版本")
+    for collection in ("members", "encounters", "documents", "indicators", "conditions", "observations", "actionItems", "expenses"):
+        rows = backup.get(collection, [])
+        if not isinstance(rows, list) or any(not isinstance(row, dict) or not row.get("id") for row in rows):
+            raise PortableBackupError("备份档案条目格式无效")
+    # Validate every original before touching any database row or external archive.
+    for dto in backup.get("documents", []):
+        rel = dto.get("archiveFile") or ""
+        if not rel.startswith("originals/"):
+            rel = f"originals/{rel}"
+        blob = files.get(rel)
+        if blob is None:
+            raise PortableBackupError("备份缺少原始单据，未导入任何档案")
+        if dto.get("sha256") and hashlib.sha256(blob).hexdigest() != dto["sha256"]:
+            raise PortableBackupError("原始单据与档案哈希不一致")
+
+    for dto in backup.get("observations", []):
+        try:
+            validate_observation_values(dto.get("valueNumeric"), dto.get("valueText"),
+                                        dto.get("referenceLow"), dto.get("referenceHigh"))
+        except ValueError as exc:
+            raise PortableBackupError(str(exc)) from exc
+    for dto in backup.get("expenses", []):
+        for field in ("totalAmountCents", "selfPayAmountCents", "insurancePaidAmountCents", "reimbursedAmountCents"):
+            value = dto.get(field)
+            if value is not None and (type(value) is not int or not 0 <= value <= 100_000_000_000):
+                raise PortableBackupError("备份中费用超出支持范围")
 
     member_map = {m.id: m for m in db.query(FamilyMember).all()}
     member_by_name = {m.display_name.strip().lower(): m for m in member_map.values()}
@@ -447,7 +537,7 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             rel = f"originals/{rel}"
         blob = files.get(rel)
         if blob is None:
-            continue
+            raise PortableBackupError("备份缺少原始单据")
         if not sha:
             sha = hashlib.sha256(blob).hexdigest()
         receipt = adapter.upload_document(
@@ -598,4 +688,4 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         imported_records += 1
 
     db.commit()
-    return {"ok": True, "documents_imported": imported_docs, "records_imported": imported_records}
+    return {"ok": True, "documents_imported": imported_docs, "warnings": warnings, "records_imported": imported_records}

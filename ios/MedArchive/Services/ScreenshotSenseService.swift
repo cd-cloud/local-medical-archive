@@ -39,11 +39,19 @@ enum ScreenshotSenseService {
         return status == .authorized || status == .limited
     }
 
+    private static var disabledForUITests: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-DisableScreenshotSense")
+        #else
+        false
+        #endif
+    }
+
     /// 首次尚未申请照片权限且未展示过功能说明时,先由界面展示说明卡片,用户主动点「开启」后再弹系统授权
     static func needsIntroBeforeRequest() -> Bool {
         isEnabled && !hasSeenIntro
             && PHPhotoLibrary.authorizationStatus(for: .readWrite) == .notDetermined
-            && !ProcessInfo.processInfo.arguments.contains("-DisableScreenshotSense")
+            && !disabledForUITests
     }
 
     static func requestAccessIfNeeded() async -> Bool {
@@ -84,7 +92,7 @@ enum ScreenshotSenseService {
         requestPermission: Bool = false
     ) async -> [ScreenshotCandidate] {
         guard isEnabled,
-              !ProcessInfo.processInfo.arguments.contains("-DisableScreenshotSense") else { return [] }
+              !disabledForUITests else { return [] }
         let granted = requestPermission ? await requestAccessIfNeeded() : isPhotoAccessGranted()
         guard granted else { return [] }
 

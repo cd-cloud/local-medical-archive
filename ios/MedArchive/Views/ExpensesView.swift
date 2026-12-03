@@ -26,10 +26,10 @@ struct ExpensesView: View {
         }
     }
     private var confirmedItems: [ExpenseRecord] { items.filter(\.isConfirmed) }
-    private var sumTotal: Int { confirmedItems.reduce(0) { $0 + ($1.totalCents ?? 0) } }
-    private var sumSelf: Int { confirmedItems.reduce(0) { $0 + ($1.selfPayCents ?? 0) } }
-    private var sumIns: Int { confirmedItems.reduce(0) { $0 + ($1.insurancePaidCents ?? 0) } }
-    private var sumReimb: Int { confirmedItems.reduce(0) { $0 + ($1.reimbursedCents ?? 0) } }
+    private var sumTotal: Decimal { MoneyParser.sumCents(confirmedItems.map(\.totalCents)) }
+    private var sumSelf: Decimal { MoneyParser.sumCents(confirmedItems.map(\.selfPayCents)) }
+    private var sumIns: Decimal { MoneyParser.sumCents(confirmedItems.map(\.insurancePaidCents)) }
+    private var sumReimb: Decimal { MoneyParser.sumCents(confirmedItems.map(\.reimbursedCents)) }
 
     var body: some View {
         List {
@@ -100,7 +100,7 @@ struct ExpensesView: View {
         }
     }
 
-    private func summaryItem(_ label: String, _ cents: Int, tint: Color) -> some View {
+    private func summaryItem(_ label: String, _ cents: Decimal, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).font(.caption).foregroundStyle(.secondary)
             Text(MoneyParser.formatYuan(cents)).font(.headline).monospacedDigit().foregroundStyle(tint)
@@ -158,7 +158,7 @@ private struct NewExpenseSheet: View {
                                 reimbursedCents: MoneyParser.toCents(reimbursed),
                                 status: reimbStatus
                             ))
-                            try? context.save()
+                            guard Persistence.save(context) else { return }
                             state.toastMessage = "费用已录入"
                             onDone()
                         } label: {
@@ -236,7 +236,7 @@ struct ExpenseEditSheet: View {
                         exp.reimbursedCents = MoneyParser.toCents(reimbursed)
                         exp.status = status
                         exp.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes
-                        try? context.save()
+                        guard Persistence.save(context) else { return }
                         state.toastMessage = "费用记录已更新"
                         onDone()
                     }
@@ -249,7 +249,7 @@ struct ExpenseEditSheet: View {
             .confirmationDialog("确定删除这条费用记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     context.delete(exp)
-                    try? context.save()
+                    guard Persistence.save(context) else { return }
                     state.toastMessage = "费用记录已删除"
                     onDone()
                 }

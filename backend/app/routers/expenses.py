@@ -6,7 +6,7 @@
 """
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
@@ -25,10 +25,10 @@ class ExpenseBody(BaseModel):
     document_id: str | None = None
     expense_date: str | None = None
     currency: str = "CNY"
-    total_amount_cents: int | None = None
-    self_pay_amount_cents: int | None = None
-    insurance_paid_amount_cents: int | None = None
-    reimbursed_amount_cents: int | None = None
+    total_amount_cents: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    self_pay_amount_cents: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    insurance_paid_amount_cents: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    reimbursed_amount_cents: int | None = Field(default=None, ge=0, le=100_000_000_000)
     reimbursement_status: str = "not_submitted"
     notes: str | None = None
     source_page: int | None = None

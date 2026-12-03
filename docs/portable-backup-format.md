@@ -1,23 +1,31 @@
-# 可移植备份包格式(`lma-portable-v1`,扩展名 `.lma-backup`)
+# 可移植备份包格式（加密容器 v2，JSON 负载 v1）
 
 iOS 独立版与桌面/服务端(就诊助手)共用的双向互传格式。不依赖特定数据库内部结构,
 支持 AirDrop、「文件」App 或网页上传,可选 AES-256-GCM 口令加密。
 
 ## 1. 容器结构(ZIP,Stored / 方法 0,UTF-8 文件名标志位 `0x0800`)
 
+新版密码备份的外层只包含以下三项，原件文件名与内容均在密文中：
+
 ```text
-manifest.json       # 格式版本、时间、是否加密、KDF 参数、单据数
-data.json           # 未加密时的 lma-portable-v1 JSON 负载
-data.enc            # 加密时的 AES-256-GCM(nonce 12B || ciphertext || tag 16B)
-originals/<file>    # 全部原始单据(iOS 为 <sha256>.<ext>;桌面导入时重新写入 Paperless)
-checksums.txt       # 每行 "<sha256>  <相对路径>"(不含自身)
+manifest.json       # format=lma-portable-v2、时间、KDF 参数、单据数
+payload.enc         # AES-256-GCM 加密的完整内层 ZIP
+checksums.txt       # 外层每个文件的 SHA-256，不含自身
 ```
+
+解密后的内层 ZIP 包含 `data.json`、全部 `originals/<file>` 和完整的 `checksums.txt`。
+不设置密码时仍导出 v1 明文容器：`manifest.json + data.json + originals/* + checksums.txt`。
+原件缺失、哈希错误、清单缺项或重复路径会中止导出/导入，不再静默跳过。
+
+旧 v1 密码包 `data.enc + originals/*` 继续支持读取，但**原件从未被密码保护**。
+导入时会显示风险提示；应重新导出 v2 加密备份，妥善处理旧包。旧客户端无法读取 v2 密码包，
+请先更新两端程序；无需兼容旧客户端时优先使用新版密码包。
 
 `manifest.json` 字段:
 
 ```json
 {
-  "format": "lma-portable-v1",
+  "format": "lma-portable-v2",
   "createdAt": "2026-11-26T09:00:00.000Z",
   "appVersion": "0.1.0",
   "encrypted": true,
@@ -37,7 +45,7 @@ checksums.txt       # 每行 "<sha256>  <相对路径>"(不含自身)
    - `ikm = m`, `salt = salt`, `info = ASCII("lma-backup-v1")`, `L = 32 bytes`
 4. **AES-256-GCM**:
    - `nonce = random(12 bytes)`, `aad = nil`
-   - `data.enc = nonce || ciphertext || tag(16 bytes)`(即 Apple CryptoKit `AES.GCM.SealedBox.combined`)
+   - `payload.enc = nonce || ciphertext(inner ZIP) || tag(16 bytes)`(即 Apple CryptoKit `AES.GCM.SealedBox.combined`)
 
 ## 3. `data.json` 顶层字段
 
@@ -70,3 +78,9 @@ checksums.txt       # 每行 "<sha256>  <相对路径>"(不含自身)
   iOS 导入旧版备份若仅有 OCR 文本则本地重解析候选,既无候选也无 OCR 文本时标记为待识别;
 - 桌面端导入 iOS 备份包时,新原件通过 `DocumentArchiveAdapter` 写入当前唯一活动归档后端
   (Paperless),异步任务由后台轮询同步,绝不建立第二份原件库。
+
+## 5. 回归验证
+
+macOS 执行 `bash scripts/verify_ios_core.sh`，直接编译生产 ZIP、加密、解析和地址校验代码。
+后端执行 `cd backend && python -m pytest -q tests/test_portable_backup.py`。
+这两项不替代 iOS SwiftData 恢复和 UI 真机测试；原生套件及 `.xcresult` 由 macOS CI 保存。

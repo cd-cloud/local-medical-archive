@@ -376,7 +376,7 @@ struct ArchiveRepositoryTests {
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])
         let repo = ArchiveRepository(context: container.mainContext)
-        repo.ensureSeedIndicators()
+        try repo.ensureSeedIndicators()
         return (container, repo)
     }
 
@@ -399,7 +399,7 @@ struct ArchiveRepositoryTests {
             ParsedCandidate(kind: .expense, provider: "swift_rules", amountYuan: "100.00", selfPayYuan: "30.00"),
         ]
         for _ in 0..<2 {
-            repo.saveCandidates(candidates, on: doc)
+            try repo.saveCandidates(candidates, on: doc)
             let errors = repo.confirmAll(on: doc)
             #expect(errors.isEmpty)
         }
@@ -425,7 +425,7 @@ struct ArchiveRepositoryTests {
         d1.hospital = "虚构市协和第一医院"
         repo.context.insert(d1)
         repo.context.insert(d2)
-        let ind = repo.findOrCreateIndicator(name: "糖化血红蛋白")
+        let ind = try repo.findOrCreateIndicator(name: "糖化血红蛋白")
         repo.context.insert(ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 7.8, document: d2))
         try repo.context.save()
 
@@ -437,8 +437,8 @@ struct ArchiveRepositoryTests {
         #expect(obs[0].encounter?.id == enc.id)
 
         // 疾病同名去重
-        let c1 = repo.findOrCreateCondition(name: "高血压")
-        let c2 = repo.findOrCreateCondition(name: " 高血压 ")
+        let c1 = try repo.findOrCreateCondition(name: "高血压")
+        let c2 = try repo.findOrCreateCondition(name: " 高血压 ")
         #expect(c1.id == c2.id)
     }
 
@@ -449,17 +449,17 @@ struct ArchiveRepositoryTests {
         repo.context.insert(mine)
         try repo.context.save()
 
-        repo.loadDemoIfNeeded()
+        try repo.loadDemoIfNeeded()
         var members = try repo.context.fetch(FetchDescriptor<FamilyMember>())
         #expect(members.count == 2)
         #expect(members.contains { $0.displayName == "妈妈(演示)" })
 
         // 重复载入幂等
-        repo.loadDemoIfNeeded()
+        try repo.loadDemoIfNeeded()
         members = try repo.context.fetch(FetchDescriptor<FamilyMember>())
         #expect(members.count == 2)
 
-        repo.clearDemoData()
+        try repo.clearDemoData()
         members = try repo.context.fetch(FetchDescriptor<FamilyMember>())
         #expect(members.count == 1)
         #expect(members.first?.displayName == "本人")
@@ -480,14 +480,14 @@ struct ArchiveRepositoryTests {
 
         let c0 = ParsedCandidate(kind: .observation, provider: "swift_rules", name: "肌酐", valueNumeric: 68.5, unit: "umol/L")
         let c1 = ParsedCandidate(kind: .observation, provider: "swift_rules", name: "误识别项", valueNumeric: 999, unit: "x")
-        repo.saveCandidates([c0, c1], on: doc)
+        try repo.saveCandidates([c0, c1], on: doc)
         try repo.confirmCandidate(on: doc, at: 0)
         doc.rejectedIndices = [1]
         try repo.context.save()
         #expect(repo.isReviewComplete(doc))
 
         // 重新识别:顺序颠倒,已忽略项不应复活,已确认项保持已确认
-        repo.saveCandidates([c1, c0], on: doc)
+        try repo.saveCandidates([c1, c0], on: doc)
         #expect(doc.rejectedIndices == [0])
         #expect(doc.confirmedIndices == [1])
         #expect(repo.isReviewComplete(doc))
@@ -501,7 +501,7 @@ struct ArchiveRepositoryTests {
         // 手动修改草稿保存后不丢失
         var drafts = repo.candidates(of: doc)
         drafts[1].valueNumeric = 69.0
-        repo.saveCandidateDrafts(drafts, on: doc)
+        try repo.saveCandidateDrafts(drafts, on: doc)
         #expect(repo.candidates(of: doc)[1].valueNumeric == 69.0)
     }
 
@@ -518,19 +518,19 @@ struct ArchiveRepositoryTests {
         let enc = Encounter(member: m, encounterDate: Date(), hospital: "市一医院")
         repo.context.insert(enc)
         doc.encounter = enc
-        let ind = repo.findOrCreateIndicator(name: "肌酐")
+        let ind = try repo.findOrCreateIndicator(name: "肌酐")
         repo.context.insert(ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 80, encounter: enc))
         repo.context.insert(ExpenseRecord(encounter: enc, totalCents: 1000))
         repo.context.insert(ActionItemRecord(member: m, title: "复查", encounter: enc))
-        let tag = repo.findOrCreateCondition(name: "高血压")
+        let tag = try repo.findOrCreateCondition(name: "高血压")
         tag.encounterIDs.append(enc.id)
         tag.documentIDs.append(doc.id)
         // 其他成员的独立记录应保留
-        let otherInd = repo.findOrCreateIndicator(name: "血糖")
+        let otherInd = try repo.findOrCreateIndicator(name: "血糖")
         repo.context.insert(ObservationRecord(member: other, indicator: otherInd, observedAt: Date(), valueNumeric: 5.5))
         try repo.context.save()
 
-        repo.deleteMember(m)
+        try repo.deleteMember(m)
         #expect(try repo.context.fetch(FetchDescriptor<FamilyMember>()).map(\.displayName) == ["爸爸"])
         #expect(try repo.context.fetch(FetchDescriptor<Encounter>()).isEmpty)
         #expect(try repo.context.fetch(FetchDescriptor<MedicalDocument>()).isEmpty)
@@ -554,7 +554,7 @@ struct ArchiveRepositoryTests {
                                   originalFileName: "m.jpg", mimeType: "image/jpeg", sha256: "hash-merge")
         doc.encounter = e2
         repo.context.insert(doc)
-        repo.saveCandidates([
+        try repo.saveCandidates([
             ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-11-20"),
             ParsedCandidate(kind: .documentType, provider: "swift_rules", documentType: "lab_report"),
             ParsedCandidate(kind: .hospital, provider: "swift_rules", hospital: "甲医院"),
@@ -564,7 +564,7 @@ struct ArchiveRepositoryTests {
 
         let exp = ExpenseRecord(encounter: e2, totalCents: 2500)
         repo.context.insert(exp)
-        let tag = repo.findOrCreateCondition(name: "糖尿病")
+        let tag = try repo.findOrCreateCondition(name: "糖尿病")
         tag.encounterIDs.append(e2.id)
         try repo.context.save()
 
@@ -586,7 +586,7 @@ struct ArchiveRepositoryTests {
                                   originalFileName: "det.pdf", mimeType: "application/pdf", sha256: "hash-det")
         doc.encounter = enc
         repo.context.insert(doc)
-        let ind = repo.findOrCreateIndicator(name: "促甲状腺激素")
+        let ind = try repo.findOrCreateIndicator(name: "促甲状腺激素")
         let obs = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 0.01,
                                     valueText: "<0.01", unit: "mIU/L", document: doc, encounter: enc)
         let exp = ExpenseRecord(encounter: enc, totalCents: 1200, document: doc)
@@ -596,7 +596,7 @@ struct ArchiveRepositoryTests {
         repo.context.insert(todo)
         try repo.context.save()
 
-        repo.detachDocumentFromEncounter(doc)
+        try repo.detachDocumentFromEncounter(doc)
         #expect(doc.encounter == nil)
         #expect(obs.encounter == nil)
         #expect(exp.encounter == nil)
@@ -615,7 +615,7 @@ struct ArchiveRepositoryTests {
         let emptyExpDoc = MedicalDocument(member: m, title: "手动发票", storedFileName: "me.pdf",
                                           originalFileName: "me.pdf", mimeType: "application/pdf", sha256: "hash-me")
         repo.context.insert(emptyExpDoc)
-        repo.saveCandidates([ParsedCandidate(kind: .expense, provider: "manual_add", amountYuan: "")], on: emptyExpDoc)
+        try repo.saveCandidates([ParsedCandidate(kind: .expense, provider: "manual_add", amountYuan: "")], on: emptyExpDoc)
         #expect(throws: RepositoryError.self) {
             try repo.confirmCandidate(on: emptyExpDoc, at: 0)
         }
@@ -667,9 +667,9 @@ struct ArchiveRepositoryTests {
             expenses: [extraction.expense!],
             action_items: extraction.action_items
         )
-        let first = repo.applyEncounterDraft(draft, to: enc)
+        let first = try repo.applyEncounterDraft(draft, to: enc)
         #expect(first >= 4)
-        let second = repo.applyEncounterDraft(draft, to: enc)
+        let second = try repo.applyEncounterDraft(draft, to: enc)
         #expect(second == 0)
         #expect(enc.diagnosisText == "高脂血症")
         #expect(try repo.context.fetch(FetchDescriptor<ExpenseRecord>()).count == 1)
@@ -724,7 +724,7 @@ struct ArchiveRepositoryTests {
         let enc = Encounter(member: member, encounterDate: ArchiveRepository.parseISODate("2026-11-20"))
         repo.context.insert(enc)
         try repo.context.save()
-        let inserted = repo.applyEncounterDraft(draft, to: enc)
+        let inserted = try repo.applyEncounterDraft(draft, to: enc)
         #expect(inserted == 4)
         #expect(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).count == 1)
         #expect(try repo.context.fetch(FetchDescriptor<ExpenseRecord>()).count == 1)
@@ -827,8 +827,8 @@ struct ArchiveRepositoryTests {
         repo.context.insert(legacy)
         try repo.context.save()
 
-        repo.ensureSeedIndicators()
-        repo.ensureSeedIndicators()
+        try repo.ensureSeedIndicators()
+        try repo.ensureSeedIndicators()
 
         let all = try repo.context.fetch(FetchDescriptor<IndicatorDefinition>())
         #expect(all.count == IndicatorCatalog.defaults.count)
@@ -855,9 +855,9 @@ struct ArchiveRepositoryTests {
             observations: [.init(name: "白细胞计数", value_numeric: 6.35, value_text: nil, unit: "10^9/L", reference_low: nil, reference_high: nil, flag: nil)],
             expenses: nil, action_items: nil
         )
-        #expect(repo.applyEncounterDraft(draft, to: e1) == 1)
-        #expect(repo.applyEncounterDraft(draft, to: e2) == 1)
-        #expect(repo.applyEncounterDraft(draft, to: e2) == 0)
+        #expect(try repo.applyEncounterDraft(draft, to: e1) == 1)
+        #expect(try repo.applyEncounterDraft(draft, to: e2) == 1)
+        #expect(try repo.applyEncounterDraft(draft, to: e2) == 0)
         #expect(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
     }
 

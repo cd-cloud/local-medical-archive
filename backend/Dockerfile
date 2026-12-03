@@ -18,8 +18,8 @@ RUN cargo build --release --locked --manifest-path bridge/medme-parse/Cargo.toml
 
 FROM node:22-alpine AS frontend
 WORKDIR /build
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 

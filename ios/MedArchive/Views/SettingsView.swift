@@ -56,7 +56,7 @@ struct SettingsView: View {
                     Button("清除虚构演示数据", role: .destructive) { showClearDemoConfirm = true }
                 } else {
                     Button("载入虚构演示数据") {
-                        ArchiveRepository(context: context).loadDemoIfNeeded()
+                        guard Persistence.perform(context, { try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
                         state.toastMessage = "演示数据已载入"
                     }
                 }
@@ -72,7 +72,7 @@ struct SettingsView: View {
         .confirmationDialog("确定清除虚构演示数据吗？你自己的家庭成员与记录不受影响。",
                             isPresented: $showClearDemoConfirm, titleVisibility: .visible) {
             Button("清除演示数据", role: .destructive) {
-                ArchiveRepository(context: context).clearDemoData()
+                guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
                 state.toastMessage = "演示数据已清除"
             }
             Button("取消", role: .cancel) {}
@@ -195,8 +195,9 @@ private struct PrivacyAndAlertsSettingsView: View {
                     }
                 ))
                 .disabled(!notifyEnabled)
+                Link("打开系统权限设置", destination: URL(string: UIApplication.openSettingsURLString)!)
             } footer: {
-                Text("所有原件与结构化数据仅保存在本机，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK，默认不在锁屏通知中显示成员姓名与病情。截图感知仅检查最近 5 分钟的新截图。")
+                Text("原件与结构化数据默认保存在本机；主动使用外部 AI 时，确认的文本会发往所选服务，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK，默认不在锁屏通知中显示成员姓名与病情。截图感知仅检查最近 5 分钟的新截图。")
             }
         }
         .appListBackground()
@@ -267,6 +268,9 @@ private struct BackupSettingsView: View {
     private func performImport(data: Data, password: String) {
         do {
             let count = try BackupService(context: context).importBackup(archiveData: data, password: password)
+            if let warning = BackupService.legacyPrivacyWarning(for: data) {
+                PersistenceErrors.shared.message = warning
+            }
             state.toastMessage = "备份导入完成，新增 \(count) 条记录"
         } catch {
             state.toastMessage = error.localizedDescription
@@ -308,6 +312,10 @@ struct AISettingsSection: View {
                     }
                 }
                 TextField("API 地址 (Base URL)", text: $s.baseURL)
+                    .onChange(of: s.baseURL) { _, _ in
+                        apiKeyInput = ""
+                        testMessage = "地址已修改；更换服务地址后需重新保存密钥并授权。"
+                    }
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -367,7 +375,7 @@ struct AISettingsSection: View {
     private func saveEnteredKey() {
         let trimmed = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        store.saveAPIKey(trimmed)
+        guard store.saveAPIKey(trimmed) else { testOK = false; testMessage = "钥匙串保存失败，请检查 API 地址或解锁设备后重试"; return }
         apiKeyInput = ""
         testOK = true
         testMessage = "API Key 已保存到本机钥匙串（\(store.maskedAPIKey)）"
@@ -376,7 +384,7 @@ struct AISettingsSection: View {
     private func runTest() {
         let pending = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pending.isEmpty {
-            store.saveAPIKey(pending)
+            guard store.saveAPIKey(pending) else { testOK = false; testMessage = "钥匙串保存失败，请重试"; return }
             apiKeyInput = ""
         }
         testing = true
@@ -388,7 +396,7 @@ struct AISettingsSection: View {
             do {
                 let ms = try await AIService().testConnection(
                     baseURL: base, model: mdl,
-                    apiKey: AIKeychainStore.load(), allowRemote: allow
+                    apiKey: store.apiKey, allowRemote: allow
                 )
                 testOK = true
                 testMessage = "连接成功（\(mdl)，耗时 \(ms) ms）"
@@ -449,7 +457,7 @@ struct MemberEditSheet: View {
                         }
                         member.displayName = trimmedName
                         member.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes
-                        try? context.save()
+                        guard Persistence.save(context) else { return }
                         state.toastMessage = "成员信息已更新"
                         onDone()
                     }
@@ -469,7 +477,7 @@ struct MemberEditSheet: View {
                 isPresented: $showDeleteConfirm, titleVisibility: .visible
             ) {
                 Button("删除成员及名下记录", role: .destructive) {
-                    ArchiveRepository(context: context).deleteMember(member)
+                    guard Persistence.perform(context, { try ArchiveRepository(context: context).deleteMember(member) }) else { return }
                     if state.selectedMemberID == member.id {
                         state.selectedMemberID = allMembers.first(where: { $0.id != member.id })?.id
                     }

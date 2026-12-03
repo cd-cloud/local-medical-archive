@@ -14,17 +14,18 @@ struct MoreView: View {
         todos.filter { $0.member?.id == member?.id && !$0.isDone && !$0.isCancelled }.count
     }
 
-    private var yearExpenseCents: Int {
+    private var yearExpenseCents: Decimal {
         let year = Calendar.current.component(.year, from: Date())
         let encIDs = Set(encounters.filter { $0.member?.id == member?.id }.map(\.id))
         let docIDs = Set(documents.filter { $0.member?.id == member?.id }.map(\.id))
-        return expenses.filter { exp in
+        let included = expenses.filter { exp in
             guard exp.isConfirmed, let d = exp.expenseDate else { return false }
             let belongs = exp.encounter.map({ encIDs.contains($0.id) })
                 ?? exp.document.map({ docIDs.contains($0.id) })
                 ?? false
             return belongs && Calendar.current.component(.year, from: d) == year
-        }.reduce(0) { $0 + ($1.totalCents ?? 0) }
+        }
+        return MoneyParser.sumCents(included.map(\.totalCents))
     }
 
     var body: some View {
@@ -43,7 +44,7 @@ struct MoreView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(member.displayName) 的档案")
                                 .font(.headline)
-                            Text("全部数据仅保存在本机")
+                            Text("资料默认保存在本机")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondary)
                         }

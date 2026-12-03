@@ -35,3 +35,21 @@ def local_today() -> date:
 def inclusive_end(dt: datetime | None) -> datetime | None:
     """前端日期筛选传 YYYY-MM-DD(零点),结束日期需覆盖当天全天。"""
     return dt + timedelta(days=1) if dt is not None else None
+
+
+def validate_observation_values(numeric=None, text=None, low=None, high=None) -> None:
+    """Reject non-finite medical values before touching storage or serializing a response."""
+    import math
+
+    for value in (numeric, low, high):
+        if value is not None:
+            try:
+                finite = math.isfinite(float(value))
+            except (TypeError, ValueError, OverflowError):
+                finite = False
+            if not finite:
+                raise ValueError("指标数值和参考范围必须是有限数值")
+    if low is not None and high is not None and float(low) > float(high):
+        raise ValueError("参考下限不能大于上限")
+    if text is not None and (not isinstance(text, str) or len(text) > 500):
+        raise ValueError("指标文本结果不能超过 500 字")

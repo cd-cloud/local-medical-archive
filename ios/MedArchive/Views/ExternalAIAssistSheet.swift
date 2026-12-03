@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// 免 API Key 的「AI App 接力识别」窗口:
-/// ① 自动脱敏并复制提取指令 → ② 跳转 Kimi/ChatGPT/豆包或系统分享粘贴发送 → ③ 复制回复回来点「粘贴并填入」。
+/// ① 核对编辑内容并明确授权复制提取指令 → ② 跳转 Kimi/ChatGPT/豆包或系统分享粘贴发送 → ③ 复制回复回来点「粘贴并填入」。
 struct ExternalAIAssistSheet: View {
     let promptText: String
     let onImportJSON: (String) throws -> Int
@@ -10,14 +10,15 @@ struct ExternalAIAssistSheet: View {
 
     @Environment(AppState.self) private var state
     @State private var copied = false
-    @State private var didAutoCopy = false
+    @State private var reviewed = false
+    @State private var editablePrompt: String
     @State private var installed: [ExternalAIBridgeService.InstalledApp] = []
     @State private var showShare = false
     @State private var pasteError: String?
-    @State private var showPreview = false
 
     init(promptText: String, onImportJSON: @escaping (String) throws -> Int, onDone: @escaping () -> Void) {
         self.promptText = promptText
+        _editablePrompt = State(initialValue: promptText)
         self.onImportJSON = onImportJSON
         self.onDone = onDone
     }
@@ -28,37 +29,22 @@ struct ExternalAIAssistSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     stepCard(
                         number: "1",
-                        title: copied ? "已自动复制脱敏后的提取指令" : "复制提取指令",
-                        desc: "患者姓名、身份证号、手机号、病历号/条码号已自动打码，仅保留指标、数值与费用。"
+                        title: "先核对并修改发送内容",
+                        desc: "已尝试遮盖常见隐私字段，仍可能遗漏。请删除姓名、联系方式等不想发送的内容；发送后由所选 AI 服务处理。"
                     ) {
-                        HStack(spacing: 12) {
-                            Button {
-                                UIPasteboard.general.string = promptText
-                                copied = true
-                                state.toastMessage = "已重新复制到剪贴板"
-                            } label: {
-                                Label("重新复制", systemImage: "doc.on.doc")
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-
-                            Button(showPreview ? "收起内容" : "查看发送内容") {
-                                showPreview.toggle()
-                            }
-                            .buttonStyle(.plain)
+                        TextEditor(text: $editablePrompt)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(minHeight: 180)
+                            .accessibilityLabel("将发送给外部 AI 的内容，可编辑")
+                        Toggle("我已核对，允许复制或分享以上内容", isOn: $reviewed)
                             .font(.caption)
-                            .foregroundStyle(AppTheme.primary)
+                        Button {
+                            copyReviewedPrompt()
+                        } label: {
+                            Label(copied ? "重新复制" : "确认并复制", systemImage: "doc.on.doc")
                         }
-                        if showPreview {
-                            ScrollView {
-                                Text(promptText)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .frame(maxHeight: 160)
-                            .padding(8)
-                            .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8))
-                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!reviewed)
                     }
 
                     stepCard(
@@ -74,7 +60,7 @@ struct ExternalAIAssistSheet: View {
                             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                                 ForEach(installed) { app in
                                     Button {
-                                        UIPasteboard.general.string = promptText
+                                        copyReviewedPrompt()
                                         ExternalAIBridgeService.open(app)
                                     } label: {
                                         Label("打开 \(app.name)", systemImage: "arrow.up.forward.app")
@@ -82,6 +68,7 @@ struct ExternalAIAssistSheet: View {
                                             .frame(maxWidth: .infinity)
                                     }
                                     .buttonStyle(.bordered)
+                                    .disabled(!reviewed)
                                 }
                             }
                         }
@@ -93,6 +80,7 @@ struct ExternalAIAssistSheet: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
+                        .disabled(!reviewed)
                     }
 
                     stepCard(
@@ -139,19 +127,25 @@ struct ExternalAIAssistSheet: View {
             .onAppear {
                 state.isExternalAIAssistActive = true
                 installed = ExternalAIBridgeService.installedApps()
-                if !didAutoCopy {
-                    UIPasteboard.general.string = promptText
-                    copied = true
-                    didAutoCopy = true
-                }
+
             }
+            .onChange(of: editablePrompt) { _, _ in reviewed = false; copied = false }
             .onDisappear {
                 state.isExternalAIAssistActive = false
             }
             .sheet(isPresented: $showShare) {
-                ShareSheet(items: [promptText])
+                ShareSheet(items: [editablePrompt])
             }
         }
+    }
+
+    private func copyReviewedPrompt() {
+        guard reviewed else { return }
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: editablePrompt]], options: [
+            .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
+        ])
+        copied = true
+        state.toastMessage = "已复制，剪贴板内容将在 5 分钟后过期"
     }
 
     private func stepCard<Content: View>(
@@ -185,7 +179,7 @@ struct ExternalAIAssistSheet: View {
             state.toastMessage = "已从 AI App 导入 \(count) 项候选，请核对确认"
             onDone()
         } catch {
-            pasteError = "未能识别出有效的 JSON 结果。请复制 AI 回复中包含 { ... } 的完整内容后再试。"
+            pasteError = "导入未完成：\(error.localizedDescription)。请检查回复内容后重试。"
         }
     }
 }

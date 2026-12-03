@@ -129,7 +129,19 @@ struct DocumentReviewSheet: View {
                         .buttonStyle(.plain)
                     }
 
-                    if !doc.isReady {
+                    if let error = doc.recognitionError {
+                        Section("识别未完成") {
+                            Label(error, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                            Button("重新识别", action: runAnalysis).disabled(analyzing)
+                            Button("查看原件后手动补录") {
+                                doc.isReady = true
+                                doc.recognitionError = nil
+                                guard Persistence.save(context) else { return }
+                                loadCandidatesForCurrent()
+                            }
+                        }
+                    } else if !doc.isReady {
                         Section {
                             HStack(spacing: 10) {
                                 ProgressView()
@@ -315,7 +327,7 @@ struct DocumentReviewSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
-                        saveDrafts()
+                        guard saveDrafts() else { throw CocoaError(.fileWriteUnknown) }
                         dismiss()
                     }
                 }
@@ -350,8 +362,8 @@ struct DocumentReviewSheet: View {
                                 isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除单据", role: .destructive) {
                     let removedID = doc.id
+                    guard Persistence.perform(context, { try ArchiveRepository(context: context).deleteDocument(doc) }) else { return }
                     deletedIDs.insert(removedID)
-                    ArchiveRepository(context: context).deleteDocument(doc)
                     handleAfterDelete()
                 }
                 Button("取消", role: .cancel) {}
@@ -393,10 +405,10 @@ struct DocumentReviewSheet: View {
                 ExternalAIAssistSheet(
                     promptText: ExternalAIBridgeService.buildDocumentPrompt(ocrText: currentDoc.ocrText ?? ""),
                     onImportJSON: { raw in
-                        saveDrafts()
+                        guard saveDrafts() else { throw CocoaError(.fileWriteUnknown) }
                         let aiCands = try ExternalAIBridgeService.parseDocumentReply(raw)
                         let merged = AIService.mergeCandidates(rule: candidates, ai: aiCands)
-                        ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
+                        try ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
                         candidates = merged
                         newlyAddedIndex = nil
                         return aiCands.count
@@ -430,7 +442,7 @@ struct DocumentReviewSheet: View {
     }
 
     private func addCandidate(of kind: CandidateKind) {
-        saveDrafts()
+        guard saveDrafts() else { return }
         let fresh: ParsedCandidate
         switch kind {
         case .documentType:
@@ -449,7 +461,7 @@ struct DocumentReviewSheet: View {
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "", actionType: ActionKind.followup.rawValue)
         }
         candidates.append(fresh)
-        saveDrafts()
+        guard saveDrafts() else { return }
         newlyAddedIndex = candidates.count - 1
     }
 
@@ -459,47 +471,34 @@ struct DocumentReviewSheet: View {
         newlyAddedIndex = nil
     }
 
-    private func saveDrafts() {
-        guard currentDoc.isReady else { return }
-        ArchiveRepository(context: context).saveCandidateDrafts(candidates, on: currentDoc)
+    private func saveDrafts() -> Bool {
+        guard currentDoc.isReady else { return true }
+        return Persistence.perform(context) {
+            try ArchiveRepository(context: context).saveCandidateDrafts(candidates, on: currentDoc)
+        }
     }
 
     private func setIgnored(_ idx: Int, _ ignored: Bool) {
-        saveDrafts()
+        guard saveDrafts() else { return }
         if ignored {
             if !currentDoc.rejectedIndices.contains(idx) { currentDoc.rejectedIndices.append(idx) }
         } else {
             currentDoc.rejectedIndices.removeAll { $0 == idx }
         }
-        try? context.save()
+        guard Persistence.save(context) else { return }
     }
 
     private func runAnalysis() {
-        guard let data = DocumentStore().data(for: currentDoc.storedFileName) else { return }
-        saveDrafts()
+        guard saveDrafts() else { return }
         analyzing = true
         confirmError = nil
-        let mime = currentDoc.mimeType
-        let service = OCRService()
-        let parser = MedicalTextParser()
-        Task {
-            let result = await Task.detached { () -> (String, String, [ParsedCandidate]) in
-                if let (text, engine) = try? await service.recognize(data: data, mimeType: mime) {
-                    return (text, engine, parser.parse(text: text))
-                }
-                return ("", "failed", [])
-            }.value
-            await MainActor.run {
-                currentDoc.ocrText = result.0
-                currentDoc.ocrEngine = result.1
-                currentDoc.isReady = true
-                ArchiveRepository(context: context).saveCandidates(result.2, on: currentDoc)
-                candidates = result.2
-                newlyAddedIndex = nil
-                analyzing = false
-                state.toastMessage = "识别完成，共 \(pendingIndices.count) 项待确认"
-            }
-        }
+        let target = currentDoc
+        DocumentIngestService.recognizeExisting(target, context: context, onFinish: {
+            analyzing = false
+            if currentDoc.id == target.id { loadCandidatesForCurrent() }
+        }, onReady: { _ in
+            state.toastMessage = "识别完成，请核对结果"
+        })
     }
 
     private func maybeAutoRunAI() {
@@ -514,7 +513,7 @@ struct DocumentReviewSheet: View {
     private func runAIExtraction() {
         let text = currentDoc.ocrText ?? ""
         guard !text.isEmpty, !aiExtracting else { return }
-        saveDrafts()
+        guard saveDrafts() else { return }
         aiExtracting = true
         confirmError = nil
         let targetID = currentDoc.id
@@ -525,7 +524,7 @@ struct DocumentReviewSheet: View {
                 guard currentDoc.id == targetID else { return }
                 let aiCands = AIService.candidates(from: result, provider: "ai:\(AISettingsStore.shared.model)")
                 let merged = AIService.mergeCandidates(rule: candidates, ai: aiCands)
-                ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
+                try ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
                 candidates = merged
                 newlyAddedIndex = nil
                 state.toastMessage = "AI 已补充提取 \(aiCands.count) 项"
@@ -536,7 +535,7 @@ struct DocumentReviewSheet: View {
     }
 
     private func confirmAll() {
-        saveDrafts()
+        guard saveDrafts() else { return }
         var overrides: [Int: ParsedCandidate] = [:]
         for idx in candidates.indices {
             overrides[idx] = candidates[idx]

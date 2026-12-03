@@ -64,7 +64,7 @@ struct EncounterDetailView: View {
                                     Text(tag.name).font(.caption.weight(.medium))
                                     Button {
                                         tag.encounterIDs.removeAll { $0 == encounter.id }
-                                        try? context.save()
+                                        guard Persistence.save(context) else { return }
                                         state.toastMessage = "已解除「\(tag.name)」关联"
                                     } label: {
                                         Image(systemName: "xmark.circle.fill").font(.caption2)
@@ -84,22 +84,28 @@ struct EncounterDetailView: View {
             if !encObs.isEmpty {
                 Section("检验指标(\(encObs.count))") {
                     ForEach(encObs) { obs in
-                        HStack {
-                            Text(obs.indicator?.canonicalName ?? "指标").font(.subheadline)
-                            Spacer()
-                            Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")")
-                                .font(.subheadline.weight(.semibold)).monospacedDigit()
-                        }
+                        NavigationLink {
+                            IndicatorsView(member: encounter.member, initialIndicatorID: obs.indicator?.id)
+                                .navigationTitle(obs.indicator?.canonicalName ?? "指标趋势")
+                                .navigationBarHidden(false)
+                        } label: {
+                            HStack {
+                                Text(obs.indicator?.canonicalName ?? "指标").font(.subheadline)
+                                Spacer()
+                                Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")")
+                                    .font(.subheadline.weight(.semibold)).monospacedDigit()
+                            }
+                            }
                     }
                 }
             }
 
             if !encExpenses.isEmpty {
                 Section("费用汇总(\(encExpenses.count) 笔)") {
-                    let total = encExpenses.reduce(0) { $0 + ($1.totalCents ?? 0) }
-                    let selfPay = encExpenses.reduce(0) { $0 + ($1.selfPayCents ?? 0) }
-                    let insurance = encExpenses.reduce(0) { $0 + ($1.insurancePaidCents ?? 0) }
-                    let reimbursed = encExpenses.reduce(0) { $0 + ($1.reimbursedCents ?? 0) }
+                    let total = MoneyParser.sumCents(encExpenses.map(\.totalCents))
+                    let selfPay = MoneyParser.sumCents(encExpenses.map(\.selfPayCents))
+                    let insurance = MoneyParser.sumCents(encExpenses.map(\.insurancePaidCents))
+                    let reimbursed = MoneyParser.sumCents(encExpenses.map(\.reimbursedCents))
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                         VStack(alignment: .leading) {
                             Text("总费用").font(.caption).foregroundStyle(.secondary)
@@ -140,7 +146,7 @@ struct EncounterDetailView: View {
                     }
                     .swipeActions(edge: .trailing) {
                         Button("移回待整理") {
-                            ArchiveRepository(context: context).detachDocumentFromEncounter(doc)
+                            guard Persistence.perform(context, { try ArchiveRepository(context: context).detachDocumentFromEncounter(doc) }) else { return }
                             state.toastMessage = "单据及关联记录已移回待整理"
                         }
                         .tint(.orange)
@@ -156,7 +162,7 @@ struct EncounterDetailView: View {
                         HStack {
                             Button {
                                 t.isDone.toggle()
-                                try? context.save()
+                                guard Persistence.save(context) else { return }
                                 NotificationService.schedule(for: t)
                             } label: {
                                 Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle")
@@ -187,7 +193,7 @@ struct EncounterDetailView: View {
                                     encounter: encounter
                                 )
                                 context.insert(t)
-                                try? context.save()
+                                guard Persistence.save(context) else { return }
                                 NotificationService.schedule(for: t)
                                 newTodoTitle = ""
                                 showNewTodo = false
@@ -201,6 +207,7 @@ struct EncounterDetailView: View {
         }
         .appListBackground()
         .navigationTitle("\(encounter.encounterDate?.medicalDateString ?? "未定") \(encounter.hospital ?? "")")
+        .navigationBarHidden(false)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -223,7 +230,7 @@ struct EncounterDetailView: View {
                             ForEach(availableConditions) { tag in
                                 Button(tag.name) {
                                     tag.encounterIDs.append(encounter.id)
-                                    try? context.save()
+                                    guard Persistence.save(context) else { return }
                                 }
                             }
                         }
@@ -269,7 +276,7 @@ struct EncounterDetailView: View {
             Button("删除就诊", role: .destructive) {
                 for d in encounter.documents { d.encounter = nil }
                 context.delete(encounter)
-                try? context.save()
+                guard Persistence.save(context) else { return }
                 state.toastMessage = "就诊已删除，单据已回到待整理"
                 dismiss()
             }
@@ -350,6 +357,7 @@ struct EncounterEditSheet: View {
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
 
+    @State private var saved = false
     @State private var hasDate = true
     @State private var date = Date()
     @State private var hospital = ""
@@ -373,6 +381,7 @@ struct EncounterEditSheet: View {
                 TextField("诊断", text: $diagnosis)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(3...6)
                 Button("保存") {
+                    guard !saved else { return }
                     let enc = existing ?? Encounter(member: member)
                     if existing == nil { context.insert(enc) }
                     enc.encounterDate = hasDate ? date : nil
@@ -381,7 +390,8 @@ struct EncounterEditSheet: View {
                     enc.kind = kind
                     enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
                     enc.summaryText = summary.isEmpty ? nil : summary
-                    try? context.save()
+                    guard Persistence.save(context) else { return }
+                    saved = true
                     onDone()
                 }
             }

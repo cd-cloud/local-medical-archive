@@ -35,11 +35,6 @@ struct AdaptiveListBackground: ViewModifier {
     }
 }
 
-extension Date {
-    var medicalDateString: String {
-        CachedDateFormatters.formatMedicalDate(self)
-    }
-}
 
 struct BadgeView: View {
     let text: String

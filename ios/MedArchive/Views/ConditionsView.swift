@@ -23,9 +23,9 @@ struct ConditionsView: View {
                     TextField("添加疾病分类（如：高血压）", text: $newName)
                     Button("添加") {
                         guard !newName.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                        _ = ArchiveRepository(context: context).findOrCreateCondition(name: newName)
+                        guard Persistence.perform(context, { _ = try ArchiveRepository(context: context).findOrCreateCondition(name: newName) }) else { return }
                         newName = ""
-                        try? context.save()
+                        guard Persistence.save(context) else { return }
                     }
                 }
             }
@@ -43,7 +43,7 @@ struct ConditionsView: View {
             .onDelete { idxSet in
                 let active = conditions.filter(\.isActive)
                 for i in idxSet { context.delete(active[i]) }
-                try? context.save()
+                guard Persistence.save(context) else { return }
             }
         }
         .appListBackground()

@@ -13,19 +13,25 @@ struct MedArchiveApp: App {
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
             ActionItemRecord.self, ExpenseRecord.self,
         ])
+        #if DEBUG
         let inMemory = ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
+        #else
+        let inMemory = false
+        #endif
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory)
         do {
             let container = try ModelContainer(for: schema, configurations: [config])
             if !inMemory {
                 applyDatabaseFileProtection()
             }
+            #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-DemoMode") {
                 Task { @MainActor in
-                    ArchiveRepository(context: container.mainContext).loadDemoIfNeeded()
+                    Persistence.perform(container.mainContext) { try ArchiveRepository(context: container.mainContext).loadDemoIfNeeded() }
                     applyDatabaseFileProtection()
                 }
             }
+            #endif
             return container
         } catch {
             fatalError("无法初始化本地数据库: \(error)")
@@ -52,8 +58,18 @@ struct MedArchiveApp: App {
                 .environment(appState)
                 .tint(AppTheme.primary)
                 .task { @MainActor in
-                    ArchiveRepository(context: container.mainContext).ensureSeedIndicators()
+                    Persistence.perform(container.mainContext) { try ArchiveRepository(context: container.mainContext).ensureSeedIndicators() }
                     Self.applyDatabaseFileProtection()
+                    if !lockService.isLocked { DocumentIngestService.resumePending(context: container.mainContext) }
+                }
+                .alert("提示", isPresented: Binding(
+                    get: { PersistenceErrors.shared.message != nil },
+                    set: { if !$0 { PersistenceErrors.shared.message = nil } }
+                )) {
+                    Button("知道了", role: .cancel) { PersistenceErrors.shared.message = nil }
+                } message: { Text(PersistenceErrors.shared.message ?? "") }
+                .onChange(of: lockService.isLocked) { _, locked in
+                    if !locked { DocumentIngestService.resumePending(context: container.mainContext) }
                 }
                 .onOpenURL { url in
                     appState.pendingBackupURL = url
@@ -64,6 +80,7 @@ struct MedArchiveApp: App {
                             lockService.lock()
                         }
                     } else if newPhase == .active {
+                        if !lockService.isLocked { DocumentIngestService.resumePending(context: container.mainContext) }
                         let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
                             appState.pendingReviewBatchIDs = docs.map(\.id)
                             appState.selectedTab = .records
@@ -77,6 +94,9 @@ struct MedArchiveApp: App {
                             appState.toastMessage = "已接收 \(sharedCount) 份分享单据，正在归入「\(name)」并本机识别\(dupHint)"
                         } else if SharedInboxService.lastDuplicateCount > 0 {
                             appState.toastMessage = "分享的 \(SharedInboxService.lastDuplicateCount) 份原件已存在（单一原件库），已跳过重复导入"
+                        }
+                        if SharedInboxService.lastFailureCount > 0 {
+                            PersistenceErrors.shared.message = "有 \(SharedInboxService.lastFailureCount) 份分享文件未能入库，原件仍保留在投递箱。请检查手机空间后返回 App 重试。"
                         }
                         NotificationService.rescheduleAll(context: container.mainContext)
                     }

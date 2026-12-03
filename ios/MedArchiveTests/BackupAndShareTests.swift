@@ -81,8 +81,8 @@ struct BackupAndShareTests {
     @Test func encryptedBackupExportAndImportRoundTrip() throws {
         let c1 = try makeContainer()
         let repo1 = ArchiveRepository(context: c1.mainContext)
-        repo1.ensureSeedIndicators()
-        repo1.loadDemoIfNeeded()
+        try repo1.ensureSeedIndicators()
+        try repo1.loadDemoIfNeeded()
 
         let service1 = BackupService(context: c1.mainContext)
         let fileURL = try service1.exportBackup(password: "secret-pw-123")
@@ -130,12 +130,11 @@ struct BackupAndShareTests {
         #expect(exp.first?.totalCents == 12345)
     }
 
-    @Test func importsLiveDesktopExportedBackupWhenProvided() throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP"] != nil, "Optional live desktop backup requires LMA_LIVE_DESKTOP_BACKUP; tracked fixture is tested separately")) func importsLiveDesktopExportedBackupWhenProvided() throws {
         let password = ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP_PW"] ?? "portable-audit-pw"
         let path = ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP"]
             ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .appendingPathComponent("Fixtures/live-desktop-audit.lma-backup").path
-        guard FileManager.default.fileExists(atPath: path) else { return }
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
         let container = try makeContainer()
         let service = BackupService(context: container.mainContext)
@@ -214,11 +213,11 @@ struct BackupAndShareTests {
         let payload = Data("shared-original-\(UUID().uuidString)".utf8)
         let src = try makeContainer()
         let srcRepo = ArchiveRepository(context: src.mainContext)
-        srcRepo.ensureSeedIndicators()
+        try srcRepo.ensureSeedIndicators()
         let srcMember = FamilyMember(displayName: "妈妈", birthYear: 1958, notes: "青霉素过敏")
         src.mainContext.insert(srcMember)
         let srcDoc = try srcRepo.ingest(data: payload, originalFileName: "lab.pdf", mimeType: "application/pdf", member: srcMember)
-        let ind = srcRepo.findOrCreateIndicator(name: "肌酐")
+        let ind = try srcRepo.findOrCreateIndicator(name: "肌酐")
         src.mainContext.insert(ObservationRecord(
             member: srcMember, indicator: ind, observedAt: ArchiveRepository.parseISODate("2026-11-20")!,
             valueNumeric: 68.5, unit: "umol/L", document: srcDoc, isConfirmed: true

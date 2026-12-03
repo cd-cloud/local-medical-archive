@@ -32,6 +32,7 @@ build-backend = "hatchling.build"
 packages = ["app"]
 
 [tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 markers = [
     "contract: 归档适配器契约测试(同一套用例运行于 Fake 与 Paperless)",

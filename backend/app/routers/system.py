@@ -202,7 +202,10 @@ def export_portable_backup(body: PortableExportBody,
     from ..services import portable_backup
 
     password = body.password
-    content = portable_backup.export_portable(db, adapter, password=password)
+    try:
+        content = portable_backup.export_portable(db, adapter, password=password)
+    except portable_backup.PortableBackupError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     filename = f"local-medical-archive-{stamp}.lma-backup"
     audit(db, "portable_backup_export", detail={"encrypted": bool(password)})

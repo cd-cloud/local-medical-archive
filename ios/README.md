@@ -34,7 +34,7 @@ ios/
 │   └── PrivacyInfo.xcprivacy    # App Store 隐私清单(零数据收集、零追踪)
 ├── MedArchiveShare/             # iOS 分享扩展(微信/相册/文件直接分享入库)
 ├── MedArchiveTests/             # Swift Testing 单元、真实 OCR 与跨平台加密互通测试
-└── MedArchiveUITests/           # XCUITest 模拟器界面走查(首启引导、五大 Tab、成员与备份导出)
+└── MedArchiveUITests/           # XCUITest 模拟器界面走查(首启引导、三格底栏、手动就诊、成员与备份导出)
 ```
 
 ## 构建与测试
@@ -74,9 +74,24 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   面板保存后自动完成关闭;切回主 App 识别完成自动弹出校对页
 - [x] **`.lma-backup` 加密备份包导出/导入**:零依赖 ZIP 读写器 + 10 万轮 SHA-256 拉伸 +
   HKDF-SHA256 + AES-256-GCM,支持 AirDrop/文件 App/微信传输,支持「用其他应用打开 → 就诊档案」直接唤起解密导入,
-  并与电脑端 `lma-portable-v1` 双向互通
+  并与更新后的电脑端 v2 密码容器双向互通（继续读取旧 v1，JSON 负载仍为 v1）
 - [x] **本地复诊通知**(`UserNotifications`):待办截止当天上午 9 点纯本地提醒
 - [x] **可选 AI 识别与整理**:自填 OpenAI 兼容 API Key(存 Keychain)单张/自动提取与批量整理已归档就诊;
-  以及免 API Key「AI App 脱敏接力」(自动打码姓名/证件/电话/病历号后跳转 Kimi/豆包/ChatGPT 粘贴回填)
-- [x] 34 项 Swift Testing + 5 项 XCUITest 界面走查全部通过
+  以及免 API Key「AI App 脱敏接力」(尝试遮盖常见隐私字段，用户核对编辑并授权复制后跳转 AI App 粘贴回填)
+- 原生 Swift Testing 与 5 项 XCUITest 的当前结果以 `.xcresult` 为准；本轮受环境限制未运行成功，不能据历史测试宣布当前通过。可选真实桌面备份测试仅在设置 `LMA_LIVE_DESKTOP_BACKUP` 时启用，缺失时明确禁用。
 - [ ] App Store 截图与上架文案、TestFlight 内测
+
+## 修复后的核心流程与验证
+
+- 首次建档后可拍单据，也可直接「没有单据？记一次看病」；底部「+」也可添加就诊。
+- 单据识别失败保留原件、显示原因，支持重试或手动补录；中断任务在启动/回到前台后恢复。
+- 指标记录可回看原件与就诊；就诊详情中的指标可进入同一成员的趋势页。
+- 保存失败撤回未保存修改并提示，成功保存后才关闭表单或提示成功。
+- 参考范围、异常标记等改变会要求重新核对；复核后更新对应指标，不重复生成相同记录。
+- 密码备份加密全部原件；导入前检查全部文件与哈希。参见 [备份格式](../docs/portable-backup-format.md)。
+- API Key 绑定协议、主机及端口；改变服务地址会清除旧密钥绑定和外发授权。升级前未绑定地址的密钥需重新保存。
+
+在 macOS 可先执行 `bash scripts/verify_ios_core.sh` 验证生产核心逻辑；完整验证使用共享 Scheme `MedArchive`。
+CI 包含 Debug 原生测试、Release 编译和结果包上传。本轮完整 App 编译、截图、VoiceOver、权限弹窗、
+SwiftData 迁移、真机性能与签名发行仍需可用的 Xcode/Simulator/真机环境，不能用核心逻辑检查替代。
+详见 [本轮修复记录](../docs/remediation-2026-12-03.md)。

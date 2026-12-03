@@ -105,7 +105,7 @@ struct RootTabView: View {
     @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
 
     private enum PendingCaptureAction {
-        case scan, photos, pdf
+        case scan, photos, pdf, visit
     }
 
     @State private var showOnboarding = false
@@ -119,6 +119,7 @@ struct RootTabView: View {
     // 全局录入（拍照 / 相册 / PDF）与统一两步核对归档流程
     @State private var pendingCaptureAction: PendingCaptureAction?
     @State private var pendingReviewDocs: [MedicalDocument] = []
+    @State private var showManualEncounter = false
     @State private var showScanner = false
     @State private var showFileImporter = false
     @State private var showPhotoPicker = false
@@ -158,9 +159,9 @@ struct RootTabView: View {
                     HomeView(member: currentMember, onAddMember: { state.showAddMember = true })
                         .navigationDestination(for: RecordsDestination.self) { dest in
                             switch dest {
-                            case .inbox: InboxView(member: currentMember)
-                            case .search: GlobalSearchView(member: currentMember)
-                            case .todos: TodosView(member: currentMember)
+                            case .inbox: InboxView(member: currentMember).navigationBarHidden(false)
+                            case .search: GlobalSearchView(member: currentMember).navigationBarHidden(false)
+                            case .todos: TodosView(member: currentMember).navigationBarHidden(false)
                             case .encounter(let id):
                                 if let enc = allEncounters.first(where: { $0.id == id }) {
                                     EncounterDetailView(encounter: enc)
@@ -176,9 +177,9 @@ struct RootTabView: View {
                         .navigationDestination(for: MoreDestination.self) { dest in
                             switch dest {
                             case .conditions: ConditionsView(member: currentMember)
-                            case .todos: TodosView(member: currentMember)
+                            case .todos: TodosView(member: currentMember).navigationBarHidden(false)
                             case .expenses: ExpensesView(member: currentMember)
-                            case .search: GlobalSearchView(member: currentMember)
+                            case .search: GlobalSearchView(member: currentMember).navigationBarHidden(false)
                             case .aiOrganize: AIBatchOrganizeView(member: currentMember)
                             case .settings: SettingsView()
                             }
@@ -265,6 +266,8 @@ struct RootTabView: View {
                     showPhotoPicker = true
                 case .pdf:
                     showFileImporter = true
+                case .visit:
+                    showManualEncounter = true
                 }
             }) {
                 QuickCaptureSheet(
@@ -280,10 +283,24 @@ struct RootTabView: View {
                     onPDF: {
                         pendingCaptureAction = .pdf
                         state.showCaptureSheet = false
+                    },
+                    onManualVisit: {
+                        pendingCaptureAction = .visit
+                        state.showCaptureSheet = false
                     }
                 )
-                .presentationDetents([.height(320)])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showManualEncounter) {
+                if let member = currentMember {
+                    EncounterEditSheet(member: member) {
+                        showManualEncounter = false
+                        state.selectedTab = .records
+                        state.recordsSubTab = .encounters
+                        state.recordsPath = []
+                    }
+                }
             }
             .sheet(isPresented: $showScanner, onDismiss: {
                 state.isScannerActive = false
@@ -585,6 +602,9 @@ struct RootTabView: View {
     private func importBackupData(_ data: Data, password: String) {
         do {
             let count = try BackupService(context: context).importBackup(archiveData: data, password: password)
+            if let warning = BackupService.legacyPrivacyWarning(for: data) {
+                PersistenceErrors.shared.message = warning
+            }
             state.toastMessage = "备份导入完成，新增 \(count) 条记录"
         } catch {
             state.toastMessage = error.localizedDescription
@@ -592,7 +612,10 @@ struct RootTabView: View {
     }
 
     private func checkInitialOnboarding() {
-        if members.isEmpty && !ProcessInfo.processInfo.arguments.contains("-DemoMode") {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-DemoMode") { return }
+        #endif
+        if members.isEmpty {
             showOnboarding = true
         }
     }
@@ -672,6 +695,7 @@ struct MinimalBottomBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tab_records")
+                .accessibilityAddTraits(selectedTab == .records ? .isSelected : [])
 
                 Button(action: onTapPlus) {
                     ZStack {
@@ -687,7 +711,7 @@ struct MinimalBottomBar: View {
                     .padding(.vertical, 6)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("添加单据")
+                .accessibilityLabel("添加就诊或单据")
                 .accessibilityIdentifier("tab_add")
 
                 Button {
@@ -706,6 +730,7 @@ struct MinimalBottomBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tab_more")
+                .accessibilityAddTraits(selectedTab == .more ? .isSelected : [])
             }
             .padding(.horizontal, 12)
             .background(.ultraThinMaterial)
@@ -719,11 +744,13 @@ struct QuickCaptureSheet: View {
     let onScan: () -> Void
     let onPhotos: () -> Void
     let onPDF: () -> Void
+    let onManualVisit: () -> Void
 
     var body: some View {
+        ScrollView {
         VStack(spacing: 16) {
             VStack(spacing: 4) {
-                Text("记录新单据")
+                Text("添加就诊或单据")
                     .font(.headline)
                 if !memberName.isEmpty {
                     Text("将保存到「\(memberName)」的本机档案")
@@ -779,6 +806,14 @@ struct QuickCaptureSheet: View {
                 .buttonStyle(.plain)
             }
 
+            Button(action: onManualVisit) {
+                Label("记一次看病（没有单据也能记）", systemImage: "calendar.badge.plus")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("add_manual_visit")
+
             Label("微信里的报告可直接点「转发 → 其他应用打开」导入", systemImage: "lightbulb")
                 .font(.caption)
                 .foregroundStyle(AppTheme.secondary)
@@ -787,6 +822,8 @@ struct QuickCaptureSheet: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
+        .padding(.bottom, 20)
+        }
         .background(AppTheme.bg)
     }
 }
@@ -896,7 +933,8 @@ struct MemberSwitcher: View {
             .padding(.vertical, 6)
             .background(AppTheme.primarySoft, in: Capsule())
         }
-        .accessibilityLabel("切换家庭成员")
+        .accessibilityLabel("当前成员：\(current?.displayName ?? "未选择")，切换家庭成员")
+        .accessibilityIdentifier("member_switcher")
     }
 }
 
@@ -905,6 +943,7 @@ struct OnboardingSheet: View {
     var onCreated: (FamilyMember) -> Void
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
+    @State private var saved = false
     @State private var name = ""
     @State private var birthYear = ""
     @State private var notes = ""
@@ -996,14 +1035,14 @@ struct OnboardingSheet: View {
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
 
                     Button("先看看演示效果") {
-                        ArchiveRepository(context: context).loadDemoIfNeeded()
+                        guard Persistence.perform(context, { try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
                         onDone()
                     }
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                 }
 
-                Text("资料仅保存在您的手机里，不上传任何服务器；相机、照片与面容 ID 仅在您使用对应功能时才会询问授权。本软件不做诊断或用药建议。")
+                Text("资料默认仅保存在您的手机里；主动使用外部 AI 时，您确认的内容会发送到所选服务。相机、照片与面容 ID 仅在您使用对应功能时才会询问授权。本软件不做诊断或用药建议。")
                     .font(.caption2)
                     .foregroundStyle(AppTheme.secondary)
                     .multilineTextAlignment(.center)
@@ -1048,6 +1087,7 @@ struct OnboardingSheet: View {
     }
 
     private func create() {
+        guard !saved else { return }
         let trimmedYear = birthYear.trimmingCharacters(in: .whitespaces)
         let currentYear = Calendar.current.component(.year, from: Date())
         var year: Int?
@@ -1065,7 +1105,8 @@ struct OnboardingSheet: View {
             notes: trimmedNotes.isEmpty ? nil : trimmedNotes
         )
         context.insert(member)
-        try? context.save()
+        guard Persistence.save(context) else { return }
+        saved = true
         onCreated(member)
     }
 }

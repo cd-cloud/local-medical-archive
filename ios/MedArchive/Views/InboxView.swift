@@ -200,7 +200,7 @@ struct InboxView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.ink)
                         .lineLimit(1)
-                    Text("\(doc.kind?.label ?? "未分类") · \(reviewed ? "已核对" : (doc.isReady ? "待核对" : "识别中…"))")
+                    Text("\(doc.kind?.label ?? "未分类") · \(reviewed ? "已核对" : (doc.recognitionError != nil ? "识别未完成，点此处理" : (doc.isReady ? "待核对" : "识别中…")))")
                         .font(.caption)
                         .foregroundStyle(reviewed ? .green : .orange)
                 }

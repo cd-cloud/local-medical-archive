@@ -212,7 +212,10 @@ struct AIBatchOrganizeView: View {
                 .foregroundStyle(AppTheme.primary)
             HStack {
                 Button("采用并写入") {
-                    let added = ArchiveRepository(context: context).applyEncounterDraft(d, to: item.encounter)
+                    var added = 0
+                    guard Persistence.perform(context, {
+                        added = try ArchiveRepository(context: context).applyEncounterDraft(d, to: item.encounter)
+                    }) else { return }
                     reviewItems.removeAll { $0.id == item.id }
                     state.toastMessage = "已采用（新增/补全 \(added) 项记录）"
                 }

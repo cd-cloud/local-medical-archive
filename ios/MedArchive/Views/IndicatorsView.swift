@@ -4,6 +4,7 @@ import SwiftUI
 
 struct IndicatorsView: View {
     let member: FamilyMember?
+    var initialIndicatorID: UUID? = nil
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query(sort: \IndicatorDefinition.canonicalName) private var indicators: [IndicatorDefinition]
@@ -122,6 +123,7 @@ struct IndicatorsView: View {
         }
         .background(AppTheme.bg)
         .onAppear {
+            if let initialIndicatorID { state.selectedIndicatorID = initialIndicatorID }
             if state.selectedIndicatorID == nil || !memberIndicators.contains(where: { $0.id == state.selectedIndicatorID }) {
                 state.selectedIndicatorID = memberIndicators.first?.id
             }
@@ -153,12 +155,13 @@ struct IndicatorsView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(status == .high ? .red : status == .low ? .orange : AppTheme.ink)
                 Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
-                Image(systemName: "pencil.circle").font(.caption).foregroundStyle(AppTheme.primary)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.primary)
             }
             .foregroundStyle(AppTheme.ink)
             .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
+        .accessibilityHint("查看原始单据、对应就诊和编辑记录")
     }
 
     private enum AbnormalState { case normal, high, low }
@@ -275,31 +278,13 @@ private struct IndicatorUnitChart: View {
     }
 }
 
-/// 解析用户输入的指标结果:支持纯数值("7.2")、带不等号数值("<0.01", 保留数值与阈值文本)、以及纯文本("阴性")
-enum ObservationValueParser {
-    static func parse(_ raw: String) -> (numeric: Double?, text: String?) {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return (nil, nil) }
-        if let num = Double(trimmed) {
-            return (num, nil)
-        }
-        let prefixes: [Character] = ["<", ">", "≤", "≥"]
-        if let first = trimmed.first, prefixes.contains(first) {
-            let rest = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
-            if let num = Double(rest) {
-                return (num, trimmed)
-            }
-        }
-        return (nil, trimmed)
-    }
-}
-
 struct ObservationEntrySheet: View {
     let member: FamilyMember
     let indicators: [IndicatorDefinition]
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
 
+    @State private var saved = false
     @State private var indicatorID: UUID?
     @State private var date = Date()
     @State private var value = ""
@@ -320,16 +305,19 @@ struct ObservationEntrySheet: View {
                 TextField("参考下限", text: $refLow).keyboardType(.decimalPad)
                 TextField("参考上限", text: $refHigh).keyboardType(.decimalPad)
                 Button("保存") {
-                    let parsed = ObservationValueParser.parse(value)
-                    guard let ind = indicators.first(where: { $0.id == indicatorID }),
-                          parsed.numeric != nil || parsed.text != nil else { return }
-                    context.insert(ObservationRecord(
-                        member: member, indicator: ind, observedAt: date,
-                        valueNumeric: parsed.numeric, valueText: parsed.text,
-                        unit: unit.isEmpty ? nil : unit,
-                        referenceLow: Double(refLow), referenceHigh: Double(refHigh)
-                    ))
-                    try? context.save()
+                    guard !saved else { return }
+                    guard let ind = indicators.first(where: { $0.id == indicatorID }) else { return }
+                    guard Persistence.perform(context, {
+                        let parsed = try ObservationValueParser.validated(value, low: refLow, high: refHigh)
+                        context.insert(ObservationRecord(
+                            member: member, indicator: ind, observedAt: date,
+                            valueNumeric: parsed.numeric, valueText: parsed.text,
+                            unit: unit.isEmpty ? nil : unit,
+                            referenceLow: parsed.low, referenceHigh: parsed.high
+                        ))
+                        try Persistence.commit(context)
+                    }) else { return }
+                    saved = true
                     onDone()
                 }
                 .disabled(indicatorID == nil || value.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -367,6 +355,22 @@ struct ObservationEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("来源") {
+                    LabeledContent("医院 / 检验机构", value: obs.hospitalOrLab ?? "未填写")
+                    if let document = obs.document {
+                        NavigationLink {
+                            DocumentReviewSheet(session: ReviewSession(docs: [document], isBatchImport: false))
+                        } label: { Label("查看原始单据：\(document.title)", systemImage: "doc.text") }
+                    }
+                    if let encounter = obs.encounter {
+                        NavigationLink { EncounterDetailView(encounter: encounter) } label: {
+                            Label("查看这次就诊", systemImage: "calendar")
+                        }
+                    }
+                    if obs.document == nil && obs.encounter == nil {
+                        Text("手动录入，未关联原件或就诊").foregroundStyle(.secondary)
+                    }
+                }
                 Section(obs.indicator?.canonicalName ?? "指标记录") {
                     DatePicker("检测日期", selection: $date, displayedComponents: .date)
                     TextField("数值或文本结果", text: $value)
@@ -376,14 +380,16 @@ struct ObservationEditSheet: View {
                 }
                 Section {
                     Button("保存修改") {
-                        let parsed = ObservationValueParser.parse(value)
-                        obs.valueNumeric = parsed.numeric
-                        obs.valueText = parsed.text
-                        obs.observedAt = date
-                        obs.unit = unit.trimmingCharacters(in: .whitespaces).isEmpty ? nil : unit.trimmingCharacters(in: .whitespaces)
-                        obs.referenceLow = Double(refLow)
-                        obs.referenceHigh = Double(refHigh)
-                        try? context.save()
+                        guard Persistence.perform(context, {
+                            let parsed = try ObservationValueParser.validated(value, low: refLow, high: refHigh)
+                            obs.valueNumeric = parsed.numeric
+                            obs.valueText = parsed.text
+                            obs.observedAt = date
+                            obs.unit = unit.trimmingCharacters(in: .whitespaces).isEmpty ? nil : unit.trimmingCharacters(in: .whitespaces)
+                            obs.referenceLow = parsed.low
+                            obs.referenceHigh = parsed.high
+                            try Persistence.commit(context)
+                        }) else { return }
                         state.toastMessage = "指标记录已更新"
                         onDone()
                     }
@@ -392,12 +398,12 @@ struct ObservationEditSheet: View {
                 }
             }
             .appListBackground()
-            .navigationTitle("编辑指标记录")
+            .navigationTitle("指标记录与来源")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
             .confirmationDialog("确定删除这条指标记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     context.delete(obs)
-                    try? context.save()
+                    guard Persistence.save(context) else { return }
                     state.toastMessage = "记录已删除"
                     onDone()
                 }

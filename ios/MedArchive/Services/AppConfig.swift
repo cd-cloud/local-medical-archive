@@ -53,3 +53,9 @@ enum CachedDateFormatters {
         return backupStampFormatter.string(from: date)
     }
 }
+
+extension Date {
+    var medicalDateString: String {
+        CachedDateFormatters.formatMedicalDate(self)
+    }
+}

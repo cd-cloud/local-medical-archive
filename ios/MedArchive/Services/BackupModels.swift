@@ -131,7 +131,7 @@ struct BackupManifest: Codable, Sendable {
     var createdAt: String
     var appVersion: String
     var encrypted: Bool
-    var kdf: String?
-    var saltHex: String?
+    var kdf: String? = nil
+    var saltHex: String? = nil
     var documentsCount: Int
 }

@@ -494,9 +494,9 @@ function BackupCard({ info, onChanged }: {
       const fd = new FormData();
       fd.append("file", importFile);
       fd.append("password", importPw);
-      const r = await api.upload<{ documents_imported: number; records_imported: number }>(
+      const r = await api.upload<{ documents_imported: number; records_imported: number; warnings?: string[] }>(
         "/api/system/backup/import-portable", fd);
-      toast(`导入完成:新增 ${r.documents_imported} 份单据、${r.records_imported} 条记录`);
+      toast(`导入完成:新增 ${r.documents_imported} 份单据、${r.records_imported} 条记录${r.warnings?.length ? "。" + r.warnings.join("；") : ""}`);
       setImportFile(null);
       onChanged(await api.get<Member[]>("/api/members"));
     } catch (e) {

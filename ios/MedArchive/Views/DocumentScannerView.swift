@@ -57,7 +57,11 @@ struct DocumentScannerView: UIViewControllerRepresentable {
         nonisolated func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
             guard claimCompletion() else { return }
             let cancel = onCancel
-            Task { @MainActor in cancel() }
+            let message = error.localizedDescription
+            Task { @MainActor in
+                cancel()
+                PersistenceErrors.shared.message = "扫描未完成：\(message)。可改用相册或 PDF；如相机权限被拒绝，可到「我的 → 隐私锁与提醒 → 打开系统权限设置」恢复。"
+            }
         }
     }
 }

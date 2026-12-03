@@ -34,7 +34,7 @@ struct TodosView: View {
                         HStack(spacing: 12) {
                             Button {
                                 t.isDone.toggle()
-                                try? context.save()
+                                guard Persistence.save(context) else { return }
                                 NotificationService.schedule(for: t)
                             } label: {
                                 Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle")
@@ -72,7 +72,7 @@ struct TodosView: View {
                             NotificationService.cancel(for: todo.id)
                             context.delete(todo)
                         }
-                        try? context.save()
+                        guard Persistence.save(context) else { return }
                     }
                 }
             }
@@ -132,7 +132,7 @@ private struct NewTodoSheet: View {
                             dueDate: hasDue ? dueDate : nil
                         )
                         context.insert(todo)
-                        try? context.save()
+                        guard Persistence.save(context) else { return }
                         NotificationService.schedule(for: todo)
                         state.toastMessage = "待办已添加"
                         onDone()
@@ -206,7 +206,7 @@ struct TodoEditSheet: View {
                         todo.isDone = status == "done"
                         todo.isCancelled = status == "cancelled"
                         todo.instructionsText = instructions.trimmingCharacters(in: .whitespaces).isEmpty ? nil : instructions
-                        try? context.save()
+                        guard Persistence.save(context) else { return }
                         NotificationService.schedule(for: todo)
                         state.toastMessage = "待办已更新"
                         onDone()
@@ -215,7 +215,7 @@ struct TodoEditSheet: View {
                     Button("删除此待办", role: .destructive) {
                         NotificationService.cancel(for: todo.id)
                         context.delete(todo)
-                        try? context.save()
+                        guard Persistence.save(context) else { return }
                         state.toastMessage = "待办已删除"
                         onDone()
                     }

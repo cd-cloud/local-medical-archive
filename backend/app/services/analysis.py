@@ -9,10 +9,12 @@
 from __future__ import annotations
 
 import uuid
+import json
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
+from ..validation import validate_observation_values
 from ..adapters.analysis.base import AnalysisResult, DocumentReference, MedicalAnalysisAdapter
 from ..adapters.archive.base import DocumentArchiveAdapter
 from ..models import (
@@ -70,8 +72,9 @@ def candidate_fingerprint(cand: dict) -> str:
     if kind == "hospital":
         return f"hospital:{v.get('hospital') or ''}"
     if kind == "observation":
-        val = v.get("value_text") if v.get("value_text") not in (None, "") else v.get("value_numeric")
-        return f"obs:{v.get('name') or ''}|{'' if val is None else val}|{v.get('unit') or ''}"
+        fields = [v.get(key) for key in ("name", "value_numeric", "value_text", "unit",
+                                         "reference_low", "reference_high", "reference_text", "flag", "loinc")]
+        return "obs:" + json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
     if kind == "expense":
         return f"exp:{v.get('amount_yuan') or ''}|{v.get('self_pay_yuan') or ''}|{v.get('insurance_paid_yuan') or ''}"
     if kind == "condition_link":
@@ -237,6 +240,8 @@ def _apply_candidate(
         return {"updated": "document", "field": "hospital", "value": doc.hospital}
 
     if cand["kind"] == "observation":
+        validate_observation_values(value.get("value_numeric"), value.get("value_text"),
+                                    value.get("reference_low"), value.get("reference_high"))
         name = (value.get("name") or "").strip()
         if not name:
             raise ValueError("指标名不能为空")
@@ -274,9 +279,17 @@ def _apply_candidate(
             Observation.indicator_id == indicator.id,
             Observation.value_numeric == obs.value_numeric,
             Observation.value_text == obs.value_text,
+            Observation.unit == obs.unit,
             Observation.is_confirmed.is_(True),
         ).first()
         if existing_obs is not None:
+            # Only a fresh, explicit confirmation can apply a changed clinical reference.
+            existing_obs.reference_low = obs.reference_low
+            existing_obs.reference_high = obs.reference_high
+            existing_obs.reference_text = obs.reference_text
+            existing_obs.source_snippet = obs.source_snippet
+            existing_obs.confirmed_at = now
+            db.commit()
             return {"created": "observation", "id": existing_obs.id, "duplicate": True}
         db.add(obs)
         db.commit()
@@ -355,7 +368,12 @@ def _apply_candidate(
                     raise ValueError(f"金额格式不正确: {v}")
                 raw = raw.replace(",", "")
             try:
-                return int((Decimal(raw) * 100).quantize(Decimal("1")))
+                if not _re.fullmatch(r"\d+(?:\.\d{1,4})?", raw):
+                    raise ValueError("invalid amount")
+                cents = (Decimal(raw) * 100).quantize(Decimal("1"))
+                if not cents.is_finite() or not 0 <= cents <= 100_000_000_000:
+                    raise ValueError("amount out of range")
+                return int(cents)
             except (InvalidOperation, ValueError, TypeError):
                 raise ValueError(f"金额格式不正确: {v}") from None
 

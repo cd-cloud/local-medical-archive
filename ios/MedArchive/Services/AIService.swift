@@ -52,25 +52,26 @@ enum AIKeychainStore {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    static func save(_ key: String) {
+    @discardableResult
+    static func save(_ key: String) -> Bool {
         let base: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
         if key.isEmpty {
-            SecItemDelete(base as CFDictionary)
-            return
+            let status = SecItemDelete(base as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
         }
         let data = Data(key.utf8)
         let status = SecItemCopyMatching(base as CFDictionary, nil)
         if status == errSecSuccess {
-            SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            return SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecSuccess
         } else {
             var attrs = base
             attrs[kSecValueData as String] = data
             attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(attrs as CFDictionary, nil)
+            return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
         }
     }
 }
@@ -101,7 +102,13 @@ final class AISettingsStore {
         didSet { UserDefaults.standard.set(provider, forKey: "lma_ai_provider") }
     }
     var baseURL: String {
-        didSet { UserDefaults.standard.set(baseURL, forKey: "lma_ai_base_url") }
+        didSet {
+            if AIEndpointPolicy.origin(oldValue) != AIEndpointPolicy.origin(baseURL) {
+                clearAPIKey()
+                allowRemote = false
+            }
+            UserDefaults.standard.set(baseURL, forKey: "lma_ai_base_url")
+        }
     }
     var model: String {
         didSet { UserDefaults.standard.set(model, forKey: "lma_ai_model") }
@@ -126,45 +133,50 @@ final class AISettingsStore {
         autoExtractOnScan = d.bool(forKey: "lma_ai_auto_extract")
     }
 
-    func saveAPIKey(_ key: String) {
-        AIKeychainStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines))
+    @discardableResult
+    func saveAPIKey(_ key: String) -> Bool {
+        guard let origin = AIEndpointPolicy.origin(baseURL),
+              AIKeychainStore.save(key.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        UserDefaults.standard.set(origin, forKey: "lma_ai_key_origin")
         keyRevision += 1
+        return true
     }
 
-    func clearAPIKey() {
-        AIKeychainStore.save("")
+    @discardableResult
+    func clearAPIKey() -> Bool {
+        let removed = AIKeychainStore.save("")
+        UserDefaults.standard.removeObject(forKey: "lma_ai_key_origin")
         keyRevision += 1
+        if !removed { PersistenceErrors.shared.message = "旧密钥已停用，但钥匙串删除失败。请解锁设备后再次清除。" }
+        return removed
+    }
+
+    var apiKey: String {
+        guard let origin = AIEndpointPolicy.origin(baseURL),
+              UserDefaults.standard.string(forKey: "lma_ai_key_origin") == origin else { return "" }
+        return AIKeychainStore.load()
     }
 
     var hasAPIKey: Bool {
         _ = keyRevision
-        return !AIKeychainStore.load().isEmpty
+        return !apiKey.isEmpty
     }
 
     var maskedAPIKey: String {
         _ = keyRevision
-        let k = AIKeychainStore.load()
+        let k = apiKey
         if k.isEmpty { return "" }
         if k.count <= 6 { return "****" }
         return "\(k.prefix(3))****\(k.suffix(4))"
     }
 
     nonisolated static func isLocalEndpoint(_ raw: String) -> Bool {
-        guard let host = URL(string: raw)?.host?.lowercased(), !host.isEmpty else { return false }
-        if ["localhost", "127.0.0.1", "::1"].contains(host) || host.hasSuffix(".local") || host.hasSuffix(".internal") {
-            return true
-        }
-        if host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasPrefix("127.") { return true }
-        if host.hasPrefix("172.") {
-            let parts = host.split(separator: ".")
-            if parts.count > 1, let second = Int(parts[1]), (16...31).contains(second) { return true }
-        }
-        return false
+        AIEndpointPolicy.isLocal(raw)
     }
 
     nonisolated static func validate(baseURL: String, model: String, apiKey: String, allowRemote: Bool) throws {
         let url = baseURL.trimmingCharacters(in: .whitespaces)
-        guard !url.isEmpty else { throw AIConfigError.missingBaseURL }
+        guard AIEndpointPolicy.origin(url) != nil else { throw AIConfigError.missingBaseURL }
         guard !model.trimmingCharacters(in: .whitespaces).isEmpty else { throw AIConfigError.missingModel }
         if !Self.isLocalEndpoint(url) {
             guard allowRemote else { throw AIConfigError.remoteNotAuthorized }
@@ -348,7 +360,9 @@ struct AIService: Sendable {
 
     static func observationCandidate(_ o: AIDocumentExtraction.Obs, provider: String) -> ParsedCandidate? {
         let name = o.name?.trimmingCharacters(in: .whitespaces) ?? ""
-        guard !name.isEmpty, o.value_numeric != nil || !(o.value_text ?? "").isEmpty else { return nil }
+        guard !name.isEmpty, o.value_numeric != nil || !(o.value_text ?? "").isEmpty,
+              [o.value_numeric, o.reference_low, o.reference_high].allSatisfy({ $0?.isFinite != false }),
+              !(o.reference_low != nil && o.reference_high != nil && o.reference_low! > o.reference_high!) else { return nil }
         let seed = MedicalTextParser.matchIndicatorSeed(code: nil, name: name)
         var unit = o.unit?.trimmingCharacters(in: .whitespaces)
         if (unit == nil || unit?.isEmpty == true), let only = seed?.units.first, seed?.units.count == 1 {
@@ -431,7 +445,7 @@ struct AIService: Sendable {
         return try await chatJSON(
             system: system ?? Self.sharedPromptPack.system,
             prompt: prompt,
-            baseURL: s.baseURL, model: s.model, apiKey: AIKeychainStore.load(), allowRemote: s.allowRemote
+            baseURL: s.baseURL, model: s.model, apiKey: s.apiKey, allowRemote: s.allowRemote
         )
     }
 

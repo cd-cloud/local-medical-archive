@@ -136,8 +136,8 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
         case .date: return "date:\(dateString ?? "")"
         case .hospital: return "hospital:\(hospital ?? "")"
         case .observation:
-            let val = valueText ?? valueNumeric?.cleanNumberString ?? ""
-            return "obs:\(name ?? "")|\(val)|\(unit ?? "")"
+            let val = "\(valueNumeric.map(String.init(describing:)) ?? "")|\(valueText ?? "")"
+            return "obs:\(name ?? "")|\(val)|\(unit ?? "")|\(referenceLow.map(String.init(describing:)) ?? "")|\(referenceHigh.map(String.init(describing:)) ?? "")|\(referenceText ?? "")|\(flag ?? "")|\(loinc ?? "")"
         case .expense:
             return "exp:\(amountYuan ?? "")|\(selfPayYuan ?? "")|\(insurancePaidYuan ?? "")"
         case .conditionLink: return "cond:\(name ?? "")"
@@ -158,6 +158,8 @@ extension Double {
 }
 
 enum MoneyParser {
+    /// Per-entry limit: 1 billion yuan. Larger values must not wrap into plausible costs.
+    static let maximumCents = 100_000_000_000
     /// 元 → 整数分,禁止二进制浮点累计
     static func toCents(_ raw: String?) -> Int? {
         guard let raw else { return nil }
@@ -184,11 +186,28 @@ enum MoneyParser {
         var scaled = dec * 100
         var rounded = Decimal()
         NSDecimalRound(&rounded, &scaled, 0, .plain)
+        // Bound before converting: NSDecimalNumber.intValue silently wraps on overflow.
+        guard !rounded.isNaN, rounded >= 0, rounded <= Decimal(maximumCents) else { return nil }
         return NSDecimalNumber(decimal: rounded).intValue
+    }
+
+    /// Decimal totals also cover historical values near Int.max without trapping on addition.
+    static func sumCents(_ amounts: [Int?]) -> Decimal {
+        amounts.reduce(Decimal.zero) { $0 + Decimal($1 ?? 0) }
+    }
+
+    static func formatYuan(_ cents: Decimal) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator = false
+        formatter.minimumFractionDigits = 2
+        formatter.maximumFractionDigits = 2
+        return "¥" + (formatter.string(from: NSDecimalNumber(decimal: cents / 100)) ?? "—")
     }
 
     static func formatYuan(_ cents: Int?) -> String {
         guard let cents else { return "—" }
-        return String(format: "¥%.2f", Double(cents) / 100.0)
+        return formatYuan(Decimal(cents))
     }
 }

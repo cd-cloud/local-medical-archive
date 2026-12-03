@@ -37,8 +37,8 @@ struct ArchiveRepository {
 
     // MARK: - 字典
 
-    func ensureSeedIndicators() {
-        let existing = (try? context.fetch(FetchDescriptor<IndicatorDefinition>())) ?? []
+    func ensureSeedIndicators() throws {
+        let existing = try context.fetch(FetchDescriptor<IndicatorDefinition>())
         let existingNames = Set(existing.map { $0.canonicalName.lowercased() })
         var inserted = 0
         for seed in IndicatorCatalog.defaults {
@@ -61,13 +61,13 @@ struct ArchiveRepository {
             inserted += 1
         }
         if inserted > 0 || !existing.isEmpty {
-            try? context.save()
+            try Persistence.commit(context)
         }
     }
 
-    func findOrCreateIndicator(name rawName: String) -> IndicatorDefinition {
+    func findOrCreateIndicator(name rawName: String) throws -> IndicatorDefinition {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let all = (try? context.fetch(FetchDescriptor<IndicatorDefinition>())) ?? []
+        let all = try context.fetch(FetchDescriptor<IndicatorDefinition>())
         let folded = name.lowercased()
         if let exact = all.first(where: { $0.canonicalName.lowercased() == folded }) {
             if !exact.isActive { exact.isActive = true }
@@ -88,9 +88,9 @@ struct ArchiveRepository {
         return created
     }
 
-    func findOrCreateCondition(name rawName: String) -> ConditionTag {
+    func findOrCreateCondition(name rawName: String) throws -> ConditionTag {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let all = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        let all = try context.fetch(FetchDescriptor<ConditionTag>())
         if let existing = all.first(where: { $0.name.lowercased() == name.lowercased() }) {
             existing.isActive = true
             return existing
@@ -118,67 +118,68 @@ struct ArchiveRepository {
             originalFileName: originalFileName, mimeType: mimeType, sha256: digest
         )
         context.insert(doc)
-        try context.save()
+        try Persistence.commit(context)
         return doc
     }
 
-    func deleteDocument(_ doc: MedicalDocument) {
+    func deleteDocument(_ doc: MedicalDocument) throws {
         let digest = doc.sha256
         let stored = doc.storedFileName
         context.delete(doc)
-        try? context.save()
+        try Persistence.commit(context)
         if findDocumentBySHA256(digest) == nil {
             store.delete(storedFileName: stored)
         }
     }
 
     /// 删除家庭成员并级联清理其单据、就诊、指标、待办、费用与本地通知(单一原件库中仍被引用的原件保留)
-    func deleteMember(_ member: FamilyMember) {
+    func deleteMember(_ member: FamilyMember) throws {
         let encIDs = Set(member.encounters.map(\.id))
         let docIDs = Set(member.documents.map(\.id))
-        for todo in member.actionItems {
-            NotificationService.cancel(for: todo.id)
-        }
-        let allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        var notificationIDs = Set(member.actionItems.map(\.id))
+        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
         for obs in allObs where obs.member?.id == member.id || obs.encounter.map({ encIDs.contains($0.id) }) == true {
             context.delete(obs)
         }
-        let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
         for exp in allExp where exp.encounter.map({ encIDs.contains($0.id) }) == true
             || exp.document.map({ docIDs.contains($0.id) }) == true {
             context.delete(exp)
         }
-        let allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         for t in allTodos where t.member?.id == member.id || t.encounter.map({ encIDs.contains($0.id) }) == true {
-            NotificationService.cancel(for: t.id)
+            notificationIDs.insert(t.id)
             context.delete(t)
         }
-        for doc in member.documents {
-            deleteDocument(doc)
-        }
+        let originals = member.documents.map { ($0.sha256, $0.storedFileName) }
+        for doc in member.documents { context.delete(doc) }
         for enc in member.encounters {
             context.delete(enc)
         }
-        let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
         for tag in tags {
             tag.encounterIDs.removeAll { encIDs.contains($0) }
             tag.documentIDs.removeAll { docIDs.contains($0) }
         }
         context.delete(member)
-        try? context.save()
+        try Persistence.commit(context)
+        for id in notificationIDs { NotificationService.cancel(for: id) }
+        for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
+            store.delete(storedFileName: stored)
+        }
     }
 
     /// 将单据移回收件箱,并同步剥离其派生指标、费用与待办的就诊关联(与 Web 端行为一致)
-    func detachDocumentFromEncounter(_ doc: MedicalDocument) {
+    func detachDocumentFromEncounter(_ doc: MedicalDocument) throws {
         doc.encounter = nil
         let docID = doc.id
-        let allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
         for obs in allObs where obs.document?.id == docID { obs.encounter = nil }
-        let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
         for exp in allExp where exp.document?.id == docID { exp.encounter = nil }
-        let allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         for todo in allTodos where todo.sourceDocument?.id == docID { todo.encounter = nil }
-        try? context.save()
+        try Persistence.commit(context)
     }
 
     /// 合并两个属于同一成员的就诊:将 source 下所有单据、指标、费用、待办和疾病关联转移到 target 并删除 source
@@ -189,19 +190,19 @@ struct ArchiveRepository {
         for doc in source.documents {
             doc.encounter = target
         }
-        let allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
         for obs in allObs where obs.encounter?.id == source.id { obs.encounter = target }
-        let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
         for exp in allExp where exp.encounter?.id == source.id { exp.encounter = target }
-        let allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         for todo in allTodos where todo.encounter?.id == source.id { todo.encounter = target }
-        let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
         for tag in tags where tag.encounterIDs.contains(source.id) {
             tag.encounterIDs.removeAll { $0 == source.id }
             if !tag.encounterIDs.contains(target.id) { tag.encounterIDs.append(target.id) }
         }
         context.delete(source)
-        try context.save()
+        try Persistence.commit(context)
     }
 
     // MARK: - 一键整理
@@ -216,7 +217,7 @@ struct ArchiveRepository {
 
         let target: Encounter
         if let encID = draft.encounterID {
-            let all = (try? context.fetch(FetchDescriptor<Encounter>())) ?? []
+            let all = try context.fetch(FetchDescriptor<Encounter>())
             guard let found = all.first(where: { $0.id == encID && $0.member?.id == member.id }) else {
                 throw RepositoryError.memberRequired
             }
@@ -239,21 +240,21 @@ struct ArchiveRepository {
             if doc.documentDate == nil { doc.documentDate = target.encounterDate }
             if doc.hospital == nil { doc.hospital = target.hospital }
         }
-        let observations = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
         for obs in observations where obs.document.map({ docIDs.contains($0.id) }) ?? false {
             obs.encounter = target
             obs.member = member
         }
-        let expenses = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
         for exp in expenses where exp.document.map({ docIDs.contains($0.id) }) ?? false {
             exp.encounter = target
         }
-        let todos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        let todos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         for todo in todos where todo.sourceDocument.map({ docIDs.contains($0.id) }) ?? false {
             todo.encounter = target
             todo.member = member
         }
-        try context.save()
+        try Persistence.commit(context)
         return target
     }
 
@@ -261,7 +262,7 @@ struct ArchiveRepository {
 
     /// 保存新解析出的候选;若该单据此前已核对过,按内容指纹继承已确认与已忽略状态,
     /// 避免「重新识别」把人工驳回的错误项或已确认项重新丢回待办。
-    func saveCandidates(_ candidates: [ParsedCandidate], on doc: MedicalDocument) {
+    func saveCandidates(_ candidates: [ParsedCandidate], on doc: MedicalDocument) throws {
         let previous = self.candidates(of: doc)
         if !previous.isEmpty && (!doc.confirmedIndices.isEmpty || !doc.rejectedIndices.isEmpty) {
             let confirmedFPs = Set(doc.confirmedIndices.compactMap { i in previous.indices.contains(i) ? previous[i].fingerprint : nil })
@@ -286,14 +287,14 @@ struct ArchiveRepository {
             doc.confirmedIndices = []
             doc.rejectedIndices = []
         }
-        doc.candidatesData = try? JSONEncoder().encode(candidates)
-        try? context.save()
+        doc.candidatesData = try JSONEncoder().encode(candidates)
+        try Persistence.commit(context)
     }
 
     /// 仅保存用户在界面上手动修改后的候选草稿,不改变已确认/已忽略下标
-    func saveCandidateDrafts(_ candidates: [ParsedCandidate], on doc: MedicalDocument) {
-        doc.candidatesData = try? JSONEncoder().encode(candidates)
-        try? context.save()
+    func saveCandidateDrafts(_ candidates: [ParsedCandidate], on doc: MedicalDocument) throws {
+        doc.candidatesData = try JSONEncoder().encode(candidates)
+        try Persistence.commit(context)
     }
 
     func isReviewComplete(_ doc: MedicalDocument) -> Bool {
@@ -312,6 +313,7 @@ struct ArchiveRepository {
         guard list.indices.contains(index) else { return }
         if doc.confirmedIndices.contains(index) || doc.rejectedIndices.contains(index) { return }
         let cand = updated ?? list[index]
+        var scheduledTodo: ActionItemRecord?
 
         switch cand.kind {
         case .documentType:
@@ -331,13 +333,22 @@ struct ArchiveRepository {
             guard cand.valueNumeric != nil || !(cand.valueText ?? "").isEmpty else {
                 throw RepositoryError.missingValue
             }
-            let indicator = findOrCreateIndicator(name: cand.name ?? "未命名指标")
-            let allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
-            let exists = allObs.contains {
+            try ObservationValueParser.validate(numeric: cand.valueNumeric, text: cand.valueText,
+                                                low: cand.referenceLow, high: cand.referenceHigh)
+            let indicator = try findOrCreateIndicator(name: cand.name ?? "未命名指标")
+            let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
+            let existing = allObs.first {
                 $0.document?.id == doc.id && $0.indicator?.id == indicator.id
-                    && $0.valueNumeric == cand.valueNumeric && $0.valueText == cand.valueText && $0.isConfirmed
+                    && $0.valueNumeric == cand.valueNumeric && $0.valueText == cand.valueText
+                    && ($0.unit ?? "") == (cand.unit ?? "") && $0.isConfirmed
             }
-            if !exists {
+            if let existing {
+                // The user has reviewed the changed reference range again. Update, do not duplicate.
+                existing.referenceLow = cand.referenceLow
+                existing.referenceHigh = cand.referenceHigh
+                existing.referenceText = cand.referenceText
+                existing.sourceSnippet = cand.snippet
+            } else {
                 context.insert(ObservationRecord(
                     member: member, indicator: indicator,
                     observedAt: doc.documentDate ?? doc.createdAt,
@@ -354,7 +365,7 @@ struct ArchiveRepository {
             }
             let selfPay = try parseCentsStrict(cand.selfPayYuan)
             let insurance = try parseCentsStrict(cand.insurancePaidYuan)
-            let allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+            let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
             if let existing = allExp.first(where: {
                 $0.document?.id == doc.id && $0.totalCents == total && $0.isConfirmed
             }) {
@@ -369,7 +380,7 @@ struct ArchiveRepository {
             }
         case .conditionLink:
             guard let name = cand.name, !name.isEmpty else { return }
-            let tag = findOrCreateCondition(name: name)
+            let tag = try findOrCreateCondition(name: name)
             if !tag.documentIDs.contains(doc.id) { tag.documentIDs.append(doc.id) }
             if let encID = doc.encounter?.id, !tag.encounterIDs.contains(encID) {
                 tag.encounterIDs.append(encID)
@@ -380,7 +391,7 @@ struct ArchiveRepository {
             guard !title.isEmpty else { throw RepositoryError.missingValue }
             let due = cand.dateString.flatMap(Self.parseISODate)
             let kind = ActionKind(rawValue: cand.actionType ?? "") ?? .followup
-            let allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+            let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
             let exists = allTodos.contains {
                 $0.member?.id == member.id && $0.title == title
                     && $0.dueDate?.medicalDateString == due?.medicalDateString
@@ -392,17 +403,18 @@ struct ArchiveRepository {
                     sourceSnippet: cand.snippet, sourceType: cand.provider
                 )
                 context.insert(todo)
-                NotificationService.schedule(for: todo)
+                scheduledTodo = todo
             }
         }
         if updated != nil {
             var mutableList = list
             mutableList[index] = cand
-            doc.candidatesData = try? JSONEncoder().encode(mutableList)
+            doc.candidatesData = try JSONEncoder().encode(mutableList)
         }
         doc.confirmedIndices.append(index)
         doc.confirmedIndices.sort()
-        try context.save()
+        try Persistence.commit(context)
+        if let scheduledTodo { NotificationService.schedule(for: scheduledTodo) }
     }
 
     @discardableResult
@@ -427,10 +439,11 @@ struct ArchiveRepository {
 
     /// 应用经用户确认的 AI 就诊整理草稿:仅补全空缺字段,指标/费用/待办/疾病按内容幂等去重
     @discardableResult
-    func applyEncounterDraft(_ draft: AIEncounterDraft, to encounter: Encounter) -> Int {
+    func applyEncounterDraft(_ draft: AIEncounterDraft, to encounter: Encounter) throws -> Int {
         guard let member = encounter.member else { return 0 }
         var added = 0
         var touched = false
+        var scheduledTodos: [ActionItemRecord] = []
 
         if encounter.encounterDate == nil, let d = draft.encounter_date.flatMap(Self.parseISODate) {
             encounter.encounterDate = d
@@ -456,7 +469,7 @@ struct ArchiveRepository {
         for name in draft.conditions ?? [] {
             let cleaned = name.trimmingCharacters(in: .whitespaces)
             guard !cleaned.isEmpty else { continue }
-            let tag = findOrCreateCondition(name: cleaned)
+            let tag = try findOrCreateCondition(name: cleaned)
             if !tag.encounterIDs.contains(encounter.id) {
                 tag.encounterIDs.append(encounter.id)
                 added += 1
@@ -464,10 +477,10 @@ struct ArchiveRepository {
         }
 
         let obsDate = encounter.encounterDate ?? Date()
-        var allObs = (try? context.fetch(FetchDescriptor<ObservationRecord>())) ?? []
+        var allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
         for o in draft.observations ?? [] {
             guard let cand = AIService.observationCandidate(o, provider: "ai_confirmed") else { continue }
-            let indicator = findOrCreateIndicator(name: cand.name ?? "未命名指标")
+            let indicator = try findOrCreateIndicator(name: cand.name ?? "未命名指标")
             let valText = cand.valueText ?? ""
             let dup = allObs.contains {
                 $0.member?.id == member.id && $0.encounter?.id == encounter.id
@@ -489,7 +502,7 @@ struct ArchiveRepository {
             }
         }
 
-        var allExp = (try? context.fetch(FetchDescriptor<ExpenseRecord>())) ?? []
+        var allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
         for e in draft.expenses ?? [] {
             guard let totalStr = e.total_yuan, let totalCents = MoneyParser.toCents(totalStr) else { continue }
             let dup = allExp.contains { $0.encounter?.id == encounter.id && $0.totalCents == totalCents }
@@ -507,7 +520,7 @@ struct ArchiveRepository {
             }
         }
 
-        var allTodos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
+        var allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         for t in draft.action_items ?? [] {
             let title = t.title?.trimmingCharacters(in: .whitespaces) ?? ""
             guard !title.isEmpty else { continue }
@@ -524,7 +537,7 @@ struct ArchiveRepository {
                 )
                 context.insert(todo)
                 allTodos.append(todo)
-                NotificationService.schedule(for: todo)
+                scheduledTodos.append(todo)
                 added += 1
             }
         }
@@ -532,7 +545,8 @@ struct ArchiveRepository {
         if touched || added > 0 {
             encounter.sourceType = encounter.sourceType == "manual" ? "mixed" : "ai_confirmed"
         }
-        try? context.save()
+        try Persistence.commit(context)
+        for todo in scheduledTodos { NotificationService.schedule(for: todo) }
         return added
     }
 
@@ -560,8 +574,8 @@ struct ArchiveRepository {
 
     // MARK: - 虚构演示数据
 
-    func loadDemoIfNeeded() {
-        let members = (try? context.fetch(FetchDescriptor<FamilyMember>())) ?? []
+    func loadDemoIfNeeded() throws {
+        let members = try context.fetch(FetchDescriptor<FamilyMember>())
         guard !members.contains(where: { $0.notes == "虚构演示数据" }) else { return }
         let m = FamilyMember(displayName: "妈妈(演示)", birthYear: 1958, notes: "虚构演示数据")
         context.insert(m)
@@ -571,8 +585,8 @@ struct ArchiveRepository {
             diagnosisText: "2型糖尿病; 高血压2级", summaryText: "口干多饮 2 月余,规律服药,3 个月后复查糖化血红蛋白。"
         )
         context.insert(enc)
-        let hba1c = findOrCreateIndicator(name: "糖化血红蛋白")
-        let glu = findOrCreateIndicator(name: "空腹血糖")
+        let hba1c = try findOrCreateIndicator(name: "糖化血红蛋白")
+        let glu = try findOrCreateIndicator(name: "空腹血糖")
         context.insert(ObservationRecord(
             member: m, indicator: hba1c, observedAt: Self.parseISODate("2026-05-12")!,
             valueNumeric: 6.9, unit: "%", referenceLow: 4.0, referenceHigh: 6.0,
@@ -597,37 +611,35 @@ struct ArchiveRepository {
             member: m, title: "3 个月后复查糖化血红蛋白与肾功能", kind: .exam,
             dueDate: Self.parseISODate("2027-02-20"), encounter: enc
         ))
-        let t1 = findOrCreateCondition(name: "2型糖尿病")
-        let t2 = findOrCreateCondition(name: "高血压")
+        let t1 = try findOrCreateCondition(name: "2型糖尿病")
+        let t2 = try findOrCreateCondition(name: "高血压")
         t1.encounterIDs.append(enc.id)
         t2.encounterIDs.append(enc.id)
-        try? context.save()
+        try Persistence.commit(context)
     }
 
-    func clearDemoData() {
-        let members = (try? context.fetch(FetchDescriptor<FamilyMember>())) ?? []
+    func clearDemoData() throws {
+        let members = try context.fetch(FetchDescriptor<FamilyMember>())
         let demoMembers = members.filter { $0.notes == "虚构演示数据" }
         guard !demoMembers.isEmpty else { return }
         let demoEncIDs = Set(demoMembers.flatMap { $0.encounters.map(\.id) })
         let demoDocs = demoMembers.flatMap { $0.documents }
         let demoDocIDs = Set(demoDocs.map(\.id))
         let store = DocumentStore()
-        for doc in demoDocs {
-            store.delete(storedFileName: doc.storedFileName)
-            context.delete(doc)
-        }
-        for m in demoMembers {
-            for todo in m.actionItems {
-                NotificationService.cancel(for: todo.id)
-            }
-            context.delete(m)
-        }
-        let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        let originals = demoDocs.map { ($0.sha256, $0.storedFileName) }
+        for doc in demoDocs { context.delete(doc) }
+        let notificationIDs = demoMembers.flatMap { $0.actionItems.map(\.id) }
+        for m in demoMembers { context.delete(m) }
+        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
         for tag in tags {
             tag.encounterIDs.removeAll { demoEncIDs.contains($0) }
             tag.documentIDs.removeAll { demoDocIDs.contains($0) }
         }
-        try? context.save()
+        try Persistence.commit(context)
+        for id in notificationIDs { NotificationService.cancel(for: id) }
+        for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
+            store.delete(storedFileName: stored)
+        }
     }
 }
 

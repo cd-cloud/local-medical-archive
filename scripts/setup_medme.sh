@@ -14,6 +14,12 @@ if [ ! -d "$SRC/.git" ]; then
   git -C "$SRC" checkout "$MEDME_COMMIT"
 fi
 
+if [ "$(git -C "$SRC" rev-parse HEAD)" != "$MEDME_COMMIT" ] ||
+   [ -n "$(git -C "$SRC" status --porcelain)" ]; then
+  echo "MedMe 源码与固定提交不一致或工作区有修改，已停止构建。请保留本地修改后恢复到 $MEDME_COMMIT。" >&2
+  exit 1
+fi
+
 export RUSTUP_HOME="$TOOLS/rustup" CARGO_HOME="$TOOLS/cargo"
 export PATH="$CARGO_HOME/bin:$PATH"
 if ! command -v cargo >/dev/null; then
@@ -23,5 +29,5 @@ if ! command -v cargo >/dev/null; then
 fi
 
 echo "构建 medme-parse-bridge…"
-cargo build --release --manifest-path "$ROOT/bridge/medme-parse/Cargo.toml"
+cargo build --locked --release --manifest-path "$ROOT/bridge/medme-parse/Cargo.toml"
 echo "完成: $ROOT/bridge/medme-parse/target/release/medme-parse-bridge"

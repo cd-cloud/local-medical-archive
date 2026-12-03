@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from ..auth import audit, require_auth
 from ..db import get_db
 from ..models import DocumentRef, Indicator, IndicatorCategory, Observation
+from ..validation import validate_observation_values
 
 router = APIRouter(prefix="/api", tags=["indicators"])
 
@@ -174,6 +175,13 @@ class ObservationBody(BaseModel):
     source_snippet: str | None = None
 
 
+def _validate_observation_values(numeric, text, low, high):
+    try:
+        validate_observation_values(numeric, text, low, high)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
 def obs_to_dict(o: Observation) -> dict:
     return {
         "id": o.id,
@@ -243,6 +251,7 @@ def _validate_observation_refs(db: Session, member_id: str, indicator_id: str,
 @router.post("/observations", status_code=201)
 def create_observation(body: ObservationBody, db: Session = Depends(get_db),
                        _=Depends(require_auth)):
+    _validate_observation_values(body.value_numeric, body.value_text, body.reference_low, body.reference_high)
     if body.value_numeric is None and not body.value_text:
         raise HTTPException(status_code=400, detail="数值与文本结果至少需要一个")
     _validate_observation_refs(db, body.member_id, body.indicator_id,
@@ -272,6 +281,8 @@ def update_observation(obs_id: str, body: ObservationBody, db: Session = Depends
     updates = body.model_dump(exclude_unset=True)
     value_numeric = updates.get("value_numeric", o.value_numeric)
     value_text = updates.get("value_text", o.value_text)
+    _validate_observation_values(value_numeric, value_text,
+        updates.get("reference_low", o.reference_low), updates.get("reference_high", o.reference_high))
     if value_numeric is None and not value_text:
         raise HTTPException(status_code=400, detail="数值与文本结果至少需要一个")
     _validate_observation_refs(

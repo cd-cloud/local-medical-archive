@@ -3,22 +3,6 @@ import Foundation
 import Security
 import SwiftData
 
-enum BackupError: Error, LocalizedError {
-    case wrongPassword
-    case missingPayload
-    case unsupportedFormat
-    case checksumMismatch
-
-    var errorDescription: String? {
-        switch self {
-        case .wrongPassword: "备份密码不正确或文件已损坏"
-        case .missingPayload: "备份包中缺少档案数据文件"
-        case .unsupportedFormat: "不支持的备份包版本"
-        case .checksumMismatch: "备份包校验和不匹配,文件可能已损坏"
-        }
-    }
-}
-
 @MainActor
 struct BackupService {
     let context: ModelContext
@@ -116,44 +100,19 @@ struct BackupService {
         encoder.outputFormatting = [.sortedKeys]
         let jsonData = try encoder.encode(payload)
 
-        var entries: [(name: String, data: Data)] = []
-        var saltHex: String?
-        let isEncrypted = !password.isEmpty
-        if isEncrypted {
-            var salt = Data(count: 16)
-            _ = salt.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
-            let key = Self.deriveKey(password: password, salt: salt)
-            let sealed = try AES.GCM.seal(jsonData, using: key)
-            guard let combined = sealed.combined else { throw BackupError.wrongPassword }
-            entries.append(("data.enc", combined))
-            saltHex = salt.map { String(format: "%02x", $0) }.joined()
-        } else {
-            entries.append(("data.json", jsonData))
-        }
-
-        var copiedOriginals = Set<String>()
+        var originals: [String: Data] = [:]
         for doc in documents {
-            if copiedOriginals.insert(doc.storedFileName).inserted,
-               let fileData = store.data(for: doc.storedFileName) {
-                entries.append(("originals/\(doc.storedFileName)", fileData))
-            }
+            guard let data = store.data(for: doc.storedFileName),
+                  store.sha256(of: data) == doc.sha256 else { throw BackupError.missingOriginal }
+            originals["originals/\(doc.storedFileName)"] = data
         }
-
-        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.2"
         let manifest = BackupManifest(
-            format: PortableBackup.currentFormat, createdAt: now, appVersion: appVersion,
-            encrypted: isEncrypted, kdf: isEncrypted ? "HKDF-SHA256-128bit-info-lma-backup-v1" : nil,
-            saltHex: saltHex, documentsCount: documents.count
+            format: PortableBackup.currentFormat, createdAt: now,
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.15",
+            encrypted: !password.isEmpty, documentsCount: documents.count
         )
-        let manifestData = try encoder.encode(manifest)
-        entries.append(("manifest.json", manifestData))
-
-        let checksumLines = entries.map { entry in
-            "\(store.sha256(of: entry.data))  \(entry.name)"
-        }.joined(separator: "\n") + "\n"
-        entries.append(("checksums.txt", Data(checksumLines.utf8)))
-
-        let zipData = try ZipArchive.write(entries: entries)
+        let zipData = try BackupArchiveCodec.encode(payload: jsonData, originals: originals,
+                                                  password: password, manifest: manifest)
         let stamp = CachedDateFormatters.formatBackupStamp(Date())
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent("就诊档案备份-\(stamp).lma-backup")
         try zipData.write(to: dest, options: [.atomic, .completeFileProtection])
@@ -163,52 +122,37 @@ struct BackupService {
     // MARK: - 导入(幂等合并)
 
     static func needsPassword(for archiveData: Data) -> Bool {
-        guard let files = try? ZipArchive.read(data: archiveData),
-              let manifestData = files["manifest.json"],
-              let manifest = try? JSONDecoder().decode(BackupManifest.self, from: manifestData) else {
-            return false
-        }
-        return manifest.encrypted
+        BackupArchiveCodec.needsPassword(archiveData)
+    }
+
+    static func legacyPrivacyWarning(for data: Data) -> String? {
+        BackupArchiveCodec.legacyPrivacyWarning(for: data)
     }
 
     @discardableResult
     func importBackup(archiveData: Data, password: String) throws -> Int {
-        let files = try ZipArchive.read(data: archiveData)
-        // 校验完整性
-        if let checksumsRaw = files["checksums.txt"].flatMap({ String(data: $0, encoding: .utf8) }) {
-            for line in checksumsRaw.split(separator: "\n") {
-                let parts = line.split(separator: " ", omittingEmptySubsequences: true)
-                guard parts.count >= 2 else { continue }
-                let rel = String(parts.last!)
-                if let content = files[rel], store.sha256(of: content) != String(parts[0]) {
-                    throw BackupError.checksumMismatch
-                }
-            }
-        }
-
-        let jsonData: Data
-        if let enc = files["data.enc"] {
-            guard let manifestData = files["manifest.json"],
-                  let manifest = try? JSONDecoder().decode(BackupManifest.self, from: manifestData),
-                  let saltHex = manifest.saltHex, let salt = Data(hexString: saltHex), !password.isEmpty else {
-                throw BackupError.wrongPassword
-            }
-            let key = Self.deriveKey(password: password, salt: salt)
-            do {
-                let box = try AES.GCM.SealedBox(combined: enc)
-                jsonData = try AES.GCM.open(box, using: key)
-            } catch {
-                throw BackupError.wrongPassword
-            }
-        } else if let plain = files["data.json"] {
-            jsonData = plain
-        } else {
-            throw BackupError.missingPayload
-        }
-
-        let backup = try JSONDecoder().decode(PortableBackup.self, from: jsonData)
+        let opened = try BackupArchiveCodec.decode(archiveData, password: password)
+        let files = opened.files
+        let backup = try JSONDecoder().decode(PortableBackup.self, from: opened.payload)
         guard backup.format == PortableBackup.currentFormat else { throw BackupError.unsupportedFormat }
+        // Validate the complete package before mutating the SwiftData context.
+        for dto in backup.documents {
+            let name = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
+            guard let data = files[name] else { throw BackupError.missingOriginal }
+            if !dto.sha256.isEmpty && store.sha256(of: data) != dto.sha256 { throw BackupError.checksumMismatch }
+        }
 
+        for dto in backup.observations {
+            try ObservationValueParser.validate(numeric: dto.valueNumeric, text: dto.valueText,
+                                                low: dto.referenceLow, high: dto.referenceHigh)
+        }
+        for dto in backup.expenses {
+            for amount in [dto.totalAmountCents, dto.selfPayAmountCents, dto.insurancePaidAmountCents, dto.reimbursedAmountCents].compactMap({ $0 }) {
+                guard (0...MoneyParser.maximumCents).contains(amount) else { throw RepositoryError.invalidAmount("超出支持范围") }
+            }
+        }
+        var completed = false
+        defer { if !completed { context.rollback() } }
         // 预取现有数据建立去重索引
         let existingMembers = try context.fetch(FetchDescriptor<FamilyMember>())
         let existingEncounters = try context.fetch(FetchDescriptor<Encounter>())
@@ -314,7 +258,7 @@ struct BackupService {
                 continue
             }
             let fileKey = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
-            guard let fileData = files[fileKey] else { continue }
+            guard let fileData = files[fileKey] else { throw BackupError.missingOriginal }
             let digest = dto.sha256.isEmpty ? store.sha256(of: fileData) : dto.sha256
             let stored = (fileKey as NSString).lastPathComponent
             let dest = store.url(for: stored)
@@ -448,38 +392,13 @@ struct BackupService {
             imported += 1
         }
 
-        try context.save()
+        try Persistence.commit(context)
+        completed = true
         return imported
     }
 
-    // MARK: - 密钥派生
-
+    // Preserved for existing cross-platform fixtures.
     static func deriveKey(password: String, salt: Data) -> SymmetricKey {
-        // HKDF-SHA256(输入口令经 100,000 轮 SHA256 迭代拉伸,抗离线暴力破解)
-        var material = SHA256.hash(data: Data(password.utf8))
-        for _ in 0..<100_000 {
-            material = SHA256.hash(data: Data(material) + salt)
-        }
-        return HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: Data(material)),
-            salt: salt,
-            info: Data("lma-backup-v1".utf8),
-            outputByteCount: 32
-        )
-    }
-}
-
-private extension Data {
-    init?(hexString: String) {
-        guard hexString.count % 2 == 0 else { return nil }
-        var data = Data(capacity: hexString.count / 2)
-        var idx = hexString.startIndex
-        while idx < hexString.endIndex {
-            let next = hexString.index(idx, offsetBy: 2)
-            guard let byte = UInt8(hexString[idx..<next], radix: 16) else { return nil }
-            data.append(byte)
-            idx = next
-        }
-        self = data
+        BackupArchiveCodec.deriveKey(password: password, salt: salt)
     }
 }

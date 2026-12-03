@@ -44,3 +44,48 @@ jobs:
       - name: Type check & production build
         working-directory: frontend
         run: npm run build
+
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: macOS production core regression checks
+        run: bash scripts/verify_ios_core.sh
+      - name: Select an available iPhone simulator
+        run: |
+          python3 - <<'PYDEVICE'
+          import json, os, subprocess
+          devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))["devices"]
+          candidates = [d for runtime, rows in devices.items() if "iOS" in runtime
+                        for d in rows if d.get("isAvailable") and d["name"].startswith("iPhone")]
+          if not candidates:
+              raise SystemExit("No available iPhone runtime: native tests cannot be verified")
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              output.write("LMA_SIMULATOR_ID=" + candidates[0]["udid"] + "\n")
+          PYDEVICE
+      - name: Debug build and native unit/UI tests
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+            -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
+            -resultBundlePath artifacts/ios-tests.xcresult CODE_SIGNING_ALLOWED=NO test \
+            2>&1 | tee ios-tests.log
+      - name: Release compilation without signing
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+            -configuration Release -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee ios-release.log
+      - name: Preserve native results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-verification
+          path: |
+            artifacts/
+            ios-tests.log
+            ios-release.log

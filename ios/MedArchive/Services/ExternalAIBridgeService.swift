@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 
 /// 免 API Key 的「AI App 接力识别」工具:
-/// 1) 复制前自动脱敏患者隐私信息; 2) 打包与 API 模式一致的结构化提取指令;
+/// 1) 复制前尝试遮盖常见隐私字段，供用户核对; 2) 打包与 API 模式一致的结构化提取指令;
 /// 3) 解析用户从 Kimi / 豆包 / ChatGPT 等消费级 App 复制回来的 JSON 回复。
 enum ExternalAIBridgeService {
     struct InstalledApp: Identifiable, Sendable {
@@ -33,39 +33,7 @@ enum ExternalAIBridgeService {
         }
     }
 
-    private static func replaceRegex(_ pattern: String, in text: String, template: String) -> String {
-        guard let rx = try? NSRegularExpression(pattern: pattern) else { return text }
-        let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        return rx.stringByReplacingMatches(in: text, range: range, withTemplate: template)
-    }
-
-    /// 脱敏规则:隐藏患者姓名、18位身份证号、手机号、>=7位的病历号/条码号/票据号;
-    /// 保留日期、医院、科室、指标名、数值、单位、参考区间与费用金额。
-    static func deidentify(_ text: String) -> String {
-        var s = text
-        // 1. 身份证(18位)
-        s = replaceRegex(#"\b\d{17}[\dXx]\b"#, in: s, template: "[证件号已隐藏]")
-        // 2. 手机号
-        s = replaceRegex(#"\b1[3-9]\d{9}\b"#, in: s, template: "[电话已隐藏]")
-        // 3. 患者姓名(匹配"姓名/患者姓名/病人姓名/患者"标签后的2~4个汉字,避免误伤"送检医生"等)
-        s = replaceRegex(
-            #"((?:患者姓名|病人姓名|姓名|患者)\s*[:：]\s*)[\p{Han}·]{2,4}"#,
-            in: s,
-            template: "$1***"
-        )
-        s = replaceRegex(
-            #"((?:患者姓名|病人姓名|姓名)\s+)[\p{Han}·]{2,4}(?=\s|$)"#,
-            in: s,
-            template: "$1***"
-        )
-        // 4. >=7位的长数字编号(病历号/门诊号/条码号/发票号码等),但保留8位有效日期(如 20230320)
-        s = replaceRegex(
-            #"(?<![\d])(?!(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?![\d]))\d{7,}"#,
-            in: s,
-            template: "[编号已隐藏]"
-        )
-        return s
-    }
+    static func deidentify(_ text: String) -> String { TextRedactor.deidentify(text) }
 
     static func buildDocumentPrompt(ocrText: String) -> String {
         let pack = AIService.sharedPromptPack

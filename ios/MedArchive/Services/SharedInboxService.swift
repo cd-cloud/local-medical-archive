@@ -21,11 +21,14 @@ enum SharedInboxService {
 
     static var lastTargetMemberName: String?
     static var lastDuplicateCount: Int = 0
+    static var lastFailureCount: Int = 0
 
     @discardableResult
-    static func drain(inboxDirectory: URL?, into context: ModelContext) -> [MedicalDocument] {
+    static func drain(inboxDirectory: URL?, into context: ModelContext,
+                      ingest: ((Data, String, String, FamilyMember) throws -> MedicalDocument)? = nil) -> [MedicalDocument] {
         lastTargetMemberName = nil
         lastDuplicateCount = 0
+        lastFailureCount = 0
         guard let dir = inboxDirectory else { return [] }
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
@@ -41,19 +44,26 @@ enum SharedInboxService {
         var imported: [MedicalDocument] = []
         for metaURL in files where metaURL.pathExtension == "json" {
             guard let metaData = try? Data(contentsOf: metaURL),
-                  let item = try? JSONDecoder().decode(SharedInboxItem.self, from: metaData) else { continue }
+                  let item = try? JSONDecoder().decode(SharedInboxItem.self, from: metaData),
+                  UUID(uuidString: item.id) != nil else { lastFailureCount += 1; continue }
             let binURL = dir.appendingPathComponent("\(item.id).bin")
-            guard let payload = try? Data(contentsOf: binURL) else { continue }
+            guard let payload = try? Data(contentsOf: binURL) else { lastFailureCount += 1; continue }
             do {
-                let doc = try repo.ingest(
-                    data: payload, originalFileName: item.originalFileName,
-                    mimeType: item.mimeType, member: defaultMember
-                )
+                let doc: MedicalDocument
+                if let ingest {
+                    doc = try ingest(payload, item.originalFileName, item.mimeType, defaultMember)
+                } else {
+                    doc = try repo.ingest(data: payload, originalFileName: item.originalFileName,
+                                          mimeType: item.mimeType, member: defaultMember)
+                }
                 imported.append(doc)
             } catch RepositoryError.duplicateDocument {
                 lastDuplicateCount += 1
             } catch {
-                // 其他异常忽略单条,不阻断同批其余文件
+                // Retain both files for the next foreground retry. Never acknowledge a failed write.
+                context.rollback()
+                lastFailureCount += 1
+                continue
             }
             try? fm.removeItem(at: binURL)
             try? fm.removeItem(at: metaURL)

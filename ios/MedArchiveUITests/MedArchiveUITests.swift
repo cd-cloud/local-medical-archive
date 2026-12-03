@@ -31,6 +31,11 @@ final class MedArchiveUITests: XCTestCase {
 
         // 新用户进入后应直接看到极简空态聚焦引导与单一主按钮，而非一堆 0 仪表盘
         XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 3))
+        let manual = app.buttons["empty_manual_visit"]
+        XCTAssertTrue(manual.exists)
+        manual.tap()
+        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 3))
+        app.buttons["取消"].tap()
     }
 
     func testMinimalThreeSlotNavigationAndQuickCaptureSheet() {
@@ -40,16 +45,17 @@ final class MedArchiveUITests: XCTestCase {
         let addBtn = app.buttons["tab_add"]
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
         addBtn.tap()
-        XCTAssertTrue(app.staticTexts["记录新单据"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["添加就诊或单据"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍照扫描单据'")).firstMatch.exists)
         XCTAssertTrue(app.buttons["从相册选图"].exists)
         XCTAssertTrue(app.buttons["导入 PDF"].exists)
+        XCTAssertTrue(app.buttons["add_manual_visit"].exists)
         // 等待半屏卡片完全展开后再下滑关闭
         let grabber = app.buttons["表单控制柄"]
         if grabber.waitForExistence(timeout: 2) {
             grabber.tap()
         } else {
-            app.staticTexts["记录新单据"].swipeDown()
+            app.staticTexts["添加就诊或单据"].swipeDown()
         }
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
 
@@ -77,7 +83,7 @@ final class MedArchiveUITests: XCTestCase {
 
     func testAddAndSwitchMemberAcrossTabs() {
         let app = launchApp(extraArgs: ["-DemoMode"])
-        let switcher = app.buttons["切换家庭成员"].firstMatch
+        let switcher = app.buttons["member_switcher"].firstMatch
         XCTAssertTrue(switcher.waitForExistence(timeout: 5))
         // 等待演示成员加载完成(顶栏出现成员胶囊)
         XCTAssertTrue(switcher.label.contains("切换家庭成员") || switcher.waitForExistence(timeout: 3))
