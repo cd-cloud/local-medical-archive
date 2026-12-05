@@ -4,7 +4,7 @@ import XCTest
 final class MedArchiveUITests: XCTestCase {
     private func launchApp(extraArgs: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore", "-DisableScreenshotSense"] + extraArgs
+        app.launchArguments = ["-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock", "-DisableCoachMark"] + extraArgs
         app.launch()
         return app
     }
@@ -17,6 +17,17 @@ final class MedArchiveUITests: XCTestCase {
         field.typeText(text)
     }
 
+    private func dismissSheetIfNeeded(_ app: XCUIApplication, title: String) {
+        let closeBtn = app.buttons["close_capture_sheet"]
+        if closeBtn.waitForExistence(timeout: 2) {
+            closeBtn.tap()
+        } else {
+            let header = app.staticTexts[title]
+            if header.waitForExistence(timeout: 2) { header.swipeDown() }
+        }
+        _ = app.staticTexts[title].waitForNonExistence(timeout: 3)
+    }
+
     func testFreshInstallShowsOnboardingSheetAndEmptyHero() {
         let app = launchApp()
         let welcome = app.navigationBars["欢迎使用就诊档案"]
@@ -24,6 +35,12 @@ final class MedArchiveUITests: XCTestCase {
             welcome.waitForExistence(timeout: 3),
             "全新安装、尚无家庭成员时，应自动弹出「欢迎使用就诊档案」引导页"
         )
+        let next = app.buttons["onboarding_next"]
+        XCTAssertTrue(next.waitForExistence(timeout: 3))
+        next.tap()
+        XCTAssertTrue(app.staticTexts["四种方式，把单据放进来"].waitForExistence(timeout: 3))
+        next.tap()
+
         let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 3))
         typeTextReliably("爷爷", into: nameField)
@@ -36,6 +53,73 @@ final class MedArchiveUITests: XCTestCase {
         manual.tap()
         XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 3))
         app.buttons["取消"].tap()
+    }
+
+    func testOnboardingCoachMarkAndSmartInputSuggestions() {
+        let app = launchApp()
+        // 去掉 -DisableCoachMark 的影响:单独启动带气泡指引的实例
+        app.terminate()
+        app.launchArguments = ["-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock", "-ResetOnboardingState"]
+        app.launch()
+
+        let skip = app.buttons["onboarding_skip"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 3))
+        skip.tap()
+        app.buttons["本人"].tap()
+        app.buttons["创建并开始使用"].tap()
+
+        // 1. 建档后出现底部「+」气泡指引,点击「去添加」直接唤起录入面板
+        let coach = app.descendants(matching: .any)["home_coach_mark"]
+        XCTAssertTrue(coach.waitForExistence(timeout: 4))
+        app.buttons["去添加"].tap()
+        XCTAssertTrue(app.staticTexts["添加就诊或单据"].waitForExistence(timeout: 3))
+        dismissSheetIfNeeded(app, title: "添加就诊或单据")
+
+        // 2. 手动记一次看病:验证医院拼音首字母联想与科室/疾病词库联想
+        let manual = app.buttons["empty_manual_visit"]
+        XCTAssertTrue(manual.waitForExistence(timeout: 3))
+        manual.tap()
+        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 3))
+
+        let hospitalField = app.textFields["医院"]
+        typeTextReliably("bysy", into: hospitalField)
+        let bysySuggestion = app.buttons["suggest_hospital_北京大学第三医院"]
+        XCTAssertTrue(bysySuggestion.waitForExistence(timeout: 3), "输入拼音首字母 bysy 应联想出北京大学第三医院")
+        bysySuggestion.tap()
+        XCTAssertEqual(hospitalField.value as? String, "北京大学第三医院")
+
+        let deptField = app.textFields["科室"]
+        typeTextReliably("nfm", into: deptField)
+        let deptSuggestion = app.buttons["suggest_department_内分泌科"]
+        XCTAssertTrue(deptSuggestion.waitForExistence(timeout: 3))
+        deptSuggestion.tap()
+
+        let diagField = app.textFields["诊断"]
+        typeTextReliably("gxy", into: diagField)
+        let diagSuggestion = app.buttons["suggest_condition_高血压"]
+        XCTAssertTrue(diagSuggestion.waitForExistence(timeout: 3))
+        diagSuggestion.tap()
+
+        app.buttons["保存"].tap()
+        XCTAssertTrue(app.navigationBars["新建就诊"].waitForNonExistence(timeout: 3))
+
+        // 3. 再次新建就诊:空输入聚焦医院框应直接带出刚保存过的高频历史
+        app.buttons["tab_add"].tap()
+        app.buttons["add_manual_visit"].tap()
+        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 3))
+        app.textFields["医院"].tap()
+        let historySuggestion = app.buttons["suggest_hospital_北京大学第三医院"]
+        XCTAssertTrue(historySuggestion.waitForExistence(timeout: 3), "聚焦空医院框应展示最近保存的医院")
+        historySuggestion.tap()
+        app.buttons["取消"].tap()
+
+        // 4. 「我的」页常驻指南可打开与重播
+        app.buttons["tab_more"].tap()
+        let guideBtn = app.buttons["open_user_guide"]
+        XCTAssertTrue(guideBtn.waitForExistence(timeout: 3))
+        guideBtn.tap()
+        XCTAssertTrue(app.navigationBars["新手指引与隐私说明"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["日常使用三步走"].exists)
     }
 
     func testMinimalThreeSlotNavigationAndQuickCaptureSheet() {
@@ -51,12 +135,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["导入 PDF"].exists)
         XCTAssertTrue(app.buttons["add_manual_visit"].exists)
         // 等待半屏卡片完全展开后再下滑关闭
-        let grabber = app.buttons["表单控制柄"]
-        if grabber.waitForExistence(timeout: 2) {
-            grabber.tap()
-        } else {
-            app.staticTexts["添加就诊或单据"].swipeDown()
-        }
+        dismissSheetIfNeeded(app, title: "添加就诊或单据")
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
 
         // 2. 顶部轻切「指标」查看趋势

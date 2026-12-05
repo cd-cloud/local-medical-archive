@@ -8,6 +8,7 @@ struct ConditionsView: View {
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @State private var newName = ""
+    @State private var condHist: [String: SuggestionHistoryStat] = [:]
 
     private var memberEncounterIDs: Set<UUID> {
         Set(encounters.filter { $0.member?.id == member?.id }.map(\.id))
@@ -19,14 +20,16 @@ struct ConditionsView: View {
     var body: some View {
         List {
             Section {
-                HStack {
-                    TextField("添加疾病分类（如：高血压）", text: $newName)
-                    Button("添加") {
-                        guard !newName.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                        guard Persistence.perform(context, { _ = try ArchiveRepository(context: context).findOrCreateCondition(name: newName) }) else { return }
-                        newName = ""
-                        guard Persistence.save(context) else { return }
-                    }
+                HStack(alignment: .top) {
+                    SmartSuggestField(
+                        placeholder: "添加疾病分类（如：高血压）",
+                        text: $newName,
+                        kind: .condition,
+                        history: condHist,
+                        onPick: addCondition
+                    )
+                    Button("添加", action: addCondition)
+                        .padding(.top, 2)
                 }
             }
             ForEach(conditions.filter(\.isActive)) { tag in
@@ -51,6 +54,20 @@ struct ConditionsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
         }
+        .onAppear { refreshCondHistory() }
+        .onChange(of: conditions.count) { _, _ in refreshCondHistory() }
+    }
+
+    private func refreshCondHistory() {
+        condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
+    }
+
+    private func addCondition() {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard Persistence.perform(context, { _ = try ArchiveRepository(context: context).findOrCreateCondition(name: trimmed) }) else { return }
+        newName = ""
+        guard Persistence.save(context) else { return }
     }
 }
 

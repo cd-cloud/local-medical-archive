@@ -429,6 +429,9 @@ struct OrganizeSheet: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query private var allEncounters: [Encounter]
+    @Query private var allDocuments: [MedicalDocument]
+    @Query private var observations: [ObservationRecord]
+    @Query private var conditions: [ConditionTag]
 
     @State private var date: Date
     @State private var hasDate: Bool
@@ -436,6 +439,9 @@ struct OrganizeSheet: View {
     @State private var department = ""
     @State private var diagnosis = ""
     @State private var selectedExistingID: UUID?
+    @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
+    @State private var deptHist: [String: SuggestionHistoryStat] = [:]
+    @State private var condHist: [String: SuggestionHistoryStat] = [:]
 
     private let distinctDates: [Date]
     private let distinctHospitals: [String]
@@ -476,9 +482,9 @@ struct OrganizeSheet: View {
                     if hasDate {
                         DatePicker("就诊日期", selection: $date, displayedComponents: .date)
                     }
-                    TextField("医院", text: $hospital)
-                    TextField("科室（可选）", text: $department)
-                    TextField("诊断（可选）", text: $diagnosis)
+                    SmartSuggestField(placeholder: "医院", text: $hospital, kind: .hospital, history: hospitalHist)
+                    SmartSuggestField(placeholder: "科室（可选）", text: $department, kind: .department, history: deptHist)
+                    SmartSuggestField(placeholder: "诊断（可选）", text: $diagnosis, kind: .condition, history: condHist)
                 }
                 if !memberEncounters.isEmpty {
                     Section("或并入已有记录（可选）") {
@@ -507,6 +513,11 @@ struct OrganizeSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(isAutoPresented ? "稍后" : "取消", action: onCancel)
                 }
+            }
+            .onAppear {
+                hospitalHist = SmartSuggestionService.hospitalHistory(encounters: allEncounters, documents: allDocuments, observations: observations)
+                deptHist = SmartSuggestionService.departmentHistory(encounters: allEncounters)
+                condHist = SmartSuggestionService.conditionHistory(encounters: allEncounters, conditions: conditions)
             }
         }
     }

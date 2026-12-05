@@ -151,10 +151,21 @@ private struct PrivacyAndAlertsSettingsView: View {
     @State private var screenshotSenseEnabled = ScreenshotSenseService.isEnabled
 
     var body: some View {
-        @Bindable var lock = lockService
         Form {
             Section {
-                Toggle("启动时使用面容 / 密码锁定", isOn: $lock.isEnabled)
+                Toggle("启动及切回 App 时使用面容 / 密码锁定", isOn: Binding(
+                    get: { lockService.isEnabled },
+                    set: { newVal in
+                        if !lockService.setEnabled(newVal), newVal {
+                            state.toastMessage = "设备未设置锁屏密码，请先在系统设置中开启密码与面容 ID"
+                        }
+                    }
+                ))
+                if let msg = lockService.availabilityMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 Toggle("切回 App 时感知微信新截图", isOn: Binding(
                     get: { screenshotSenseEnabled },
                     set: { newVal in

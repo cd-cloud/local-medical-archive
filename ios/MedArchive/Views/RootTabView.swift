@@ -109,6 +109,8 @@ struct RootTabView: View {
     }
 
     @State private var showOnboarding = false
+    @State private var showHomeCoach = false
+    @State private var homeCoachTask: Task<Void, Never>?
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
@@ -135,6 +137,27 @@ struct RootTabView: View {
     private var inboxBadgeCount: Int {
         guard let mid = currentMember?.id else { return 0 }
         return allDocs.filter { $0.encounter == nil && $0.member?.id == mid }.count
+    }
+
+    private var shouldShowHomeCoach: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-DisableCoachMark") { return false }
+        #endif
+        return showHomeCoach
+            && !OnboardingGuideStore.hasSeenHomeCoach
+            && !showOnboarding
+            && !lockService.isLocked
+            && currentMember != nil
+            && state.selectedTab == .records
+            && state.recordsPath.isEmpty
+            && !state.showCaptureSheet
+            && !state.showAddMember
+            && pendingCaptureAction == nil
+            && pendingReviewDocs.isEmpty
+            && state.autoReviewDocID == nil
+            && reviewSession == nil
+            && batchChoice == nil
+            && organizeDocs == nil
     }
 
     var body: some View {
@@ -207,14 +230,34 @@ struct RootTabView: View {
         }
         .environment(state)
         .toast($state.toastMessage)
+        .overlay(alignment: .bottom) {
+            if shouldShowHomeCoach, let member = currentMember {
+                HomeCoachMark(
+                    memberName: member.displayName,
+                    onTryNow: {
+                        dismissHomeCoach()
+                        state.showCaptureSheet = true
+                    },
+                    onDismiss: dismissHomeCoach
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-ResetOnboardingState") {
+                OnboardingGuideStore.hasSeenHomeCoach = false
+            }
+            #endif
             state.selectMember(from: members)
             checkInitialOnboarding()
+            maybeShowHomeCoach()
             handleIncomingBackupIfNeeded()
             consumeAutoReviewIfNeeded()
         }
         .onChange(of: members.map(\.id)) { _, _ in
             state.selectMember(from: members)
+            maybeShowHomeCoach()
         }
         .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
         .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
@@ -231,6 +274,7 @@ struct RootTabView: View {
         }
         .onChange(of: lockService.isLocked) { _, isLocked in
             if !isLocked {
+                maybeShowHomeCoach()
                 handleIncomingBackupIfNeeded()
                 consumeAutoReviewIfNeeded()
                 let canRequest = returnedFromBackground
@@ -240,6 +284,7 @@ struct RootTabView: View {
         }
         .onChange(of: showOnboarding) { _, showing in
             if !showing {
+                maybeShowHomeCoach()
                 handleIncomingBackupIfNeeded()
                 consumeAutoReviewIfNeeded()
             }
@@ -249,12 +294,37 @@ struct RootTabView: View {
         }
     }
 
+    private func maybeShowHomeCoach() {
+        homeCoachTask?.cancel()
+        guard !OnboardingGuideStore.hasSeenHomeCoach, !members.isEmpty, !showOnboarding else { return }
+        homeCoachTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .milliseconds(600))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, !OnboardingGuideStore.hasSeenHomeCoach, !showOnboarding else { return }
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                showHomeCoach = true
+            }
+        }
+    }
+
+    private func dismissHomeCoach() {
+        homeCoachTask?.cancel()
+        homeCoachTask = nil
+        OnboardingGuideStore.hasSeenHomeCoach = true
+        withAnimation { showHomeCoach = false }
+    }
+
     private func withCaptureSheets<Content: View>(_ content: Content) -> some View {
         @Bindable var state = state
         return content
             .sheet(isPresented: $state.showCaptureSheet, onDismiss: {
                 guard let action = pendingCaptureAction else { return }
                 pendingCaptureAction = nil
+                // 用户已实际选择录入方式,无需再展示「去添加」气泡
+                dismissHomeCoach()
                 switch action {
                 case .scan:
                     if VNDocumentCameraViewController.isSupported {
@@ -745,17 +815,33 @@ struct QuickCaptureSheet: View {
     let onPhotos: () -> Void
     let onPDF: () -> Void
     let onManualVisit: () -> Void
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ScrollView {
         VStack(spacing: 16) {
-            VStack(spacing: 4) {
-                Text("添加就诊或单据")
-                    .font(.headline)
-                if !memberName.isEmpty {
-                    Text("将保存到「\(memberName)」的本机档案")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
+            ZStack {
+                VStack(spacing: 4) {
+                    Text("添加就诊或单据")
+                        .font(.headline)
+                    if !memberName.isEmpty {
+                        Text("将保存到「\(memberName)」的本机档案")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                }
+                HStack {
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭添加面板")
+                    .accessibilityIdentifier("close_capture_sheet")
                 }
             }
             .padding(.top, 14)
@@ -944,6 +1030,7 @@ struct OnboardingSheet: View {
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
     @State private var saved = false
+    @State private var showCreateStep = false
     @State private var name = ""
     @State private var birthYear = ""
     @State private var notes = ""
@@ -953,8 +1040,29 @@ struct OnboardingSheet: View {
 
     var body: some View {
         NavigationStack {
-            if isInitial {
+            if isInitial && !showCreateStep {
+                OnboardingIntroPager {
+                    withAnimation { showCreateStep = true }
+                }
+                .background(AppTheme.bg)
+                .navigationTitle("欢迎使用就诊档案")
+                .navigationBarTitleDisplayMode(.inline)
+                .interactiveDismissDisabled(true)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("跳过") { withAnimation { showCreateStep = true } }
+                            .foregroundStyle(AppTheme.secondary)
+                            .accessibilityIdentifier("onboarding_skip")
+                    }
+                }
+            } else if isInitial {
                 initialWelcomeBody
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("上一步") { withAnimation { showCreateStep = false } }
+                                .foregroundStyle(AppTheme.secondary)
+                        }
+                    }
             } else {
                 addMemberFormBody
             }

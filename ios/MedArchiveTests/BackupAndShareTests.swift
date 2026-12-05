@@ -20,10 +20,16 @@ struct ZipArchiveTests {
         corrupted[payloadIdx] ^= 0xFF
         #expect(throws: ZipArchiveError.self) { _ = try ZipArchive.read(data: corrupted) }
 
-        // 路径穿越条目应被拒绝
-        let evil = try ZipArchive.write(entries: [(name: "../escape.txt", data: Data("x".utf8))])
-        let readEvil = try ZipArchive.read(data: evil)
-        #expect(readEvil.isEmpty)
+        // 路径穿越与重复条目名应在写入侧直接拒绝(防止静默丢条目或解压越界)
+        #expect(throws: ZipArchiveError.self) {
+            _ = try ZipArchive.write(entries: [(name: "../escape.txt", data: Data("x".utf8))])
+        }
+        #expect(throws: ZipArchiveError.self) {
+            _ = try ZipArchive.write(entries: [
+                (name: "a.txt", data: Data("1".utf8)),
+                (name: "a.txt", data: Data("2".utf8)),
+            ])
+        }
     }
 
     @Test func readsStandardDeflateCompressedZip() throws {

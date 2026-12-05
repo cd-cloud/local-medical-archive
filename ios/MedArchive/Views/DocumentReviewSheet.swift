@@ -20,6 +20,28 @@ struct DocumentReviewSheet: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
+    @Query private var encounters: [Encounter]
+    @Query private var documents: [MedicalDocument]
+    @Query private var observations: [ObservationRecord]
+    @Query private var conditions: [ConditionTag]
+    @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
+    @State private var condHist: [String: SuggestionHistoryStat] = [:]
+    @State private var indicatorHist: [String: SuggestionHistoryStat] = [:]
+
+    private func refreshSuggestionHistory() {
+        hospitalHist = SmartSuggestionService.hospitalHistory(encounters: encounters, documents: documents, observations: observations)
+        condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
+        indicatorHist = SmartSuggestionService.indicatorHistory(observations: observations)
+    }
+
+    private func suggestionHistory(for kind: CandidateKind) -> [String: SuggestionHistoryStat] {
+        switch kind {
+        case .hospital: return hospitalHist
+        case .conditionLink: return condHist
+        case .observation: return indicatorHist
+        default: return [:]
+        }
+    }
 
     @State private var currentIndex: Int
     @State private var deletedIDs = Set<UUID>()
@@ -171,7 +193,7 @@ struct DocumentReviewSheet: View {
                                             isConfirmed: doc.confirmedIndices.contains(idx),
                                             isRejected: false,
                                             startEditing: newlyAddedIndex == idx,
-                                            onSaveDraft: saveDrafts,
+                                            onSaveDraft: { _ = saveDrafts() },
                                             onReject: { setIgnored(idx, true) },
                                             onTapConfirmed: { kind in
                                                 switch kind {
@@ -184,7 +206,8 @@ struct DocumentReviewSheet: View {
                                                 default:
                                                     state.toastMessage = "已确认保存；如需重读可点右上角「···」"
                                                 }
-                                            }
+                                            },
+                                            suggestionHistory: suggestionHistory(for: candidates[idx].kind)
                                         )
                                         .swipeActions(edge: .trailing) {
                                             if !doc.confirmedIndices.contains(idx) {
@@ -327,7 +350,7 @@ struct DocumentReviewSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
-                        guard saveDrafts() else { throw CocoaError(.fileWriteUnknown) }
+                        guard saveDrafts() else { return }
                         dismiss()
                     }
                 }
@@ -418,6 +441,7 @@ struct DocumentReviewSheet: View {
             }
             .onAppear {
                 loadCandidatesForCurrent()
+                refreshSuggestionHistory()
                 maybeAutoRunAI()
             }
             .onChange(of: currentIndex) { _, _ in
@@ -650,18 +674,21 @@ struct CandidateRow: View {
     let onSaveDraft: () -> Void
     let onReject: () -> Void
     var onTapConfirmed: ((CandidateKind) -> Void)? = nil
+    var suggestionHistory: [String: SuggestionHistoryStat] = [:]
 
     @State private var editing: Bool
 
     init(candidate: Binding<ParsedCandidate>, isConfirmed: Bool, isRejected: Bool,
          startEditing: Bool = false, onSaveDraft: @escaping () -> Void, onReject: @escaping () -> Void,
-         onTapConfirmed: ((CandidateKind) -> Void)? = nil) {
+         onTapConfirmed: ((CandidateKind) -> Void)? = nil,
+         suggestionHistory: [String: SuggestionHistoryStat] = [:]) {
         self._candidate = candidate
         self.isConfirmed = isConfirmed
         self.isRejected = isRejected
         self.startEditing = startEditing
         self.onSaveDraft = onSaveDraft
         self.onReject = onReject
+        self.suggestionHistory = suggestionHistory
         self.onTapConfirmed = onTapConfirmed
         _editing = State(initialValue: startEditing)
     }
@@ -763,7 +790,7 @@ struct CandidateRow: View {
                 displayedComponents: .date
             )
         case .observation:
-            TextField("指标名称", text: binding(\.name))
+            SmartSuggestField(placeholder: "指标名称", text: binding(\.name), kind: .indicator, history: suggestionHistory)
             HStack {
                 TextField("数值或定性结果", text: observationValueBinding())
                 TextField("单位", text: binding(\.unit))
@@ -779,9 +806,9 @@ struct CandidateRow: View {
                 TextField("医保(元)", text: binding(\.insurancePaidYuan)).keyboardType(.decimalPad)
             }
         case .hospital:
-            TextField("医院", text: binding(\.hospital))
+            SmartSuggestField(placeholder: "医院", text: binding(\.hospital), kind: .hospital, history: suggestionHistory)
         case .conditionLink:
-            TextField("疾病名称", text: binding(\.name))
+            SmartSuggestField(placeholder: "疾病名称", text: binding(\.name), kind: .condition, history: suggestionHistory)
         case .actionItem:
             TextField("待办事项(如 3个月后复查)", text: binding(\.name))
             Picker("待办类型", selection: Binding(

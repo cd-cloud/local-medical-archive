@@ -977,3 +977,103 @@ struct ArchiveRepositoryTests {
         #expect(AIService.sharedPromptPack.encounter_prompt_template.contains("JSON"))
     }
 }
+
+struct SmartSuggestionAndAppLockTests {
+    @Test func pinyinInitialsAndAliasMatchingFindsHospitalAndHistory() {
+        let service = SmartSuggestionService()
+        let py = SmartSuggestionService.pinyinIndex(of: "北医三院")
+        #expect(py.full == "beiyisanyuan")
+        #expect(py.initials == "bysy")
+
+        var history: [String: SuggestionHistoryStat] = [:]
+        SmartSuggestionService.record("北医三院", into: &history, at: Date().addingTimeInterval(-3600))
+        SmartSuggestionService.record("北医三院", into: &history, at: Date())
+        SmartSuggestionService.record("未知医院", into: &history, at: Date())
+
+        let empty = service.suggestions(for: .hospital, query: "", history: history)
+        #expect(empty.first?.title == "北医三院")
+        #expect(empty.first?.count == 2)
+        #expect(!empty.contains { $0.title == "未知医院" })
+
+        // 词库含 7 家「北大/北医」开头的医院,单字「北」放宽至前 10;「北医」及拼音应在首屏前 5 命中
+        let singleChar = service.suggestions(for: .hospital, query: "北", history: history, limit: 10)
+        #expect(singleChar.contains { $0.title == "北京大学第三医院" })
+        #expect(singleChar.first?.title == "北医三院")
+        for q in ["北医", "北京大学", "bysy", "beiyisanyuan", "北医三"] {
+            let res = service.suggestions(for: .hospital, query: q, history: history)
+            #expect(res.contains { $0.title == "北京大学第三医院" }, "查询 \(q) 应命中北京大学第三医院")
+        }
+
+        let dept = service.suggestions(for: .department, query: "nfm", history: [:])
+        #expect(dept.first?.title == "内分泌科")
+        let cond = service.suggestions(for: .condition, query: "gxy", history: [:])
+        #expect(cond.contains { $0.title == "高血压" })
+        let ind = service.suggestions(for: .indicator, query: "hba1c", history: [:])
+        #expect(ind.contains { $0.title == "糖化血红蛋白" })
+    }
+
+    @Test func diagnosisSplittingAndHistoryFrequencyOrdering() {
+        let parts = SmartSuggestionService.splitDiagnoses("2型糖尿病; 高血压2级；高脂血症、冠心病")
+        #expect(parts == ["2型糖尿病", "高血压2级", "高脂血症", "冠心病"])
+
+        var history: [String: SuggestionHistoryStat] = [:]
+        SmartSuggestionService.record("社区医院", into: &history, at: Date().addingTimeInterval(-7200))
+        SmartSuggestionService.record("北京协和医院", into: &history, at: Date().addingTimeInterval(-3600))
+        SmartSuggestionService.record("北京协和医院", into: &history, at: Date())
+        let service = SmartSuggestionService()
+        let top = service.suggestions(for: .hospital, query: "", history: history)
+        #expect(top.first?.title == "北京协和医院")
+
+        let matched = service.suggestions(for: .hospital, query: "协和", history: history)
+        #expect(matched.first?.title == "北京协和医院")
+        #expect(matched.first?.isFromHistory == true)
+    }
+
+    @MainActor
+    @Test func appLockRespectsUserToggleAndBackgroundLock() {
+        let key = "medarchive.applock.enabled"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(false, forKey: key)
+        let lock = AppLockService()
+        #expect(!lock.isLocked)
+        lock.lock()
+        #expect(!lock.isLocked)
+
+        lock.isEnabled = true
+        #expect(UserDefaults.standard.bool(forKey: key))
+        lock.lock()
+        #expect(lock.isLocked)
+
+        lock.isEnabled = false
+        #expect(!lock.isLocked)
+    }
+
+    @MainActor
+    @Test func appLockSetEnabledNeverReportsEnabledWithoutDevicePasscode() {
+        let key = "medarchive.applock.enabled"
+        let saved = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let saved { UserDefaults.standard.set(saved, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(false, forKey: key)
+        let lock = AppLockService()
+        #expect(lock.setEnabled(false))
+        #expect(!lock.isEnabled)
+
+        let granted = lock.setEnabled(true)
+        if granted {
+            #expect(lock.isEnabled)
+            #expect(lock.availabilityMessage == nil)
+        } else {
+            // 无锁屏密码的模拟器/设备必须诚实回退为关闭并给出引导说明
+            #expect(!lock.isEnabled)
+            #expect(!UserDefaults.standard.bool(forKey: key))
+            #expect(lock.availabilityMessage?.contains("锁屏密码") == true)
+        }
+    }
+}

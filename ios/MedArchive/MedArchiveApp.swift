@@ -5,7 +5,18 @@ import SwiftUI
 struct MedArchiveApp: App {
     @State private var lockService = AppLockService()
     @State private var appState = AppState()
+    @State private var isLaunching = true
+    @State private var isSeedReady = false
     @Environment(\.scenePhase) private var scenePhase
+
+    private var launchMinimumDuration: TimeInterval {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-LaunchOverlayDemo") { return 1.2 }
+        if args.contains("-InMemoryStore") || args.contains("-DisableAppLock") { return 0 }
+        #endif
+        return 1.0
+    }
 
     let container: ModelContainer = {
         let schema = Schema([
@@ -61,6 +72,7 @@ struct MedArchiveApp: App {
                     Persistence.perform(container.mainContext) { try ArchiveRepository(context: container.mainContext).ensureSeedIndicators() }
                     Self.applyDatabaseFileProtection()
                     if !lockService.isLocked { DocumentIngestService.resumePending(context: container.mainContext) }
+                    isSeedReady = true
                 }
                 .alert("提示", isPresented: Binding(
                     get: { PersistenceErrors.shared.message != nil },
@@ -76,9 +88,8 @@ struct MedArchiveApp: App {
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {
-                        if !appState.isScannerActive {
-                            lockService.lock()
-                        }
+                        // 无论相机是否打开,只要离开前台即锁定,防止从扫描页切走再回来绕过面容验证
+                        lockService.lock()
                     } else if newPhase == .active {
                         if !lockService.isLocked { DocumentIngestService.resumePending(context: container.mainContext) }
                         let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
@@ -102,13 +113,28 @@ struct MedArchiveApp: App {
                     }
                 }
                 .overlay {
-                    // 锁屏页本身即全屏遮罩,优先保持渲染,避免 Face ID 系统弹窗引发 .inactive 时视图来回切换白屏;
-                    // 未锁定时进入多任务/后台盖隐私遮罩,但扫描相机打开期间(含首次权限弹窗)不遮挡。
-                    if lockService.isLocked {
-                        AppLockScreen()
-                            .environment(lockService)
-                    } else if scenePhase != .active && !appState.isScannerActive {
-                        PrivacyShieldView()
+                    ZStack {
+                        // 启动加载层结束后再展示锁屏页,避免 Face ID 弹窗与启动动画抢占
+                        if lockService.isLocked && !isLaunching {
+                            AppLockScreen()
+                                .environment(lockService)
+                                .transition(.opacity)
+                        }
+                        if isLaunching {
+                            LaunchLoadingView(
+                                isReady: isSeedReady,
+                                minimumDuration: launchMinimumDuration
+                            ) {
+                                withAnimation(.easeOut(duration: 0.3)) {
+                                    isLaunching = false
+                                }
+                            }
+                            .transition(.opacity)
+                        }
+                        // 进入多任务/后台时隐私遮罩始终置顶(扫描相机打开期间不遮挡)
+                        if scenePhase != .active && !appState.isScannerActive {
+                            PrivacyShieldView()
+                        }
                     }
                 }
         }

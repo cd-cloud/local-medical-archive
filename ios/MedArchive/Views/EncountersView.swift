@@ -356,6 +356,10 @@ struct EncounterEditSheet: View {
     var existing: Encounter?
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
+    @Query private var encounters: [Encounter]
+    @Query private var documents: [MedicalDocument]
+    @Query private var observations: [ObservationRecord]
+    @Query private var conditions: [ConditionTag]
 
     @State private var saved = false
     @State private var hasDate = true
@@ -365,6 +369,9 @@ struct EncounterEditSheet: View {
     @State private var kind: EncounterKind = .outpatient
     @State private var diagnosis = ""
     @State private var summary = ""
+    @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
+    @State private var deptHist: [String: SuggestionHistoryStat] = [:]
+    @State private var condHist: [String: SuggestionHistoryStat] = [:]
 
     var body: some View {
         NavigationStack {
@@ -376,9 +383,9 @@ struct EncounterEditSheet: View {
                 Picker("类型", selection: $kind) {
                     ForEach(EncounterKind.allCases) { Text($0.label).tag($0) }
                 }
-                TextField("医院", text: $hospital)
-                TextField("科室", text: $department)
-                TextField("诊断", text: $diagnosis)
+                SmartSuggestField(placeholder: "医院", text: $hospital, kind: .hospital, history: hospitalHist)
+                SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
+                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(3...6)
                 Button("保存") {
                     guard !saved else { return }
@@ -408,6 +415,9 @@ struct EncounterEditSheet: View {
                     diagnosis = existing.diagnosisText ?? ""
                     summary = existing.summaryText ?? ""
                 }
+                hospitalHist = SmartSuggestionService.hospitalHistory(encounters: encounters, documents: documents, observations: observations)
+                deptHist = SmartSuggestionService.departmentHistory(encounters: encounters)
+                condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
             }
         }
     }

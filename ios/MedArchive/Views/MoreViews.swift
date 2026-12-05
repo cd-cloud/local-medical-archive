@@ -9,6 +9,9 @@ struct MoreView: View {
     @Query private var expenses: [ExpenseRecord]
     @Query private var documents: [MedicalDocument]
     @Query private var encounters: [Encounter]
+    @State private var showGuide = false
+    @State private var showReplayIntro = false
+    @State private var pendingReplayIntro = false
 
     private var pendingTodoCount: Int {
         todos.filter { $0.member?.id == member?.id && !$0.isDone && !$0.isCancelled }.count
@@ -88,6 +91,14 @@ struct MoreView: View {
             }
 
             Section {
+                Button {
+                    showGuide = true
+                } label: {
+                    Label("新手指引与隐私说明", systemImage: "questionmark.circle")
+                }
+                .foregroundStyle(AppTheme.ink)
+                .accessibilityIdentifier("open_user_guide")
+
                 NavigationLink(value: MoreDestination.settings) {
                     Label("设置与备份", systemImage: "gearshape")
                 }
@@ -97,6 +108,31 @@ struct MoreView: View {
         }
         .appListBackground()
         .navigationTitle("我的")
+        .sheet(isPresented: $showGuide, onDismiss: {
+            // 等指南页完全关闭后再弹出重播引导,避免同帧连续 present 被 UIKit 丢弃
+            if pendingReplayIntro {
+                pendingReplayIntro = false
+                showReplayIntro = true
+            }
+        }) {
+            AppGuideView(onReplayWelcome: {
+                pendingReplayIntro = true
+                showGuide = false
+            })
+        }
+        .sheet(isPresented: $showReplayIntro) {
+            NavigationStack {
+                OnboardingIntroPager { showReplayIntro = false }
+                    .background(AppTheme.bg)
+                    .navigationTitle("新手指引")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { showReplayIntro = false }
+                        }
+                    }
+            }
+        }
     }
 }
 
