@@ -20,7 +20,16 @@ struct IndicatorsView: View {
         return indicators.filter { usedIDs.contains($0.id) && $0.isActive }
     }
     private var selected: IndicatorDefinition? {
-        memberIndicators.first(where: { $0.id == state.selectedIndicatorID }) ?? memberIndicators.first
+        memberIndicators.first(where: { $0.id == state.selectedIndicatorID }) ?? defaultIndicator
+    }
+    /// 默认选中已确认记录最多(并列时取最近有记录)的指标,避免落在只有单个点的指标上看不出趋势
+    private var defaultIndicator: IndicatorDefinition? {
+        memberIndicators.max { a, b in
+            let ra = memberObservations.filter { $0.indicator?.id == a.id }
+            let rb = memberObservations.filter { $0.indicator?.id == b.id }
+            if ra.count != rb.count { return ra.count < rb.count }
+            return (ra.map(\.observedAt).max() ?? .distantPast) < (rb.map(\.observedAt).max() ?? .distantPast)
+        }
     }
     private var selectedRecords: [ObservationRecord] {
         guard let ind = selected else { return [] }
@@ -115,7 +124,7 @@ struct IndicatorsView: View {
                     EmptyStateView(
                         icon: "chart.line.uptrend.xyaxis",
                         title: "还没有指标趋势",
-                        hint: "拍一张化验单确认后会自动绘制变化曲线，也可点右上角手动记录。"
+                        hint: "拍一张化验单确认后会自动绘制变化曲线，也可点上方「+ 手动记一项」补充。"
                     )
                 }
             }
@@ -125,11 +134,11 @@ struct IndicatorsView: View {
         .onAppear {
             if let initialIndicatorID { state.selectedIndicatorID = initialIndicatorID }
             if state.selectedIndicatorID == nil || !memberIndicators.contains(where: { $0.id == state.selectedIndicatorID }) {
-                state.selectedIndicatorID = memberIndicators.first?.id
+                state.selectedIndicatorID = defaultIndicator?.id
             }
         }
         .onChange(of: member?.id) { _, _ in
-            state.selectedIndicatorID = memberIndicators.first?.id
+            state.selectedIndicatorID = defaultIndicator?.id
         }
         .sheet(isPresented: $showEntry) {
             if let member {

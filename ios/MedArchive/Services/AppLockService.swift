@@ -2,6 +2,17 @@ import Foundation
 import LocalAuthentication
 import SwiftUI
 
+/// 抽象 LAContext,便于对鉴权能力错误与异步回调时序做确定性单元测试。
+@MainActor
+protocol BiometricContext: AnyObject {
+    var localizedCancelTitle: String? { get set }
+    func canEvaluatePolicy(_ policy: LAPolicy, error: NSErrorPointer) -> Bool
+    func evaluatePolicy(_ policy: LAPolicy, localizedReason: String, reply: @escaping @Sendable (Bool, Error?) -> Void)
+    func invalidate()
+}
+
+extension LAContext: BiometricContext {}
+
 @MainActor
 @Observable
 final class AppLockService {
@@ -10,34 +21,61 @@ final class AppLockService {
     var isLocked: Bool = true
     var isEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(isEnabled, forKey: Self.enabledKey)
-            if !isEnabled { isLocked = false }
+            defaults.set(isEnabled, forKey: Self.enabledKey)
+            if !isEnabled {
+                invalidateActiveAuth()
+                isLocked = false
+            }
         }
     }
     var errorMessage: String?
-    /// 设备未设置锁屏密码导致面容锁不可用时,向设置页与锁屏页说明原因,避免开关显示开启却未设防
+    /// 设备未设置锁屏密码或验证服务异常时向设置页/锁屏页说明原因
     var availabilityMessage: String?
 
     private var isAuthenticating = false
+    private var authGeneration: UInt = 0
+    private var activeContext: BiometricContext?
     private let bypassForUITesting: Bool
+    private let holdLockForUITest: Bool
+    private let defaults: UserDefaults
+    private let contextFactory: () -> BiometricContext
 
-    init() {
-        let args = ProcessInfo.processInfo.arguments
+    init(
+        defaults: UserDefaults = .standard,
+        contextFactory: @escaping () -> BiometricContext = { LAContext() },
+        bypassForTesting: Bool? = nil
+    ) {
+        self.defaults = defaults
+        self.contextFactory = contextFactory
         #if DEBUG
-        // 仅自动化测试/预览显式传参时跳过;正常模拟器调试同样启用面容锁,便于实测 Face ID
-        bypassForUITesting = args.contains("-DisableAppLock") || args.contains("-InMemoryStore")
+        let args = ProcessInfo.processInfo.arguments
+        let holdLock = args.contains("-UITestStartUnlockedThenHoldLock")
+        self.holdLockForUITest = holdLock
+        if let bypassForTesting {
+            self.bypassForUITesting = bypassForTesting
+        } else {
+            self.bypassForUITesting = !holdLock && (args.contains("-DisableAppLock") || args.contains("-InMemoryStore"))
+        }
         #else
-        bypassForUITesting = false
+        self.holdLockForUITest = false
+        self.bypassForUITesting = false
         #endif
-        if UserDefaults.standard.object(forKey: Self.enabledKey) == nil {
+        if defaults.object(forKey: Self.enabledKey) == nil {
             self.isEnabled = true
         } else {
-            self.isEnabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+            self.isEnabled = defaults.bool(forKey: Self.enabledKey)
         }
-        self.isLocked = self.isEnabled && !bypassForUITesting
+        self.isLocked = holdLockForUITest ? false : (self.isEnabled && !self.bypassForUITesting)
     }
 
-    /// 供设置页开关调用:设备支持锁屏验证(已设密码)才允许开启,否则返回 false 并给出引导说明。
+    private func invalidateActiveAuth() {
+        authGeneration &+= 1
+        activeContext?.invalidate()
+        activeContext = nil
+        isAuthenticating = false
+    }
+
+    /// 供设置页开关调用:设备已设置锁屏密码才允许开启;临时系统错误不改写已保存开关。
     @discardableResult
     func setEnabled(_ enabled: Bool) -> Bool {
         guard enabled else {
@@ -50,11 +88,14 @@ final class AppLockService {
             availabilityMessage = nil
             return true
         }
-        let context = LAContext()
+        let context = contextFactory()
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            isEnabled = false
-            availabilityMessage = "设备尚未设置锁屏密码。请先在 iOS「设置 → 面容 ID 与密码」中设置锁屏密码并录入面容，再开启应用锁。"
+            if (error as? LAError)?.code == .passcodeNotSet {
+                availabilityMessage = "设备尚未设置锁屏密码。请先在 iOS「设置 → 面容 ID 与密码」中设置锁屏密码并录入面容，再开启应用锁。"
+            } else {
+                availabilityMessage = "当前无法启用面容锁（\(Self.describe(error))），请稍后重试。"
+            }
             return false
         }
         isEnabled = true
@@ -63,6 +104,8 @@ final class AppLockService {
     }
 
     func lock() {
+        // R-02: 锁定立即作废上一轮验证,防止旧的成功回调覆盖新的锁定状态
+        invalidateActiveAuth()
         guard !bypassForUITesting else {
             isLocked = false
             return
@@ -78,17 +121,26 @@ final class AppLockService {
             isLocked = false
             return
         }
+        guard !holdLockForUITest else { return }
         guard isLocked, !bypassForUITesting, !isAuthenticating else { return }
 
-        let context = LAContext()
+        invalidateActiveAuth()
+        let generation = authGeneration
+        let context = contextFactory()
+        activeContext = context
         context.localizedCancelTitle = "取消"
         var error: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            // 未设置锁屏密码的设备无法启用应用锁:诚实关闭开关并说明原因,不制造「已保护」假象
-            availabilityMessage = "设备未设置锁屏密码，面容锁暂不可用。请先在 iOS「设置 → 面容 ID 与密码」中设置锁屏密码。"
-            isEnabled = false
-            self.isLocked = false
-            self.errorMessage = nil
+            activeContext = nil
+            if (error as? LAError)?.code == .passcodeNotSet {
+                // R-01: 仅确实未设置锁屏密码才关闭开关;临时系统错误保持锁定与开关,绝不静默解除保护
+                availabilityMessage = "设备未设置锁屏密码，面容锁暂不可用。请先在 iOS「设置 → 面容 ID 与密码」中设置锁屏密码。"
+                isEnabled = false
+                self.isLocked = false
+                self.errorMessage = nil
+            } else {
+                self.errorMessage = "验证服务暂时不可用（\(Self.describe(error))），请点下方按钮重试"
+            }
             return
         }
 
@@ -96,7 +148,10 @@ final class AppLockService {
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "解锁就诊档案以保护家人病历隐私") { [weak self] success, authError in
             Task { @MainActor in
                 guard let self else { return }
+                // R-02: 若期间已重新锁定、发起新验证或关闭开关,丢弃过期回调
+                guard generation == self.authGeneration, self.isLocked else { return }
                 self.isAuthenticating = false
+                self.activeContext = nil
                 if success {
                     self.isLocked = false
                     self.errorMessage = nil
@@ -114,5 +169,11 @@ final class AppLockService {
                 }
             }
         }
+    }
+
+    private static func describe(_ error: Error?) -> String {
+        guard let error else { return "未知错误" }
+        let ns = error as NSError
+        return "\(ns.domain) \(ns.code)"
     }
 }

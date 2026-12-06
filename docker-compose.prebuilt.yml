@@ -2,8 +2,9 @@
 # 用法: docker compose -f docker-compose.prebuilt.yml pull && docker compose -f docker-compose.prebuilt.yml up -d
 # 注意:拉取后仍需运行一次 Token 引导(或直接执行 APP_ENV_FILE=.env PREBUILT=1 scripts/quickstart.sh)。
 services:
+  # 生产部署建议在 .env 中固定 IMAGE_TAG=vX.Y.Z,并可追加 IMAGE_DIGEST=@sha256:... 锁定不可变镜像
   assistant:
-    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/cd-cloud/local-medical-archive}/assistant:${IMAGE_TAG:-latest}
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/cd-cloud/local-medical-archive}/assistant:${IMAGE_TAG:-latest}${IMAGE_DIGEST:-}
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${APP_PORT:-8088}:8088"
     env_file: ${APP_ENV_FILE:-.env}
@@ -18,7 +19,7 @@ services:
     restart: unless-stopped
 
   paperless:
-    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/cd-cloud/local-medical-archive}/paperless:${IMAGE_TAG:-latest}
+    image: ${GHCR_IMAGE_PREFIX:-ghcr.io/cd-cloud/local-medical-archive}/paperless:${IMAGE_TAG:-latest}${IMAGE_DIGEST:-}
     env_file: ${APP_ENV_FILE:-.env}
     ports:
       - "127.0.0.1:${PAPERLESS_HOST_PORT:-8000}:8000"
@@ -46,7 +47,7 @@ services:
     restart: unless-stopped
 
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_DB: paperless
       POSTGRES_USER: paperless
@@ -56,7 +57,7 @@ services:
     restart: unless-stopped
 
   broker:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     volumes:
       - paperless-redis:/data
     restart: unless-stopped

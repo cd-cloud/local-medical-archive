@@ -112,91 +112,27 @@ struct MedArchiveApp: App {
                         NotificationService.rescheduleAll(context: container.mainContext)
                     }
                 }
+                .background(
+                    // 独立高层级 UIWindow:锁屏页与后台遮罩覆盖所有已打开的 .sheet,并进入多任务快照
+                    PrivacyOverlayHost(
+                        isLocked: lockService.isLocked && !isLaunching,
+                        showShield: scenePhase != .active && !appState.isScannerActive,
+                        lockService: lockService
+                    )
+                )
                 .overlay {
-                    ZStack {
-                        // 启动加载层结束后再展示锁屏页,避免 Face ID 弹窗与启动动画抢占
-                        if lockService.isLocked && !isLaunching {
-                            AppLockScreen()
-                                .environment(lockService)
-                                .transition(.opacity)
-                        }
-                        if isLaunching {
-                            LaunchLoadingView(
-                                isReady: isSeedReady,
-                                minimumDuration: launchMinimumDuration
-                            ) {
-                                withAnimation(.easeOut(duration: 0.3)) {
-                                    isLaunching = false
-                                }
+                    if isLaunching {
+                        LaunchLoadingView(
+                            isReady: isSeedReady,
+                            minimumDuration: launchMinimumDuration
+                        ) {
+                            withAnimation(.easeOut(duration: 0.3)) {
+                                isLaunching = false
                             }
-                            .transition(.opacity)
                         }
-                        // 进入多任务/后台时隐私遮罩始终置顶(扫描相机打开期间不遮挡)
-                        if scenePhase != .active && !appState.isScannerActive {
-                            PrivacyShieldView()
-                        }
+                        .transition(.opacity)
                     }
                 }
-        }
-    }
-}
-
-/// 纯静态后台防偷窥遮罩(无论是否开启面容锁,离开前台均遮挡病历内容)
-struct PrivacyShieldView: View {
-    var body: some View {
-        ZStack {
-            AppTheme.bg.ignoresSafeArea()
-            VStack(spacing: 14) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 52))
-                    .foregroundStyle(AppTheme.primary)
-                Text("就诊档案")
-                    .font(.title3.weight(.semibold))
-                Text("病历隐私已保护")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
-            }
-        }
-    }
-}
-
-struct AppLockScreen: View {
-    @Environment(AppLockService.self) private var lockService
-    @Environment(\.scenePhase) private var scenePhase
-
-    var body: some View {
-        ZStack {
-            AppTheme.bg.ignoresSafeArea()
-            VStack(spacing: 20) {
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 56))
-                    .foregroundStyle(AppTheme.primary)
-                Text("就诊档案已锁定")
-                    .font(.title2.weight(.semibold))
-                Text("病历资料仅保存在本机，验证身份后继续")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
-                Button {
-                    lockService.unlock()
-                } label: {
-                    Label("使用面容 / 密码解锁", systemImage: "faceid")
-                        .font(.headline)
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primary)
-                if let msg = lockService.errorMessage {
-                    Text(msg).font(.caption).foregroundStyle(.red)
-                }
-            }
-            .padding()
-        }
-        .onAppear {
-            if scenePhase == .active { lockService.unlock() }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { lockService.unlock() }
         }
     }
 }

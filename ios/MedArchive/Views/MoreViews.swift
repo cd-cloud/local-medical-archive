@@ -122,7 +122,7 @@ struct MoreView: View {
         }
         .sheet(isPresented: $showReplayIntro) {
             NavigationStack {
-                OnboardingIntroPager { showReplayIntro = false }
+                OnboardingIntroPager(finishTitle: "完成指引") { showReplayIntro = false }
                     .background(AppTheme.bg)
                     .navigationTitle("新手指引")
                     .navigationBarTitleDisplayMode(.inline)

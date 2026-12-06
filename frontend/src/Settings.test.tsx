@@ -141,7 +141,7 @@ describe("Settings", () => {
       }
       if (url === "/api/system/info") {
         return new Response(JSON.stringify({
-          version: "0.2.16", archive: { backend: "paperless", ok: true, detail: null },
+          version: "0.2.17", archive: { backend: "paperless", ok: true, detail: null },
           analysis: { active_provider: "rules", medme_available: false },
           storage: { db_size_bytes: 1024, disk_free_bytes: 1024 ** 3, documents: 0, encounters: 0, observations: 0 },
           demo_loaded: false,

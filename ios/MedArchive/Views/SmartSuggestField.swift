@@ -19,7 +19,8 @@ struct SmartSuggestField: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let suggestions = items
+        return VStack(alignment: .leading, spacing: 6) {
             TextField(placeholder, text: $text)
                 .focused($isFocused)
                 .textInputAutocapitalization(.never)
@@ -29,9 +30,9 @@ struct SmartSuggestField: View {
                     if !focused { dismissed = false }
                 }
 
-            if !items.isEmpty {
+            if !suggestions.isEmpty {
                 VStack(spacing: 0) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, item in
                         Button {
                             text = item.title
                             dismissed = true

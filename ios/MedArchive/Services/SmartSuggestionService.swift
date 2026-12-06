@@ -27,6 +27,9 @@ struct SmartSuggestion: Identifiable, Equatable, Sendable {
 struct SuggestionHistoryStat: Equatable, Sendable {
     var count: Int = 0
     var lastUsed: Date = .distantPast
+    /// 入库时预计算的拼音,避免每次输入英文/首字母时在主线程对全部历史重复执行 CFStringTransform
+    var pinyinFull: String = ""
+    var pinyinInitials: String = ""
 }
 
 /// 纯本地智能输入联想:结合本机 SwiftData 历史输入(频次+最近使用)与内置常用医疗词库,支持中文子串与拼音/首字母匹配。
@@ -136,6 +139,11 @@ struct SmartSuggestionService: Sendable {
     nonisolated static func record(_ value: String?, into stats: inout [String: SuggestionHistoryStat], at date: Date) {
         guard let value = isValidHistoryValue(value) else { return }
         var stat = stats[value] ?? SuggestionHistoryStat()
+        if stat.pinyinFull.isEmpty {
+            let py = pinyinIndex(of: value)
+            stat.pinyinFull = py.full
+            stat.pinyinInitials = py.initials
+        }
         stat.count += 1
         if date > stat.lastUsed { stat.lastUsed = date }
         stats[value] = stat
@@ -183,7 +191,6 @@ struct SmartSuggestionService: Sendable {
             }
         }
 
-        let queryPinyin = pinyinIndex(of: q)
         let isPureAscii = q.unicodeScalars.allSatisfy { $0.isASCII }
         var catalogByTitle: [String: IndexedEntry] = [:]
         for entry in entries where catalogByTitle[entry.title] == nil {
@@ -200,9 +207,14 @@ struct SmartSuggestionService: Sendable {
             let entry = catalogByTitle[title]
             let aliases = entry?.aliases ?? []
             let titleLower = title.lowercased()
-            // 中文查询只做字面匹配,避免对每个历史项现场执行 CFStringTransform
-            let titlePy = isPureAscii ? (entry?.titlePinyin ?? pinyinIndex(of: title)) : (full: "", initials: "")
             let stat = history[title]
+            // R-04: 中文查询免算拼音;英文/首字母查询优先使用入库时预计算的历史拼音,不在击键时重复转换
+            let titlePy: (full: String, initials: String) = {
+                guard isPureAscii else { return ("", "") }
+                if let entry { return entry.titlePinyin }
+                if let stat, !stat.pinyinFull.isEmpty { return (stat.pinyinFull, stat.pinyinInitials) }
+                return pinyinIndex(of: title)
+            }()
 
             var bestScore = 0
             var matchedAlias: String?

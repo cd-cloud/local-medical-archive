@@ -17,7 +17,6 @@ struct LaunchLoadingView: View {
 
     @State private var appeared = false
     @State private var tipIndex = 0
-    @State private var didNotifyFinished = false
     private let startedAt = Date()
 
     var body: some View {
@@ -81,36 +80,36 @@ struct LaunchLoadingView: View {
             })
             .ignoresSafeArea()
         )
-        .onAppear {
+        .task {
+            // R-03: 使用 .task 绑定视图生命周期,启动层消失时系统自动取消轮播,不再残留周期唤醒
             withAnimation(.easeOut(duration: 0.45).delay(0.15)) {
                 appeared = true
             }
-            Task { @MainActor in
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(1100))
-                    guard !Task.isCancelled else { return }
-                    withAnimation(.easeInOut(duration: 0.3)) {
-                        tipIndex = (tipIndex + 1) % tips.count
-                    }
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(for: .milliseconds(1100))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    tipIndex = (tipIndex + 1) % tips.count
                 }
             }
         }
-        .onChange(of: isReady, initial: true) { _, ready in
-            guard ready, !didNotifyFinished else { return }
-            didNotifyFinished = true
+        .task(id: isReady) {
+            guard isReady else { return }
             let elapsed = Date().timeIntervalSince(startedAt)
             let remaining = max(0, minimumDuration - elapsed)
-            Task { @MainActor in
-                if remaining > 0 {
-                    do {
-                        try await Task.sleep(for: .seconds(remaining))
-                    } catch {
-                        return
-                    }
+            if remaining > 0 {
+                do {
+                    try await Task.sleep(for: .seconds(remaining))
+                } catch {
+                    return
                 }
-                guard !Task.isCancelled else { return }
-                onFinished()
             }
+            guard !Task.isCancelled else { return }
+            onFinished()
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("launch_loading_overlay")

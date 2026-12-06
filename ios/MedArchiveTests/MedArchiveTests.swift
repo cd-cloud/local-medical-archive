@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import SwiftData
 import Testing
 @testable import MedArchive
@@ -459,6 +460,19 @@ struct ArchiveRepositoryTests {
         members = try repo.context.fetch(FetchDescriptor<FamilyMember>())
         #expect(members.count == 2)
 
+        // 演示数据包含 1 份已归档原件(全部候选已确认)与 1 份待整理原件(未确认)
+        let demoDocs = try repo.context.fetch(FetchDescriptor<MedicalDocument>())
+        #expect(demoDocs.count == 2)
+        let archived = demoDocs.first { $0.encounter != nil }
+        let pending = demoDocs.first { $0.encounter == nil }
+        #expect(archived != nil && archived?.isReady == true)
+        #expect(pending != nil && pending?.isReady == true)
+        #expect(archived.map { repo.isReviewComplete($0) } == true)
+        #expect(pending.map { repo.isReviewComplete($0) } == false)
+        let store = DocumentStore()
+        #expect(archived.flatMap { store.data(for: $0.storedFileName) } != nil)
+        #expect(pending.flatMap { store.data(for: $0.storedFileName) } != nil)
+
         try repo.clearDemoData()
         members = try repo.context.fetch(FetchDescriptor<FamilyMember>())
         #expect(members.count == 1)
@@ -466,6 +480,9 @@ struct ArchiveRepositoryTests {
         #expect(members.first?.notes == "青霉素过敏")
         let encounters = try repo.context.fetch(FetchDescriptor<Encounter>())
         #expect(encounters.isEmpty)
+        #expect(try repo.context.fetch(FetchDescriptor<MedicalDocument>()).isEmpty)
+        #expect(archived.flatMap { store.data(for: $0.storedFileName) } == nil)
+        #expect(pending.flatMap { store.data(for: $0.storedFileName) } == nil)
     }
 
     @Test func reanalysisPreservesConfirmedAndIgnoredCandidatesWithoutDuplicates() throws {
@@ -1075,5 +1092,92 @@ struct SmartSuggestionAndAppLockTests {
             #expect(!UserDefaults.standard.bool(forKey: key))
             #expect(lock.availabilityMessage?.contains("锁屏密码") == true)
         }
+    }
+
+    @MainActor
+    private final class FakeBiometricContext: BiometricContext {
+        var localizedCancelTitle: String?
+        var canEvaluate = true
+        var canEvaluateError: LAError.Code?
+        var invalidated = false
+        private var pendingReply: (@Sendable (Bool, Error?) -> Void)?
+
+        func canEvaluatePolicy(_ policy: LAPolicy, error: NSErrorPointer) -> Bool {
+            if !canEvaluate, let code = canEvaluateError {
+                error?.pointee = LAError(code) as NSError
+                return false
+            }
+            return canEvaluate
+        }
+
+        func evaluatePolicy(_ policy: LAPolicy, localizedReason: String, reply: @escaping @Sendable (Bool, Error?) -> Void) {
+            pendingReply = reply
+        }
+
+        func invalidate() {
+            invalidated = true
+        }
+
+        func deliver(success: Bool, error: Error? = nil) {
+            pendingReply?(success, error)
+            pendingReply = nil
+        }
+    }
+
+    @MainActor
+    @Test func appLockTransientCapabilityErrorKeepsLockAndEnabledSetting() throws {
+        let suite = "test.applock.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "medarchive.applock.enabled")
+
+        let fake = FakeBiometricContext()
+        let lock = AppLockService(defaults: defaults, contextFactory: { fake }, bypassForTesting: false)
+        #expect(lock.isLocked && lock.isEnabled)
+
+        // R-01: notInteractive(-1004) / invalidContext(-10) 等临时错误不得解锁或永久关闭开关
+        for code in [LAError.notInteractive, LAError.invalidContext] {
+            fake.canEvaluate = false
+            fake.canEvaluateError = code
+            lock.unlock()
+            #expect(lock.isLocked)
+            #expect(lock.isEnabled)
+            #expect(defaults.bool(forKey: "medarchive.applock.enabled"))
+            #expect(lock.errorMessage != nil)
+        }
+
+        // 仅确实未设置锁屏密码才关闭开关并放行
+        fake.canEvaluateError = .passcodeNotSet
+        lock.unlock()
+        #expect(!lock.isLocked)
+        #expect(!lock.isEnabled)
+        #expect(!defaults.bool(forKey: "medarchive.applock.enabled"))
+        #expect(lock.availabilityMessage?.contains("锁屏密码") == true)
+    }
+
+    @MainActor
+    @Test func appLockStaleSuccessCallbackCannotOverrideSubsequentLock() async throws {
+        let suite = "test.applock.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "medarchive.applock.enabled")
+
+        let fake = FakeBiometricContext()
+        let lock = AppLockService(defaults: defaults, contextFactory: { fake }, bypassForTesting: false)
+
+        // R-02: 验证进行中切后台触发 lock(),随后投递旧的成功回调,必须被丢弃且 LAContext 被 invalidate
+        lock.unlock()
+        lock.lock()
+        #expect(fake.invalidated)
+        #expect(lock.isLocked)
+        fake.deliver(success: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(lock.isLocked)
+
+        // 新一轮验证成功后才能解锁
+        lock.unlock()
+        fake.deliver(success: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!lock.isLocked)
     }
 }

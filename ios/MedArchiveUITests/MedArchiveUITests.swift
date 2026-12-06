@@ -55,9 +55,8 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["取消"].tap()
     }
 
-    func testOnboardingCoachMarkAndSmartInputSuggestions() {
+    func testEmptyHeroSingleCTAAndSmartInputSuggestions() {
         let app = launchApp()
-        // 去掉 -DisableCoachMark 的影响:单独启动带气泡指引的实例
         app.terminate()
         app.launchArguments = ["-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock", "-ResetOnboardingState"]
         app.launch()
@@ -68,14 +67,12 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["本人"].tap()
         app.buttons["创建并开始使用"].tap()
 
-        // 1. 建档后出现底部「+」气泡指引,点击「去添加」直接唤起录入面板
-        let coach = app.descendants(matching: .any)["home_coach_mark"]
-        XCTAssertTrue(coach.waitForExistence(timeout: 4))
-        app.buttons["去添加"].tap()
-        XCTAssertTrue(app.staticTexts["添加就诊或单据"].waitForExistence(timeout: 3))
-        dismissSheetIfNeeded(app, title: "添加就诊或单据")
+        // 1. 空态首页只保留唯一主按钮引导,不叠加重复气泡
+        XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 3))
+        sleep(1)
+        XCTAssertFalse(app.descendants(matching: .any)["home_coach_mark"].exists, "空态首页不应再弹出重复的添加气泡")
 
-        // 2. 手动记一次看病:验证医院拼音首字母联想与科室/疾病词库联想
+        // 2. 手动记一次看病:验证医院拼音首字母联想与科室/疾病词库联想,并使用导航栏「保存」
         let manual = app.buttons["empty_manual_visit"]
         XCTAssertTrue(manual.waitForExistence(timeout: 3))
         manual.tap()
@@ -100,8 +97,9 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(diagSuggestion.waitForExistence(timeout: 3))
         diagSuggestion.tap()
 
-        app.buttons["保存"].tap()
+        app.buttons["save_encounter_nav"].tap()
         XCTAssertTrue(app.navigationBars["新建就诊"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '北京大学第三医院'")).firstMatch.waitForExistence(timeout: 3))
 
         // 3. 再次新建就诊:空输入聚焦医院框应直接带出刚保存过的高频历史
         app.buttons["tab_add"].tap()
@@ -113,13 +111,33 @@ final class MedArchiveUITests: XCTestCase {
         historySuggestion.tap()
         app.buttons["取消"].tap()
 
-        // 4. 「我的」页常驻指南可打开与重播
+        // 4. 「我的」页常驻指南可打开
         app.buttons["tab_more"].tap()
         let guideBtn = app.buttons["open_user_guide"]
         XCTAssertTrue(guideBtn.waitForExistence(timeout: 3))
         guideBtn.tap()
         XCTAssertTrue(app.navigationBars["新手指引与隐私说明"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["日常使用三步走"].exists)
+    }
+
+    func testDemoModeShowsActionableInboxTrendAndCoachMark() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock", "-ResetOnboardingState"]
+        app.launch()
+
+        // 演示数据包含 1 份已归档单据与 1 份待整理单据
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch.exists)
+
+        // 已有记录的首页展示一次性气泡指引,可关闭
+        let coach = app.descendants(matching: .any)["home_coach_mark"]
+        XCTAssertTrue(coach.waitForExistence(timeout: 4))
+        app.buttons["知道了"].tap()
+        XCTAssertTrue(coach.waitForNonExistence(timeout: 2))
+
+        // 指标页默认选中记录最多的指标(糖化血红蛋白/空腹血糖均为 3 条),直接呈现三点趋势而非单点
+        app.buttons["指标"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '（3 条）'")).firstMatch.waitForExistence(timeout: 3))
     }
 
     func testMinimalThreeSlotNavigationAndQuickCaptureSheet() {
@@ -252,5 +270,29 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(searchBtn.waitForExistence(timeout: 3))
         searchBtn.tap()
         XCTAssertTrue(app.navigationBars["统一搜索"].waitForExistence(timeout: 3))
+    }
+
+    func testPrivacyOverlayCoversPresentedSheetWhenBackgrounded() {
+        let app = launchApp()
+        app.terminate()
+        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableScreenshotSense", "-DisableCoachMark", "-UITestStartUnlockedThenHoldLock"]
+        app.launch()
+
+        let addBtn = app.buttons["tab_add"]
+        XCTAssertTrue(addBtn.waitForExistence(timeout: 5))
+        addBtn.tap()
+        let photoButton = app.buttons["从相册选图"]
+        XCTAssertTrue(photoButton.waitForExistence(timeout: 3))
+        XCTAssertTrue(photoButton.isHittable)
+
+        XCUIDevice.shared.press(.home)
+        sleep(1)
+        app.activate()
+
+        // 锁屏页必须位于独立高层级 Window,盖住下方的 .sheet 并阻断其点击
+        XCTAssertTrue(app.descendants(matching: .any)["app_lock_screen"].waitForExistence(timeout: 4))
+        XCTAssertTrue(photoButton.exists)
+        XCTAssertFalse(photoButton.isHittable, "锁屏时下方 .sheet 内的按钮不得可点击")
+        XCTAssertTrue(app.buttons["unlock_app_button"].isHittable)
     }
 }

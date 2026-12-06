@@ -11,6 +11,7 @@ enum OnboardingGuideStore {
 
 /// 首次欢迎引导的前两页图文介绍(第 3 页为创建家庭成员,内嵌在 OnboardingSheet 中)。
 struct OnboardingIntroPager: View {
+    var finishTitle: String = "开始建立我的档案"
     let onFinish: () -> Void
     @State private var page = 0
 
@@ -39,7 +40,7 @@ struct OnboardingIntroPager: View {
                     onFinish()
                 }
             } label: {
-                Text(page == 0 ? "下一步" : "开始建立我的档案")
+                Text(page == 0 ? "下一步" : finishTitle)
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
@@ -98,8 +99,8 @@ struct OnboardingIntroPager: View {
                     )
                     featureRow(
                         icon: "iphone",
-                        title: "全部仅存本机 · 离线可用",
-                        detail: "原件与结构化数据只保存在你的手机里"
+                        title: "默认仅存本机 · 离线可用",
+                        detail: "原件与数据只存本机；主动用外部 AI 时才发送你确认的文本"
                     )
                     featureRow(
                         icon: "faceid",

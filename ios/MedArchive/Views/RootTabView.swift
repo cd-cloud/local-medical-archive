@@ -143,7 +143,11 @@ struct RootTabView: View {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-DisableCoachMark") { return false }
         #endif
+        // 空态首页已有唯一主按钮引导,不再叠加重复气泡;仅在已有就诊/单据时轻量提示
+        let hasRecords = allEncounters.contains { $0.member?.id == currentMember?.id }
+            || allDocs.contains { $0.member?.id == currentMember?.id }
         return showHomeCoach
+            && hasRecords
             && !OnboardingGuideStore.hasSeenHomeCoach
             && !showOnboarding
             && !lockService.isLocked

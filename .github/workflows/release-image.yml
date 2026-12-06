@@ -37,7 +37,11 @@ jobs:
       - name: Extract tag
         id: meta
         run: echo "tag=${GITHUB_REF_NAME:-latest}" >> "$GITHUB_OUTPUT"
+      - name: Record immutable digest
+        if: github.ref_type == 'tag'
+        run: echo "Releasing ${{ matrix.name }} at ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
       - uses: docker/build-push-action@v6
+        id: build
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -48,3 +52,6 @@ jobs:
             ${{ env.REGISTRY }}/${{ github.repository }}/${{ matrix.name }}:latest
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - name: Write image digest to summary
+        if: github.ref_type == 'tag'
+        run: echo "- ${{ matrix.name }} digest: \`${{ steps.build.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"

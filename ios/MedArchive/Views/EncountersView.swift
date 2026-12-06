@@ -387,24 +387,28 @@ struct EncounterEditSheet: View {
                 SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
                 SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(3...6)
-                Button("保存") {
-                    guard !saved else { return }
-                    let enc = existing ?? Encounter(member: member)
-                    if existing == nil { context.insert(enc) }
-                    enc.encounterDate = hasDate ? date : nil
-                    enc.hospital = hospital.isEmpty ? nil : hospital
-                    enc.department = department.isEmpty ? nil : department
-                    enc.kind = kind
-                    enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
-                    enc.summaryText = summary.isEmpty ? nil : summary
-                    guard Persistence.save(context) else { return }
-                    saved = true
-                    onDone()
+                Button(action: saveEncounter) {
+                    Text("保存")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(AppTheme.primary)
+                .disabled(saved)
+                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                .listRowBackground(Color.clear)
             }
             .appListBackground()
             .navigationTitle(existing == nil ? "新建就诊" : "编辑就诊")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存", action: saveEncounter)
+                        .fontWeight(.semibold)
+                        .disabled(saved)
+                        .accessibilityIdentifier("save_encounter_nav")
+                }
+            }
             .onAppear {
                 if let existing {
                     hasDate = existing.encounterDate != nil
@@ -420,5 +424,20 @@ struct EncounterEditSheet: View {
                 condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
             }
         }
+    }
+
+    private func saveEncounter() {
+        guard !saved else { return }
+        let enc = existing ?? Encounter(member: member)
+        if existing == nil { context.insert(enc) }
+        enc.encounterDate = hasDate ? date : nil
+        enc.hospital = hospital.isEmpty ? nil : hospital
+        enc.department = department.isEmpty ? nil : department
+        enc.kind = kind
+        enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
+        enc.summaryText = summary.isEmpty ? nil : summary
+        guard Persistence.save(context) else { return }
+        saved = true
+        onDone()
     }
 }
