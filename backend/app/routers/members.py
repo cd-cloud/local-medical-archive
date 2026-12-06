@@ -17,6 +17,7 @@ from ..models import (
     EncounterCondition,
     Expense,
     FamilyMember,
+    Medication,
     Observation,
 )
 
@@ -98,7 +99,7 @@ def archive_member(member_id: str, restore: bool = False, db: Session = Depends(
 
 @router.delete("/{member_id}")
 def delete_member(member_id: str, db: Session = Depends(get_db), _=Depends(require_auth)):
-    """删除成员及其名下本地就诊/指标/待办/费用/单据引用(不删除归档后端中的原件)。"""
+    """删除成员及其名下本地就诊/指标/待办/用药/费用/单据引用(不删除归档后端中的原件)。"""
     m = db.get(FamilyMember, member_id)
     if m is None:
         raise HTTPException(status_code=404, detail="成员不存在")
@@ -127,6 +128,9 @@ def delete_member(member_id: str, db: Session = Depends(get_db), _=Depends(requi
         db.query(ActionItem).filter(ActionItem.encounter_id.in_(enc_ids)).delete(
             synchronize_session=False
         )
+        db.query(Medication).filter(Medication.encounter_id.in_(enc_ids)).delete(
+            synchronize_session=False
+        )
         db.query(AIProposal).filter(
             AIProposal.target_type == "encounter", AIProposal.target_id.in_(enc_ids)
         ).delete(synchronize_session=False)
@@ -150,6 +154,9 @@ def delete_member(member_id: str, db: Session = Depends(get_db), _=Depends(requi
         db.query(Expense).filter(Expense.document_id.in_(doc_ids)).delete(
             synchronize_session=False
         )
+        db.query(Medication).filter(Medication.document_id.in_(doc_ids)).delete(
+            synchronize_session=False
+        )
         db.query(Observation).filter(Observation.document_id.in_(doc_ids)).update(
             {"document_id": None}, synchronize_session=False
         )
@@ -161,6 +168,9 @@ def delete_member(member_id: str, db: Session = Depends(get_db), _=Depends(requi
         synchronize_session=False
     )
     db.query(ActionItem).filter(ActionItem.member_id == member_id).delete(
+        synchronize_session=False
+    )
+    db.query(Medication).filter(Medication.member_id == member_id).delete(
         synchronize_session=False
     )
     if doc_ids:

@@ -18,6 +18,10 @@ type Structured = {
     is_confirmed: boolean; encounter_id: string | null; document_id: string | null;
     expense_date: string | null;
   }[];
+  medications?: {
+    id: string; drug_name: string; dosage: string | null; frequency: string | null;
+    is_active: boolean; encounter_id: string | null; document_id: string | null; start_date: string | null;
+  }[];
 };
 
 type FulltextItem = {
@@ -239,6 +243,26 @@ export default function Search({ members, defaultMemberId }: { members: Member[]
                   </span>
                   {!x.is_confirmed && <Badge tone="amber">待确认</Badge>}
                   <span className="ml-auto text-xs text-primary">{x.encounter_id ? "就诊 →" : "费用 →"}</span>
+                </button>
+              </li>
+            ))}
+          </ResultGroup>
+
+          <ResultGroup title="用药记录" count={s.medications?.length ?? 0}>
+            {(s.medications ?? []).map((m) => (
+              <li key={m.id}>
+                <button className="flex w-full items-center gap-2 py-2 text-left hover:text-primary"
+                  onClick={() => m.encounter_id
+                    ? navigate("encounter", m.encounter_id)
+                    : m.document_id
+                      ? openPreview(m.document_id!)
+                      : navigate("encounters")}>
+                  <span className="font-medium">{m.drug_name}</span>
+                  {!m.is_active && <Badge tone="gray">已停药</Badge>}
+                  <span className="truncate text-xs text-ink-secondary">
+                    {[m.dosage, m.frequency].filter(Boolean).join(" · ")}
+                  </span>
+                  <span className="ml-auto text-xs text-primary">{m.encounter_id ? "就诊 →" : m.document_id ? "原件 →" : "时间线 →"}</span>
                 </button>
               </li>
             ))}

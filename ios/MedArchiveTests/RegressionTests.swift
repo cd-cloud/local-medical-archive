@@ -8,7 +8,7 @@ struct RegressionTests {
     private func container() throws -> ModelContainer {
         let schema = Schema([FamilyMember.self, Encounter.self, MedicalDocument.self,
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ActionItemRecord.self, ExpenseRecord.self])
+            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self])
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])

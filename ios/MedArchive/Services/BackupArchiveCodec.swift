@@ -7,6 +7,7 @@ enum BackupError: Error, LocalizedError {
     case unsupportedFormat
     case missingOriginal
     case checksumMismatch
+    case invalidMedicationData
 
     var errorDescription: String? {
         switch self {
@@ -15,6 +16,7 @@ enum BackupError: Error, LocalizedError {
         case .unsupportedFormat: "不支持的备份包版本"
         case .missingOriginal: "备份缺少原始单据，未生成或导入不完整档案"
         case .checksumMismatch: "备份包校验和不匹配,文件可能已损坏"
+        case .invalidMedicationData: "备份包中的用药记录格式无效或与关联就诊、单据的成员不一致"
         }
     }
 }

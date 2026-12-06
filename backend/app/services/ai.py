@@ -1,7 +1,7 @@
 """AI 提案服务:生成 → ai_proposals(待审)→ 人工确认 → 正式记录。
 
 任务类型:
-- document_structured_extraction:单据类型/日期/医院/指标/费用/待办结构化提取;
+- document_structured_extraction:单据类型/日期/医院/指标/用药/费用/待办结构化提取;
 - document_classification:单据类型建议;
 - encounter_summary:就诊摘要草稿;
 - action_item_candidates:医嘱待办候选;
@@ -26,6 +26,7 @@ from ..models import (
     EncounterCondition,
     Expense,
     Indicator,
+    Medication,
     Observation,
 )
 
@@ -75,6 +76,28 @@ def _valid_iso_date(v) -> str | None:
         return datetime.fromisoformat(str(v)[:10]).date().isoformat()
     except ValueError:
         return None
+
+
+def _clean_medication_item(item: object) -> tuple[str, str | None, str | None, str | None] | None:
+    if not isinstance(item, dict):
+        return None
+    name = item.get("name")
+    if not isinstance(name, str):
+        return None
+    name = name.strip()
+    if not name or len(name) > 120:
+        return None
+
+    def _part(raw: object) -> str | None:
+        if not isinstance(raw, str):
+            return None
+        cleaned = raw.strip()[:100]
+        return cleaned or None
+
+    dosage = _part(item.get("dosage"))
+    if dosage and dosage.startswith("每次"):
+        dosage = dosage[2:].strip() or None
+    return name, dosage, _part(item.get("frequency")), _part(item.get("duration_text"))
 
 
 def extract_document_candidates(provider: AIProvider, ocr_text: str) -> list[dict]:
@@ -147,6 +170,17 @@ def extract_document_candidates(provider: AIProvider, ocr_text: str) -> list[dic
                 "self_pay_yuan": _clean_amount(exp.get("self_pay_yuan")),
                 "insurance_paid_yuan": _clean_amount(exp.get("insurance_paid_yuan")),
             })
+    for m in p.get("medications") or []:
+        cleaned = _clean_medication_item(m)
+        if cleaned is None:
+            continue
+        name, dosage, frequency, duration = cleaned
+        add("medication", {
+            "name": name,
+            "dosage": dosage,
+            "frequency": frequency,
+            "duration_text": duration,
+        })
     for t in p.get("action_items") or []:
         if not isinstance(t, dict):
             continue
@@ -487,6 +521,29 @@ def accept_proposal(db: Session, proposal: AIProposal,
                     encounter_id=enc.id, expense_date=enc.encounter_date,
                     total_amount_cents=cents, self_pay_amount_cents=_c("self_pay_yuan"),
                     insurance_paid_amount_cents=_c("insurance_paid_yuan"),
+                    source_type="ai_confirmed", is_confirmed=True,
+                ))
+                db.flush()
+                added += 1
+
+        for m in payload.get("medications") or []:
+            cleaned = _clean_medication_item(m)
+            if cleaned is None:
+                continue
+            name, dosage, frequency, duration = cleaned
+            dup = db.query(Medication).filter(
+                Medication.member_id == enc.member_id,
+                Medication.encounter_id == enc.id,
+                Medication.drug_name == name,
+                Medication.dosage == dosage,
+                Medication.frequency == frequency,
+                Medication.is_confirmed.is_(True),
+            ).first()
+            if dup is None:
+                db.add(Medication(
+                    member_id=enc.member_id, encounter_id=enc.id, drug_name=name,
+                    dosage=dosage, frequency=frequency, duration_text=duration,
+                    start_date=enc.encounter_date, is_active=True,
                     source_type="ai_confirmed", is_confirmed=True,
                 ))
                 db.flush()

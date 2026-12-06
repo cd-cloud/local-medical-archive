@@ -92,7 +92,9 @@ def list_expenses(
     return [to_dict(x) for x in q.order_by(Expense.expense_date.desc().nullslast()).all()]
 
 
-def _validate_refs(db: Session, encounter_id: str | None, document_id: str | None) -> None:
+def _validate_refs(
+    db: Session, encounter_id: str | None, document_id: str | None
+) -> tuple[Encounter | None, DocumentRef | None]:
     enc = None
     doc = None
     if encounter_id:
@@ -103,20 +105,32 @@ def _validate_refs(db: Session, encounter_id: str | None, document_id: str | Non
         doc = db.get(DocumentRef, document_id)
         if doc is None:
             raise HTTPException(status_code=400, detail="关联单据不存在")
-        if doc.member_id is not None and doc.member_id != enc.member_id:
-            raise HTTPException(status_code=400, detail="关联单据与就诊属于不同家庭成员")
-        if doc.encounter_id and doc.encounter_id != encounter_id:
-            raise HTTPException(status_code=400, detail="关联单据已归属于其他就诊")
+        if enc is not None:
+            if doc.member_id is not None and doc.member_id != enc.member_id:
+                raise HTTPException(status_code=400, detail="关联单据与就诊属于不同家庭成员")
+            if doc.encounter_id and doc.encounter_id != enc.id:
+                raise HTTPException(status_code=400, detail="关联单据已归属于其他就诊")
+    return enc, doc
 
 
 @router.post("", status_code=201)
 def create_expense(body: ExpenseBody, db: Session = Depends(get_db), _=Depends(require_auth)):
     if body.reimbursement_status not in REIMBURSEMENT_STATUSES:
         raise HTTPException(status_code=400, detail="非法报销状态")
-    _validate_refs(db, body.encounter_id, body.document_id)
+    enc, doc = _validate_refs(db, body.encounter_id, body.document_id)
+    values = body.model_dump()
+    expense_date = parse_date(body.expense_date, "费用日期")
+    if values["encounter_id"] is None and doc is not None and doc.encounter_id is not None:
+        values["encounter_id"] = doc.encounter_id
+    if expense_date is None:
+        if doc is not None and doc.document_date is not None:
+            expense_date = doc.document_date
+        else:
+            linked_enc = enc or (db.get(Encounter, values["encounter_id"]) if values["encounter_id"] else None)
+            expense_date = linked_enc.encounter_date if linked_enc is not None else None
+    values["expense_date"] = expense_date
     x = Expense(
-        **{k: v for k, v in body.model_dump().items() if k != "expense_date"},
-        expense_date=parse_date(body.expense_date, "费用日期"),
+        **values,
         source_type="manual",
         is_confirmed=True,  # 手工录入即确认
     )
@@ -132,11 +146,15 @@ def update_expense(expense_id: str, body: ExpenseBody, db: Session = Depends(get
     x = db.get(Expense, expense_id)
     if x is None:
         raise HTTPException(status_code=404, detail="费用记录不存在")
-    # 部分更新:只改请求里显式给出的字段,避免清空金额/日期
+    # 部分更新:只改请求里显式给出的字段,避免清空金额/日期;关联校验必须基于合并后的目标引用
     updates = body.model_dump(exclude_unset=True)
     if "reimbursement_status" in updates and updates["reimbursement_status"] not in REIMBURSEMENT_STATUSES:
         raise HTTPException(status_code=400, detail="非法报销状态")
-    _validate_refs(db, updates.get("encounter_id"), updates.get("document_id"))
+    _validate_refs(
+        db,
+        updates.get("encounter_id", x.encounter_id),
+        updates.get("document_id", x.document_id),
+    )
     for k, v in updates.items():
         if k == "expense_date":
             x.expense_date = parse_date(v, "费用日期")

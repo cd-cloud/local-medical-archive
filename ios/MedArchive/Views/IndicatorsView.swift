@@ -78,9 +78,9 @@ struct IndicatorsView: View {
                 }
 
                 if let ind = selected {
-                    SectionCard(title: "\(ind.canonicalName) 趋势", actionTitle: unitGroups.count > 1 ? "多单位已分组" : "仅含已确认记录") {
+                    SectionCard(title: "\(ind.canonicalName) 趋势") {
                         if unitGroups.count > 1 {
-                            Label("不同单位的数据已分组展示，未做静默换算。", systemImage: "exclamationmark.triangle.fill")
+                            Label("不同单位的结果已分开展示，未做自动换算。", systemImage: "exclamationmark.triangle.fill")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }
@@ -100,7 +100,21 @@ struct IndicatorsView: View {
                                         BadgeView(text: delta.text, tint: delta.tint)
                                     }
                                 }
-                                IndicatorUnitChart(unit: group.unit, points: group.points)
+                                if group.points.count == 1 {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "chart.line.uptrend.xyaxis")
+                                            .foregroundStyle(AppTheme.primary)
+                                        Text("已记录 1 次结果，下次复查录入后即可看到变化趋势")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                    }
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(AppTheme.primarySoft.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                                } else {
+                                    IndicatorUnitChart(unit: group.unit, points: group.points)
+                                }
                                 ForEach(group.points.reversed()) { p in
                                     observationRow(p)
                                 }
@@ -290,12 +304,21 @@ private struct IndicatorUnitChart: View {
 struct ObservationEntrySheet: View {
     let member: FamilyMember
     let indicators: [IndicatorDefinition]
+    var encounter: Encounter? = nil
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
 
     @State private var saved = false
     @State private var indicatorID: UUID?
-    @State private var date = Date()
+    @State private var date: Date
+
+    init(member: FamilyMember, indicators: [IndicatorDefinition], encounter: Encounter? = nil, onDone: @escaping () -> Void) {
+        self.member = member
+        self.indicators = indicators
+        self.encounter = encounter
+        self.onDone = onDone
+        _date = State(initialValue: encounter?.encounterDate ?? Date())
+    }
     @State private var value = ""
     @State private var unit = ""
     @State private var refLow = ""
@@ -322,7 +345,8 @@ struct ObservationEntrySheet: View {
                             member: member, indicator: ind, observedAt: date,
                             valueNumeric: parsed.numeric, valueText: parsed.text,
                             unit: unit.isEmpty ? nil : unit,
-                            referenceLow: parsed.low, referenceHigh: parsed.high
+                            referenceLow: parsed.low, referenceHigh: parsed.high,
+                            encounter: encounter
                         ))
                         try Persistence.commit(context)
                     }) else { return }

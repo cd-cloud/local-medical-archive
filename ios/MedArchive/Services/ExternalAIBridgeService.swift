@@ -35,21 +35,25 @@ enum ExternalAIBridgeService {
 
     static func deidentify(_ text: String) -> String { TextRedactor.deidentify(text) }
 
-    static func buildDocumentPrompt(ocrText: String) -> String {
+    /// 界面只展示需要用户核对隐私的单据文字,不让几百字系统指令和 JSON 模板淹没正文
+    static func reviewableDocumentText(ocrText: String) -> String {
+        String(deidentify(ocrText).prefix(8000))
+    }
+
+    static func reviewableEncounterText(ocrText: String) -> String {
+        String(deidentify(ocrText).prefix(12000))
+    }
+
+    /// 用户核对并授权复制/分享时,再自动拼上提取指令与 JSON 格式要求
+    static func wrapDocumentPrompt(reviewedText: String) -> String {
         let pack = AIService.sharedPromptPack
-        let safeText = deidentify(ocrText)
-        let body = pack.document_prompt_template.replacingOccurrences(
-            of: "{{OCR_TEXT}}", with: String(safeText.prefix(8000))
-        )
+        let body = pack.document_prompt_template.replacingOccurrences(of: "{{OCR_TEXT}}", with: reviewedText)
         return pack.system + "\n\n" + body
     }
 
-    static func buildEncounterPrompt(ocrText: String) -> String {
+    static func wrapEncounterPrompt(reviewedText: String) -> String {
         let pack = AIService.sharedPromptPack
-        let safeText = deidentify(ocrText)
-        let body = pack.encounter_prompt_template.replacingOccurrences(
-            of: "{{OCR_TEXT}}", with: String(safeText.prefix(12000))
-        )
+        let body = pack.encounter_prompt_template.replacingOccurrences(of: "{{OCR_TEXT}}", with: reviewedText)
         return pack.system + "\n\n" + body
     }
 
@@ -128,6 +132,8 @@ enum ExternalAIBridgeService {
               let data = jsonStr.data(using: .utf8) else {
             throw AIConfigError.invalidResponse
         }
-        return try JSONDecoder().decode(AIEncounterDraft.self, from: data)
+        let draft = try JSONDecoder().decode(AIEncounterDraft.self, from: data)
+        guard draft.hasContent else { throw AIConfigError.invalidResponse }
+        return draft
     }
 }

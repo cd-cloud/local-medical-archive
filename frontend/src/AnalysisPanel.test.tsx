@@ -131,4 +131,42 @@ describe("AnalysisPanel", () => {
       overrides_by_index: { "0": { reference_high: 97 }, "1": { insurance_paid_yuan: "312.00" } },
     });
   });
+
+  it("支持修改用药候选的名称、剂量与频次后确认", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/confirm-all")) {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ ok: true, confirmed_count: 1, confirmed_indices: [0], errors: [] }));
+      }
+      if (url.endsWith("/api/documents/d1/analysis")) {
+        return new Response(JSON.stringify([{
+          id: "r1", provider: "rule", provider_version: "1", status: "success", error_code: null,
+          output: {
+            warnings: [],
+            candidates: [{
+              kind: "medication", provider: "rule", confidence: 0.8,
+              value: { name: "阿莫西林胶囊", dosage: "0.25g", frequency: "每日3次 口服", duration_text: "7天" },
+              source: { page: null, snippet: "阿莫西林胶囊" },
+            }],
+          },
+        }]));
+      }
+      if (url.endsWith("/api/documents/d1/ocr")) return new Response(JSON.stringify({ ocr_text: "处方" }));
+      if (url.endsWith("/api/documents/d1")) {
+        return new Response(JSON.stringify({ id: "d1", title: "处方", mime_type: "application/pdf", ingest_status: "consumed" }));
+      }
+      return new Response(JSON.stringify({ ok: true }));
+    }));
+    render(<AnalysisPanel docId="d1" onClose={() => {}} />);
+    expect(await screen.findByText("用药")).toBeInTheDocument();
+    const dose = screen.getByLabelText("候选1剂量");
+    const user = userEvent.setup();
+    await user.clear(dose);
+    await user.type(dose, "0.5g");
+    await user.click(screen.getByRole("button", { name: /全部确认/ }));
+    await waitFor(() => expect(bodies.length).toBe(1));
+    expect(bodies[0]).toEqual({ overrides_by_index: { "0": { dosage: "0.5g" } } });
+  });
 });

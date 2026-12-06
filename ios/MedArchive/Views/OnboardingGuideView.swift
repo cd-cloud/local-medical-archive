@@ -1,14 +1,5 @@
 import SwiftUI
 
-enum OnboardingGuideStore {
-    private static let coachSeenKey = "medarchive.onboarding.homeCoachSeen"
-
-    static var hasSeenHomeCoach: Bool {
-        get { UserDefaults.standard.bool(forKey: coachSeenKey) }
-        set { UserDefaults.standard.set(newValue, forKey: coachSeenKey) }
-    }
-}
-
 /// 首次欢迎引导的前两页图文介绍(第 3 页为创建家庭成员,内嵌在 OnboardingSheet 中)。
 struct OnboardingIntroPager: View {
     var finishTitle: String = "开始建立我的档案"
@@ -24,7 +15,7 @@ struct OnboardingIntroPager: View {
             .tabViewStyle(.page(indexDisplayMode: .never))
 
             HStack(spacing: 6) {
-                ForEach(0..<3, id: \.self) { idx in
+                ForEach(0..<2, id: \.self) { idx in
                     Capsule()
                         .fill(idx == page ? AppTheme.primary : AppTheme.line)
                         .frame(width: idx == page ? 18 : 6, height: 6)
@@ -105,7 +96,7 @@ struct OnboardingIntroPager: View {
                     featureRow(
                         icon: "faceid",
                         title: "面容锁与加密备份",
-                        detail: "切回 App 自动锁定，换机可导出加密备份包"
+                        detail: "可开启面容锁保护隐私，换机可导出加密备份包"
                     )
                 }
                 .padding(.horizontal, 24)
@@ -118,7 +109,7 @@ struct OnboardingIntroPager: View {
     private var captureGuidePage: some View {
         ScrollView {
             VStack(spacing: 18) {
-                Text("四种方式，把单据放进来")
+                Text("三步，把单据变成健康档案")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(AppTheme.ink)
                     .padding(.top, 20)
@@ -126,23 +117,18 @@ struct OnboardingIntroPager: View {
                 VStack(spacing: 12) {
                     guideStep(
                         number: "1", icon: "camera.fill",
-                        title: "拍照扫描（推荐）",
-                        detail: "点底部「+」连拍多页，自动拉直去阴影"
+                        title: "拍或传",
+                        detail: "点底部「+」拍照扫描，或从相册、PDF、微信转发导入"
                     )
                     guideStep(
-                        number: "2", icon: "arrowshape.turn.up.right.fill",
-                        title: "微信报告直接转发",
-                        detail: "小程序/聊天报告 → 转发 → 其他应用打开 → 就诊档案"
+                        number: "2", icon: "checkmark.circle.fill",
+                        title: "核对一下",
+                        detail: "自动提取指标、用药和费用，点错漏处即可修改"
                     )
                     guideStep(
-                        number: "3", icon: "camera.viewfinder",
-                        title: "截图自动感知",
-                        detail: "截取报告后切回 App，自动询问是否导入"
-                    )
-                    guideStep(
-                        number: "4", icon: "doc.fill",
-                        title: "相册选图 / 导入 PDF",
-                        detail: "体检中心 PDF 或相册照片，批量导入识别"
+                        number: "3", icon: "calendar.badge.plus",
+                        title: "记为一次看病",
+                        detail: "确认后自动归入时间线，生成指标趋势与复查提醒"
                     )
                 }
                 .padding(.horizontal, 24)
@@ -150,7 +136,7 @@ struct OnboardingIntroPager: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "lightbulb.fill")
                         .foregroundStyle(.orange)
-                    Text("识别后核对一遍 → 点「没问题，确认保存」→ 选择「记为一次新看病」即完成归档")
+                    Text("微信里的报告：点「转发 → 其他应用打开 → 就诊档案」即可直接导入")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
@@ -192,61 +178,6 @@ struct OnboardingIntroPager: View {
         }
         .padding(12)
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-}
-
-/// 建档完成后首次进入首页,悬浮在底部「+」上方的情境气泡指引(不遮挡页面主按钮,点按即关闭)。
-struct HomeCoachMark: View {
-    let memberName: String
-    let onTryNow: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "hand.point.up.left.fill")
-                    .foregroundStyle(AppTheme.primary)
-                Text("下一步：添加第一张单据")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.ink)
-                Spacer()
-                Button(action: onDismiss) {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.secondary)
-                }
-                .accessibilityLabel("关闭指引")
-            }
-            Text("点底部中间的「+」，拍照或从微信转发报告给「\(memberName)」；识别核对后就能自动生成指标趋势与看病时间线。")
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondary)
-            HStack {
-                Spacer()
-                Button("知道了", action: onDismiss)
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
-                Button("去添加", action: onTryNow)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.primary, in: Capsule())
-                    .foregroundStyle(.white)
-            }
-        }
-        .padding(14)
-        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AppTheme.primary.opacity(0.25)))
-        .shadow(color: .black.opacity(0.10), radius: 12, y: 4)
-        .padding(.horizontal, 20)
-        .padding(.bottom, 64)
-        .overlay(alignment: .bottom) {
-            Image(systemName: "arrowtriangle.down.fill")
-                .font(.caption)
-                .foregroundStyle(AppTheme.surface)
-                .offset(y: 6)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("home_coach_mark")
     }
 }
 

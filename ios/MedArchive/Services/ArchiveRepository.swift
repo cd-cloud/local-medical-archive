@@ -151,6 +151,12 @@ struct ArchiveRepository {
             notificationIDs.insert(t.id)
             context.delete(t)
         }
+        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in allMeds where med.member?.id == member.id
+            || med.encounter.map({ encIDs.contains($0.id) }) == true
+            || med.document.map({ docIDs.contains($0.id) }) == true {
+            context.delete(med)
+        }
         let originals = member.documents.map { ($0.sha256, $0.storedFileName) }
         for doc in member.documents { context.delete(doc) }
         for enc in member.encounters {
@@ -179,10 +185,12 @@ struct ArchiveRepository {
         for exp in allExp where exp.document?.id == docID { exp.encounter = nil }
         let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         for todo in allTodos where todo.sourceDocument?.id == docID { todo.encounter = nil }
+        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in allMeds where med.document?.id == docID { med.encounter = nil }
         try Persistence.commit(context)
     }
 
-    /// 合并两个属于同一成员的就诊:将 source 下所有单据、指标、费用、待办和疾病关联转移到 target 并删除 source
+    /// 合并两个属于同一成员的就诊:将 source 下所有单据、指标、费用、待办、用药和疾病关联转移到 target 并删除 source
     func mergeEncounter(source: Encounter, into target: Encounter) throws {
         guard source.id != target.id, source.member?.id == target.member?.id else {
             throw RepositoryError.memberRequired
@@ -196,6 +204,8 @@ struct ArchiveRepository {
         for exp in allExp where exp.encounter?.id == source.id { exp.encounter = target }
         let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         for todo in allTodos where todo.encounter?.id == source.id { todo.encounter = target }
+        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in allMeds where med.encounter?.id == source.id { med.encounter = target }
         let tags = try context.fetch(FetchDescriptor<ConditionTag>())
         for tag in tags where tag.encounterIDs.contains(source.id) {
             tag.encounterIDs.removeAll { $0 == source.id }
@@ -207,6 +217,68 @@ struct ArchiveRepository {
 
     // MARK: - 一键整理
 
+    struct BatchSummary {
+        let date: Date?
+        let hospital: String?
+        let diagnosis: String?
+        let distinctDates: [String]
+        let distinctHospitals: [String]
+        var hasConflict: Bool { distinctDates.count > 1 || distinctHospitals.count > 1 }
+    }
+
+    func summarizeBatch(_ docs: [MedicalDocument]) -> BatchSummary {
+        Self.summarizeBatch(docs, candidatesOf: { candidates(of: $0) })
+    }
+
+    static func summarizeBatch(_ docs: [MedicalDocument], candidatesOf: (MedicalDocument) -> [ParsedCandidate]) -> BatchSummary {
+        let dateStrs = docs.compactMap { $0.documentDate?.medicalDateString }
+        let hospitals = docs.compactMap { $0.hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+        func majority(_ values: [String]) -> String? {
+            guard !values.isEmpty else { return nil }
+            let counts = Dictionary(values.map { ($0, 1) }, uniquingKeysWith: +)
+            return values.enumerated().max { lhs, rhs in
+                let lc = counts[lhs.element] ?? 0
+                let rc = counts[rhs.element] ?? 0
+                return lc == rc ? lhs.offset > rhs.offset : lc < rc
+            }?.element
+        }
+        var diag: [String] = []
+        for doc in docs {
+            let list = candidatesOf(doc)
+            for idx in doc.confirmedIndices where list.indices.contains(idx) {
+                let cand = list[idx]
+                if cand.kind == .conditionLink,
+                   let name = cand.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                   !diag.contains(name) {
+                    diag.append(name)
+                }
+            }
+        }
+        return BatchSummary(
+            date: majority(dateStrs).flatMap(Self.parseISODate),
+            hospital: majority(hospitals),
+            diagnosis: diag.isEmpty ? nil : diag.joined(separator: "; "),
+            distinctDates: Array(Set(dateStrs)).sorted(),
+            distinctHospitals: Array(Set(hospitals)).sorted()
+        )
+    }
+
+    func confirmedDiagnoses(in docs: [MedicalDocument]) -> [String] {
+        var names: [String] = []
+        for doc in docs {
+            let list = candidates(of: doc)
+            for idx in doc.confirmedIndices where list.indices.contains(idx) {
+                let cand = list[idx]
+                if cand.kind == .conditionLink,
+                   let name = cand.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                   !names.contains(name) {
+                    names.append(name)
+                }
+            }
+        }
+        return names
+    }
+
     func organize(documents: [MedicalDocument], member: FamilyMember, draft: OrganizeDraft) throws -> Encounter {
         for doc in documents {
             if let owner = doc.member, owner.id != member.id {
@@ -215,6 +287,7 @@ struct ArchiveRepository {
             doc.member = member
         }
 
+        let summary = summarizeBatch(documents)
         let target: Encounter
         if let encID = draft.encounterID {
             let all = try context.fetch(FetchDescriptor<Encounter>())
@@ -222,14 +295,27 @@ struct ArchiveRepository {
                 throw RepositoryError.memberRequired
             }
             target = found
+            if target.diagnosisText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                if let explicit = draft.diagnosis {
+                    target.diagnosisText = explicit.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                } else if let diag = summary.diagnosis {
+                    target.diagnosisText = diag
+                }
+            }
         } else {
-            let inferredDate = draft.date ?? documents.compactMap(\.documentDate).first
+            let inferredDate = draft.date ?? summary.date ?? documents.compactMap(\.documentDate).first
             let inferredHospital = draft.hospital?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .nilIfEmpty ?? documents.compactMap(\.hospital).first
+                .nilIfEmpty ?? summary.hospital ?? documents.compactMap(\.hospital).first
+            let inferredDiagnosis: String?
+            if let explicit = draft.diagnosis {
+                inferredDiagnosis = explicit.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            } else {
+                inferredDiagnosis = summary.diagnosis
+            }
             target = Encounter(
                 member: member, encounterDate: inferredDate, hospital: inferredHospital,
                 department: draft.department?.nilIfEmpty, kind: draft.kind,
-                diagnosisText: draft.diagnosis?.nilIfEmpty
+                diagnosisText: inferredDiagnosis
             )
             context.insert(target)
         }
@@ -253,6 +339,15 @@ struct ArchiveRepository {
         for todo in todos where todo.sourceDocument.map({ docIDs.contains($0.id) }) ?? false {
             todo.encounter = target
             todo.member = member
+        }
+        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in meds where med.document.map({ docIDs.contains($0.id) }) ?? false {
+            med.encounter = target
+            med.member = member
+        }
+        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+        for tag in tags where tag.documentIDs.contains(where: { docIDs.contains($0) }) {
+            if !tag.encounterIDs.contains(target.id) { tag.encounterIDs.append(target.id) }
         }
         try Persistence.commit(context)
         return target
@@ -397,13 +492,35 @@ struct ArchiveRepository {
                     && $0.dueDate?.medicalDateString == due?.medicalDateString
             }
             if !exists {
+                let instructions = (cand.snippet?.contains("注意事项") == true || cand.snippet?.contains("预约时间") == true)
+                    ? cand.snippet : nil
                 let todo = ActionItemRecord(
                     member: member, title: title, kind: kind, dueDate: due,
-                    encounter: doc.encounter, sourceDocument: doc,
+                    encounter: doc.encounter, instructionsText: instructions, sourceDocument: doc,
                     sourceSnippet: cand.snippet, sourceType: cand.provider
                 )
                 context.insert(todo)
                 scheduledTodo = todo
+            }
+        case .medication:
+            guard let member = doc.member else { throw RepositoryError.memberRequired }
+            let name = (cand.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { throw RepositoryError.missingValue }
+            let dosage = cand.dosage?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let freq = cand.frequency?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let duration = cand.durationText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+            let exists = allMeds.contains {
+                $0.document?.id == doc.id && $0.drugName == name
+                    && ($0.dosage ?? "") == (dosage ?? "") && ($0.frequency ?? "") == (freq ?? "") && $0.isConfirmed
+            }
+            if !exists {
+                context.insert(MedicationRecord(
+                    member: member, drugName: name, dosage: dosage, frequency: freq,
+                    durationText: duration, startDate: doc.documentDate,
+                    document: doc, encounter: doc.encounter,
+                    sourceSnippet: cand.snippet, sourceType: cand.provider, isConfirmed: true
+                ))
             }
         }
         if updated != nil {
@@ -437,7 +554,7 @@ struct ArchiveRepository {
         return cents
     }
 
-    /// 应用经用户确认的 AI 就诊整理草稿:仅补全空缺字段,指标/费用/待办/疾病按内容幂等去重
+    /// 应用经用户确认的 AI 就诊整理草稿:仅补全空缺字段,指标/用药/费用/待办/疾病按内容幂等去重
     @discardableResult
     func applyEncounterDraft(_ draft: AIEncounterDraft, to encounter: Encounter) throws -> Int {
         guard let member = encounter.member else { return 0 }
@@ -516,6 +633,27 @@ struct ArchiveRepository {
                 )
                 context.insert(exp)
                 allExp.append(exp)
+                added += 1
+            }
+        }
+
+        var allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for m in draft.medications ?? [] {
+            guard let cand = AIService.medicationCandidate(m, provider: "ai_confirmed"),
+                  let name = cand.name else { continue }
+            let dup = allMeds.contains {
+                $0.member?.id == member.id && $0.encounter?.id == encounter.id
+                    && $0.drugName == name && ($0.dosage ?? "") == (cand.dosage ?? "")
+                    && ($0.frequency ?? "") == (cand.frequency ?? "") && $0.isConfirmed
+            }
+            if !dup {
+                let med = MedicationRecord(
+                    member: member, drugName: name, dosage: cand.dosage, frequency: cand.frequency,
+                    durationText: cand.durationText, startDate: encounter.encounterDate,
+                    encounter: encounter, sourceType: "ai_confirmed", isConfirmed: true
+                )
+                context.insert(med)
+                allMeds.append(med)
                 added += 1
             }
         }

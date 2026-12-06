@@ -221,6 +221,31 @@ class ActionItem(Base, TimestampMixin):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class Medication(Base, TimestampMixin):
+    """用药记录。与 iOS MedicationRecord / 可移植备份 medications 对齐。"""
+
+    __tablename__ = "medications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    member_id: Mapped[str] = mapped_column(ForeignKey("family_members.id"), index=True)
+    encounter_id: Mapped[str | None] = mapped_column(
+        ForeignKey("encounters.id"), nullable=True, index=True
+    )
+    document_id: Mapped[str | None] = mapped_column(
+        ForeignKey("document_refs.id"), nullable=True, index=True
+    )
+    drug_name: Mapped[str] = mapped_column(String(120))
+    dosage: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    frequency: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    duration_text: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    start_date: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_snippet: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_type: Mapped[str] = mapped_column(String(20), default="manual")
+    is_confirmed: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class Expense(Base, TimestampMixin):
     """费用记录。金额一律整数分。FHIR: Invoice(候选)。"""
 

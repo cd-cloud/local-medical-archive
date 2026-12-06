@@ -17,11 +17,13 @@ from ..models import (
     Expense,
     FamilyMember,
     Indicator,
+    Medication,
     Observation,
 )
 from .action_items import to_dict as todo_to_dict
 from .documents import to_dict as doc_to_dict
 from .encounters import to_dict as enc_to_dict
+from .medications import to_dict as med_to_dict
 
 router = APIRouter(prefix="/api", tags=["home"])
 
@@ -59,6 +61,7 @@ def home(member_id: str | None = None, db: Session = Depends(get_db), _=Depends(
     pending_doc_cond_q = db.query(DocumentCondition).filter(
         DocumentCondition.is_confirmed.is_(False))
     pending_exp_q = db.query(Expense).filter(Expense.is_confirmed.is_(False))
+    pending_med_q = db.query(Medication).filter(Medication.is_confirmed.is_(False))
     year_exp_q = db.query(Expense).filter(
         Expense.is_confirmed.is_(True), Expense.expense_date >= year_start)
     if member_id:
@@ -76,11 +79,13 @@ def home(member_id: str | None = None, db: Session = Depends(get_db), _=Depends(
             | (Expense.encounter_id.is_(None) & Expense.document_id.in_(member_doc_sub))
         )
         pending_exp_q = pending_exp_q.filter(member_exp_filter)
+        pending_med_q = pending_med_q.filter(Medication.member_id == member_id)
         year_exp_q = year_exp_q.filter(member_exp_filter)
 
     pending_obs = pending_obs_q.count()
     pending_cond = pending_enc_cond_q.count() + pending_doc_cond_q.count()
     pending_expenses = pending_exp_q.count()
+    pending_meds = pending_med_q.count()
     year_expenses = year_exp_q.all()
     year_total = sum(x.total_amount_cents or 0 for x in year_expenses)
     year_self_pay = sum(x.self_pay_amount_cents or 0 for x in year_expenses)
@@ -94,7 +99,8 @@ def home(member_id: str | None = None, db: Session = Depends(get_db), _=Depends(
             "observations": pending_obs,
             "condition_links": pending_cond,
             "expenses": pending_expenses,
-            "total": pending_obs + pending_cond + pending_expenses,
+            "medications": pending_meds,
+            "total": pending_obs + pending_cond + pending_expenses + pending_meds,
         },
         "year_expense": {
             "year": now.year,
@@ -121,6 +127,9 @@ def encounter_summary(encounter_id: str, db: Session = Depends(get_db), _=Depend
     expenses = db.query(Expense).filter(Expense.encounter_id == encounter_id).all()
     confirmed_expenses = [x for x in expenses if x.is_confirmed]
     observations = db.query(Observation).filter(Observation.encounter_id == encounter_id).all()
+    medications = db.query(Medication).filter(
+        Medication.encounter_id == encounter_id
+    ).order_by(Medication.start_date.desc().nullslast(), Medication.created_at.desc()).all()
     cond_links = db.query(EncounterCondition).filter(
         EncounterCondition.encounter_id == encounter_id).all()
     conditions = []
@@ -161,6 +170,7 @@ def encounter_summary(encounter_id: str, db: Session = Depends(get_db), _=Depend
         },
         "conditions": conditions,
         "action_items": [todo_to_dict(t) for t in todos],
+        "medications": [med_to_dict(m) for m in medications],
         "observations": [
             {
                 "id": o.id, "indicator_id": o.indicator_id,

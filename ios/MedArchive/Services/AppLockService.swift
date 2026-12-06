@@ -61,7 +61,7 @@ final class AppLockService {
         self.bypassForUITesting = false
         #endif
         if defaults.object(forKey: Self.enabledKey) == nil {
-            self.isEnabled = true
+            self.isEnabled = false
         } else {
             self.isEnabled = defaults.bool(forKey: Self.enabledKey)
         }

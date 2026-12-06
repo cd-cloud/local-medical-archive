@@ -13,6 +13,7 @@ final class FamilyMember {
     @Relationship(deleteRule: .nullify, inverse: \MedicalDocument.member) var documents: [MedicalDocument] = []
     @Relationship(deleteRule: .cascade, inverse: \ObservationRecord.member) var observations: [ObservationRecord] = []
     @Relationship(deleteRule: .cascade, inverse: \ActionItemRecord.member) var actionItems: [ActionItemRecord] = []
+    @Relationship(deleteRule: .cascade, inverse: \MedicationRecord.member) var medications: [MedicationRecord] = []
 
     init(displayName: String, birthYear: Int? = nil, notes: String? = nil) {
         self.id = UUID()
@@ -263,6 +264,46 @@ final class ExpenseRecord {
         self.statusRaw = status.rawValue
         self.notes = notes
         self.document = document
+        self.sourceType = sourceType
+        self.isConfirmed = isConfirmed
+        self.createdAt = Date()
+    }
+}
+
+@Model
+final class MedicationRecord {
+    @Attribute(.unique) var id: UUID
+    var member: FamilyMember?
+    var encounter: Encounter?
+    var document: MedicalDocument?
+    var drugName: String
+    var dosage: String?
+    var frequency: String?
+    var durationText: String?
+    var startDate: Date?
+    var isActive: Bool
+    var notes: String?
+    var sourceSnippet: String?
+    var sourceType: String
+    var isConfirmed: Bool
+    var createdAt: Date
+
+    init(member: FamilyMember, drugName: String, dosage: String? = nil, frequency: String? = nil,
+         durationText: String? = nil, startDate: Date? = nil, isActive: Bool = true,
+         notes: String? = nil, document: MedicalDocument? = nil, encounter: Encounter? = nil,
+         sourceSnippet: String? = nil, sourceType: String = "manual", isConfirmed: Bool = true) {
+        self.id = UUID()
+        self.member = member
+        self.drugName = drugName
+        self.dosage = dosage
+        self.frequency = frequency
+        self.durationText = durationText
+        self.startDate = startDate
+        self.isActive = isActive
+        self.notes = notes
+        self.document = document
+        self.encounter = encounter
+        self.sourceSnippet = sourceSnippet
         self.sourceType = sourceType
         self.isConfirmed = isConfirmed
         self.createdAt = Date()

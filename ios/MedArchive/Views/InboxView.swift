@@ -21,8 +21,6 @@ struct InboxView: View {
     @Query(sort: \MedicalDocument.createdAt, order: .reverse) private var allDocs: [MedicalDocument]
     @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
 
-    @State private var selectionMode = false
-    @State private var selectedIDs = Set<UUID>()
     @State private var organizeDocs: OrganizeRequest?
     @State private var reviewSession: ReviewSession?
     @State private var batchChoice: BatchChoiceRequest?
@@ -49,22 +47,6 @@ struct InboxView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if selectionMode {
-                    HStack {
-                        Text(selectedIDs.isEmpty ? "勾选要合并的单据" : "已选 \(selectedIDs.count) 份")
-                            .font(.subheadline.weight(.medium))
-                        Spacer()
-                        Button("合并归档") {
-                            organizeDocs = OrganizeRequest(docs: inboxDocs.filter { selectedIDs.contains($0.id) })
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(selectedIDs.isEmpty)
-                    }
-                    .padding(12)
-                    .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12))
-                }
-
                 if inboxDocs.isEmpty {
                     EmptyStateView(
                         icon: "checkmark.circle",
@@ -86,7 +68,7 @@ struct InboxView: View {
                                 let reviewedInGroup = group.docs.filter { repo.isReviewComplete($0) }
                                 if reviewedInGroup.count > 1 {
                                     Button("一起归档(\(reviewedInGroup.count))") {
-                                        organizeDocs = OrganizeRequest(docs: reviewedInGroup)
+                                        batchChoice = BatchChoiceRequest(docs: reviewedInGroup)
                                     }
                                     .font(.caption.weight(.medium))
                                 }
@@ -103,19 +85,7 @@ struct InboxView: View {
         .background(AppTheme.bg)
         .navigationTitle("待整理单据")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if inboxDocs.count > 1 {
-                    Button(selectionMode ? "完成" : "多选") {
-                        selectionMode.toggle()
-                        selectedIDs = []
-                    }
-                }
-            }
-        }
         .onChange(of: member?.id) { _, _ in
-            selectionMode = false
-            selectedIDs = []
             reviewSession = nil
             organizeDocs = nil
             batchChoice = nil
@@ -164,8 +134,6 @@ struct InboxView: View {
                     member: member, docs: req.docs,
                     isAutoPresented: req.autoPresented,
                     onDone: {
-                        selectionMode = false
-                        selectedIDs = []
                         organizeDocs = nil
                         state.selectedTab = .records
                         state.recordsSubTab = .encounters
@@ -179,19 +147,6 @@ struct InboxView: View {
 
     private func inboxCard(_ doc: MedicalDocument, reviewed: Bool) -> some View {
         HStack(spacing: 10) {
-            if selectionMode {
-                Button {
-                    if selectedIDs.contains(doc.id) { selectedIDs.remove(doc.id) }
-                    else { selectedIDs.insert(doc.id) }
-                } label: {
-                    Image(systemName: selectedIDs.contains(doc.id) ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(selectedIDs.contains(doc.id) ? AppTheme.primary : AppTheme.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("选择\(doc.title)")
-            }
-
             Button {
                 reviewSession = ReviewSession(docs: [doc], isBatchImport: false)
             } label: {
@@ -209,35 +164,33 @@ struct InboxView: View {
             }
             .buttonStyle(.plain)
 
-            if !selectionMode {
-                if !reviewed {
-                    Button("去核对") {
-                        reviewSession = ReviewSession(docs: [doc], isBatchImport: true)
+            if !reviewed {
+                Button("去核对") {
+                    reviewSession = ReviewSession(docs: [doc], isBatchImport: false)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            } else {
+                Menu {
+                    Button {
+                        organizeDocs = OrganizeRequest(docs: [doc])
+                    } label: {
+                        Label("记为一次新看病…", systemImage: "plus.rectangle.on.folder")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                } else {
-                    Menu {
-                        Button {
-                            organizeDocs = OrganizeRequest(docs: [doc])
-                        } label: {
-                            Label("记为一次新看病…", systemImage: "plus.rectangle.on.folder")
-                        }
-                        if !memberEncounters.isEmpty {
-                            Divider()
-                            ForEach(memberEncounters.prefix(8)) { enc in
-                                Button("归入 \(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")") {
-                                    assign(doc, to: enc.id)
-                                }
+                    if !memberEncounters.isEmpty {
+                        Divider()
+                        ForEach(memberEncounters.prefix(8)) { enc in
+                            Button("归入 \(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")") {
+                                assign(doc, to: enc.id)
                             }
                         }
-                    } label: {
-                        Text("归入就诊")
-                            .font(.caption.weight(.semibold))
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                } label: {
+                    Text("归入就诊")
+                        .font(.caption.weight(.semibold))
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
         }
         .padding(12)
@@ -258,12 +211,11 @@ struct InboxView: View {
 
     private func quickCreateEncounter(for docs: [MedicalDocument]) {
         guard let member else { return }
-        let date = docs.compactMap(\.documentDate).first ?? Date()
-        let hospital = docs.compactMap(\.hospital).first(where: { !$0.isEmpty }) ?? ""
+        let summary = ArchiveRepository(context: context).summarizeBatch(docs)
         do {
             _ = try ArchiveRepository(context: context).organize(
                 documents: docs, member: member,
-                draft: OrganizeDraft(date: date, hospital: hospital)
+                draft: OrganizeDraft(date: summary.date ?? Date(), hospital: summary.hospital ?? "", diagnosis: summary.diagnosis)
             )
             state.toastMessage = "已记为一次看病并归入时间线"
             state.selectedTab = .records
@@ -301,10 +253,15 @@ struct BatchOrganizeChoiceSheet: View {
     let onMergeInto: (Encounter) -> Void
     let onLeaveInInbox: () -> Void
 
+    @Environment(\.modelContext) private var context
     @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
 
     private var memberEncounters: [Encounter] {
         allEncounters.filter { $0.member?.id == member.id }
+    }
+
+    private var batchSummary: ArchiveRepository.BatchSummary {
+        ArchiveRepository(context: context).summarizeBatch(docs)
     }
 
     private var hasDetectedSummary: Bool {
@@ -312,10 +269,26 @@ struct BatchOrganizeChoiceSheet: View {
     }
 
     private var suggestedSubtitle: String {
-        let d = docs.compactMap(\.documentDate).first?.medicalDateString
-        let h = docs.compactMap(\.hospital).first(where: { !$0.isEmpty })
-        let parts = [d, h].compactMap { $0 }
+        let d = batchSummary.date?.medicalDateString
+        let parts = [d, batchSummary.hospital, batchSummary.diagnosis].compactMap { (s: String?) -> String? in
+            guard let s, !s.isEmpty else { return nil }
+            return s
+        }
         return parts.isEmpty ? "补充日期与医院后保存" : parts.joined(separator: " · ")
+    }
+
+    private var conflictMessage: String? {
+        let s = batchSummary
+        var lines: [String] = []
+        if s.distinctDates.count > 1 {
+            lines.append("包含不同日期的单据（\(s.distinctDates.joined(separator: "、"))）")
+        }
+        if s.distinctHospitals.count > 1 {
+            let shown = s.distinctHospitals.prefix(2).joined(separator: " / ")
+            lines.append("包含不同医院的单据（\(shown)\(s.distinctHospitals.count > 2 ? " 等" : "")）")
+        }
+        guard !lines.isEmpty else { return nil }
+        return lines.joined(separator: "\n") + "\n如非同一次看病，可先点下方「先放一边」，再到待整理中逐张归档。"
     }
 
     var body: some View {
@@ -332,6 +305,21 @@ struct BatchOrganizeChoiceSheet: View {
                         .foregroundStyle(AppTheme.secondary)
                 }
                 .padding(.top, 10)
+
+                if let conflictMessage {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(conflictMessage)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    .accessibilityIdentifier("batch_conflict_warning")
+                }
 
                 VStack(spacing: 8) {
                     Button {
@@ -458,13 +446,16 @@ struct OrganizeSheet: View {
         self.isAutoPresented = isAutoPresented
         self.onDone = onDone
         self.onCancel = onCancel
-        let dates = docs.compactMap(\.documentDate)
-        let hospitals = docs.compactMap(\.hospital)
-        self.distinctDates = Array(Set(dates.map { $0.medicalDateString })).compactMap { ArchiveRepository.parseISODate($0) }
-        self.distinctHospitals = Array(Set(hospitals))
-        _date = State(initialValue: dates.first ?? Date())
+        let summary = ArchiveRepository.summarizeBatch(docs) { doc in
+            guard let data = doc.candidatesData else { return [] }
+            return (try? JSONDecoder().decode([ParsedCandidate].self, from: data)) ?? []
+        }
+        self.distinctDates = summary.distinctDates.compactMap { ArchiveRepository.parseISODate($0) }
+        self.distinctHospitals = summary.distinctHospitals
+        _date = State(initialValue: summary.date ?? Date())
         _hasDate = State(initialValue: true)
-        _hospital = State(initialValue: hospitals.first ?? "")
+        _hospital = State(initialValue: summary.hospital ?? "")
+        _diagnosis = State(initialValue: summary.diagnosis ?? "")
     }
 
     var body: some View {

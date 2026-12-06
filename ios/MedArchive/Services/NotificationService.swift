@@ -66,4 +66,39 @@ enum NotificationService {
         let todos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
         for todo in todos { schedule(for: todo) }
     }
+
+    private static var didHintDeniedThisSession = false
+
+    /// 仅当提醒未开启且待办截止日期为今天或未来时才需要引导开启(历史单据上的过期复查不打扰)
+    static func shouldPromptForReminder(dueDate: Date?, now: Date = Date()) -> Bool {
+        guard let dueDate, !isEnabled else { return false }
+        let cal = Calendar.current
+        return cal.startOfDay(for: dueDate) >= cal.startOfDay(for: now)
+    }
+
+    /// 保存带截止日期的待办后调用:首次使用时顺势询问通知权限,避免提醒开关深藏设置导致到期不响。
+    static func promptForReminderIfNeeded(dueDate: Date?, state: AppState, context: ModelContext) {
+        guard shouldPromptForReminder(dueDate: dueDate) else { return }
+        Task { @MainActor in
+            let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+            switch status {
+            case .notDetermined:
+                let granted = await requestAuthorization()
+                if granted {
+                    rescheduleAll(context: context)
+                    state.toastMessage = "已开启待办到期当天上午 9 点本地提醒"
+                } else if !didHintDeniedThisSession {
+                    didHintDeniedThisSession = true
+                    state.toastMessage = "未开启系统通知，可在「设置与备份 → 隐私锁与提醒」中开启待办提醒"
+                }
+            case .denied:
+                if !didHintDeniedThisSession {
+                    didHintDeniedThisSession = true
+                    state.toastMessage = "系统通知未开启，可在「隐私锁与提醒」中前往设置开启待办提醒"
+                }
+            default:
+                break
+            }
+        }
+    }
 }

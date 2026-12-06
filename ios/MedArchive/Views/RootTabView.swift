@@ -105,17 +105,14 @@ struct RootTabView: View {
     @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
 
     private enum PendingCaptureAction {
-        case scan, photos, pdf, visit
+        case scan, photos, pdf, visit, screenshotSense
     }
 
     @State private var showOnboarding = false
-    @State private var showHomeCoach = false
-    @State private var homeCoachTask: Task<Void, Never>?
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
     @State private var screenshotCheckTask: Task<Void, Never>?
-    @State private var returnedFromBackground = false
     @State private var showScreenshotSenseIntro = false
 
     // 全局录入（拍照 / 相册 / PDF）与统一两步核对归档流程
@@ -137,31 +134,6 @@ struct RootTabView: View {
     private var inboxBadgeCount: Int {
         guard let mid = currentMember?.id else { return 0 }
         return allDocs.filter { $0.encounter == nil && $0.member?.id == mid }.count
-    }
-
-    private var shouldShowHomeCoach: Bool {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-DisableCoachMark") { return false }
-        #endif
-        // 空态首页已有唯一主按钮引导,不再叠加重复气泡;仅在已有就诊/单据时轻量提示
-        let hasRecords = allEncounters.contains { $0.member?.id == currentMember?.id }
-            || allDocs.contains { $0.member?.id == currentMember?.id }
-        return showHomeCoach
-            && hasRecords
-            && !OnboardingGuideStore.hasSeenHomeCoach
-            && !showOnboarding
-            && !lockService.isLocked
-            && currentMember != nil
-            && state.selectedTab == .records
-            && state.recordsPath.isEmpty
-            && !state.showCaptureSheet
-            && !state.showAddMember
-            && pendingCaptureAction == nil
-            && pendingReviewDocs.isEmpty
-            && state.autoReviewDocID == nil
-            && reviewSession == nil
-            && batchChoice == nil
-            && organizeDocs == nil
     }
 
     var body: some View {
@@ -223,6 +195,8 @@ struct RootTabView: View {
                     onTapRecordsAgain: { state.recordsPath = [] },
                     onTapMoreAgain: { state.morePath = [] },
                     onTapPlus: {
+                        // 系统相册/扫描/文件选择器打开期间不再叠加录入面板,防止 SwiftUI 丢弃选择结果
+                        guard !showPhotoPicker && !showScanner && !showFileImporter else { return }
                         if currentMember == nil {
                             state.showAddMember = true
                         } else {
@@ -234,61 +208,31 @@ struct RootTabView: View {
         }
         .environment(state)
         .toast($state.toastMessage)
-        .overlay(alignment: .bottom) {
-            if shouldShowHomeCoach, let member = currentMember {
-                HomeCoachMark(
-                    memberName: member.displayName,
-                    onTryNow: {
-                        dismissHomeCoach()
-                        state.showCaptureSheet = true
-                    },
-                    onDismiss: dismissHomeCoach
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
         .onAppear {
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-ResetOnboardingState") {
-                OnboardingGuideStore.hasSeenHomeCoach = false
-            }
-            #endif
             state.selectMember(from: members)
             checkInitialOnboarding()
-            maybeShowHomeCoach()
             handleIncomingBackupIfNeeded()
             consumeAutoReviewIfNeeded()
         }
         .onChange(of: members.map(\.id)) { _, _ in
             state.selectMember(from: members)
-            maybeShowHomeCoach()
         }
         .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
         .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background {
-                returnedFromBackground = true
-            } else if phase == .active {
-                let canRequest = returnedFromBackground
-                detectScreenshotsIfNeeded(requestPermission: canRequest)
-                if !lockService.isLocked {
-                    returnedFromBackground = false
-                }
+            if phase == .active {
+                detectScreenshotsIfNeeded()
             }
         }
         .onChange(of: lockService.isLocked) { _, isLocked in
             if !isLocked {
-                maybeShowHomeCoach()
                 handleIncomingBackupIfNeeded()
                 consumeAutoReviewIfNeeded()
-                let canRequest = returnedFromBackground
-                detectScreenshotsIfNeeded(requestPermission: canRequest)
-                returnedFromBackground = false
+                detectScreenshotsIfNeeded()
             }
         }
         .onChange(of: showOnboarding) { _, showing in
             if !showing {
-                maybeShowHomeCoach()
                 handleIncomingBackupIfNeeded()
                 consumeAutoReviewIfNeeded()
             }
@@ -298,37 +242,12 @@ struct RootTabView: View {
         }
     }
 
-    private func maybeShowHomeCoach() {
-        homeCoachTask?.cancel()
-        guard !OnboardingGuideStore.hasSeenHomeCoach, !members.isEmpty, !showOnboarding else { return }
-        homeCoachTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(600))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled, !OnboardingGuideStore.hasSeenHomeCoach, !showOnboarding else { return }
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                showHomeCoach = true
-            }
-        }
-    }
-
-    private func dismissHomeCoach() {
-        homeCoachTask?.cancel()
-        homeCoachTask = nil
-        OnboardingGuideStore.hasSeenHomeCoach = true
-        withAnimation { showHomeCoach = false }
-    }
-
     private func withCaptureSheets<Content: View>(_ content: Content) -> some View {
         @Bindable var state = state
         return content
             .sheet(isPresented: $state.showCaptureSheet, onDismiss: {
                 guard let action = pendingCaptureAction else { return }
                 pendingCaptureAction = nil
-                // 用户已实际选择录入方式,无需再展示「去添加」气泡
-                dismissHomeCoach()
                 switch action {
                 case .scan:
                     if VNDocumentCameraViewController.isSupported {
@@ -342,10 +261,13 @@ struct RootTabView: View {
                     showFileImporter = true
                 case .visit:
                     showManualEncounter = true
+                case .screenshotSense:
+                    showScreenshotSenseIntro = true
                 }
             }) {
                 QuickCaptureSheet(
                     memberName: currentMember?.displayName ?? "",
+                    screenshotSenseActive: ScreenshotSenseService.isEnabled && ScreenshotSenseService.isPhotoAccessGranted(),
                     onScan: {
                         pendingCaptureAction = .scan
                         state.showCaptureSheet = false
@@ -360,6 +282,10 @@ struct RootTabView: View {
                     },
                     onManualVisit: {
                         pendingCaptureAction = .visit
+                        state.showCaptureSheet = false
+                    },
+                    onScreenshotSense: {
+                        pendingCaptureAction = .screenshotSense
                         state.showCaptureSheet = false
                     }
                 )
@@ -492,20 +418,18 @@ struct RootTabView: View {
             .sheet(isPresented: $showScreenshotSenseIntro) {
                 ScreenshotSenseIntroSheet(
                     onEnable: {
-                        ScreenshotSenseService.hasSeenIntro = true
+                        ScreenshotSenseService.isEnabled = true
                         showScreenshotSenseIntro = false
                         Task { @MainActor in
                             let granted = await ScreenshotSenseService.requestAccessIfNeeded()
                             if granted {
-                                detectScreenshotsIfNeeded(requestPermission: false)
+                                detectScreenshotsIfNeeded()
                             } else {
                                 state.toastMessage = "未获得照片访问权限，可稍后在系统设置中开启"
                             }
                         }
                     },
                     onDecline: {
-                        ScreenshotSenseService.hasSeenIntro = true
-                        ScreenshotSenseService.isEnabled = false
                         showScreenshotSenseIntro = false
                     }
                 )
@@ -619,12 +543,11 @@ struct RootTabView: View {
 
     private func quickCreateEncounter(for docs: [MedicalDocument]) {
         guard let member = currentMember else { return }
-        let date = docs.compactMap(\.documentDate).first ?? Date()
-        let hospital = docs.compactMap(\.hospital).first(where: { !$0.isEmpty }) ?? ""
+        let summary = ArchiveRepository(context: context).summarizeBatch(docs)
         do {
             _ = try ArchiveRepository(context: context).organize(
                 documents: docs, member: member,
-                draft: OrganizeDraft(date: date, hospital: hospital)
+                draft: OrganizeDraft(date: summary.date ?? Date(), hospital: summary.hospital ?? "", diagnosis: summary.diagnosis)
             )
             state.toastMessage = "已记为一次看病并归入时间线"
             state.selectedTab = .records
@@ -694,9 +617,8 @@ struct RootTabView: View {
         }
     }
 
-    /// 从微信/其他 App 切回前台(或解锁完成)时检测最近 5 分钟的新截图;
-    /// 首次未授权时先展示功能说明卡片,由用户主动点「开启」后再申请系统照片权限。
-    private func detectScreenshotsIfNeeded(requestPermission: Bool) {
+    /// 仅在用户已开启并授权照片访问后,切回前台时静默检测最近 5 分钟的新截图;未授权时不主动弹窗打扰。
+    private func detectScreenshotsIfNeeded() {
         guard scenePhase == .active,
               !lockService.isLocked,
               !showOnboarding,
@@ -710,10 +632,6 @@ struct RootTabView: View {
               reviewSession == nil,
               state.screenshotCandidates.isEmpty else { return }
         if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
-            return
-        }
-        if requestPermission && ScreenshotSenseService.needsIntroBeforeRequest() {
-            showScreenshotSenseIntro = true
             return
         }
         screenshotCheckTask?.cancel()
@@ -815,10 +733,12 @@ struct MinimalBottomBar: View {
 /// 点击中间「+」弹出的傻瓜式录入面板：1 个超大主按钮（拍照）+ 2 个轻量按钮（相册 / PDF）
 struct QuickCaptureSheet: View {
     let memberName: String
+    let screenshotSenseActive: Bool
     let onScan: () -> Void
     let onPhotos: () -> Void
     let onPDF: () -> Void
     let onManualVisit: () -> Void
+    let onScreenshotSense: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -904,10 +824,23 @@ struct QuickCaptureSheet: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("add_manual_visit")
 
-            Label("微信里的报告可直接点「转发 → 其他应用打开」导入", systemImage: "lightbulb")
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondary)
+            if screenshotSenseActive {
+                Label("微信截图自动导入已开启，也可在微信里直接转发报告", systemImage: "checkmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2)
+            } else {
+                Button(action: onScreenshotSense) {
+                    Label("自动导入微信截图（可选，点这里开启）", systemImage: "camera.viewfinder")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.plain)
                 .padding(.top, 2)
+                .accessibilityIdentifier("enable_screenshot_sense")
+            }
 
             Spacer(minLength: 0)
         }

@@ -4,7 +4,8 @@ import UIKit
 /// 免 API Key 的「AI App 接力识别」窗口:
 /// ① 核对编辑内容并明确授权复制提取指令 → ② 跳转 Kimi/ChatGPT/豆包或系统分享粘贴发送 → ③ 复制回复回来点「粘贴并填入」。
 struct ExternalAIAssistSheet: View {
-    let promptText: String
+    let reviewText: String
+    let buildOutboundText: (String) -> String
     let onImportJSON: (String) throws -> Int
     let onDone: () -> Void
 
@@ -16,9 +17,11 @@ struct ExternalAIAssistSheet: View {
     @State private var showShare = false
     @State private var pasteError: String?
 
-    init(promptText: String, onImportJSON: @escaping (String) throws -> Int, onDone: @escaping () -> Void) {
-        self.promptText = promptText
-        _editablePrompt = State(initialValue: promptText)
+    init(reviewText: String, buildOutboundText: @escaping (String) -> String,
+         onImportJSON: @escaping (String) throws -> Int, onDone: @escaping () -> Void) {
+        self.reviewText = reviewText
+        self.buildOutboundText = buildOutboundText
+        _editablePrompt = State(initialValue: reviewText)
         self.onImportJSON = onImportJSON
         self.onDone = onDone
     }
@@ -29,13 +32,13 @@ struct ExternalAIAssistSheet: View {
                 VStack(alignment: .leading, spacing: 16) {
                     stepCard(
                         number: "1",
-                        title: "先核对并修改发送内容",
-                        desc: "已尝试遮盖常见隐私字段，仍可能遗漏。请删除姓名、联系方式等不想发送的内容；发送后由所选 AI 服务处理。"
+                        title: "核对待发送的单据文字",
+                        desc: "已尝试隐藏姓名、电话等隐私，仍可能遗漏。请检查并删掉不想发送的内容；发送时会自动附带识别格式说明。"
                     ) {
                         TextEditor(text: $editablePrompt)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(minHeight: 180)
-                            .accessibilityLabel("将发送给外部 AI 的内容，可编辑")
+                            .font(.subheadline)
+                            .frame(minHeight: 160)
+                            .accessibilityLabel("将发送给外部 AI 的单据文字，可编辑")
                         Toggle("我已核对，允许复制或分享以上内容", isOn: $reviewed)
                             .font(.caption)
                         Button {
@@ -117,7 +120,7 @@ struct ExternalAIAssistSheet: View {
                 .padding(16)
             }
             .background(AppTheme.bg)
-            .navigationTitle("用 AI App 识别（免 Key）")
+            .navigationTitle("用手机 AI App 帮看")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -134,14 +137,14 @@ struct ExternalAIAssistSheet: View {
                 state.isExternalAIAssistActive = false
             }
             .sheet(isPresented: $showShare) {
-                ShareSheet(items: [editablePrompt])
+                ShareSheet(items: [buildOutboundText(editablePrompt)])
             }
         }
     }
 
     private func copyReviewedPrompt() {
         guard reviewed else { return }
-        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: editablePrompt]], options: [
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: buildOutboundText(editablePrompt)]], options: [
             .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
         ])
         copied = true

@@ -153,6 +153,24 @@ struct MedicalTextParser: Sendable {
     ]
     private static let guidanceTitleRegex = rx(#"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单"#)
 
+    private static let drugFeeRegex = rx(
+        #"(?:药费金额|药费合计|药品金额|药品总额|药费)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#
+    )
+    private static let examItemRegex = rx(#"(?:检查项目|检验项目|申请项目|预约项目|项目名称|检查名称|治疗项目)[:：]\s*([^\n]+)"#)
+    private static let examApptRegex = rx(
+        #"(?:预约时间|检查时间|预约日期|检查日期|报到时间|手术时间|到检时间)[:：]?\s*((?:20\d{2})\s*[年\-/\.]\s*\d{1,2}\s*[月\-/\.]\s*\d{1,2}\s*日?[^\n]{0,24})"#
+    )
+    private static let examPlaceRegex = rx(#"(?:检查地点|检查地址|检查科室|报到地点|就诊地点|检查位置|检查诊室)[:：]\s*([^\n]+)"#)
+    private static let examNotesRegex = rx(#"(?:注意事项|检查须知|准备事项|温馨提示)[:：]?\s*\n?((?:[^\n]+\n?){1,4})"#)
+
+    private static let drugLineRegex = rx(
+        #"^(?:\d{1,2}\s*[\.、）\)](?!\d)\s*)?((?:\d+(?:\.\d+)?\s*%\s*)?[^\s:：\d][^\n:：]{1,38}?(?:缓释片|控释片|肠溶片|分散片|咀嚼片|含片|软胶囊|胶囊|颗粒|丸|口服液|注射液|注射用[^\s×*]{0,12}|粉针|片|散|膏|栓|针|喷雾|滴眼液|滴鼻液|洗剂|贴剂|混悬液|糖浆|溶液))(?:\s*([\d\.]+\s*(?:mg|g|μg|ug|ml|mL|IU|U|万单位|单位|%)(?:\s*[×x*\/]\s*[^\s×x*]{1,12}){0,2}))?(?:\s+(.*))?$"#,
+        caseInsensitive: true
+    )
+    private static let usageLabelRegex = rx(#"^(?:用法用量|用法|用量|Sig\.?|用法与用量)[:：]?\s*(.+)$"#, caseInsensitive: true)
+    private static let eachDoseRegex = rx(#"每次\s*([^\s，,；;]+)"#)
+    private static let durationRegex = rx(#"(?:共|连用|服用|疗程)\s*(\d+\s*(?:天|日|周|个月|月))"#)
+
     private static func rx(_ pattern: String, caseInsensitive: Bool = false) -> NSRegularExpression {
         // swiftlint:disable:next force_try
         try! NSRegularExpression(pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : [])
@@ -240,9 +258,11 @@ struct MedicalTextParser: Sendable {
         return (cleanYuan(text.substring(nsRange: chosen.range(at: 1))), text.substring(nsRange: chosen.range))
     }
 
-    private func extractExpense(in text: String) -> ParsedCandidate? {
-        let totalPick = Self.pickBestAmount(Self.totalPrimaryRegex, in: text, preferLast: true)
+    private func extractExpense(in text: String, docKind: DocumentKind? = nil) -> ParsedCandidate? {
+        let primaryPick = Self.pickBestAmount(Self.totalPrimaryRegex, in: text, preferLast: true)
             ?? Self.pickBestAmount(Self.totalRegex, in: text, preferLast: true)
+        let drugPick = docKind == .prescription ? Self.pickBestAmount(Self.drugFeeRegex, in: text, preferLast: true) : nil
+        let totalPick = primaryPick ?? drugPick
         let selfPick = Self.pickBestAmount(Self.selfPayRegex, in: text, preferLast: true)
         let insPick = Self.pickBestAmount(Self.insuranceRegex, in: text, preferLast: true)
 
@@ -339,6 +359,140 @@ struct MedicalTextParser: Sendable {
         return out
     }
 
+    private static func cleanColumnValue(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let r = s.range(of: #"\s{2,}|(?:申请医生|申请医师|科室|姓名|门诊号|住院号|申请日期|开单日期|执行科室)[:：]?"#, options: .regularExpression) {
+            s = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+        }
+        return s.trimmingCharacters(in: CharacterSet(charactersIn: " ，,、;；"))
+    }
+
+    private func extractGuidanceExam(in text: String) -> ParsedCandidate? {
+        guard let im = Self.examItemRegex.firstMatch(in: text, range: text.fullNSRange) else { return nil }
+        let rawItem = Self.cleanColumnValue(text.substring(nsRange: im.range(at: 1)))
+        guard (2...40).contains(rawItem.count) else { return nil }
+        let item = String(rawItem.prefix(40))
+
+        var dueISO: String?
+        var apptText: String?
+        if let am = Self.examApptRegex.firstMatch(in: text, range: text.fullNSRange) {
+            let rawAppt = text.substring(nsRange: am.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            if let dm = Self.dateRegex.firstMatch(in: rawAppt, range: rawAppt.fullNSRange),
+               let swiftRange = Range(dm.range, in: rawAppt) {
+                dueISO = Self.buildISODate(match: dm, in: rawAppt)
+                let tailRange = NSRange(swiftRange.upperBound..<rawAppt.endIndex, in: rawAppt)
+                let timePart = Self.cleanColumnValue(rawAppt.substring(nsRange: tailRange))
+                apptText = timePart.isEmpty ? dueISO : "\(dueISO ?? "") \(timePart)".trimmingCharacters(in: .whitespaces)
+            }
+        }
+        let place = Self.examPlaceRegex.firstMatch(in: text, range: text.fullNSRange)
+            .map { Self.cleanColumnValue(text.substring(nsRange: $0.range(at: 1))) }
+
+        var notes: [String] = []
+        if let nm = Self.examNotesRegex.firstMatch(in: text, range: text.fullNSRange) {
+            let stopWords = ["报告时间", "送检", "医师", "医生签名", "审核", "收费", "此结果", "如有疑问", "打印时间"]
+            for line in text.substring(nsRange: nm.range(at: 1)).components(separatedBy: .newlines) {
+                let clean = line.trimmingCharacters(in: .whitespaces)
+                if clean.isEmpty || stopWords.contains(where: { clean.contains($0) }) { break }
+                notes.append(clean)
+                if notes.count >= 3 { break }
+            }
+        }
+
+        let hasExamWord = item.range(of: #"检查|检验|彩超|CT|MRI|B超|镜|造影|手术|心电图|测定|筛查|拍片"#, options: .regularExpression) != nil
+        let title = hasExamWord ? item : "\(item)检查"
+        var details: [String] = []
+        if let apptText, !apptText.isEmpty { details.append("预约时间：\(apptText)") }
+        if let place, !place.isEmpty { details.append("地点：\(place)") }
+        if !notes.isEmpty { details.append("注意事项：\n" + notes.joined(separator: "\n")) }
+        let snippet = details.isEmpty ? text.substring(nsRange: im.range) : details.joined(separator: "\n")
+
+        return ParsedCandidate(
+            kind: .actionItem, provider: "swift_rules",
+            dateString: dueISO, name: title,
+            actionType: ActionKind.exam.rawValue,
+            snippet: String(snippet.prefix(240))
+        )
+    }
+
+    private func extractMedications(in text: String, docKind: DocumentKind?) -> [ParsedCandidate] {
+        let looksLikeRx = docKind == .prescription
+            || text.range(of: #"\bRp\.?|用法用量|用法[:：]"#, options: .regularExpression) != nil
+        guard looksLikeRx else { return [] }
+
+        let skipWords = ["姓名", "性别", "年龄", "科室", "诊断", "日期", "门诊号", "住院号", "医师", "医生", "药师", "审核", "金额", "费用", "处方笺", "注意", "Rp", "rp"]
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        var out: [ParsedCandidate] = []
+        var seen = Set<String>()
+
+        for (idx, line) in lines.enumerated() {
+            guard (4...160).contains(line.count), !skipWords.contains(where: { line.contains($0) }) else { continue }
+            guard let m = Self.drugLineRegex.firstMatch(in: line, range: line.fullNSRange) else { continue }
+            var drugName = line.substring(nsRange: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+            drugName = drugName.replacingOccurrences(of: #"^[\[【(（][甲乙丙\d]+[\]】)）]\s*"#, with: "", options: .regularExpression)
+            drugName = drugName.replacingOccurrences(of: #"^\d+(?:\.\d+)?\s*%\s*"#, with: "", options: .regularExpression)
+            guard (2...36).contains(drugName.count),
+                  !Self.noiseTokens.contains(where: { drugName.contains($0) }) else { continue }
+
+            let spec = m.range(at: 2).location != NSNotFound
+                ? line.substring(nsRange: m.range(at: 2)).trimmingCharacters(in: .whitespaces) : ""
+            let inlineRest = m.range(at: 3).location != NSNotFound
+                ? line.substring(nsRange: m.range(at: 3)).trimmingCharacters(in: .whitespaces) : ""
+
+            var usageParts: [String] = []
+            if inlineRest.range(of: #"每次|每日|一天|口服|外用|皮下|静脉|qd|bid|tid"#, options: .regularExpression) != nil {
+                usageParts.append(inlineRest)
+            }
+            if idx + 1 < lines.count {
+                for nextIdx in (idx + 1)...min(idx + 2, lines.count - 1) {
+                    let next = lines[nextIdx]
+                    if next.isEmpty { continue }
+                    if let um = Self.usageLabelRegex.firstMatch(in: next, range: next.fullNSRange) {
+                        usageParts.append(next.substring(nsRange: um.range(at: 1)))
+                        break
+                    }
+                    if next.range(of: #"^(?:每次|每日|一天|口服|外用)"#, options: .regularExpression) != nil {
+                        usageParts.append(next)
+                        break
+                    }
+                    break
+                }
+            }
+
+            let isNumbered = line.range(of: #"^\d{1,2}\s*[\.、）\)](?!\d)"#, options: .regularExpression) != nil
+            guard !usageParts.isEmpty || isNumbered else { continue }
+
+            let usage = usageParts.joined(separator: " ")
+            var dosage = Self.eachDoseRegex.firstMatch(in: usage, range: usage.fullNSRange)
+                .map { usage.substring(nsRange: $0.range(at: 1)) }
+            if dosage == nil, !spec.isEmpty, !spec.contains("×"), !spec.contains("x"), !spec.contains("*"),
+               !usage.isEmpty {
+                dosage = spec
+            }
+            var frequency = usage.replacingOccurrences(of: #"每次\s*[^\s，,；;]+"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ，,；;"))
+            if !frequency.isEmpty {
+                for (en, zh) in [("qd", "每日1次"), ("bid", "每日2次"), ("tid", "每日3次"), ("qid", "每日4次"), ("po", "口服"), ("ih", "皮下注射"), ("iv", "静脉注射")] {
+                    frequency = frequency.replacingOccurrences(of: #"\b"# + en + #"\b"#, with: zh, options: [.regularExpression, .caseInsensitive])
+                }
+                frequency = frequency.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
+            }
+            let duration = Self.durationRegex.firstMatch(in: usage, range: usage.fullNSRange)
+                .map { usage.substring(nsRange: $0.range(at: 1)) }
+
+            let key = "\(drugName)|\(dosage ?? "")|\(frequency)"
+            guard seen.insert(key).inserted else { continue }
+            let snip = ([line] + usageParts).joined(separator: " ")
+            out.append(ParsedCandidate(
+                kind: .medication, provider: "swift_rules",
+                name: drugName,
+                dosage: dosage, frequency: frequency.isEmpty ? nil : frequency,
+                durationText: duration, snippet: String(snip.prefix(160))
+            ))
+        }
+        return out
+    }
+
     func parse(text: String) -> [ParsedCandidate] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -415,9 +569,11 @@ struct MedicalTextParser: Sendable {
             }
         }
 
-        if let expense = extractExpense(in: trimmed) {
+        if let expense = extractExpense(in: trimmed, docKind: detected?.0) {
             out.append(expense)
         }
+
+        out.append(contentsOf: extractMedications(in: trimmed, docKind: detected?.0))
 
         var seenConds = Set<String>()
         for m in Self.diagnosisRegex.matches(in: trimmed, range: trimmed.fullNSRange) {
@@ -435,6 +591,9 @@ struct MedicalTextParser: Sendable {
             }
         }
 
+        if detected?.0 == .guidance, let exam = extractGuidanceExam(in: trimmed) {
+            out.append(exam)
+        }
         out.append(contentsOf: extractActionItems(in: trimmed, baseDateISO: detectedDate?.0))
         return out
     }

@@ -1,6 +1,6 @@
 """统一搜索与组合筛选(FR-10 / FR-11)。
 
-- 结构化搜索:就诊、单据、指标、待办、费用,按实体分组返回;
+- 结构化搜索:就诊、单据、指标、用药、待办、费用,按实体分组返回;
 - 全文搜索:经 DocumentArchiveAdapter 查询归档后端;不可用时明确降级;
 - 结果标注类型,不混成单一列表。
 """
@@ -20,6 +20,7 @@ from ..models import (
     EncounterCondition,
     Expense,
     Indicator,
+    Medication,
     Observation,
 )
 
@@ -57,7 +58,7 @@ def structured_search(
     db: Session = Depends(get_db),
     _=Depends(require_auth),
 ):
-    """组合筛选。结果按实体分组:encounters / documents / observations / action_items / expenses。"""
+    """组合筛选。结果按实体分组:encounters / documents / observations / action_items / expenses / medications。"""
     df = _parse_date(date_from)
     dt = inclusive_end(_parse_date(date_to))
 
@@ -174,6 +175,32 @@ def structured_search(
     else:
         expenses = xq.order_by(Expense.expense_date.desc().nullslast()).limit(100).all()
 
+    # 用药:直接检索药名/剂量/频次/备注,不依赖就诊摘要是否包含药名
+    mq = db.query(Medication)
+    if member_id:
+        mq = mq.filter(Medication.member_id == member_id)
+    if unconfirmed_only:
+        mq = mq.filter(Medication.is_confirmed.is_(False))
+    if keyword:
+        mq = mq.filter(
+            _contains(Medication.drug_name, keyword)
+            | _contains(Medication.dosage, keyword)
+            | _contains(Medication.frequency, keyword)
+            | _contains(Medication.notes, keyword)
+        )
+    if df:
+        mq = mq.filter(Medication.start_date >= df)
+    if dt:
+        mq = mq.filter(Medication.start_date < dt)
+    med_enc_filter_active = bool(condition_id or hospital or department or encounter_type)
+    if med_enc_filter_active and not enc_ids:
+        medications = []
+    elif med_enc_filter_active:
+        medications = mq.filter(Medication.encounter_id.in_(enc_ids)).order_by(
+            Medication.start_date.desc().nullslast()).limit(100).all()
+    else:
+        medications = mq.order_by(Medication.start_date.desc().nullslast()).limit(100).all()
+
     return {
         "encounters": [
             {"id": e.id, "encounter_date": e.encounter_date.date().isoformat() if e.encounter_date else None,
@@ -210,6 +237,14 @@ def structured_search(
              "expense_date": x.expense_date.date().isoformat() if x.expense_date else None,
              "reimbursement_status": x.reimbursement_status, "is_confirmed": x.is_confirmed}
             for x in expenses
+        ],
+        "medications": [
+            {"id": m.id, "member_id": m.member_id, "encounter_id": m.encounter_id,
+             "document_id": m.document_id, "drug_name": m.drug_name,
+             "dosage": m.dosage, "frequency": m.frequency, "is_active": m.is_active,
+             "start_date": m.start_date.date().isoformat() if m.start_date else None,
+             "is_confirmed": m.is_confirmed}
+            for m in medications
         ],
     }
 

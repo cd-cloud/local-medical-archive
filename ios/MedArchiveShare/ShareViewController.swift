@@ -190,7 +190,23 @@ struct ShareAcceptView: View {
                 }
                 Spacer()
                 if case .saved = status {
-                    OpenHostAppButton()
+                    VStack(spacing: 10) {
+                        Button(action: onClose) {
+                            Text("完成")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(Color(red: 0.059, green: 0.463, blue: 0.412))
+                        .padding(.horizontal, 28)
+                        Text("点「完成」返回后，打开桌面上的「就诊档案」即可自动识别核对")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                    .padding(.bottom, 24)
                 }
             }
             .navigationTitle("存入就诊档案")
@@ -198,20 +214,6 @@ struct ShareAcceptView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭", action: onClose) }
             }
-            .task(id: status) {
-                if case .saved = status {
-                    try? await Task.sleep(for: .seconds(1.2))
-                    onClose()
-                }
-            }
         }
-    }
-}
-
-/// 完成保存后自动关闭分享面板(苹果不允许扩展直接 openURL 拉起宿主 App)
-private struct OpenHostAppButton: View {
-    var body: some View {
-        Text("点击右上角「关闭」返回，随时打开就诊档案查看识别结果")
-            .font(.caption).foregroundStyle(.secondary).padding(.bottom, 24)
     }
 }

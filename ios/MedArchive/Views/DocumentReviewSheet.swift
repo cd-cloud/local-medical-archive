@@ -54,8 +54,8 @@ struct DocumentReviewSheet: View {
     @State private var aiExtracting = false
     @State private var autoAIAttempted = Set<UUID>()
     @State private var showExternalAI = false
-    @State private var showOriginalPreview = false
-    @State private var showOCRText = false
+    @State private var previewTab: PreviewTab?
+    @State private var needsReminderPrompt = false
 
     init(session: ReviewSession,
          onBatchFinished: (([MedicalDocument]) -> Void)? = nil,
@@ -93,14 +93,21 @@ struct DocumentReviewSheet: View {
         }
     }
 
+    private var remainingBatchCount: Int {
+        let repo = ArchiveRepository(context: context)
+        return session.docs.indices.filter {
+            $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        }.count
+    }
+
     private var primaryActionTitle: String {
         if analyzing { return "正在识别…" }
         if aiExtracting { return "AI 正在重读…" }
         if !pendingIndices.isEmpty {
             if hasMoreInBatch {
-                return "没问题，确认并看下一张（\(pendingIndices.count) 项）"
+                return "没问题，确认本张（还剩 \(remainingBatchCount) 张）"
             }
-            return "没问题，确认保存（\(pendingIndices.count) 项）"
+            return "没问题，确认保存"
         }
         return hasMoreInBatch ? "前往下一张 →" : "完成核对 ✓"
     }
@@ -122,10 +129,10 @@ struct DocumentReviewSheet: View {
                 }
 
                 List {
-                    // 1. 紧凑单行原件条：不占半屏，点击全屏放大核对
+                    // 1. 紧凑单行原件条：不占半屏，点击放大对照原件与识别原文
                     Section {
                         Button {
-                            showOriginalPreview = true
+                            previewTab = .image
                         } label: {
                             HStack(spacing: 12) {
                                 DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
@@ -142,7 +149,7 @@ struct DocumentReviewSheet: View {
                                         .foregroundStyle(AppTheme.secondary)
                                 }
                                 Spacer()
-                                Label("看原图", systemImage: "arrow.up.left.and.arrow.down.right")
+                                Label("原图 / 原文", systemImage: "arrow.up.left.and.arrow.down.right")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(AppTheme.primary)
                             }
@@ -203,15 +210,18 @@ struct DocumentReviewSheet: View {
                                                     state.toastMessage = "已记入档案，可在「我的 → 费用与报销」中修改"
                                                 case .actionItem:
                                                     state.toastMessage = "已记入档案，可在「我的 → 待办事项」中修改"
+                                                case .medication:
+                                                    state.toastMessage = "已记入用药记录，可在就诊详情中查看或修改"
                                                 default:
-                                                    state.toastMessage = "已确认保存；如需重读可点右上角「···」"
+                                                    state.toastMessage = "已确认保存；识别不准可点下方「让 AI 帮我重读」"
                                                 }
                                             },
                                             suggestionHistory: suggestionHistory(for: candidates[idx].kind)
                                         )
+                                        .id(candidates[idx].id)
                                         .swipeActions(edge: .trailing) {
                                             if !doc.confirmedIndices.contains(idx) {
-                                                Button("不要", role: .destructive) {
+                                                Button("忽略", role: .destructive) {
                                                     setIgnored(idx, true)
                                                 }
                                             }
@@ -220,7 +230,7 @@ struct DocumentReviewSheet: View {
                                 }
                             }
                         } header: {
-                            Text(candidates.isEmpty ? "识别结果" : "识别结果（点任意项可修改，点 × 跳过）")
+                            Text(candidates.isEmpty ? "识别结果" : "识别结果（点任意项可修改，点 × 忽略）")
                         }
 
                         // 3. 轻量辅助区：1 个合并的 AI 入口 + 1 个手动补充菜单
@@ -242,7 +252,7 @@ struct DocumentReviewSheet: View {
                                                 .foregroundStyle(AppTheme.ink)
                                             Text(AISettingsStore.shared.enabled
                                                  ? "将用你配置的 AI 模型补充提取"
-                                                 : "免 API Key：自动脱敏后发给 Kimi / 豆包 / ChatGPT 帮看")
+                                                 : "无需密钥：隐私打码后交给你手机里的 Kimi / 豆包 / ChatGPT 帮看")
                                                 .font(.caption)
                                                 .foregroundStyle(AppTheme.secondary)
                                         }
@@ -258,6 +268,7 @@ struct DocumentReviewSheet: View {
 
                             Menu {
                                 Button { addCandidate(of: .observation) } label: { Label("补一条检验指标", systemImage: "waveform.path.ecg") }
+                                Button { addCandidate(of: .medication) } label: { Label("补一条用药 / 药品", systemImage: "pills") }
                                 Button { addCandidate(of: .expense) } label: { Label("补一条费用金额", systemImage: "yensign.circle") }
                                 Button { addCandidate(of: .conditionLink) } label: { Label("补一条诊断 / 疾病", systemImage: "cross.case") }
                                 Button { addCandidate(of: .actionItem) } label: { Label("补一条复查待办", systemImage: "bell") }
@@ -278,7 +289,7 @@ struct DocumentReviewSheet: View {
                                     withAnimation { showIgnored.toggle() }
                                 } label: {
                                     HStack {
-                                        Text("已跳过 \(doc.rejectedIndices.count) 项")
+                                        Text("已忽略 \(doc.rejectedIndices.count) 项")
                                             .font(.caption)
                                             .foregroundStyle(AppTheme.secondary)
                                         Spacer()
@@ -356,21 +367,10 @@ struct DocumentReviewSheet: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button { showOriginalPreview = true } label: {
-                            Label("全屏查看原件", systemImage: "doc.viewfinder")
-                        }
-                        Button { showOCRText = true } label: {
-                            Label("查看识别原文", systemImage: "doc.plaintext")
-                        }
                         Button { runAnalysis() } label: {
                             Label("重新本机识别", systemImage: "arrow.clockwise")
                         }
                         .disabled(analyzing || aiExtracting)
-                        if !(doc.ocrText ?? "").isEmpty && AISettingsStore.shared.enabled {
-                            Button { showExternalAI = true } label: {
-                                Label("用手机 AI App 识别（免 Key）", systemImage: "arrow.up.forward.app")
-                            }
-                        }
                         Divider()
                         Button(role: .destructive) { showDeleteConfirm = true } label: {
                             Label("删除这张单据", systemImage: "trash")
@@ -391,42 +391,13 @@ struct DocumentReviewSheet: View {
                 }
                 Button("取消", role: .cancel) {}
             }
-            .sheet(isPresented: $showOriginalPreview) {
-                NavigationStack {
-                    DocumentPreview(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
-                        .padding(12)
-                        .background(AppTheme.bg)
-                        .navigationTitle("原件预览")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) {
-                                Button("关闭") { showOriginalPreview = false }
-                            }
-                        }
-                }
-            }
-            .sheet(isPresented: $showOCRText) {
-                NavigationStack {
-                    ScrollView {
-                        Text(doc.ocrText?.isEmpty == false ? doc.ocrText! : "暂无识别原文")
-                            .font(.system(.footnote, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
-                    }
-                    .background(AppTheme.bg)
-                    .navigationTitle("识别原文")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { showOCRText = false }
-                        }
-                    }
-                }
+            .sheet(item: $previewTab) { tab in
+                DocumentComparePreview(doc: doc, initialTab: tab)
             }
             .sheet(isPresented: $showExternalAI) {
                 ExternalAIAssistSheet(
-                    promptText: ExternalAIBridgeService.buildDocumentPrompt(ocrText: currentDoc.ocrText ?? ""),
+                    reviewText: ExternalAIBridgeService.reviewableDocumentText(ocrText: currentDoc.ocrText ?? ""),
+                    buildOutboundText: ExternalAIBridgeService.wrapDocumentPrompt(reviewedText:),
                     onImportJSON: { raw in
                         guard saveDrafts() else { throw CocoaError(.fileWriteUnknown) }
                         let aiCands = try ExternalAIBridgeService.parseDocumentReply(raw)
@@ -445,6 +416,7 @@ struct DocumentReviewSheet: View {
                 maybeAutoRunAI()
             }
             .onChange(of: currentIndex) { _, _ in
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 loadCandidatesForCurrent()
                 maybeAutoRunAI()
             }
@@ -477,6 +449,8 @@ struct DocumentReviewSheet: View {
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", hospital: currentDoc.hospital ?? "")
         case .observation:
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "", valueText: "")
+        case .medication:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "")
         case .expense:
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", amountYuan: "")
         case .conditionLink:
@@ -493,6 +467,7 @@ struct DocumentReviewSheet: View {
         candidates = ArchiveRepository(context: context).candidates(of: currentDoc)
         confirmError = nil
         newlyAddedIndex = nil
+        showIgnored = false
     }
 
     private func saveDrafts() -> Bool {
@@ -564,13 +539,20 @@ struct DocumentReviewSheet: View {
         for idx in candidates.indices {
             overrides[idx] = candidates[idx]
         }
+        let hasFutureTodo = pendingIndices.contains { idx in
+            guard candidates[idx].kind == .actionItem,
+                  let ds = candidates[idx].dateString,
+                  let due = ArchiveRepository.parseISODate(ds) else { return false }
+            return NotificationService.shouldPromptForReminder(dueDate: due)
+        }
         let errors = ArchiveRepository(context: context).confirmAll(on: currentDoc, overrides: overrides)
         if errors.isEmpty {
             confirmError = nil
             newlyAddedIndex = nil
+            needsReminderPrompt = needsReminderPrompt || hasFutureTodo
             handleCurrentDocCompleted()
         } else {
-            confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 跳过")"
+            confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 忽略")"
         }
     }
 
@@ -608,6 +590,10 @@ struct DocumentReviewSheet: View {
             currentIndex = nextIdx
             state.toastMessage = "第 \(finishedNo) 张已保存，请核对第 \(nextIdx + 1) / \(session.docs.count) 张"
             return
+        }
+        if needsReminderPrompt {
+            needsReminderPrompt = false
+            NotificationService.promptForReminderIfNeeded(dueDate: Date(), state: state, context: context)
         }
         dismiss()
         if session.isBatchImport {
@@ -665,7 +651,7 @@ private struct DocumentThumbnail: View {
     }
 }
 
-/// 精简后的单条候选行：默认选中准备确认；点击整行展开编辑，右侧仅 1 个轻量 × 跳过。
+/// 精简后的单条候选行：默认选中准备确认；点击整行展开编辑，右侧仅 1 个轻量 × 忽略。
 struct CandidateRow: View {
     @Binding var candidate: ParsedCandidate
     let isConfirmed: Bool
@@ -702,6 +688,7 @@ struct CandidateRow: View {
         case .expense: "费用"
         case .conditionLink: "诊断"
         case .actionItem: "待办"
+        case .medication: "用药"
         }
     }
 
@@ -747,7 +734,7 @@ struct CandidateRow: View {
                             .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("跳过此项")
+                    .accessibilityLabel("忽略此项")
                 }
             }
 
@@ -831,6 +818,13 @@ struct CandidateRow: View {
                     displayedComponents: .date
                 )
             }
+        case .medication:
+            TextField("药品名称（如 盐酸二甲双胍缓释片）", text: binding(\.name))
+            HStack {
+                TextField("每次剂量（如 0.5g）", text: binding(\.dosage))
+                TextField("频次与用法（如 每日2次 口服）", text: binding(\.frequency))
+            }
+            TextField("疗程（可选，如 7天）", text: binding(\.durationText))
         }
     }
 
@@ -855,5 +849,61 @@ struct CandidateRow: View {
                 candidate.valueText = parsed.text
             }
         )
+    }
+}
+
+enum PreviewTab: Int, Identifiable {
+    case image = 0
+    case text = 1
+    var id: Int { rawValue }
+}
+
+/// 原件与识别原文同屏切换:核对错漏时无需反复开关两个弹窗,原文支持选中复制
+private struct DocumentComparePreview: View {
+    let doc: MedicalDocument
+    let initialTab: PreviewTab
+    @Environment(\.dismiss) private var dismiss
+    @State private var tab: PreviewTab
+
+    init(doc: MedicalDocument, initialTab: PreviewTab) {
+        self.doc = doc
+        self.initialTab = initialTab
+        _tab = State(initialValue: initialTab)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if !(doc.ocrText ?? "").isEmpty {
+                    Picker("查看方式", selection: $tab) {
+                        Text("原件图片").tag(PreviewTab.image)
+                        Text("识别原文").tag(PreviewTab.text)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+                if tab == .image || (doc.ocrText ?? "").isEmpty {
+                    DocumentPreview(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
+                        .padding(12)
+                } else {
+                    ScrollView {
+                        Text(doc.ocrText ?? "")
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                    }
+                }
+            }
+            .background(AppTheme.bg)
+            .navigationTitle("原件与识别对照")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
     }
 }

@@ -226,3 +226,239 @@ def test_expense_amount_limits_are_enforced_before_sqlite_conversion(ctx, amount
     response = ctx.post("/api/expenses", json={"total_amount_cents": amount})
     assert response.status_code == 422
     assert ctx.get("/api/expenses").json() == []
+
+
+def test_medications_crud_search_lifecycle_and_encrypted_roundtrip(ctx):
+    mom = ctx.post("/api/members", json={"display_name": "用药妈妈"}).json()
+    dad = ctx.post("/api/members", json={"display_name": "用药爸爸"}).json()
+    e1 = ctx.post("/api/encounters", json={
+        "member_id": mom["id"], "encounter_date": "2026-12-05", "hospital": "北医三院"}).json()
+    e2 = ctx.post("/api/encounters", json={
+        "member_id": mom["id"], "encounter_date": "2026-12-05", "hospital": "北医三院"}).json()
+    doc_resp = ctx.post("/api/documents/upload", params={"member_id": mom["id"], "encounter_id": e1["id"]},
+                        files=[("files", ("rx.pdf", io.BytesIO(b"%PDF-rx"), "application/pdf"))])
+    doc_id = doc_resp.json()["results"][0]["document"]["id"]
+
+    # 跨成员关联必须拒绝
+    bad = ctx.post("/api/medications", json={
+        "member_id": dad["id"], "encounter_id": e1["id"], "drug_name": "盐酸二甲双胍缓释片"})
+    assert bad.status_code == 400
+    blank = ctx.post("/api/medications", json={"member_id": mom["id"], "drug_name": "   "})
+    assert blank.status_code == 400
+
+    med = ctx.post("/api/medications", json={
+        "member_id": mom["id"], "encounter_id": e1["id"], "document_id": doc_id,
+        "drug_name": " 盐酸二甲双胍缓释片 ", "dosage": "0.5g", "frequency": "每日2次 口服",
+        "duration_text": "长期", "start_date": "2026-12-05"}).json()
+    assert med["drug_name"] == "盐酸二甲双胍缓释片"
+
+    # 就诊详情与统一药名搜索可见
+    summary = ctx.get(f"/api/encounters/{e1['id']}/summary").json()
+    assert [m["id"] for m in summary["medications"]] == [med["id"]]
+    hits = ctx.get("/api/search", params={"q": "二甲双胍", "member_id": mom["id"]}).json()
+    assert [m["id"] for m in hits["structured"]["medications"]] == [med["id"]]
+    dad_hits = ctx.get("/api/search", params={"q": "二甲双胍", "member_id": dad["id"]}).json()
+    assert dad_hits["structured"]["medications"] == []
+
+    # 移出就诊、拆分、合并与停药编辑
+    ctx.patch(f"/api/documents/{doc_id}", json={"encounter_id": None})
+    assert ctx.get(f"/api/medications?encounter_id={e1['id']}").json() == []
+    ctx.patch(f"/api/documents/{doc_id}", json={"encounter_id": e1["id"]})
+    split = ctx.post(f"/api/encounters/{e1['id']}/split", json={"document_ids": [doc_id]}).json()
+    new_id = split["new_encounter"]["id"]
+    assert ctx.get(f"/api/medications?encounter_id={new_id}").json()[0]["id"] == med["id"]
+    ctx.post(f"/api/encounters/{e2['id']}/merge", json={"source_encounter_id": new_id})
+    null_active = ctx.patch(f"/api/medications/{med['id']}", json={"is_active": None}).json()
+    assert null_active["is_active"] is True
+    stopped = ctx.patch(f"/api/medications/{med['id']}", json={"is_active": False}).json()
+    assert stopped["is_active"] is False
+    assert ctx.get(f"/api/medications?encounter_id={e2['id']}&active_only=true").json() == []
+
+    # 电脑端加密导出 -> 全新库导入 -> 再导出仍保留用药,且重复导入幂等
+    blob = ctx.post("/api/system/backup/export-portable", json={"password": "med-pw"}).content
+    engine = make_engine("sqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    S2 = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    db2 = S2()
+    fake2 = FakeAdapter()
+    first = pb.import_portable(db2, fake2, blob, password="med-pw")
+    assert first["records_imported"] >= 1
+    restored = db2.query(pb.Medication).all()
+    assert len(restored) == 1 and restored[0].drug_name == "盐酸二甲双胍缓释片"
+    assert restored[0].is_active is False and restored[0].encounter_id is not None
+    reexported = pb.export_portable(db2, fake2, password="med-pw-2")
+    again = pb.import_portable(db2, fake2, blob, password="med-pw")
+    assert again["records_imported"] == 0
+    db2.rollback()
+    db2.close()
+
+    engine3 = make_engine("sqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(engine3)
+    S3 = sessionmaker(bind=engine3, autoflush=False, expire_on_commit=False)
+    db3 = S3()
+    pb.import_portable(db3, FakeAdapter(), reexported, password="med-pw-2")
+    assert len(db3.query(pb.Medication).all()) == 1
+    db3.close()
+
+    # 删除成员级联清理用药
+    assert ctx.delete(f"/api/members/{mom['id']}").status_code == 200
+    assert ctx.get("/api/medications").json() == []
+
+
+def test_ios_medication_and_action_candidates_roundtrip_and_invalid_backup_rollback(ctx):
+    from datetime import datetime
+
+    from app.models import AnalysisRun, DocumentRef, FamilyMember
+    from app.services.analysis import confirm_candidate
+
+    member = ctx.post("/api/members", json={"display_name": "候选用药"}).json()
+    doc_resp = ctx.post("/api/documents/upload", params={"member_id": member["id"]},
+                        files=[("files", ("rx.pdf", io.BytesIO(b"%PDF-cand"), "application/pdf"))])
+    doc_id = doc_resp.json()["results"][0]["document"]["id"]
+    ios_cands = [
+        {"kind": "medication", "provider": "swift_rules", "name": "阿莫西林胶囊",
+         "dosage": "0.5g", "frequency": "每日3次 口服", "durationText": "7天", "snippet": "阿莫西林"},
+        {"kind": "action_item", "provider": "swift_rules", "name": "7天后复诊",
+         "actionType": "followup", "dateString": "2026-12-12"},
+    ]
+    desktop_cands = [pb._from_portable_candidate(c) for c in ios_cands]
+    back = [pb._to_portable_candidate(c) for c in desktop_cands]
+    assert back[0]["name"] == "阿莫西林胶囊" and back[0]["durationText"] == "7天"
+    assert back[1]["name"] == "7天后复诊" and back[1]["dateString"] == "2026-12-12"
+
+    db = next(ctx.app.dependency_overrides[get_db]())
+    run = AnalysisRun(id="med-run", document_id=doc_id, provider="test", status="success",
+                      output_json={"candidates": desktop_cands}, created_at=datetime.now())
+    db.add(run)
+    db.commit()
+    created = confirm_candidate(db, run, 0)
+    assert created["created"] == "medication"
+    todo_created = confirm_candidate(db, run, 1)
+    assert todo_created["created"] == "action_item"
+    saved_med = db.get(pb.Medication, created["id"])
+    assert saved_med is not None and saved_med.drug_name == "阿莫西林胶囊"
+    assert saved_med.duration_text == "7天" and saved_med.document_id == doc_id
+    saved_todo = db.get(pb.ActionItem, todo_created["id"])
+    assert saved_todo is not None and saved_todo.title == "7天后复诊"
+    db.close()
+
+    payload = _plain_payload()
+    payload["members"] = [{"id": "rollback-member", "displayName": "不应落库"}]
+    payload["medications"] = [{"id": "bad-med", "drugName": "测试药", "startDate": "not-a-date"}]
+    archive = pb._write_zip({"data.json": json.dumps(payload).encode()})
+    resp = ctx.post("/api/system/backup/import-portable", files={
+        "file": ("bad-med.lma-backup", archive, "application/zip")})
+    assert resp.status_code == 400
+    assert all(m["id"] != "rollback-member" for m in ctx.get("/api/members").json())
+
+
+def test_medications_alembic_upgrade_downgrade_upgrade(tmp_path, monkeypatch):
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import inspect
+
+    from app.config import get_settings
+
+    db_path = tmp_path / "migration.db"
+    url = f"sqlite:///{db_path}"
+    monkeypatch.setenv("APP_DATABASE_URL", url)
+    get_settings.cache_clear()
+    try:
+        cfg = Config(str(pb.Path(__file__).resolve().parents[1] / "alembic.ini"))
+        cfg.set_main_option("sqlalchemy.url", url)
+        cfg.set_main_option("script_location", str(pb.Path(__file__).resolve().parents[1] / "alembic"))
+        command.upgrade(cfg, "head")
+        engine = make_engine(url)
+        try:
+            assert "medications" in inspect(engine).get_table_names()
+            command.downgrade(cfg, "b4f8d2c7e190")
+            assert "medications" not in inspect(engine).get_table_names()
+            command.upgrade(cfg, "head")
+            assert "medications" in inspect(engine).get_table_names()
+        finally:
+            engine.dispose()
+    finally:
+        get_settings.cache_clear()
+
+
+def test_medication_backup_cross_member_link_rolls_back(ctx):
+    mom = ctx.post("/api/members", json={"display_name": "成员甲"}).json()
+    dad = ctx.post("/api/members", json={"display_name": "成员乙"}).json()
+    dad_enc = ctx.post("/api/encounters", json={
+        "member_id": dad["id"], "encounter_date": "2026-12-05"}).json()
+    payload = _plain_payload()
+    payload["members"] = [{"id": "brand-new-member", "displayName": "不应残留的新成员"}]
+    payload["medications"] = [{
+        "id": "cross-med", "memberId": mom["id"], "encounterId": dad_enc["id"],
+        "drugName": "测试药", "startDate": "2026-12-05",
+    }]
+    archive = pb._write_zip({"data.json": json.dumps(payload).encode()})
+    resp = ctx.post("/api/system/backup/import-portable", files={
+        "file": ("cross.lma-backup", archive, "application/zip")})
+    assert resp.status_code == 400
+    assert all(m["id"] != "brand-new-member" for m in ctx.get("/api/members").json())
+    assert ctx.get("/api/medications").json() == []
+
+
+def test_expense_document_only_and_partial_update_ref_validation(ctx):
+    mom = ctx.post("/api/members", json={"display_name": "费用妈妈"}).json()
+    dad = ctx.post("/api/members", json={"display_name": "费用爸爸"}).json()
+    e1 = ctx.post("/api/encounters", json={
+        "member_id": mom["id"], "encounter_date": "2026-12-05", "hospital": "市一医院"}).json()
+    e2 = ctx.post("/api/encounters", json={
+        "member_id": mom["id"], "encounter_date": "2026-12-06", "hospital": "市二医院"}).json()
+    dad_enc = ctx.post("/api/encounters", json={
+        "member_id": dad["id"], "encounter_date": "2026-12-05"}).json()
+    doc_resp = ctx.post("/api/documents/upload", params={"member_id": mom["id"], "encounter_id": e1["id"]},
+                        files=[("files", ("bill.pdf", io.BytesIO(b"%PDF-bill"), "application/pdf"))])
+    doc_id = doc_resp.json()["results"][0]["document"]["id"]
+
+    # 只给单据、不传就诊时不得 500,应自动继承单据所属就诊与日期
+    created_resp = ctx.post("/api/expenses", json={"document_id": doc_id, "total_amount_cents": 12850})
+    assert created_resp.status_code == 201
+    created = created_resp.json()
+    assert created["encounter_id"] == e1["id"]
+    assert created["expense_date"] == "2026-12-05"
+
+    # 部分更新只改就诊、不重传单据时,仍须校验已有单据不得跨就诊或跨成员
+    conflict = ctx.patch(f"/api/expenses/{created['id']}", json={"encounter_id": e2["id"]})
+    assert conflict.status_code == 400
+    cross_member = ctx.patch(f"/api/expenses/{created['id']}", json={"encounter_id": dad_enc["id"]})
+    assert cross_member.status_code == 400
+    unchanged = ctx.get("/api/expenses").json()[0]
+    assert unchanged["encounter_id"] == e1["id"] and unchanged["document_id"] == doc_id
+
+    # 只改报销状态不受影响
+    ok = ctx.patch(f"/api/expenses/{created['id']}", json={"reimbursement_status": "reimbursed"})
+    assert ok.status_code == 200 and ok.json()["reimbursement_status"] == "reimbursed"
+
+
+def test_unconfirmed_medication_import_counts_pending_and_can_be_confirmed(ctx):
+    member = ctx.post("/api/members", json={"display_name": "待确认用药成员"}).json()
+    enc = ctx.post("/api/encounters", json={
+        "member_id": member["id"], "encounter_date": "2026-12-05"}).json()
+    payload = _plain_payload()
+    payload["medications"] = [{
+        "id": "pending-med-1", "memberId": member["id"], "encounterId": enc["id"],
+        "drugName": "阿莫西林胶囊", "dosage": "0.5g", "frequency": "每日3次 口服",
+        "startDate": "2026-12-05", "isConfirmed": False,
+    }]
+    archive = pb._write_zip({"data.json": json.dumps(payload).encode()})
+    resp = ctx.post("/api/system/backup/import-portable", files={
+        "file": ("pending-med.lma-backup", archive, "application/zip")})
+    assert resp.status_code == 200
+
+    home = ctx.get("/api/home", params={"member_id": member["id"]}).json()
+    assert home["pending_confirmations"]["medications"] == 1
+    assert home["pending_confirmations"]["total"] == 1
+    pending = ctx.get("/api/medications", params={"confirmed": "false"}).json()
+    assert [m["id"] for m in pending] == ["pending-med-1"]
+    summary = ctx.get(f"/api/encounters/{enc['id']}/summary").json()
+    assert summary["medications"][0]["is_confirmed"] is False
+
+    confirmed = ctx.post("/api/medications/pending-med-1/confirm")
+    assert confirmed.status_code == 200 and confirmed.json()["is_confirmed"] is True
+    home_after = ctx.get("/api/home", params={"member_id": member["id"]}).json()
+    assert home_after["pending_confirmations"]["medications"] == 0
+    assert home_after["pending_confirmations"]["total"] == 0
+    assert ctx.get("/api/medications", params={"confirmed": "false"}).json() == []

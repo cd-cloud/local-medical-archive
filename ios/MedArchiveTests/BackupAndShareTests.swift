@@ -77,7 +77,7 @@ struct BackupAndShareTests {
         let schema = Schema([
             FamilyMember.self, Encounter.self, MedicalDocument.self,
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ActionItemRecord.self, ExpenseRecord.self,
+            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self,
         ])
         return try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
@@ -153,12 +153,14 @@ struct BackupAndShareTests {
         let exp = try container.mainContext.fetch(FetchDescriptor<ExpenseRecord>())
         let todos = try container.mainContext.fetch(FetchDescriptor<ActionItemRecord>())
         let docs = try container.mainContext.fetch(FetchDescriptor<MedicalDocument>())
+        let meds = try container.mainContext.fetch(FetchDescriptor<MedicationRecord>())
         #expect(members.contains { $0.displayName == "妈妈" && $0.birthYear == 1958 })
         #expect(members.contains { $0.displayName == "爸爸" })
         #expect(obs.contains { $0.valueNumeric == 69.0 })
         #expect(exp.contains { $0.totalCents == 48650 && $0.selfPayCents == 17450 })
         #expect(todos.contains { $0.title.contains("AI建议") })
         #expect(docs.count == 5)
+        #expect(meds.contains { $0.drugName == "盐酸二甲双胍缓释片" && $0.dosage == "0.5g" })
     }
 
     @Test func shareExtensionDropBoxDrainsIntoInboxAndCleansUp() throws {
@@ -296,5 +298,110 @@ struct BackupAndShareTests {
         #expect(docs.count == 1)
         #expect(repo.candidates(of: docs[0]).count == 1)
         #expect(!repo.isReviewComplete(docs[0]))
+    }
+
+    @Test func medicationRecordsSurviveEncryptedBackupRoundTrip() throws {
+        let c1 = try makeContainer()
+        let ctx = c1.mainContext
+        let m = FamilyMember(displayName: "本人")
+        ctx.insert(m)
+        let enc = Encounter(member: m, encounterDate: Date(), hospital: "北京大学第三医院")
+        ctx.insert(enc)
+        ctx.insert(MedicationRecord(
+            member: m, drugName: "盐酸二甲双胍缓释片", dosage: "0.5g", frequency: "每日2次 口服",
+            durationText: "长期", encounter: enc
+        ))
+        try ctx.save()
+
+        let url = try BackupService(context: ctx).exportBackup(password: "secret-123")
+        let data = try Data(contentsOf: url)
+
+        let c2 = try makeContainer()
+        let imported = try BackupService(context: c2.mainContext).importBackup(archiveData: data, password: "secret-123")
+        #expect(imported == 1)
+        let meds = try c2.mainContext.fetch(FetchDescriptor<MedicationRecord>())
+        #expect(meds.count == 1)
+        #expect(meds[0].drugName == "盐酸二甲双胍缓释片")
+        #expect(meds[0].dosage == "0.5g")
+        #expect(meds[0].frequency == "每日2次 口服")
+        #expect(meds[0].isActive)
+        #expect(meds[0].encounter != nil)
+    }
+
+    @Test func legacyPortableBackupWithoutMedicationsStillDecodes() throws {
+        let json = """
+        {
+          "format": "lma-portable-v1",
+          "createdAt": "2026-11-01T00:00:00Z",
+          "source": "ios",
+          "members": [],
+          "encounters": [],
+          "documents": [],
+          "conditions": [],
+          "indicators": [],
+          "observations": [],
+          "actionItems": [],
+          "expenses": []
+        }
+        """
+        let decoded = try JSONDecoder().decode(PortableBackup.self, from: Data(json.utf8))
+        #expect(decoded.medications.isEmpty)
+        #expect(decoded.format == "lma-portable-v1")
+    }
+
+    @Test func importBackupRejectsCrossMemberOrMalformedMedicationAndRollsBack() throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        ctx.insert(mom)
+        ctx.insert(dad)
+        let dadEnc = Encounter(member: dad, encounterDate: Date(), hospital: "测试医院")
+        ctx.insert(dadEnc)
+        try ctx.save()
+
+        func makeArchive(medicationJSON: String, includeNewMember: Bool) throws -> Data {
+            let memberRows = includeNewMember
+                ? #"[{"id":"99999999-9999-9999-9999-999999999999","displayName":"不应落库的新成员","birthYear":null,"notes":null,"createdAt":"2026-12-05T00:00:00Z"}]"#
+                : "[]"
+            let json = """
+            {
+              "format": "lma-portable-v1", "createdAt": "2026-12-05T00:00:00Z", "source": "desktop",
+              "members": \(memberRows), "encounters": [], "documents": [], "conditions": [],
+              "indicators": [], "observations": [], "actionItems": [], "expenses": [],
+              "medications": [\(medicationJSON)]
+            }
+            """
+            let manifest = try JSONEncoder().encode(BackupManifest(
+                format: "lma-portable-v1", createdAt: "2026-12-05T00:00:00Z", appVersion: "0.2.17",
+                encrypted: false, kdf: nil, saltHex: nil, documentsCount: 0
+            ))
+            return try ZipArchive.write(entries: [
+                ("manifest.json", manifest), ("data.json", Data(json.utf8)),
+            ])
+        }
+
+        let service = BackupService(context: ctx)
+        let crossMed = """
+        {"id":"\(UUID().uuidString)","memberId":"\(mom.id.uuidString)","encounterId":"\(dadEnc.id.uuidString)",
+         "documentId":null,"drugName":"阿莫西林胶囊","dosage":"0.5g","frequency":null,"durationText":null,
+         "startDate":"2026-12-05","isActive":true,"notes":null,"sourceSnippet":null,"sourceType":"rule","isConfirmed":true}
+        """
+        #expect(throws: BackupError.self) {
+            _ = try service.importBackup(archiveData: try makeArchive(medicationJSON: crossMed, includeNewMember: true), password: "")
+        }
+        let badDateMed = """
+        {"id":"\(UUID().uuidString)","memberId":"\(mom.id.uuidString)","encounterId":null,
+         "documentId":null,"drugName":"阿莫西林胶囊","dosage":"0.5g","frequency":null,"durationText":null,
+         "startDate":"not-a-date","isActive":true,"notes":null,"sourceSnippet":null,"sourceType":"rule","isConfirmed":true}
+        """
+        #expect(throws: BackupError.self) {
+            _ = try service.importBackup(archiveData: try makeArchive(medicationJSON: badDateMed, includeNewMember: true), password: "")
+        }
+
+        let members = try ctx.fetch(FetchDescriptor<FamilyMember>())
+        #expect(members.count == 2)
+        #expect(!members.contains { $0.displayName == "不应落库的新成员" })
+        #expect(try ctx.fetch(FetchDescriptor<MedicationRecord>()).isEmpty)
     }
 }

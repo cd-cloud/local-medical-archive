@@ -1,16 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { api, DOC_TYPE_LABELS, errorMessage, STATUS_LABELS, type DocumentRef, type Encounter, type Member } from "../api";
+import { api, DOC_TYPE_LABELS, errorMessage, STATUS_LABELS, type DocumentRef, type Encounter, type Medication, type Member } from "../api";
 import { navigate } from "../router";
 import AIPanel from "../components/AIPanel";
 import AnalysisPanel from "../components/AnalysisPanel";
 import DocumentEditModal from "../components/DocumentEditModal";
-import { Badge, Button, Card, ConfirmDialog, Spinner, toast } from "../ui";
+import { Badge, Button, Card, ConfirmDialog, Modal, Spinner, inputCls, toast } from "../ui";
 import { ENCOUNTER_TYPE_LABELS, EncounterForm } from "./Encounters";
 
 const SOURCE_LABELS: Record<string, string> = {
   manual: "用户整理", rule: "规则建议", medme: "MedMe 建议",
   ai_confirmed: "AI 建议(已确认)", mixed: "混合来源",
 };
+
+type MedFormState = {
+  drug_name: string; dosage: string; frequency: string;
+  duration_text: string; start_date: string; is_active: boolean; notes: string;
+};
+
+const emptyMedForm = (defaultDate: string | null): MedFormState => ({
+  drug_name: "", dosage: "", frequency: "", duration_text: "",
+  start_date: defaultDate ?? "", is_active: true, notes: "",
+});
 
 type Summary = {
   basic: { member: string | null; encounter_date: string | null; hospital: string | null; department: string | null; encounter_type: string };
@@ -23,6 +33,7 @@ type Summary = {
     value_numeric: number | null; value_text: string | null; unit: string | null;
     is_confirmed: boolean; source_type: string;
   }[];
+  medications?: Medication[];
   expense_overview: {
     confirmed_count: number; total_cents: number; self_pay_cents: number;
     insurance_paid_cents?: number; reimbursed_cents?: number; pending_count: number;
@@ -30,7 +41,7 @@ type Summary = {
   documents: DocumentRef[];
 };
 
-/** 就诊详情(全页):摘要 + 疾病 + 指标 + 单据 + 待办 + 费用。 */
+/** 就诊详情(全页):摘要 + 疾病 + 指标 + 用药 + 单据 + 待办 + 费用。 */
 export default function EncounterDetail({ id, members }: { id: string; members: Member[] }) {
   const [encounter, setEncounter] = useState<Encounter | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -45,6 +56,9 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
   const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<DocumentRef | null>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [medTarget, setMedTarget] = useState<Medication | "new" | null>(null);
+  const [medForm, setMedForm] = useState<MedFormState>(emptyMedForm(null));
+  const [savingMed, setSavingMed] = useState(false);
   const uploadRef = useRef<HTMLInputElement>(null);
 
   async function refresh() {
@@ -85,6 +99,54 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
       await refresh();
     } catch (e) {
       toast(errorMessage(e), "error");
+    }
+  }
+
+  function openMedication(target: Medication | "new") {
+    setMedTarget(target);
+    if (target === "new") {
+      setMedForm(emptyMedForm(encounter?.encounter_date ?? null));
+    } else {
+      setMedForm({
+        drug_name: target.drug_name,
+        dosage: target.dosage ?? "",
+        frequency: target.frequency ?? "",
+        duration_text: target.duration_text ?? "",
+        start_date: target.start_date ?? "",
+        is_active: target.is_active,
+        notes: target.notes ?? "",
+      });
+    }
+  }
+
+  async function saveMedication() {
+    if (!encounter || !medTarget || savingMed) return;
+    if (!medForm.drug_name.trim()) {
+      toast("药品名称不能为空", "error");
+      return;
+    }
+    setSavingMed(true);
+    const payload = {
+      member_id: encounter.member_id,
+      encounter_id: id,
+      drug_name: medForm.drug_name.trim(),
+      dosage: medForm.dosage.trim() || null,
+      frequency: medForm.frequency.trim() || null,
+      duration_text: medForm.duration_text.trim() || null,
+      start_date: medForm.start_date || null,
+      is_active: medForm.is_active,
+      notes: medForm.notes.trim() || null,
+    };
+    try {
+      if (medTarget === "new") await api.post("/api/medications", payload);
+      else await api.patch(`/api/medications/${medTarget.id}`, payload);
+      toast(medTarget === "new" ? "已添加用药记录" : "用药记录已更新");
+      setMedTarget(null);
+      await refresh();
+    } catch (e) {
+      toast(errorMessage(e, "保存用药失败"), "error");
+    } finally {
+      setSavingMed(false);
     }
   }
 
@@ -226,6 +288,51 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
         <p className="mt-3 text-xs text-gray-400">{summary.summary.note}</p>
       </Card>
 
+      {/* 用药记录 */}
+      <Card className="mb-5 p-5">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">用药记录({summary.medications?.length ?? 0})</h2>
+          <Button variant="ghost" className="!px-2.5 !py-1 text-xs" onClick={() => openMedication("new")}>
+            + 记一种用药
+          </Button>
+        </div>
+        {!summary.medications?.length ? (
+          <p className="text-sm text-ink-secondary">暂无用药记录;可从处方分析确认,或手工补记。</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {summary.medications.map((m) => (
+              <li key={m.id} className="flex flex-wrap items-center gap-2 py-2.5">
+                <div className="min-w-40 flex-1">
+                  <p className="text-sm font-medium">
+                    {m.drug_name}
+                    {!m.is_active && <span className="ml-2 text-xs text-gray-400">(已停药)</span>}
+                  </p>
+                  <p className="text-xs text-ink-secondary">
+                    {[m.dosage, m.frequency, m.duration_text].filter(Boolean).join(" · ") || "未填写剂量与用法"}
+                    {m.start_date ? ` · ${m.start_date} 起` : ""}
+                  </p>
+                </div>
+                {m.is_confirmed === false ? (
+                  <>
+                    <Badge tone="amber">待确认</Badge>
+                    <Button variant="subtle" className="!px-2 !py-1 text-xs"
+                      onClick={() => runAction(() => api.post(`/api/medications/${m.id}/confirm`), "用药已确认")}>
+                      确认
+                    </Button>
+                  </>
+                ) : (
+                  <Button variant="ghost" className="!px-2 !py-1 text-xs" onClick={() => openMedication(m)}>编辑</Button>
+                )}
+                <button className="text-xs text-ink-secondary hover:text-red-600"
+                  onClick={() => runAction(() => api.delete(`/api/medications/${m.id}`), "用药记录已删除")}>
+                  移除
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
       {/* 单据 */}
       <Card className="mb-5 p-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -332,6 +439,55 @@ export default function EncounterDetail({ id, members }: { id: string; members: 
       )}
       {editingDoc && (
         <DocumentEditModal doc={editingDoc} onClose={() => setEditingDoc(null)} onSaved={refresh} />
+      )}
+      {medTarget && (
+        <Modal title={medTarget === "new" ? "记一种用药" : "编辑用药"} onClose={() => !savingMed && setMedTarget(null)}>
+          <div className="space-y-3 text-sm">
+            <label className="block">
+              <span className="mb-1 block text-xs text-ink-secondary">药品名称 *</span>
+              <input className={inputCls} value={medForm.drug_name} maxLength={120}
+                onChange={(e) => setMedForm({ ...medForm, drug_name: e.target.value })} />
+            </label>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="mb-1 block text-xs text-ink-secondary">每次剂量</span>
+                <input className={inputCls} placeholder="如 0.5g / 1片" value={medForm.dosage} maxLength={100}
+                  onChange={(e) => setMedForm({ ...medForm, dosage: e.target.value })} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs text-ink-secondary">频次与用法</span>
+                <input className={inputCls} placeholder="如 每日2次 口服" value={medForm.frequency} maxLength={100}
+                  onChange={(e) => setMedForm({ ...medForm, frequency: e.target.value })} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs text-ink-secondary">疗程</span>
+                <input className={inputCls} placeholder="如 7天 / 长期" value={medForm.duration_text} maxLength={100}
+                  onChange={(e) => setMedForm({ ...medForm, duration_text: e.target.value })} />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs text-ink-secondary">开始日期</span>
+                <input type="date" className={inputCls} value={medForm.start_date}
+                  onChange={(e) => setMedForm({ ...medForm, start_date: e.target.value })} />
+              </label>
+            </div>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" className="accent-primary" checked={medForm.is_active}
+                onChange={(e) => setMedForm({ ...medForm, is_active: e.target.checked })} />
+              目前仍在服用
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-ink-secondary">备注</span>
+              <textarea className={inputCls} rows={2} value={medForm.notes}
+                onChange={(e) => setMedForm({ ...medForm, notes: e.target.value })} />
+            </label>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="ghost" disabled={savingMed} onClick={() => setMedTarget(null)}>取消</Button>
+              <Button disabled={savingMed || !medForm.drug_name.trim()} onClick={saveMedication}>
+                {savingMed ? "保存中…" : "保存"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
       )}
       <ConfirmDialog
         open={confirmDeleteEnc !== null}

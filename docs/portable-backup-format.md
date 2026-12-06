@@ -62,6 +62,11 @@ checksums.txt       # 外层每个文件的 SHA-256，不含自身
 | `observations` | `{id, memberId, encounterId, indicatorId, documentId, observedAt(ISO-8601), valueNumeric, valueText, unit, referenceLow, referenceHigh, referenceText, hospitalOrLab, sourceSnippet, sourceType, isConfirmed}` |
 | `actionItems` | `{id, memberId, encounterId, documentId, actionType, title, instructionsText, dueAt(YYYY-MM-DD), status(pending/done/cancelled), sourceSnippet, sourceType}` |
 | `expenses` | `{id, encounterId, documentId, expenseDate, totalAmountCents, selfPayAmountCents, insurancePaidAmountCents, reimbursedAmountCents, reimbursementStatus, notes, sourceType, isConfirmed}` |
+| `medications` | `{id, memberId, encounterId, documentId, drugName, dosage, frequency, durationText, startDate(YYYY-MM-DD), isActive, notes, sourceSnippet, sourceType, isConfirmed}` |
+
+旧版备份没有 `medications` 键时，iOS 与电脑端均按空数组兼容读取。新版电脑端（`c5e8a1b2d3f4` 迁移起）
+具备 `medications` 表、`/api/medications` 接口与就诊详情用药管理，可与 iOS 双向保留用药记录；
+旧版电脑端仍会忽略该字段，跨版本互传前请先升级电脑端。
 
 ## 4. 合并与单一原件约束
 
@@ -69,10 +74,10 @@ checksums.txt       # 外层每个文件的 SHA-256，不含自身
 - **家庭成员**先按 UUID 匹配,未命中再按去除首尾空格、忽略大小写的 `displayName` 合并,
   并补全本地空缺的 `birthYear` / `notes`,避免两端各自建档后出现两个同名家人;
 - 单据若本地已存在相同 `sha256`,直接复用已有引用并补全空缺的成员/就诊归属,不重复存储原件;
-- **外键重映射**:导入指标、费用、待办与疾病关联时,`documentId` / `encounterId` / `memberId`
+- **外键重映射**:导入指标、费用、待办、用药与疾病关联时,`documentId` / `encounterId` / `memberId`
   一律经合并映射表解析为本地真实实体 ID,防止同哈希去重后产生悬空引用;
 - **内容级去重**:两端独立扫描同一单据时,按「成员+指标+数值+日期」「成员+标题+截止日」
-  「就诊+总金额+日期」跳过重复记录;
+  「就诊+总金额+日期」跳过重复记录;两端用药均按「成员+药名+剂量+频次+开始日期」去重;
 - `documents[].candidates` 为可选的解析候选数组(camelCase,与 iOS `ParsedCandidate` 兼容,
   `id` 可省略)。桌面端导出时携带最新一次成功分析的候选与 Paperless OCR 文本;
   iOS 导入旧版备份若仅有 OCR 文本则本地重解析候选,既无候选也无 OCR 文本时标记为待识别;

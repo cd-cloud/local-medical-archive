@@ -116,6 +116,22 @@ export type Member = {
   archived_at?: string | null;
 };
 
+export type Medication = {
+  id: string;
+  member_id: string;
+  encounter_id: string | null;
+  document_id: string | null;
+  drug_name: string;
+  dosage: string | null;
+  frequency: string | null;
+  duration_text: string | null;
+  start_date: string | null;
+  is_active: boolean;
+  notes: string | null;
+  source_type?: string;
+  is_confirmed?: boolean;
+};
+
 export type DocumentRef = {
   id: string;
   archive_backend: string;

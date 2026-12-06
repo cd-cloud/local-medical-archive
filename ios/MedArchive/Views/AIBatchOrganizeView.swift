@@ -23,6 +23,7 @@ struct AIBatchOrganizeView: View {
     @Query private var allEncounters: [Encounter]
     @Query private var allObservations: [ObservationRecord]
     @Query private var allExpenses: [ExpenseRecord]
+    @Query private var allMedications: [MedicationRecord]
 
     @State private var selectedIDs: Set<UUID> = []
     @State private var onlyIncomplete = true
@@ -50,8 +51,9 @@ struct AIBatchOrganizeView: View {
         guard hasText else { return false }
         let hasObs = allObservations.contains { $0.encounter?.id == enc.id && $0.isConfirmed }
         let hasExp = allExpenses.contains { $0.encounter?.id == enc.id && $0.isConfirmed }
+        let hasMed = allMedications.contains { $0.encounter?.id == enc.id && $0.isConfirmed }
         let missingSummary = (enc.summaryText ?? "").isEmpty || (enc.diagnosisText ?? "").isEmpty
-        return missingSummary || (!hasObs && !hasExp)
+        return missingSummary || (!hasObs && !hasExp && !hasMed)
     }
 
     private func combinedText(for enc: Encounter) -> String {
@@ -67,7 +69,7 @@ struct AIBatchOrganizeView: View {
     var body: some View {
         List {
             Section {
-                Toggle("仅显示待补全的看病记录（缺摘要/诊断/指标/费用）", isOn: $onlyIncomplete)
+                Toggle("只看还没整理完整的看病记录", isOn: $onlyIncomplete)
                     .font(.subheadline)
                 if AISettingsStore.shared.enabled {
                     if running {
@@ -93,7 +95,7 @@ struct AIBatchOrganizeView: View {
                         .disabled(visibleEncounters.isEmpty)
                     }
                 } else {
-                    Label("可直接点下方「用手机 AI App 整理」，免配置借用你已装的 Kimi / 豆包 / ChatGPT 帮看。", systemImage: "info.circle")
+                    Label("点下方「用 AI 整理」，即可借用你手机里的 Kimi / 豆包 / ChatGPT 帮看，无需配置。", systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                     Button("配置自动批量整理（可选 API Key）") {
@@ -102,7 +104,7 @@ struct AIBatchOrganizeView: View {
                     .font(.caption)
                 }
             } footer: {
-                Text("AI 仅读取已保存单据里的文字，生成诊断、摘要、指标、费用与待办草稿；由你逐条点「采用并写入」后才进入正式档案。")
+                Text("AI 仅读取已保存单据里的文字，生成诊断、摘要、指标、用药、费用与待办草稿；由你逐条点「采用并写入」后才进入正式档案。")
             }
 
             if let errorMessage {
@@ -148,15 +150,6 @@ struct AIBatchOrganizeView: View {
                         }
                         HStack {
                             Spacer()
-                            Button("用手机 AI App 整理") {
-                                guard !combinedText(for: enc).isEmpty else {
-                                    state.toastMessage = "这次看病的单据暂无可识别文字"
-                                    return
-                                }
-                                externalRequest = ExternalEncounterRequest(id: enc.id, encounter: enc)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                             if AISettingsStore.shared.enabled {
                                 Button("自动整理") {
                                     startBatch(targets: [enc])
@@ -164,6 +157,16 @@ struct AIBatchOrganizeView: View {
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                                 .disabled(running)
+                            } else {
+                                Button("用 AI 整理") {
+                                    guard !combinedText(for: enc).isEmpty else {
+                                        state.toastMessage = "这次看病的单据暂无可识别文字"
+                                        return
+                                    }
+                                    externalRequest = ExternalEncounterRequest(id: enc.id, encounter: enc)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
                             }
                         }
                     }
@@ -182,13 +185,14 @@ struct AIBatchOrganizeView: View {
         }
         .sheet(item: $externalRequest) { req in
             ExternalAIAssistSheet(
-                promptText: ExternalAIBridgeService.buildEncounterPrompt(ocrText: combinedText(for: req.encounter)),
+                reviewText: ExternalAIBridgeService.reviewableEncounterText(ocrText: combinedText(for: req.encounter)),
+                buildOutboundText: ExternalAIBridgeService.wrapEncounterPrompt(reviewedText:),
                 onImportJSON: { raw in
                     let draft = try ExternalAIBridgeService.parseEncounterReply(raw)
                     reviewItems.removeAll { $0.id == req.encounter.id }
                     reviewItems.insert(EncounterDraftItem(id: req.encounter.id, encounter: req.encounter, draft: draft), at: 0)
                     return (draft.observations?.count ?? 0) + (draft.expenses?.count ?? 0)
-                        + (draft.action_items?.count ?? 0) + (draft.conditions?.count ?? 0)
+                        + (draft.medications?.count ?? 0) + (draft.action_items?.count ?? 0) + (draft.conditions?.count ?? 0)
                 },
                 onDone: { externalRequest = nil }
             )
@@ -207,7 +211,7 @@ struct AIBatchOrganizeView: View {
             if let sum = d.summary_text, !sum.isEmpty {
                 Text(sum).font(.caption).foregroundStyle(AppTheme.ink)
             }
-            Text("疾病 \(d.conditions?.count ?? 0) · 指标 \(d.observations?.count ?? 0) · 费用 \(d.expenses?.count ?? 0) · 待办 \(d.action_items?.count ?? 0)")
+            Text("疾病 \(d.conditions?.count ?? 0) · 指标 \(d.observations?.count ?? 0) · 用药 \(d.medications?.count ?? 0) · 费用 \(d.expenses?.count ?? 0) · 待办 \(d.action_items?.count ?? 0)")
                 .font(.caption)
                 .foregroundStyle(AppTheme.primary)
             HStack {
@@ -255,6 +259,7 @@ struct AIBatchOrganizeView: View {
                 if !combined.isEmpty {
                     do {
                         let draft = try await service.organizeEncounter(ocrText: combined)
+                        guard draft.hasContent else { throw AIConfigError.invalidResponse }
                         reviewItems.removeAll { $0.id == enc.id }
                         reviewItems.append(EncounterDraftItem(id: enc.id, encounter: enc, draft: draft))
                     } catch {

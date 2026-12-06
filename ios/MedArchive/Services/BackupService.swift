@@ -36,6 +36,7 @@ struct BackupService {
         let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
         let todos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        let medications = try context.fetch(FetchDescriptor<MedicationRecord>())
 
         let payload = PortableBackup(
             createdAt: now, source: "ios",
@@ -93,6 +94,15 @@ struct BackupService {
                       selfPayAmountCents: x.selfPayCents, insurancePaidAmountCents: x.insurancePaidCents,
                       reimbursedAmountCents: x.reimbursedCents, reimbursementStatus: x.statusRaw,
                       notes: x.notes, sourceType: x.sourceType, isConfirmed: x.isConfirmed)
+            },
+            medications: medications.compactMap { m in
+                guard let mid = m.member?.id.uuidString else { return nil }
+                return .init(id: m.id.uuidString, memberId: mid, encounterId: m.encounter?.id.uuidString,
+                             documentId: m.document?.id.uuidString, drugName: m.drugName,
+                             dosage: m.dosage, frequency: m.frequency, durationText: m.durationText,
+                             startDate: Self.dateString(m.startDate), isActive: m.isActive,
+                             notes: m.notes, sourceSnippet: m.sourceSnippet,
+                             sourceType: m.sourceType, isConfirmed: m.isConfirmed)
             }
         )
 
@@ -151,6 +161,16 @@ struct BackupService {
                 guard (0...MoneyParser.maximumCents).contains(amount) else { throw RepositoryError.invalidAmount("超出支持范围") }
             }
         }
+        for dto in backup.medications {
+            let name = dto.drugName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, name.count <= 120 else { throw BackupError.invalidMedicationData }
+            for part in [dto.dosage, dto.frequency, dto.durationText].compactMap({ $0 }) where part.count > 100 {
+                throw BackupError.invalidMedicationData
+            }
+            if let rawStart = dto.startDate, !rawStart.isEmpty, Self.parseDate(rawStart) == nil {
+                throw BackupError.invalidMedicationData
+            }
+        }
         var completed = false
         defer { if !completed { context.rollback() } }
         // 预取现有数据建立去重索引
@@ -162,6 +182,7 @@ struct BackupService {
         let existingObs = try context.fetch(FetchDescriptor<ObservationRecord>())
         let existingTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         let existingExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        let existingMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
 
         var memberMap: [UUID: FamilyMember] = Dictionary(uniqueKeysWithValues: existingMembers.map { ($0.id, $0) })
         var memberByName: [String: FamilyMember] = existingMembers.reduce(into: [:]) {
@@ -177,6 +198,7 @@ struct BackupService {
         let obsIDs = Set(existingObs.map(\.id))
         let todoIDs = Set(existingTodos.map(\.id))
         let expIDs = Set(existingExpenses.map(\.id))
+        let medIDs = Set(existingMeds.map(\.id))
         var obsFP = Set(existingObs.map {
             "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.observedAt.medicalDateString)"
         })
@@ -186,6 +208,9 @@ struct BackupService {
         var expFP = Set(existingExpenses.compactMap { x -> String? in
             guard let eid = x.encounter?.id else { return nil }
             return "\(eid.uuidString)|\(x.totalCents ?? -1)|\(x.expenseDate?.medicalDateString ?? "")"
+        })
+        var medFP = Set(existingMeds.map {
+            "\($0.member?.id.uuidString ?? "")|\($0.drugName.trimmingCharacters(in: .whitespaces))|\($0.dosage ?? "")|\($0.frequency ?? "")|\($0.startDate?.medicalDateString ?? "")"
         })
 
         func uuid(_ s: String) -> UUID { UUID(uuidString: s) ?? UUID() }
@@ -389,6 +414,35 @@ struct BackupService {
             )
             exp.id = id
             context.insert(exp)
+            imported += 1
+        }
+
+        for dto in backup.medications {
+            let id = uuid(dto.id)
+            guard !medIDs.contains(id), let member = memberMap[uuid(dto.memberId)] else { continue }
+            let name = dto.drugName.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { continue }
+            let linkedEnc = dto.encounterId.flatMap { encMap[uuid($0)] }
+            let linkedDoc = dto.documentId.flatMap { docMap[uuid($0)] }
+            if let linkedEnc, linkedEnc.member?.id != member.id {
+                throw BackupError.invalidMedicationData
+            }
+            if let linkedDoc, let docOwner = linkedDoc.member, docOwner.id != member.id {
+                throw BackupError.invalidMedicationData
+            }
+            let start = Self.parseDate(dto.startDate)
+            let fp = "\(member.id.uuidString)|\(name)|\(dto.dosage ?? "")|\(dto.frequency ?? "")|\(start?.medicalDateString ?? "")"
+            if medFP.contains(fp) { continue }
+            medFP.insert(fp)
+            let med = MedicationRecord(
+                member: member, drugName: name, dosage: dto.dosage, frequency: dto.frequency,
+                durationText: dto.durationText, startDate: start, isActive: dto.isActive,
+                notes: dto.notes, document: linkedDoc,
+                encounter: linkedEnc,
+                sourceSnippet: dto.sourceSnippet, sourceType: dto.sourceType, isConfirmed: dto.isConfirmed
+            )
+            med.id = id
+            context.insert(med)
             imported += 1
         }
 

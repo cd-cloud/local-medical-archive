@@ -213,7 +213,10 @@ struct AppStateTests {
         }
 
         UserDefaults.standard.removeObject(forKey: key)
-        #expect(ScreenshotSenseService.isEnabled)
+        UserDefaults.standard.removeObject(forKey: enabledKey)
+        #expect(ScreenshotSenseService.isEnabled == ScreenshotSenseService.isPhotoAccessGranted(),
+                "未显式设置时,仅已授权照片访问的老用户默认开启,新用户默认关闭")
+        ScreenshotSenseService.isEnabled = true
         let batch = ["shot-1", "shot-2"]
         #expect(ScreenshotSenseService.unseenIDs(among: batch) == batch)
         ScreenshotSenseService.markSeen(batch)
@@ -371,7 +374,7 @@ struct ArchiveRepositoryTests {
         let schema = Schema([
             FamilyMember.self, Encounter.self, MedicalDocument.self,
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ActionItemRecord.self, ExpenseRecord.self,
+            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self,
         ])
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
@@ -1179,5 +1182,335 @@ struct SmartSuggestionAndAppLockTests {
         fake.deliver(success: true)
         try await Task.sleep(for: .milliseconds(50))
         #expect(!lock.isLocked)
+    }
+}
+
+@MainActor
+struct UXWalkthroughRegressionTests {
+    private func makeRepo() throws -> (ModelContainer, ArchiveRepository) {
+        let schema = Schema([
+            FamilyMember.self, Encounter.self, MedicalDocument.self,
+            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
+            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self,
+        ])
+        let container = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+        ])
+        return (container, ArchiveRepository(context: container.mainContext))
+    }
+
+    @MainActor
+    @Test func freshInstallAppLockIsOptInAndUnlocked() {
+        let suite = "test.applock.fresh.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let fresh = AppLockService(defaults: defaults, bypassForTesting: false)
+        #expect(!fresh.isEnabled)
+        #expect(!fresh.isLocked)
+        fresh.lock()
+        #expect(!fresh.isLocked)
+
+        defaults.set(true, forKey: "medarchive.applock.enabled")
+        let optedIn = AppLockService(defaults: defaults, bypassForTesting: false)
+        #expect(optedIn.isEnabled)
+        #expect(optedIn.isLocked)
+    }
+
+    @Test func guidanceSlipExtractsExamAppointmentAndInstructions() {
+        let text = """
+        北京大学第三医院检查导引单
+        姓名：张伟    门诊号：M2026120501
+        科室：内分泌科    申请医生：王建国
+        申请日期：2026-12-05
+        检查项目：腹部彩超（肝胆胰脾）
+        检查地点：门诊楼3层 超声医学科 6诊室
+        预约时间：2026-12-08 上午 08:30-09:00
+        注意事项：
+        1. 检查前需空腹8小时以上，禁食禁水。
+        2. 请携带就诊卡及本导引单提前15分钟报到。
+        """
+        let cands = MedicalTextParser().parse(text: text)
+        #expect(cands.first(where: { $0.kind == .documentType })?.documentType == DocumentKind.guidance.rawValue)
+        #expect(cands.first(where: { $0.kind == .date })?.dateString == "2026-12-05")
+        let exam = cands.first(where: { $0.kind == .actionItem })
+        #expect(exam != nil)
+        #expect(exam?.name == "腹部彩超（肝胆胰脾）")
+        #expect(exam?.dateString == "2026-12-08")
+        #expect(exam?.actionType == ActionKind.exam.rawValue)
+        #expect(exam?.snippet?.contains("空腹8小时") == true)
+        #expect(exam?.snippet?.contains("门诊楼3层") == true)
+    }
+
+    @Test func prescriptionExtractsMedicationsDosageAndDrugFee() {
+        let text = """
+        北京大学第三医院门诊处方笺
+        科别：内分泌科    门诊号：M2026120501
+        姓名：张伟    性别：男    年龄：38岁
+        临床诊断：2型糖尿病
+        开具日期：2026-12-05
+        Rp.
+        1. 盐酸二甲双胍缓释片 0.5g×30片 × 2盒
+           用法：每次 0.5g  每日2次  口服
+        2. 磷酸西格列汀片 100mg×7片 × 2盒
+           用法：每次 100mg  每日1次  口服
+        医师：王建国    审核药师：李明
+        药费金额：128.50元
+        """
+        let cands = MedicalTextParser().parse(text: text)
+        #expect(cands.first(where: { $0.kind == .documentType })?.documentType == DocumentKind.prescription.rawValue)
+        #expect(cands.first(where: { $0.kind == .expense })?.amountYuan == "128.50")
+        #expect(cands.first(where: { $0.kind == .conditionLink })?.name == "2型糖尿病")
+        let meds = cands.filter { $0.kind == .medication }
+        #expect(meds.count == 2)
+        #expect(meds[0].name == "盐酸二甲双胍缓释片")
+        #expect(meds[0].dosage == "0.5g")
+        #expect(meds[0].frequency == "每日2次 口服")
+        #expect(meds[1].name == "磷酸西格列汀片")
+        #expect(meds[1].dosage == "100mg")
+        #expect(meds[1].frequency == "每日1次 口服")
+    }
+
+    @Test func organizePreservesConfirmedDiagnosisLinksTagsAndDetectsBatchConflicts() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "本人")
+        repo.context.insert(m)
+
+        func makeDoc(_ name: String, date: String, hospital: String, text: String) throws -> MedicalDocument {
+            let doc = MedicalDocument(member: m, title: name, storedFileName: name,
+                                      originalFileName: name, mimeType: "image/jpeg", sha256: "sha-\(name)")
+            repo.context.insert(doc)
+            let cands = MedicalTextParser().parse(text: text)
+            try repo.saveCandidates(cands, on: doc)
+            _ = repo.confirmAll(on: doc)
+            return doc
+        }
+
+        let rx = try makeDoc("rx.jpg", date: "2026-12-05", hospital: "北京大学第三医院", text: """
+            北京大学第三医院门诊处方笺
+            临床诊断：2型糖尿病
+            开具日期：2026-12-05
+            1. 盐酸二甲双胍缓释片 0.5g×30片 × 2盒
+               用法：每次 0.5g  每日2次  口服
+            """)
+        let receipt = try makeDoc("receipt.jpg", date: "2026-12-05", hospital: "北京大学第三医院", text: """
+            北京市门诊收费票据
+            医院：北京大学第三医院
+            就诊日期：2026-12-05
+            合计金额：613.50
+            个人自付：233.50
+            医保统筹支付：380.00
+            """)
+        let oldLab = MedicalDocument(member: m, title: "old.jpg", storedFileName: "old.jpg",
+                                     originalFileName: "old.jpg", mimeType: "image/jpeg", sha256: "sha-old")
+        oldLab.documentDate = ArchiveRepository.parseISODate("2026-11-01")
+        oldLab.hospital = "虚构市第一人民医院"
+        oldLab.isReady = true
+        repo.context.insert(oldLab)
+        try repo.context.save()
+
+        let docs = [rx, receipt, oldLab]
+        let summary = repo.summarizeBatch(docs)
+        #expect(summary.hasConflict)
+        #expect(summary.distinctDates == ["2026-11-01", "2026-12-05"])
+        #expect(summary.distinctHospitals.count == 2)
+        #expect(summary.date?.medicalDateString == "2026-12-05")
+        #expect(summary.hospital == "北京大学第三医院")
+        #expect(summary.diagnosis == "2型糖尿病")
+
+        let enc = try repo.organize(documents: docs, member: m, draft: OrganizeDraft(date: summary.date, hospital: summary.hospital))
+        #expect(enc.diagnosisText == "2型糖尿病")
+        let tags = try repo.context.fetch(FetchDescriptor<ConditionTag>())
+        #expect(tags.first(where: { $0.name == "2型糖尿病" })?.encounterIDs.contains(enc.id) == true)
+        let meds = try repo.context.fetch(FetchDescriptor<MedicationRecord>())
+        #expect(meds.count == 1)
+        #expect(meds[0].encounter?.id == enc.id)
+
+        let existing = Encounter(member: m, encounterDate: Date(), hospital: "北京协和医院")
+        repo.context.insert(existing)
+        try repo.context.save()
+        try repo.detachDocumentFromEncounter(rx)
+        #expect(meds[0].encounter == nil)
+        _ = try repo.organize(documents: [rx], member: m, draft: OrganizeDraft(encounterID: existing.id))
+        #expect(existing.diagnosisText == "2型糖尿病")
+        #expect(meds[0].encounter?.id == existing.id)
+
+        try repo.deleteMember(m)
+        #expect(try repo.context.fetch(FetchDescriptor<MedicationRecord>()).isEmpty)
+    }
+
+    @Test func hospitalAbbreviationExpandsForGlobalSearch() {
+        let hits = SmartSuggestionService.shared.canonicalHospitals(matching: "北医三院")
+        #expect(hits.contains("北京大学第三医院"))
+    }
+
+    @Test func prescriptionParsesGluedSpecInlineUsageAndConcentrationPrefix() {
+        let text = """
+        北京大学第三医院门诊处方笺
+        开具日期：2026-12-05
+        1. 阿莫西林胶囊0.25g×24粒 每次0.5g 每日3次 口服
+        2. 0.9%氯化钠注射液 250ml
+           用法：每次 250ml 每日1次 静脉滴注
+        """
+        let meds = MedicalTextParser().parse(text: text).filter { $0.kind == .medication }
+        #expect(meds.count == 2)
+        #expect(meds[0].name == "阿莫西林胶囊")
+        #expect(meds[0].dosage == "0.5g")
+        #expect(meds[0].frequency == "每日3次 口服")
+        #expect(meds[1].name == "氯化钠注射液")
+        #expect(meds[1].dosage == "250ml")
+        #expect(meds[1].frequency == "每日1次 静脉滴注")
+    }
+
+    @Test func abnormalFlagDoesNotMarkNegativeOrNoAbnormalityText() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "本人")
+        repo.context.insert(m)
+        let ind = try repo.findOrCreateIndicator(name: "尿蛋白")
+
+        for normalText in ["未见异常", "无异常", "未见明显异常", "阴性", "正常"] {
+            let obs = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueText: normalText)
+            #expect(EncounterDetailView.abnormalFlag(for: obs) == nil, "\(normalText) 不应被标为异常")
+        }
+        let positive = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueText: "阳性")
+        #expect(EncounterDetailView.abnormalFlag(for: positive) == "!")
+        let low = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 78.5, referenceLow: 90)
+        #expect(EncounterDetailView.abnormalFlag(for: low) == "↓")
+    }
+
+    @Test func reminderPromptOnlyForTodayOrFutureAndWhenDisabled() {
+        let saved = NotificationService.isEnabled
+        defer { NotificationService.isEnabled = saved }
+        NotificationService.isEnabled = false
+        let now = ArchiveRepository.parseISODate("2026-12-06")!
+        let past = ArchiveRepository.parseISODate("2023-05-01")!
+        let future = ArchiveRepository.parseISODate("2026-12-08")!
+
+        #expect(!NotificationService.shouldPromptForReminder(dueDate: past, now: now))
+        #expect(NotificationService.shouldPromptForReminder(dueDate: now, now: now))
+        #expect(NotificationService.shouldPromptForReminder(dueDate: future, now: now))
+        #expect(!NotificationService.shouldPromptForReminder(dueDate: nil, now: now))
+
+        NotificationService.isEnabled = true
+        #expect(!NotificationService.shouldPromptForReminder(dueDate: future, now: now))
+    }
+
+    @Test func explicitDiagnosisOverrideAndStaticBatchSummaryAreConsistent() throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let m = FamilyMember(displayName: "本人")
+        repo.context.insert(m)
+        let doc = MedicalDocument(member: m, title: "rx.jpg", storedFileName: "rx.jpg",
+                                  originalFileName: "rx.jpg", mimeType: "image/jpeg", sha256: "sha-rx-override")
+        repo.context.insert(doc)
+        let cands = MedicalTextParser().parse(text: "北京大学第三医院门诊处方笺\n临床诊断：2型糖尿病\n开具日期：2026-12-05")
+        try repo.saveCandidates(cands, on: doc)
+        _ = repo.confirmAll(on: doc)
+
+        let staticSummary = ArchiveRepository.summarizeBatch([doc]) { repo.candidates(of: $0) }
+        let repoSummary = repo.summarizeBatch([doc])
+        #expect(staticSummary.date?.medicalDateString == repoSummary.date?.medicalDateString)
+        #expect(staticSummary.hospital == repoSummary.hospital)
+        #expect(staticSummary.diagnosis == "2型糖尿病")
+
+        let cleared = try repo.organize(documents: [doc], member: m, draft: OrganizeDraft(diagnosis: ""))
+        #expect(cleared.diagnosisText == nil, "用户在表单中显式清空诊断后,不得再自动填回")
+
+        let custom = try repo.organize(documents: [doc], member: m, draft: OrganizeDraft(diagnosis: "高血压"))
+        #expect(custom.diagnosisText == "高血压")
+    }
+
+    @Test func aiMedicationExtractionNormalizesDoseMergesAndAppliesEncounterIdempotently() throws {
+        let reply = """
+        以下是提取结果：
+        ```json
+        {
+          "document_type": "prescription",
+          "document_date": "2026-12-05",
+          "hospital": "北京大学第三医院",
+          "medications": [
+            {"name": "盐酸二甲双胍缓释片", "dosage": "每次0.5g", "frequency": "每日2次 口服", "duration_text": "长期"},
+            {"name": "  ", "dosage": "1片"},
+            {"name": "阿莫西林胶囊", "dosage": "每次 0.5g", "frequency": "每日3次 口服", "duration_text": "7天"}
+          ]
+        }
+        ```
+        """
+        let aiCands = try ExternalAIBridgeService.parseDocumentReply(reply)
+        let aiMeds = aiCands.filter { $0.kind == .medication }
+        #expect(aiMeds.count == 2)
+        #expect(aiMeds[0].dosage == "0.5g")
+
+        let ruleMeds = [ParsedCandidate(
+            kind: .medication, provider: "swift_rules",
+            name: "盐酸二甲双胍缓释片", dosage: "0.5g", frequency: "每日2次 口服", durationText: "长期"
+        )]
+        let merged = AIService.mergeCandidates(rule: ruleMeds, ai: aiCands)
+        #expect(merged.filter { $0.kind == .medication }.count == 2)
+
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let member = FamilyMember(displayName: "本人")
+        repo.context.insert(member)
+        let enc = Encounter(member: member, encounterDate: ArchiveRepository.parseISODate("2026-12-05"))
+        repo.context.insert(enc)
+        try repo.context.save()
+
+        let draft = try ExternalAIBridgeService.parseEncounterReply("""
+        {"medications": [
+          {"name": "盐酸二甲双胍缓释片", "dosage": "每次0.5g", "frequency": "每日2次 口服", "duration_text": "长期"},
+          {"name": "盐酸二甲双胍缓释片", "dosage": "0.5g", "frequency": "每日2次 口服", "duration_text": "长期"}
+        ]}
+        """)
+        #expect(try repo.applyEncounterDraft(draft, to: enc) == 1)
+        #expect(try repo.applyEncounterDraft(draft, to: enc) == 0)
+        let meds = try repo.context.fetch(FetchDescriptor<MedicationRecord>())
+        #expect(meds.count == 1)
+        #expect(meds[0].drugName == "盐酸二甲双胍缓释片")
+        #expect(meds[0].dosage == "0.5g")
+        #expect(meds[0].encounter?.id == enc.id)
+        #expect(meds[0].sourceType == "ai_confirmed")
+        #expect(AIService.sharedPromptPack.document_prompt_template.contains("medications"))
+        #expect(AIService.sharedPromptPack.encounter_prompt_template.contains("medications"))
+    }
+
+    @Test func encounterAIReplyRejectsEmptyOrIrrelevantJSON() throws {
+        for raw in ["{}", "{\"foo\": 1}", "{\"diagnosis_text\": \"   \", \"medications\": []}"] {
+            #expect(throws: AIConfigError.self) {
+                _ = try ExternalAIBridgeService.parseEncounterReply(raw)
+            }
+        }
+        let emptyDraft = AIEncounterDraft()
+        #expect(!emptyDraft.hasContent)
+        let valid = try ExternalAIBridgeService.parseEncounterReply(#"{"summary_text": "复诊记录"}"#)
+        #expect(valid.hasContent)
+    }
+
+    @Test func newTodoInfersCategoryFromTitleWithoutManualPicker() {
+        #expect(TodosView.inferredKind(for: "3 个月后复查糖化血红蛋白") == .exam)
+        #expect(TodosView.inferredKind(for: "下周做腹部彩超") == .exam)
+        #expect(TodosView.inferredKind(for: "取病理报告") == .document)
+        #expect(TodosView.inferredKind(for: "补充住院发票") == .document)
+        #expect(TodosView.inferredKind(for: "提交商保报销材料") == .reimbursement)
+        #expect(TodosView.inferredKind(for: "带老人去门诊看看") == .followup)
+    }
+
+    @Test func externalAISheetShowsOnlyMedicalTextAndWrapsInstructionsOnSend() {
+        let raw = "姓名：张伟 电话：13800138000\n检查项目：腹部彩超\n预约时间：2026-12-08"
+        let visible = ExternalAIBridgeService.reviewableDocumentText(ocrText: raw)
+        #expect(!visible.contains("value_numeric"))
+        #expect(!visible.contains("document_type"))
+        #expect(!visible.contains("张伟"))
+        #expect(!visible.contains("13800138000"))
+        #expect(visible.contains("腹部彩超"))
+
+        let outbound = ExternalAIBridgeService.wrapDocumentPrompt(reviewedText: visible)
+        #expect(outbound.contains("document_type"))
+        #expect(outbound.contains("medications"))
+        #expect(outbound.contains("腹部彩超"))
+        #expect(!outbound.contains("{{OCR_TEXT}}"))
+        #expect(!outbound.contains("张伟"))
     }
 }

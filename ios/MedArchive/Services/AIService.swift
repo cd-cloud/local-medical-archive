@@ -271,6 +271,31 @@ struct AIDocumentExtraction: Codable, Sendable {
         var action_type: String?
         var due_date: String?
     }
+    struct Med: Codable, Sendable {
+        var name: String?
+        var dosage: String?
+        var frequency: String?
+        var duration_text: String?
+
+        init(name: String? = nil, dosage: String? = nil, frequency: String? = nil, duration_text: String? = nil) {
+            self.name = name
+            self.dosage = dosage
+            self.frequency = frequency
+            self.duration_text = duration_text
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case name, dosage, frequency, duration_text
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            name = c.decodeFlexibleString(forKey: .name)
+            dosage = c.decodeFlexibleString(forKey: .dosage)
+            frequency = c.decodeFlexibleString(forKey: .frequency)
+            duration_text = c.decodeFlexibleString(forKey: .duration_text)
+        }
+    }
 
     var document_type: String?
     var document_date: String?
@@ -279,6 +304,7 @@ struct AIDocumentExtraction: Codable, Sendable {
     var diagnoses: [String]?
     var observations: [Obs]?
     var expense: Exp?
+    var medications: [Med]? = nil
     var action_items: [Todo]?
 }
 
@@ -291,7 +317,21 @@ struct AIEncounterDraft: Codable, Sendable {
     var conditions: [String]?
     var observations: [AIDocumentExtraction.Obs]?
     var expenses: [AIDocumentExtraction.Exp]?
+    var medications: [AIDocumentExtraction.Med]? = nil
     var action_items: [AIDocumentExtraction.Todo]?
+
+    var hasContent: Bool {
+        let hasScalar = [encounter_date, hospital, department, diagnosis_text, summary_text]
+            .contains { !($0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
+        let hasList = [
+            conditions?.isEmpty == false,
+            observations?.isEmpty == false,
+            expenses?.isEmpty == false,
+            medications?.isEmpty == false,
+            action_items?.isEmpty == false,
+        ].contains(true)
+        return hasScalar || hasList
+    }
 }
 
 /// iOS 端 OpenAI 兼容 AI 提取服务:仅发送 OCR 文本(不发原图),所有结果先作为候选经人工确认后入库
@@ -312,8 +352,8 @@ struct AIService: Sendable {
         }
         return PromptPack(
             system: "你是医疗档案结构化整理助手。仅输出合法 JSON,不做诊断建议,不臆测数值。",
-            document_prompt_template: "提取单据类型、日期、医院、诊断、检验指标、费用、待办为 JSON:\n{{OCR_TEXT}}",
-            encounter_prompt_template: "整理本次就诊的诊断、摘要、疾病、指标、费用与待办为 JSON:\n{{OCR_TEXT}}"
+            document_prompt_template: "提取单据类型、日期、医院、诊断、检验指标、费用、用药、待办为 JSON:\n{{OCR_TEXT}}",
+            encounter_prompt_template: "整理本次就诊的诊断、摘要、疾病、指标、用药、费用与待办为 JSON:\n{{OCR_TEXT}}"
         )
     }()
 
@@ -345,6 +385,10 @@ struct AIService: Sendable {
                 selfPayYuan: exp.self_pay_yuan,
                 insurancePaidYuan: exp.insurance_paid_yuan
             ))
+        }
+        for m in result.medications ?? [] {
+            guard let cand = medicationCandidate(m, provider: provider) else { continue }
+            out.append(cand)
         }
         for t in result.action_items ?? [] {
             let title = t.title?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -380,6 +424,27 @@ struct AIService: Sendable {
             unit: unit,
             referenceLow: o.reference_low, referenceHigh: o.reference_high,
             loinc: seed?.loinc, flag: flag
+        )
+    }
+
+    static func medicationCandidate(_ m: AIDocumentExtraction.Med, provider: String) -> ParsedCandidate? {
+        let name = (m.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 120 else { return nil }
+        func clean(_ raw: String?) -> String? {
+            guard let raw else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            return String(trimmed.prefix(100))
+        }
+        var dosage = clean(m.dosage)
+        if let d = dosage, d.hasPrefix("每次") {
+            let stripped = d.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            dosage = stripped.isEmpty ? nil : stripped
+        }
+        return ParsedCandidate(
+            kind: .medication, provider: provider,
+            name: name, dosage: dosage,
+            frequency: clean(m.frequency), durationText: clean(m.duration_text)
         )
     }
 

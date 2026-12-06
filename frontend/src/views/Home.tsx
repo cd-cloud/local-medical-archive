@@ -14,7 +14,7 @@ type HomeData = {
   overdue_todos: Todo[];
   upcoming_todos: Todo[];
   inbox_count: number;
-  pending_confirmations: { observations: number; condition_links: number; expenses: number; total: number };
+  pending_confirmations: { observations: number; condition_links: number; expenses: number; medications?: number; total: number };
   year_expense: { year: number; total_cents: number; self_pay_cents: number; count: number };
 };
 

@@ -8,7 +8,9 @@ from app.db import Base
 from app import models  # noqa: F401  确保模型已注册
 
 config = context.config
-config.set_main_option("sqlalchemy.url", get_settings().app_database_url)
+configured_url = config.get_main_option("sqlalchemy.url")
+if not configured_url or configured_url == "sqlite:///./dev.db":
+    config.set_main_option("sqlalchemy.url", get_settings().app_database_url)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

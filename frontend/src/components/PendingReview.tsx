@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorMessage, type Member } from "../api";
+import { api, errorMessage, type Medication, type Member } from "../api";
 import { navigate } from "../router";
 import { Badge, Button, EmptyState, Modal, Spinner, toast } from "../ui";
 
@@ -31,6 +31,7 @@ export default function PendingReview({ member, onClose, onChanged }: {
   const [indNames, setIndNames] = useState<Record<string, string>>({});
   const [conds, setConds] = useState<ConditionPending | null>(null);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [medications, setMedications] = useState<Medication[]>([]);
   const [loading, setLoading] = useState(true);
   const memberId = member?.id ?? "";
 
@@ -38,16 +39,18 @@ export default function PendingReview({ member, onClose, onChanged }: {
     setLoading(true);
     try {
       const q = memberId ? `?member_id=${encodeURIComponent(memberId)}` : "";
-      const [o, inds, c, x] = await Promise.all([
+      const [o, inds, c, x, meds] = await Promise.all([
         api.get<Observation[]>(`/api/observations/pending${q}`),
         api.get<{ id: string; canonical_name: string }[]>("/api/indicators"),
         api.get<ConditionPending>(`/api/conditions/filters/unconfirmed${q}`),
         api.get<Expense[]>(`/api/expenses${q ? `${q}&` : "?"}confirmed=false`),
+        api.get<Medication[]>(`/api/medications${q ? `${q}&` : "?"}confirmed=false`),
       ]);
       setObs(o);
       setIndNames(Object.fromEntries(inds.map((i) => [i.id, i.canonical_name])));
       setConds(c);
       setExpenses(x);
+      setMedications(meds);
     } catch (e) {
       toast(errorMessage(e, "加载待确认记录失败"), "error");
     } finally {
@@ -70,12 +73,12 @@ export default function PendingReview({ member, onClose, onChanged }: {
 
   const encLinks = conds?.pending_encounter_links ?? [];
   const docLinks = conds?.pending_document_links ?? [];
-  const total = obs.length + encLinks.length + docLinks.length + expenses.length;
+  const total = obs.length + encLinks.length + docLinks.length + expenses.length + medications.length;
 
   return (
     <Modal title={`待确认记录(${total})`} onClose={onClose} size="wide">
       <p className="mb-4 text-xs text-ink-secondary">
-        以下候选尚未计入趋势与费用汇总。核对无误后点击「确认」，误识别记录可删除。
+        以下候选尚未计入正式档案与汇总。核对无误后点击「确认」，误识别记录可删除。
       </p>
       {loading ? <Spinner /> : total === 0 ? (
         <EmptyState title="没有待确认的记录" hint="在收件箱对单据执行「分析」并逐条确认候选后,数据会自动进入正式档案。" />
@@ -176,6 +179,38 @@ export default function PendingReview({ member, onClose, onChanged }: {
                     </Button>
                     <Button variant="danger" className="!px-2 !py-1 text-xs"
                       onClick={() => run(() => api.delete(`/api/expenses/${x.id}`), "已删除")}>
+                      删除
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {medications.length > 0 && (
+            <section>
+              <h3 className="mb-2 text-xs font-semibold text-ink-secondary">待确认用药({medications.length})</h3>
+              <ul className="divide-y divide-line rounded-xl border border-line">
+                {medications.map((m) => (
+                  <li key={m.id} className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+                    <Badge tone="teal">用药</Badge>
+                    <span className="font-medium">{m.drug_name}</span>
+                    <span className="text-xs text-ink-secondary">
+                      {[m.dosage, m.frequency].filter(Boolean).join(" · ") || "未填写用法"}
+                    </span>
+                    {m.encounter_id && (
+                      <button className="text-xs text-primary underline"
+                        onClick={() => { onClose(); navigate("encounter", m.encounter_id!); }}>
+                        查看就诊
+                      </button>
+                    )}
+                    <span className="flex-1" />
+                    <Button variant="subtle" className="!px-2 !py-1 text-xs"
+                      onClick={() => run(() => api.post(`/api/medications/${m.id}/confirm`), "用药已确认")}>
+                      确认
+                    </Button>
+                    <Button variant="danger" className="!px-2 !py-1 text-xs"
+                      onClick={() => run(() => api.delete(`/api/medications/${m.id}`), "已删除")}>
                       删除
                     </Button>
                   </li>

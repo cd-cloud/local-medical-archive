@@ -9,6 +9,17 @@ struct TodosView: View {
     @State private var showNew = false
     @State private var editingTodo: ActionItemRecord?
 
+    static func inferredKind(for title: String) -> ActionKind {
+        if title.contains("报销") { return .reimbursement }
+        if title.contains("报告") || title.contains("资料") || title.contains("病历") || title.contains("发票") {
+            return .document
+        }
+        if title.range(of: "复查|复诊|检查|检验|彩超|B超|CT|MRI|抽血|化验|拆线|换药", options: .regularExpression) != nil {
+            return .exam
+        }
+        return .followup
+    }
+
     private var items: [ActionItemRecord] {
         allTodos.filter { $0.member?.id == member?.id && !$0.isCancelled }
             .sorted { ($0.isDone ? 1 : 0) < ($1.isDone ? 1 : 0) }
@@ -104,7 +115,6 @@ private struct NewTodoSheet: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @State private var title = ""
-    @State private var kind: ActionKind = .followup
     @State private var hasDue = true
     @State private var dueDate = Date()
 
@@ -113,9 +123,6 @@ private struct NewTodoSheet: View {
             Form {
                 Section("提醒内容") {
                     TextField("如：3 个月后复查糖化血红蛋白", text: $title)
-                    Picker("类型", selection: $kind) {
-                        ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
-                    }
                     Toggle("设置截止日期", isOn: $hasDue)
                     if hasDue {
                         DatePicker("截止日期", selection: $dueDate, displayedComponents: .date)
@@ -128,12 +135,13 @@ private struct NewTodoSheet: View {
                         let todo = ActionItemRecord(
                             member: member,
                             title: trimmed,
-                            kind: kind,
+                            kind: TodosView.inferredKind(for: trimmed),
                             dueDate: hasDue ? dueDate : nil
                         )
                         context.insert(todo)
                         guard Persistence.save(context) else { return }
                         NotificationService.schedule(for: todo)
+                        NotificationService.promptForReminderIfNeeded(dueDate: hasDue ? dueDate : nil, state: state, context: context)
                         state.toastMessage = "待办已添加"
                         onDone()
                     } label: {
@@ -208,6 +216,9 @@ struct TodoEditSheet: View {
                         todo.instructionsText = instructions.trimmingCharacters(in: .whitespaces).isEmpty ? nil : instructions
                         guard Persistence.save(context) else { return }
                         NotificationService.schedule(for: todo)
+                        if hasDue && status == "pending" {
+                            NotificationService.promptForReminderIfNeeded(dueDate: dueDate, state: state, context: context)
+                        }
                         state.toastMessage = "待办已更新"
                         onDone()
                     }

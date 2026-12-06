@@ -168,3 +168,48 @@ class TestProposalFlow:
         body = r.json()
         assert body["enabled"] is False
         assert "api_key" not in str(body).lower()
+
+    def test_medication_extraction_and_encounter_draft_accept_idempotent(self, client):
+        from app.models import Medication
+
+        _, member, enc = self._setup(client)
+        db = next(client.app.dependency_overrides[get_db]())
+        doc_provider = FakeAIProvider({
+            "document_type": "prescription",
+            "medications": [
+                {"name": " 阿莫西林胶囊 ", "dosage": "每次0.5g", "frequency": "每日3次 口服", "duration_text": "7天"},
+                {"name": "   ", "dosage": "1片"},
+                "not-a-dict",
+            ],
+        })
+        cands = ai_svc.extract_document_candidates(doc_provider, "处方 OCR")
+        meds = [c for c in cands if c["kind"] == "medication"]
+        assert len(meds) == 1
+        assert meds[0]["value"] == {
+            "name": "阿莫西林胶囊", "dosage": "0.5g", "frequency": "每日3次 口服", "duration_text": "7天"
+        }
+
+        enc_provider = FakeAIProvider({
+            "medications": [
+                {"name": "盐酸二甲双胍缓释片", "dosage": "每次0.5g", "frequency": "每日2次 口服", "duration_text": "长期"},
+                {"name": "盐酸二甲双胍缓释片", "dosage": "0.5g", "frequency": "每日2次 口服", "duration_text": "长期"},
+            ],
+        })
+        p = ai_svc.create_proposal(
+            db, enc_provider, task_type="encounter_organize_draft",
+            target_type="encounter", target_id=enc["id"], context={"ocr_text": "处方"},
+        )
+        res = ai_svc.accept_proposal(db, p)
+        assert res["added"] == 1
+        rows = db.query(Medication).filter(Medication.encounter_id == enc["id"]).all()
+        assert len(rows) == 1
+        assert rows[0].member_id == member["id"] and rows[0].dosage == "0.5g"
+        assert rows[0].source_type == "ai_confirmed" and rows[0].is_active is True
+
+        p2 = ai_svc.create_proposal(
+            db, enc_provider, task_type="encounter_organize_draft",
+            target_type="encounter", target_id=enc["id"], context={"ocr_text": "处方"},
+        )
+        assert ai_svc.accept_proposal(db, p2)["added"] == 0
+        assert db.query(Medication).count() == 1
+        db.close()

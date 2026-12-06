@@ -30,6 +30,7 @@ from .routers import (
     expenses,
     home,
     indicators,
+    medications,
     members,
     search,
     system,
@@ -79,6 +80,7 @@ app.include_router(indicators.router)
 app.include_router(search.router)
 app.include_router(action_items.router)
 app.include_router(expenses.router)
+app.include_router(medications.router)
 app.include_router(home.router)
 app.include_router(ai.router)
 app.include_router(system.router)

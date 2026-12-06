@@ -28,6 +28,7 @@ type Run = {
 type CandidateEdit = {
   name?: string; value?: string; unit?: string;
   ref_low?: string; ref_high?: string; amount?: string; self_pay?: string; insurance?: string;
+  dosage?: string; frequency?: string; duration_text?: string;
 };
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -39,6 +40,7 @@ const PROVIDER_LABELS: Record<string, string> = {
 const KIND_LABELS: Record<string, string> = {
   document_type: "单据类型", date: "日期", hospital: "医院",
   observation: "指标", condition_link: "疾病关联", expense: "费用", action_item: "后续待办",
+  medication: "用药",
 };
 
 /** 分析候选面板:左侧原件/OCR 对照,右侧执行分析与逐条确认/驳回。 */
@@ -149,6 +151,14 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
       if (edit.amount !== undefined && edit.amount !== "") overrides.amount_yuan = edit.amount.replace(/,/g, "");
       if (edit.self_pay !== undefined) overrides.self_pay_yuan = edit.self_pay ? edit.self_pay.replace(/,/g, "") : null;
       if (edit.insurance !== undefined) overrides.insurance_paid_yuan = edit.insurance ? edit.insurance.replace(/,/g, "") : null;
+    } else if (cand.kind === "medication") {
+      if (edit.name !== undefined) {
+        if (!edit.name.trim()) throw new Error("药品名称不能为空");
+        overrides.name = edit.name.trim();
+      }
+      if (edit.dosage !== undefined) overrides.dosage = edit.dosage.trim() || null;
+      if (edit.frequency !== undefined) overrides.frequency = edit.frequency.trim() || null;
+      if (edit.duration_text !== undefined) overrides.duration_text = edit.duration_text.trim() || null;
     }
     return overrides;
   }
@@ -233,6 +243,10 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
           (v.insurance_paid_yuan != null ? ` · 医保 ${v.insurance_paid_yuan} 元` : "");
       case "action_item":
         return `${v.title ?? ""}${v.due_date ? ` (截止 ${v.due_date})` : ""}`;
+      case "medication": {
+        const detail = [v.dosage, v.frequency, v.duration_text].filter(Boolean).join(" · ");
+        return `${v.name ?? ""}${detail ? ` · ${detail}` : ""}`;
+      }
       default: return JSON.stringify(v);
     }
   }
@@ -418,6 +432,26 @@ export default function AnalysisPanel({ docId, onClose }: { docId: string; onClo
                           onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], insurance: e.target.value } })} />
                         元
                       </label>
+                    </div>
+                  )}
+                  {c.kind === "medication" && !confirmed.has(i) && !rejected.has(i) && (
+                    <div className="mt-2 grid grid-cols-2 gap-1.5">
+                      <input className="col-span-2 rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="药品名称" aria-label={`候选${i + 1}药品名称`}
+                        value={edits[i]?.name ?? String(c.value.name ?? "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], name: e.target.value } })} />
+                      <input className="rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="每次剂量(如 0.5g)" aria-label={`候选${i + 1}剂量`}
+                        value={edits[i]?.dosage ?? String(c.value.dosage ?? "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], dosage: e.target.value } })} />
+                      <input className="rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="频次与用法(如 每日2次 口服)" aria-label={`候选${i + 1}频次`}
+                        value={edits[i]?.frequency ?? String(c.value.frequency ?? "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], frequency: e.target.value } })} />
+                      <input className="col-span-2 rounded border border-line px-1.5 py-1 text-xs"
+                        placeholder="疗程(可选,如 7天)" aria-label={`候选${i + 1}疗程`}
+                        value={edits[i]?.duration_text ?? String(c.value.duration_text ?? "")}
+                        onChange={(e) => setEdits({ ...edits, [i]: { ...edits[i], duration_text: e.target.value } })} />
                     </div>
                   )}
                 </li>

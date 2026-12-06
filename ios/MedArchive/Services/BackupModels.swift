@@ -15,6 +15,44 @@ struct PortableBackup: Codable, Sendable {
     var observations: [ObservationDTO]
     var actionItems: [ActionItemDTO]
     var expenses: [ExpenseDTO]
+    var medications: [MedicationDTO] = []
+
+    private enum CodingKeys: String, CodingKey {
+        case format, createdAt, source, members, encounters, documents, conditions, indicators, observations, actionItems, expenses, medications
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decodeIfPresent(String.self, forKey: .format) ?? Self.currentFormat
+        createdAt = try c.decode(String.self, forKey: .createdAt)
+        source = try c.decode(String.self, forKey: .source)
+        members = try c.decode([MemberDTO].self, forKey: .members)
+        encounters = try c.decode([EncounterDTO].self, forKey: .encounters)
+        documents = try c.decode([DocumentDTO].self, forKey: .documents)
+        conditions = try c.decode([ConditionDTO].self, forKey: .conditions)
+        indicators = try c.decode([IndicatorDTO].self, forKey: .indicators)
+        observations = try c.decode([ObservationDTO].self, forKey: .observations)
+        actionItems = try c.decode([ActionItemDTO].self, forKey: .actionItems)
+        expenses = try c.decode([ExpenseDTO].self, forKey: .expenses)
+        medications = try c.decodeIfPresent([MedicationDTO].self, forKey: .medications) ?? []
+    }
+
+    init(createdAt: String, source: String, members: [MemberDTO], encounters: [EncounterDTO],
+         documents: [DocumentDTO], conditions: [ConditionDTO], indicators: [IndicatorDTO],
+         observations: [ObservationDTO], actionItems: [ActionItemDTO], expenses: [ExpenseDTO],
+         medications: [MedicationDTO] = []) {
+        self.createdAt = createdAt
+        self.source = source
+        self.members = members
+        self.encounters = encounters
+        self.documents = documents
+        self.conditions = conditions
+        self.indicators = indicators
+        self.observations = observations
+        self.actionItems = actionItems
+        self.expenses = expenses
+        self.medications = medications
+    }
 
     struct MemberDTO: Codable, Sendable {
         var id: String
@@ -121,6 +159,23 @@ struct PortableBackup: Codable, Sendable {
         var reimbursedAmountCents: Int?
         var reimbursementStatus: String
         var notes: String?
+        var sourceType: String
+        var isConfirmed: Bool
+    }
+
+    struct MedicationDTO: Codable, Sendable {
+        var id: String
+        var memberId: String
+        var encounterId: String?
+        var documentId: String?
+        var drugName: String
+        var dosage: String?
+        var frequency: String?
+        var durationText: String?
+        var startDate: String?
+        var isActive: Bool
+        var notes: String?
+        var sourceSnippet: String?
         var sourceType: String
         var isConfirmed: Bool
     }

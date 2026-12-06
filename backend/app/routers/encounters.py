@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..auth import audit, require_auth
 from ..db import get_db
-from ..models import ActionItem, DocumentRef, Encounter, Expense, Observation
+from ..models import ActionItem, DocumentRef, Encounter, Expense, Medication, Observation
 from .documents import to_dict as doc_to_dict
 
 router = APIRouter(prefix="/api", tags=["encounters"])
@@ -122,7 +122,7 @@ def update_encounter(encounter_id: str, body: EncounterBody, db: Session = Depen
     e.diagnosis_text = body.diagnosis_text
     e.summary_text = body.summary_text
     if member_changed:
-        # 跨成员移动就诊时,其下单据/指标/待办的成员归属同步更新
+        # 跨成员移动就诊时,其下单据/指标/待办/用药的成员归属同步更新
         db.query(DocumentRef).filter(DocumentRef.encounter_id == e.id).update(
             {"member_id": e.member_id}
         )
@@ -130,6 +130,9 @@ def update_encounter(encounter_id: str, body: EncounterBody, db: Session = Depen
             {"member_id": e.member_id}
         )
         db.query(ActionItem).filter(ActionItem.encounter_id == e.id).update(
+            {"member_id": e.member_id}
+        )
+        db.query(Medication).filter(Medication.encounter_id == e.id).update(
             {"member_id": e.member_id}
         )
     db.commit()
@@ -146,6 +149,7 @@ def delete_impact(encounter_id: str, db: Session = Depends(get_db), _=Depends(re
     obs = db.query(Observation).filter(Observation.encounter_id == encounter_id).count()
     todos = db.query(ActionItem).filter(ActionItem.encounter_id == encounter_id).count()
     expenses = db.query(Expense).filter(Expense.encounter_id == encounter_id).count()
+    medications = db.query(Medication).filter(Medication.encounter_id == encounter_id).count()
     condition_links = db.query(EncounterCondition).filter(
         EncounterCondition.encounter_id == encounter_id).count()
     return {
@@ -153,8 +157,9 @@ def delete_impact(encounter_id: str, db: Session = Depends(get_db), _=Depends(re
         "observations_detached": obs,
         "action_items_detached": todos,
         "expenses_detached": expenses,
+        "medications_detached": medications,
         "condition_links_removed": condition_links,
-        "note": "删除就诊不会删除原件;关联单据将回到待整理收件箱;疾病关联将一并移除。",
+        "note": "删除就诊不会删除原件与成员名下的用药记录;关联单据将回到待整理收件箱;疾病关联将一并移除。",
     }
 
 
@@ -176,6 +181,9 @@ def delete_encounter(encounter_id: str, db: Session = Depends(get_db), _=Depends
         {"encounter_id": None}
     )
     db.query(Expense).filter(Expense.encounter_id == encounter_id).update(
+        {"encounter_id": None}
+    )
+    db.query(Medication).filter(Medication.encounter_id == encounter_id).update(
         {"encounter_id": None}
     )
     # 疾病关联随就诊删除(FK 约束;疾病本体保留)
@@ -220,7 +228,7 @@ def split_encounter(encounter_id: str, body: SplitBody, db: Session = Depends(ge
     if not moved_ids:
         db.rollback()
         raise HTTPException(status_code=400, detail="没有属于该就诊的单据被移动")
-    # 随单据一并迁移其派生的指标、费用与待办,避免滞留在旧就诊
+    # 随单据一并迁移其派生的指标、费用、待办与用药,避免滞留在旧就诊
     db.query(Observation).filter(Observation.document_id.in_(moved_ids)).update(
         {"encounter_id": new.id}, synchronize_session=False
     )
@@ -228,6 +236,9 @@ def split_encounter(encounter_id: str, body: SplitBody, db: Session = Depends(ge
         {"encounter_id": new.id}, synchronize_session=False
     )
     db.query(ActionItem).filter(ActionItem.source_document_id.in_(moved_ids)).update(
+        {"encounter_id": new.id}, synchronize_session=False
+    )
+    db.query(Medication).filter(Medication.document_id.in_(moved_ids)).update(
         {"encounter_id": new.id}, synchronize_session=False
     )
     # 复制原就诊疾病关联 + 被拆分单据上确认过的疾病关联(去重)
@@ -270,7 +281,7 @@ def merge_encounter(encounter_id: str, body: MergeBody, db: Session = Depends(ge
     moved = db.query(DocumentRef).filter(DocumentRef.encounter_id == source.id).update(
         {"encounter_id": target.id}
     )
-    for model in (Observation, ActionItem, Expense):
+    for model in (Observation, ActionItem, Expense, Medication):
         db.query(model).filter(model.encounter_id == source.id).update(
             {"encounter_id": target.id}
         )
@@ -359,6 +370,9 @@ def organize_documents(body: OrganizeBody, db: Session = Depends(get_db),
         {"encounter_id": enc.id}, synchronize_session=False
     )
     db.query(ActionItem).filter(ActionItem.source_document_id.in_(doc_ids)).update(
+        {"encounter_id": enc.id, "member_id": body.member_id}, synchronize_session=False
+    )
+    db.query(Medication).filter(Medication.document_id.in_(doc_ids)).update(
         {"encounter_id": enc.id, "member_id": body.member_id}, synchronize_session=False
     )
     db.commit()

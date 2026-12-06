@@ -245,13 +245,15 @@ def update_document(doc_id: str, body: AssignBody, db: Session = Depends(get_db)
         encounter_changed = ref.encounter_id is not None
         ref.encounter_id = None
     if encounter_changed:
-        from ..models import ActionItem, Expense
+        from ..models import ActionItem, Expense, Medication
 
         db.query(Observation).filter(Observation.document_id == ref.id).update(
             {"encounter_id": ref.encounter_id})
         db.query(Expense).filter(Expense.document_id == ref.id).update(
             {"encounter_id": ref.encounter_id})
         db.query(ActionItem).filter(ActionItem.source_document_id == ref.id).update(
+            {"encounter_id": ref.encounter_id})
+        db.query(Medication).filter(Medication.document_id == ref.id).update(
             {"encounter_id": ref.encounter_id})
 
     if "member_id" in updates and updates["member_id"] is not None:
@@ -264,8 +266,13 @@ def update_document(doc_id: str, body: AssignBody, db: Session = Depends(get_db)
         old_member = ref.member_id
         ref.member_id = updates["member_id"]
         if old_member != ref.member_id and ref.encounter_id is None:
+            from ..models import Medication
+
             db.query(Observation).filter(
                 Observation.document_id == ref.id, Observation.encounter_id.is_(None)
+            ).update({"member_id": ref.member_id})
+            db.query(Medication).filter(
+                Medication.document_id == ref.id, Medication.encounter_id.is_(None)
             ).update({"member_id": ref.member_id})
 
     if "document_type" in updates and updates["document_type"] is not None:
@@ -296,6 +303,7 @@ def delete_document(doc_id: str, db: Session = Depends(get_db), _=Depends(requir
         DocumentCondition,
         EncounterCondition,
         Expense,
+        Medication,
         Observation,
     )
 
@@ -314,6 +322,7 @@ def delete_document(doc_id: str, db: Session = Depends(get_db), _=Depends(requir
     db.query(ActionItem).filter(ActionItem.source_document_id == doc_id).update(
         {"source_document_id": None})
     db.query(Expense).filter(Expense.document_id == doc_id).update({"document_id": None})
+    db.query(Medication).filter(Medication.document_id == doc_id).update({"document_id": None})
     db.query(AIProposal).filter(AIProposal.source_document_id == doc_id).update(
         {"source_document_id": None})
     db.delete(ref)

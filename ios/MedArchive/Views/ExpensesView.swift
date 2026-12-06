@@ -109,7 +109,7 @@ struct ExpensesView: View {
     }
 }
 
-private struct NewExpenseSheet: View {
+struct NewExpenseSheet: View {
     let encounters: [Encounter]
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
@@ -142,7 +142,7 @@ private struct NewExpenseSheet: View {
                         TextField("总费用（元）", text: $total).keyboardType(.decimalPad)
                         TextField("个人自付（元，可选）", text: $selfPay).keyboardType(.decimalPad)
                         TextField("医保支付（元，可选）", text: $insurance).keyboardType(.decimalPad)
-                        TextField("已报销（元，可选）", text: $reimbursed).keyboardType(.decimalPad)
+                        TextField("商保/二次报销（元，可选）", text: $reimbursed).keyboardType(.decimalPad)
                         Picker("报销状态", selection: $reimbStatus) {
                             ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
                         }
@@ -217,7 +217,7 @@ struct ExpenseEditSheet: View {
                     TextField("总费用", text: $total).keyboardType(.decimalPad)
                     TextField("个人自付", text: $selfPay).keyboardType(.decimalPad)
                     TextField("医保支付", text: $insurance).keyboardType(.decimalPad)
-                    TextField("已报销到账", text: $reimbursed).keyboardType(.decimalPad)
+                    TextField("商保/二次报销到账", text: $reimbursed).keyboardType(.decimalPad)
                     Picker("报销状态", selection: $status) {
                         ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
                     }

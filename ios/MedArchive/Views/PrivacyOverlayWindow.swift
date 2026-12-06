@@ -11,7 +11,7 @@ final class PrivacyOverlayWindowController {
     private weak var scene: UIWindowScene?
     private var overlayWindow: UIWindow?
 
-    func update(scene: UIWindowScene?, isLocked: Bool, showShield: Bool, lockService: AppLockService) {
+    func update(scene: UIWindowScene?, isLocked: Bool, showShield: Bool, isSceneActive: Bool, lockService: AppLockService) {
         if let scene { self.scene = scene }
         let shouldShow = isLocked || showShield
         guard shouldShow, let activeScene = self.scene else {
@@ -24,16 +24,20 @@ final class PrivacyOverlayWindowController {
         window.windowLevel = .alert + 1
         window.backgroundColor = .clear
 
-        let root = Group {
+        let root = AnyView(Group {
             if isLocked {
-                AppLockScreen().environment(lockService)
+                AppLockScreen(autoUnlock: isSceneActive).environment(lockService)
             } else {
                 PrivacyShieldView()
             }
+        })
+        if let host = window.rootViewController as? UIHostingController<AnyView> {
+            host.rootView = root
+        } else {
+            let host = UIHostingController(rootView: root)
+            host.view.backgroundColor = .clear
+            window.rootViewController = host
         }
-        let host = UIHostingController(rootView: root)
-        host.view.backgroundColor = .clear
-        window.rootViewController = host
         // 后台/多任务遮罩不拦截触摸(避免返回时吞掉首次点击);锁屏时拦截全部触摸并接管 key window
         window.isUserInteractionEnabled = isLocked
         window.isHidden = false
@@ -44,10 +48,14 @@ final class PrivacyOverlayWindowController {
 
     func hide() {
         guard let window = overlayWindow else { return }
+        let wasKey = window.isKeyWindow
         if !window.isHidden {
             window.isHidden = true
         }
         window.rootViewController = nil
+        if wasKey, let mainWindow = scene?.windows.first(where: { $0 !== window && $0.windowLevel == .normal && !$0.isHidden }) {
+            mainWindow.makeKey()
+        }
     }
 }
 
@@ -64,6 +72,7 @@ final class WindowSceneAnchorView: UIView {
 struct PrivacyOverlayHost: UIViewRepresentable {
     let isLocked: Bool
     let showShield: Bool
+    var isSceneActive: Bool = true
     let lockService: AppLockService
 
     func makeUIView(context: Context) -> WindowSceneAnchorView {
@@ -72,7 +81,7 @@ struct PrivacyOverlayHost: UIViewRepresentable {
         view.isUserInteractionEnabled = false
         view.onUpdate = { scene in
             PrivacyOverlayWindowController.shared.update(
-                scene: scene, isLocked: isLocked, showShield: showShield, lockService: lockService
+                scene: scene, isLocked: isLocked, showShield: showShield, isSceneActive: isSceneActive, lockService: lockService
             )
         }
         return view
@@ -81,12 +90,12 @@ struct PrivacyOverlayHost: UIViewRepresentable {
     func updateUIView(_ uiView: WindowSceneAnchorView, context: Context) {
         uiView.onUpdate = { scene in
             PrivacyOverlayWindowController.shared.update(
-                scene: scene, isLocked: isLocked, showShield: showShield, lockService: lockService
+                scene: scene, isLocked: isLocked, showShield: showShield, isSceneActive: isSceneActive, lockService: lockService
             )
         }
         PrivacyOverlayWindowController.shared.update(
             scene: uiView.window?.windowScene,
-            isLocked: isLocked, showShield: showShield, lockService: lockService
+            isLocked: isLocked, showShield: showShield, isSceneActive: isSceneActive, lockService: lockService
         )
     }
 
@@ -118,6 +127,7 @@ struct PrivacyShieldView: View {
 }
 
 struct AppLockScreen: View {
+    var autoUnlock: Bool = true
     @Environment(AppLockService.self) private var lockService
     @Environment(\.scenePhase) private var scenePhase
 
@@ -153,10 +163,13 @@ struct AppLockScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("app_lock_screen")
         .onAppear {
-            if scenePhase == .active { lockService.unlock() }
+            if autoUnlock || scenePhase == .active { lockService.unlock() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { lockService.unlock() }
+        }
+        .onChange(of: autoUnlock) { _, active in
+            if active { lockService.unlock() }
         }
     }
 }

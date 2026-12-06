@@ -38,7 +38,7 @@ final class MedArchiveUITests: XCTestCase {
         let next = app.buttons["onboarding_next"]
         XCTAssertTrue(next.waitForExistence(timeout: 3))
         next.tap()
-        XCTAssertTrue(app.staticTexts["四种方式，把单据放进来"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["三步，把单据变成健康档案"].waitForExistence(timeout: 3))
         next.tap()
 
         let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
@@ -67,16 +67,17 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["本人"].tap()
         app.buttons["创建并开始使用"].tap()
 
-        // 1. 空态首页只保留唯一主按钮引导,不叠加重复气泡
+        // 1. 空态首页只保留主按钮与手动记一次看病,不叠加悬浮气泡按钮
         XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 3))
         sleep(1)
-        XCTAssertFalse(app.descendants(matching: .any)["home_coach_mark"].exists, "空态首页不应再弹出重复的添加气泡")
+        XCTAssertFalse(app.buttons["去添加"].exists, "首页不应再自动弹出悬浮引导气泡")
 
         // 2. 手动记一次看病:验证医院拼音首字母联想与科室/疾病词库联想,并使用导航栏「保存」
         let manual = app.buttons["empty_manual_visit"]
         XCTAssertTrue(manual.waitForExistence(timeout: 3))
         manual.tap()
         XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.switches["已知就诊日期"].exists, "新建就诊默认今天,不再要求用户切换日期开关")
 
         let hospitalField = app.textFields["医院"]
         typeTextReliably("bysy", into: hospitalField)
@@ -120,20 +121,18 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["日常使用三步走"].exists)
     }
 
-    func testDemoModeShowsActionableInboxTrendAndCoachMark() {
+    func testDemoModeShowsActionableInboxAndTrendWithoutBubble() {
         let app = XCUIApplication()
-        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock", "-ResetOnboardingState"]
+        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock"]
         app.launch()
 
-        // 演示数据包含 1 份已归档单据与 1 份待整理单据
+        // 演示数据包含 1 份已归档单据与 1 份待整理单据,首页不再弹悬浮气泡或重复手动建档按钮
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch.exists)
-
-        // 已有记录的首页展示一次性气泡指引,可关闭
-        let coach = app.descendants(matching: .any)["home_coach_mark"]
-        XCTAssertTrue(coach.waitForExistence(timeout: 4))
-        app.buttons["知道了"].tap()
-        XCTAssertTrue(coach.waitForNonExistence(timeout: 2))
+        sleep(1)
+        XCTAssertFalse(app.buttons["去添加"].exists, "已有记录的首页不应再弹「添加第一张单据」气泡")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '没带单据'")).firstMatch.exists,
+                       "时间线底部不再长期重复展示手动记一次看病按钮")
 
         // 指标页默认选中记录最多的指标(糖化血红蛋白/空腹血糖均为 3 条),直接呈现三点趋势而非单点
         app.buttons["指标"].tap()
@@ -143,7 +142,7 @@ final class MedArchiveUITests: XCTestCase {
     func testMinimalThreeSlotNavigationAndQuickCaptureSheet() {
         let app = launchApp(extraArgs: ["-DemoMode"])
 
-        // 1. 底部中间「+」弹出极简录入卡片
+        // 1. 底部中间「+」弹出极简录入卡片,截图感知在底部按需开启
         let addBtn = app.buttons["tab_add"]
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
         addBtn.tap()
@@ -152,6 +151,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["从相册选图"].exists)
         XCTAssertTrue(app.buttons["导入 PDF"].exists)
         XCTAssertTrue(app.buttons["add_manual_visit"].exists)
+        XCTAssertTrue(app.buttons["enable_screenshot_sense"].exists)
         // 等待半屏卡片完全展开后再下滑关闭
         dismissSheetIfNeeded(app, title: "添加就诊或单据")
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
@@ -273,9 +273,11 @@ final class MedArchiveUITests: XCTestCase {
     }
 
     func testPrivacyOverlayCoversPresentedSheetWhenBackgrounded() {
-        let app = launchApp()
-        app.terminate()
-        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableScreenshotSense", "-DisableCoachMark", "-UITestStartUnlockedThenHoldLock"]
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-DemoMode", "-InMemoryStore", "-DisableScreenshotSense", "-DisableCoachMark",
+            "-UITestStartUnlockedThenHoldLock", "-medarchive.applock.enabled", "YES",
+        ]
         app.launch()
 
         let addBtn = app.buttons["tab_add"]
@@ -289,10 +291,60 @@ final class MedArchiveUITests: XCTestCase {
         sleep(1)
         app.activate()
 
-        // 锁屏页必须位于独立高层级 Window,盖住下方的 .sheet 并阻断其点击
+        // 用户已主动开启面容锁时:锁屏页必须位于独立高层级 Window,盖住下方的 .sheet 并阻断其点击
         XCTAssertTrue(app.descendants(matching: .any)["app_lock_screen"].waitForExistence(timeout: 4))
         XCTAssertTrue(photoButton.exists)
         XCTAssertFalse(photoButton.isHittable, "锁屏时下方 .sheet 内的按钮不得可点击")
         XCTAssertTrue(app.buttons["unlock_app_button"].isHittable)
+    }
+
+    func testFreshInstallDefaultDoesNotLockOutNewUser() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-DisableScreenshotSense"]
+        app.launch()
+
+        XCTAssertFalse(app.otherElements["app_lock_screen"].waitForExistence(timeout: 2),
+                       "未主动开启面容锁的新用户,启动时不得出现锁屏页")
+        XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 4))
+    }
+
+    func testSearchBarPlacementAbnormalHighlightAndComparePreview() {
+        let app = launchApp(extraArgs: ["-DemoMode"])
+        XCTAssertTrue(app.buttons["magnifyingglass"].waitForExistence(timeout: 5))
+
+        app.buttons["magnifyingglass"].tap()
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 3))
+        XCTAssertLessThan(searchField.frame.minY, 200, "搜索框应固定在顶部标题栏下方,而不是沉到屏幕底部")
+        typeTextReliably("糖化", into: searchField)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '指标记录'")).firstMatch.waitForExistence(timeout: 3))
+        let closeSearch = app.buttons.matching(NSPredicate(format: "label == '关闭'")).firstMatch
+        if closeSearch.waitForExistence(timeout: 2) { closeSearch.tap() }
+        _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 2)
+        let searchBack = app.buttons["BackButton"]
+        XCTAssertTrue(searchBack.waitForExistence(timeout: 3))
+        searchBack.tap()
+
+        let archivedCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch
+        XCTAssertTrue(archivedCard.waitForExistence(timeout: 4))
+        archivedCard.tap()
+        XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '↑'")).firstMatch.waitForExistence(timeout: 2),
+                      "就诊详情中超出参考范围的指标必须显示异常箭头")
+        app.buttons["BackButton"].tap()
+
+        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch
+        XCTAssertTrue(inboxBanner.waitForExistence(timeout: 4))
+        inboxBanner.tap()
+        let pendingDoc = app.buttons.matching(NSPredicate(format: "label CONTAINS '待核对'")).firstMatch
+        XCTAssertTrue(pendingDoc.waitForExistence(timeout: 3))
+        pendingDoc.tap()
+
+        let compareBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '原图 / 原文'")).firstMatch
+        XCTAssertTrue(compareBtn.waitForExistence(timeout: 3))
+        compareBtn.tap()
+        XCTAssertTrue(app.navigationBars["原件与识别对照"].waitForExistence(timeout: 3))
+        app.buttons["识别原文"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '检验报告单'")).firstMatch.waitForExistence(timeout: 2))
     }
 }

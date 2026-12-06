@@ -32,7 +32,7 @@ struct SettingsView: View {
                     HStack {
                         Label("AI 辅助识别", systemImage: "sparkles")
                         Spacer()
-                        Text(AISettingsStore.shared.enabled ? "已开启 API" : "免 Key 模式")
+                        Text(AISettingsStore.shared.enabled ? "已配置 API" : "手机 AI 帮看")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                     }
@@ -53,27 +53,27 @@ struct SettingsView: View {
 
             Section {
                 if hasDemo {
-                    Button("清除虚构演示数据", role: .destructive) { showClearDemoConfirm = true }
+                    Button("清除示例档案", role: .destructive) { showClearDemoConfirm = true }
                 } else {
-                    Button("载入虚构演示数据") {
+                    Button("载入示例档案（体验用）") {
                         guard Persistence.perform(context, { try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
-                        state.toastMessage = "演示数据已载入"
+                        state.toastMessage = "示例档案已载入"
                     }
                 }
                 LabeledContent("版本", value: AppConfig.appVersionDisplay)
             } header: {
-                Text("演示数据与关于")
+                Text("示例档案与关于")
             } footer: {
                 Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。所有数据默认仅保存在本机。")
             }
         }
         .appListBackground()
         .navigationTitle("设置与备份")
-        .confirmationDialog("确定清除虚构演示数据吗？你自己的家庭成员与记录不受影响。",
+        .confirmationDialog("确定清除示例档案吗？你自己的家庭成员与记录不受影响。",
                             isPresented: $showClearDemoConfirm, titleVisibility: .visible) {
-            Button("清除演示数据", role: .destructive) {
+            Button("清除示例档案", role: .destructive) {
                 guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
-                state.toastMessage = "演示数据已清除"
+                state.toastMessage = "示例档案已清除"
             }
             Button("取消", role: .cancel) {}
         }
@@ -128,11 +128,11 @@ private struct AISettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Text("不配置 API Key 也可以直接用 AI：在单据核对页点「让 AI 帮我重读」会自动把病历隐私打码后交给手机里已装的 Kimi / 豆包 / ChatGPT 识别。")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
+                Text("无需任何配置：识别不准时，在单据核对页点「让 AI 帮我重读」，会先把常见隐私信息打码，再交给你手机里的 Kimi / 豆包 / ChatGPT 帮看。")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.ink)
             } header: {
-                Text("免 Key 模式（默认可用）")
+                Text("手机 AI App 帮看（默认可用，无需配置）")
             }
             AISettingsSection()
         }
@@ -148,7 +148,7 @@ private struct PrivacyAndAlertsSettingsView: View {
     @Environment(AppState.self) private var state
     @State private var notifyEnabled = NotificationService.isEnabled
     @State private var hideNotifyDetail = NotificationService.hideSensitiveDetail
-    @State private var screenshotSenseEnabled = ScreenshotSenseService.isEnabled
+    @State private var screenshotSenseEnabled = ScreenshotSenseService.isEnabled && ScreenshotSenseService.isPhotoAccessGranted()
 
     var body: some View {
         Form {
@@ -167,16 +167,19 @@ private struct PrivacyAndAlertsSettingsView: View {
                         .foregroundStyle(.orange)
                 }
                 Toggle("切回 App 时感知微信新截图", isOn: Binding(
-                    get: { screenshotSenseEnabled },
+                    get: { screenshotSenseEnabled && ScreenshotSenseService.isPhotoAccessGranted() },
                     set: { newVal in
-                        ScreenshotSenseService.isEnabled = newVal
-                        screenshotSenseEnabled = newVal
-                        if newVal {
-                            Task {
-                                let granted = await ScreenshotSenseService.requestAccessIfNeeded()
-                                if !granted {
-                                    state.toastMessage = "请在系统设置中允许访问照片，以便自动感知刚截取的报告截图"
-                                }
+                        if !newVal {
+                            ScreenshotSenseService.isEnabled = false
+                            screenshotSenseEnabled = false
+                            return
+                        }
+                        Task {
+                            let granted = await ScreenshotSenseService.requestAccessIfNeeded()
+                            ScreenshotSenseService.isEnabled = granted
+                            screenshotSenseEnabled = granted
+                            if !granted {
+                                state.toastMessage = "未获得照片权限，可点下方「打开系统权限设置」允许访问照片"
                             }
                         }
                     }
@@ -214,6 +217,9 @@ private struct PrivacyAndAlertsSettingsView: View {
         .appListBackground()
         .navigationTitle("隐私锁与提醒")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            screenshotSenseEnabled = ScreenshotSenseService.isEnabled && ScreenshotSenseService.isPhotoAccessGranted()
+        }
     }
 }
 
@@ -226,30 +232,53 @@ private struct BackupSettingsView: View {
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
+    @State private var showPlaintextWarning = false
+    @State private var isExporting = false
 
     var body: some View {
         Form {
             Section {
-                SecureField("备份密码（可选，设置后使用 AES-GCM 加密）", text: $backupPassword)
-                Button("导出备份包（AirDrop / 文件 / 电脑）") {
-                    do {
-                        exportURL = try BackupService(context: context).exportBackup(password: backupPassword)
-                    } catch {
-                        state.toastMessage = error.localizedDescription
+                SecureField("备份密码（建议填写，用于加密保护病历）", text: $backupPassword)
+                Button {
+                    if backupPassword.isEmpty {
+                        showPlaintextWarning = true
+                    } else {
+                        performExport()
                     }
+                } label: {
+                    HStack {
+                        Text("导出备份包（AirDrop / 文件 / 电脑）")
+                        if isExporting {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(isExporting)
+                if isExporting {
+                    Text("正在本机加密打包病历与原始单据，请稍候…")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
                 }
                 Button("从备份包导入（自动去重合并）") {
                     showImporter = true
                 }
+                .disabled(isExporting)
             } header: {
                 Text("导出与导入")
             } footer: {
-                Text("备份包（.lma-backup）包含全部档案数据与原始单据，可通过 AirDrop 发送到 Mac，或保存到「文件」App 换机迁移。")
+                Text("备份包包含全部档案数据与原始单据，可通过 AirDrop 发送到电脑，或保存到「文件」App 换机迁移。填写密码后备份包会加密保护；不填密码任何人都能打开查看。")
             }
         }
         .appListBackground()
         .navigationTitle("备份与换机")
         .navigationBarTitleDisplayMode(.inline)
+        .alert("备份包将不加密", isPresented: $showPlaintextWarning) {
+            Button("去设置密码", role: .cancel) {}
+            Button("仍要明文导出", role: .destructive, action: performExport)
+        } message: {
+            Text("当前未设置备份密码，导出的文件可被直接解压查看全部病历原件与隐私信息。建议先填写备份密码再导出。")
+        }
         .sheet(item: $exportURL) { url in
             ShareSheet(items: [url])
         }
@@ -276,6 +305,21 @@ private struct BackupSettingsView: View {
         }
     }
 
+    private func performExport() {
+        guard !isExporting else { return }
+        isExporting = true
+        let password = backupPassword
+        Task { @MainActor in
+            await Task.yield()
+            defer { isExporting = false }
+            do {
+                exportURL = try BackupService(context: context).exportBackup(password: password)
+            } catch {
+                state.toastMessage = error.localizedDescription
+            }
+        }
+    }
+
     private func performImport(data: Data, password: String) {
         do {
             let count = try BackupService(context: context).importBackup(archiveData: data, password: password)
@@ -297,89 +341,95 @@ struct AISettingsSection: View {
     @State private var testing = false
     @State private var testMessage: String?
     @State private var testOK = false
+    @State private var showAdvancedAPI = AISettingsStore.shared.enabled
 
     var body: some View {
         @Bindable var s = store
         Section {
-            Toggle("启用自定义 API 识别", isOn: $s.enabled)
-            if s.enabled {
-                Picker("提供方", selection: $s.provider) {
-                    ForEach(AIPreset.all, id: \.id) { p in
-                        Text(p.label).tag(p.id)
+            DisclosureGroup(isExpanded: $showAdvancedAPI) {
+                Toggle("使用自己的 API Key 识别", isOn: $s.enabled)
+                if s.enabled {
+                    Picker("AI 服务", selection: $s.provider) {
+                        ForEach(AIPreset.all, id: \.id) { p in
+                            Text(p.label).tag(p.id)
+                        }
                     }
-                }
-                .onChange(of: s.provider) { oldID, newID in
-                    if let preset = AIPreset.all.first(where: { $0.id == newID }), !preset.baseURL.isEmpty {
-                        s.baseURL = preset.baseURL
-                        s.model = preset.model
-                    }
-                    if oldID != newID, store.hasAPIKey {
-                        store.clearAPIKey()
-                        apiKeyInput = ""
-                        testOK = true
-                        testMessage = "已切换提供方，请填写该服务对应的 API Key（旧密钥不会跨服务复用）"
-                    } else {
-                        testMessage = nil
-                    }
-                }
-                TextField("API 地址 (Base URL)", text: $s.baseURL)
-                    .onChange(of: s.baseURL) { _, _ in
-                        apiKeyInput = ""
-                        testMessage = "地址已修改；更换服务地址后需重新保存密钥并授权。"
-                    }
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("模型名称（如 kimi-k2-0905-preview / deepseek-flash）", text: $s.model)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                SecureField(
-                    s.hasAPIKey ? "API Key（已保存 \(s.maskedAPIKey)，输入新 Key 后点保存）" : "API Key（仅存本机钥匙串）",
-                    text: $apiKeyInput
-                )
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit { saveEnteredKey() }
-
-                if !AISettingsStore.isLocalEndpoint(s.baseURL) {
-                    Toggle("我授权将单据 OCR 文本发送至该远程服务（病历内容将离开本机）", isOn: $s.allowRemote)
-                        .font(.caption)
-                }
-
-                Toggle("扫描识别后自动调用 AI 补充提取", isOn: $s.autoExtractOnScan)
-                    .font(.subheadline)
-
-                if let testMessage {
-                    Text(testMessage)
-                        .font(.caption)
-                        .foregroundStyle(testOK ? .green : .red)
-                }
-
-                HStack(spacing: 12) {
-                    Button(testing ? "测试中…" : "测试连接") {
-                        runTest()
-                    }
-                    .disabled(testing)
-                    Spacer()
-                    if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Button("保存 Key") { saveEnteredKey() }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        Button("清空输入") { apiKeyInput = "" }
-                            .font(.caption)
-                    } else if s.hasAPIKey {
-                        Button("清除已存 Key", role: .destructive) {
+                    .onChange(of: s.provider) { oldID, newID in
+                        if let preset = AIPreset.all.first(where: { $0.id == newID }), !preset.baseURL.isEmpty {
+                            s.baseURL = preset.baseURL
+                            s.model = preset.model
+                        }
+                        if oldID != newID, store.hasAPIKey {
                             store.clearAPIKey()
+                            apiKeyInput = ""
+                            testOK = true
+                            testMessage = "已切换服务，请填写该服务对应的 API Key（旧密钥不会跨服务复用）"
+                        } else {
                             testMessage = nil
                         }
-                        .font(.caption)
+                    }
+                    if s.provider == "custom" {
+                        TextField("API 地址 (Base URL)", text: $s.baseURL)
+                            .onChange(of: s.baseURL) { _, _ in
+                                apiKeyInput = ""
+                                testMessage = "地址已修改；更换服务地址后需重新保存密钥并授权。"
+                            }
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("模型名称", text: $s.model)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    SecureField(
+                        s.hasAPIKey ? "API Key（已保存 \(s.maskedAPIKey)，输入新 Key 后点保存）" : "API Key（仅存本机钥匙串）",
+                        text: $apiKeyInput
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { saveEnteredKey() }
+
+                    if !AISettingsStore.isLocalEndpoint(s.baseURL) {
+                        Toggle("我同意将单据识别文字发送给该服务（文字将离开本机，不上传原图）", isOn: $s.allowRemote)
+                            .font(.caption)
+                    }
+
+                    Toggle("扫描后自动用 AI 补充提取", isOn: $s.autoExtractOnScan)
+                        .font(.subheadline)
+
+                    if let testMessage {
+                        Text(testMessage)
+                            .font(.caption)
+                            .foregroundStyle(testOK ? .green : .red)
+                    }
+
+                    HStack(spacing: 12) {
+                        Button(testing ? "测试中…" : "测试连接") {
+                            runTest()
+                        }
+                        .disabled(testing)
+                        Spacer()
+                        if !apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("保存 Key") { saveEnteredKey() }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            Button("清空输入") { apiKeyInput = "" }
+                                .font(.caption)
+                        } else if s.hasAPIKey {
+                            Button("清除已存 Key", role: .destructive) {
+                                store.clearAPIKey()
+                                testMessage = nil
+                            }
+                            .font(.caption)
+                        }
                     }
                 }
+            } label: {
+                Text("高级：使用自己的 API Key（可选）")
+                    .foregroundStyle(AppTheme.ink)
             }
-        } header: {
-            Text("API Key 接入（可选）")
         } footer: {
-            Text("仅将 OCR 文字发送给你配置的模型提取指标、费用与诊断候选，不上传原图；所有结果均需人工核对确认后才写入档案。")
+            Text("不配置 Key 时，点单据核对页的「让 AI 帮我重读」即可用手机里的 AI App 帮看。配置 API 后仅发送识别文字，所有结果仍需你核对确认。")
         }
     }
 

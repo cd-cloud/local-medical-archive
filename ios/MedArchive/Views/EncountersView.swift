@@ -14,12 +14,18 @@ struct EncounterDetailView: View {
     @Query private var expenses: [ExpenseRecord]
     @Query private var conditions: [ConditionTag]
     @Query private var todos: [ActionItemRecord]
+    @Query private var medications: [MedicationRecord]
+    @Query private var allIndicators: [IndicatorDefinition]
     @Query private var allEncounters: [Encounter]
     @State private var showEdit = false
     @State private var showDeleteConfirm = false
     @State private var showScanner = false
     @State private var showFileImporter = false
     @State private var showNewTodo = false
+    @State private var showAddObs = false
+    @State private var showAddMed = false
+    @State private var showAddExp = false
+    @State private var editingMed: MedicationRecord?
     @State private var newTodoTitle = ""
     @State private var newTodoDue = Date()
     @State private var reviewSession: ReviewSession?
@@ -31,8 +37,14 @@ struct EncounterDetailView: View {
     private var encExpenses: [ExpenseRecord] {
         expenses.filter { $0.encounter?.id == encounter.id && $0.isConfirmed }
     }
+    private var encMeds: [MedicationRecord] {
+        medications.filter { $0.encounter?.id == encounter.id && $0.isConfirmed }
+    }
     private var encConditions: [ConditionTag] {
         conditions.filter { $0.encounterIDs.contains(encounter.id) }
+    }
+    private var linkableConditions: [ConditionTag] {
+        conditions.filter { !$0.encounterIDs.contains(encounter.id) && $0.isActive }
     }
     private var encTodos: [ActionItemRecord] {
         todos.filter { $0.encounter?.id == encounter.id && !$0.isCancelled }
@@ -40,6 +52,21 @@ struct EncounterDetailView: View {
     private var mergeableEncounters: [Encounter] {
         allEncounters.filter { $0.id != encounter.id && $0.member?.id == encounter.member?.id }
             .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+    }
+
+    static func abnormalFlag(for obs: ObservationRecord) -> String? {
+        if let v = obs.valueNumeric {
+            if let high = obs.referenceHigh, v > high { return "↑" }
+            if let low = obs.referenceLow, v < low { return "↓" }
+            return nil
+        }
+        if let t = obs.valueText?.trimmingCharacters(in: .whitespaces), !t.isEmpty {
+            if t.range(of: #"未见异常|无异常|未见明显异常|无明显异常|正常|阴性"#, options: .regularExpression) != nil {
+                return nil
+            }
+            if t.contains("阳性") || t.contains("异常") || t.contains("偏高") || t.contains("偏低") { return "!" }
+        }
+        return nil
     }
 
     var body: some View {
@@ -52,7 +79,7 @@ struct EncounterDetailView: View {
                     Text(sum).font(.subheadline)
                 }
                 if (encounter.diagnosisText?.isEmpty != false) && (encounter.summaryText?.isEmpty != false) && encConditions.isEmpty {
-                    Text("暂无摘要，点右上角「···」可编辑，点「+」可关联疾病或补拍单据")
+                    Text("暂无摘要，点右上角「+」可编辑诊断，或补记指标、用药、费用和单据")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
@@ -84,18 +111,55 @@ struct EncounterDetailView: View {
             if !encObs.isEmpty {
                 Section("检验指标(\(encObs.count))") {
                     ForEach(encObs) { obs in
+                        let flag = Self.abnormalFlag(for: obs)
                         NavigationLink {
                             IndicatorsView(member: encounter.member, initialIndicatorID: obs.indicator?.id)
                                 .navigationTitle(obs.indicator?.canonicalName ?? "指标趋势")
                                 .navigationBarHidden(false)
                         } label: {
-                            HStack {
-                                Text(obs.indicator?.canonicalName ?? "指标").font(.subheadline)
+                            HStack(spacing: 8) {
+                                Text(obs.indicator?.canonicalName ?? "指标")
+                                    .font(.subheadline)
+                                    .foregroundStyle(flag == nil ? AppTheme.ink : .red)
                                 Spacer()
-                                Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")")
+                                Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")\(flag.map { " \($0)" } ?? "")")
                                     .font(.subheadline.weight(.semibold)).monospacedDigit()
+                                    .foregroundStyle(flag == nil ? AppTheme.ink : .red)
                             }
+                        }
+                    }
+                }
+            }
+
+            if !encMeds.isEmpty {
+                Section("用药记录(\(encMeds.count))") {
+                    ForEach(encMeds) { med in
+                        Button { editingMed = med } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "pills.fill").foregroundStyle(AppTheme.primary).font(.caption)
+                                        Text(med.drugName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
+                                        if !med.isActive {
+                                            Text("已停药").font(.caption2).foregroundStyle(.secondary)
+                                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                                .background(AppTheme.line.opacity(0.3), in: Capsule())
+                                        }
+                                    }
+                                    let detail = [med.dosage, med.frequency, med.durationText]
+                                        .compactMap { s -> String? in
+                                            guard let s, !s.isEmpty else { return nil }
+                                            return s
+                                        }.joined(separator: " · ")
+                                    if !detail.isEmpty {
+                                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
                             }
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -120,7 +184,7 @@ struct EncounterDetailView: View {
                             Text(MoneyParser.formatYuan(insurance)).font(.headline).foregroundStyle(.blue)
                         }
                         VStack(alignment: .leading) {
-                            Text("已报销").font(.caption).foregroundStyle(.secondary)
+                            Text("商保/二次报销").font(.caption).foregroundStyle(.secondary)
                             Text(MoneyParser.formatYuan(reimbursed)).font(.headline).foregroundStyle(.green)
                         }
                     }
@@ -195,6 +259,7 @@ struct EncounterDetailView: View {
                                 context.insert(t)
                                 guard Persistence.save(context) else { return }
                                 NotificationService.schedule(for: t)
+                                NotificationService.promptForReminderIfNeeded(dueDate: t.dueDate, state: state, context: context)
                                 newTodoTitle = ""
                                 showNewTodo = false
                                 state.toastMessage = "已添加关联待办"
@@ -212,61 +277,65 @@ struct EncounterDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button {
-                        if VNDocumentCameraViewController.isSupported { showScanner = true }
-                        else { showFileImporter = true }
-                    } label: {
-                        Label("补拍单据", systemImage: "doc.viewfinder")
-                    }
-                    Button { showFileImporter = true } label: {
-                        Label("导入图片 / PDF", systemImage: "doc.badge.plus")
-                    }
-                    Button { showNewTodo = true } label: {
-                        Label("添加复查待办", systemImage: "bell.badge.plus")
-                    }
-                    let availableConditions = conditions.filter { !$0.encounterIDs.contains(encounter.id) && $0.isActive }
-                    if !availableConditions.isEmpty {
-                        Menu("关联疾病标签") {
-                            ForEach(availableConditions) { tag in
-                                Button(tag.name) {
-                                    tag.encounterIDs.append(encounter.id)
-                                    guard Persistence.save(context) else { return }
+                    Section("补充资料") {
+                        Button {
+                            if VNDocumentCameraViewController.isSupported { showScanner = true }
+                            else { showFileImporter = true }
+                        } label: {
+                            Label("补拍单据", systemImage: "doc.viewfinder")
+                        }
+                        Button { showFileImporter = true } label: {
+                            Label("导入图片 / PDF", systemImage: "doc.badge.plus")
+                        }
+                        Button { showAddObs = true } label: {
+                            Label("记一项指标", systemImage: "waveform.path.ecg")
+                        }
+                        Button { showAddMed = true } label: {
+                            Label("记一种用药", systemImage: "pills")
+                        }
+                        Button { showAddExp = true } label: {
+                            Label("记一笔费用", systemImage: "yensign.circle")
+                        }
+                        Button { showNewTodo = true } label: {
+                            Label("添加复查待办", systemImage: "bell.badge.plus")
+                        }
+                        if !linkableConditions.isEmpty {
+                            Menu("关联疾病标签") {
+                                ForEach(linkableConditions) { tag in
+                                    Button(tag.name) {
+                                        tag.encounterIDs.append(encounter.id)
+                                        guard Persistence.save(context) else { return }
+                                    }
                                 }
                             }
+                        }
+                    }
+                    Section {
+                        Button { showEdit = true } label: {
+                            Label("编辑就诊信息", systemImage: "pencil")
+                        }
+                        if !mergeableEncounters.isEmpty {
+                            Menu("合并其他就诊到本次") {
+                                ForEach(mergeableEncounters.prefix(10)) { other in
+                                    Button("\(other.encounterDate?.medicalDateString ?? "未定") \(other.hospital ?? "未知医院")") {
+                                        do {
+                                            try ArchiveRepository(context: context).mergeEncounter(source: other, into: encounter)
+                                            state.toastMessage = "已合并到本次就诊"
+                                        } catch {
+                                            state.toastMessage = error.localizedDescription
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Button(role: .destructive) { showDeleteConfirm = true } label: {
+                            Label("删除这次就诊", systemImage: "trash")
                         }
                     }
                 } label: {
                     Image(systemName: "plus")
                 }
                 .accessibilityLabel("补充资料")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { showEdit = true } label: {
-                        Label("编辑就诊信息", systemImage: "pencil")
-                    }
-                    if !mergeableEncounters.isEmpty {
-                        Menu("合并其他就诊到本次") {
-                            ForEach(mergeableEncounters.prefix(10)) { other in
-                                Button("\(other.encounterDate?.medicalDateString ?? "未定") \(other.hospital ?? "未知医院")") {
-                                    do {
-                                        try ArchiveRepository(context: context).mergeEncounter(source: other, into: encounter)
-                                        state.toastMessage = "已合并到本次就诊"
-                                    } catch {
-                                        state.toastMessage = error.localizedDescription
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Divider()
-                    Button(role: .destructive) { showDeleteConfirm = true } label: {
-                        Label("删除这次就诊", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .accessibilityLabel("更多操作")
             }
         }
         .confirmationDialog(
@@ -337,6 +406,26 @@ struct EncounterDetailView: View {
         .sheet(item: $reviewSession) { session in
             DocumentReviewSheet(session: session)
         }
+        .sheet(isPresented: $showAddObs) {
+            if let m = encounter.member {
+                ObservationEntrySheet(member: m, indicators: allIndicators.filter(\.isActive), encounter: encounter) {
+                    showAddObs = false
+                }
+            }
+        }
+        .sheet(isPresented: $showAddExp) {
+            NewExpenseSheet(encounters: [encounter]) { showAddExp = false }
+        }
+        .sheet(isPresented: $showAddMed) {
+            if let m = encounter.member {
+                MedicationEditSheet(member: m, encounter: encounter, existing: nil) { showAddMed = false }
+            }
+        }
+        .sheet(item: $editingMed) { med in
+            if let m = encounter.member {
+                MedicationEditSheet(member: m, encounter: encounter, existing: med) { editingMed = nil }
+            }
+        }
     }
 
     private func importDirect(data: Data, name: String, mime: String, onIngested: @escaping (MedicalDocument) -> Void) {
@@ -376,7 +465,9 @@ struct EncounterEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Toggle("已知就诊日期", isOn: $hasDate)
+                if existing != nil && !hasDate {
+                    Toggle("补充就诊日期", isOn: $hasDate)
+                }
                 if hasDate {
                     DatePicker("就诊日期", selection: $date, displayedComponents: .date)
                 }
@@ -387,16 +478,6 @@ struct EncounterEditSheet: View {
                 SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
                 SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(3...6)
-                Button(action: saveEncounter) {
-                    Text("保存")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primary)
-                .disabled(saved)
-                .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
-                .listRowBackground(Color.clear)
             }
             .appListBackground()
             .navigationTitle(existing == nil ? "新建就诊" : "编辑就诊")
@@ -438,6 +519,96 @@ struct EncounterEditSheet: View {
         enc.summaryText = summary.isEmpty ? nil : summary
         guard Persistence.save(context) else { return }
         saved = true
+        onDone()
+    }
+}
+
+struct MedicationEditSheet: View {
+    let member: FamilyMember
+    var encounter: Encounter?
+    var existing: MedicationRecord?
+    var onDone: () -> Void
+
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @State private var drugName: String
+    @State private var dosage: String
+    @State private var frequency: String
+    @State private var durationText: String
+    @State private var isActive: Bool
+    @State private var notes: String
+    @State private var saved = false
+
+    init(member: FamilyMember, encounter: Encounter? = nil, existing: MedicationRecord? = nil, onDone: @escaping () -> Void) {
+        self.member = member
+        self.encounter = encounter
+        self.existing = existing
+        self.onDone = onDone
+        _drugName = State(initialValue: existing?.drugName ?? "")
+        _dosage = State(initialValue: existing?.dosage ?? "")
+        _frequency = State(initialValue: existing?.frequency ?? "")
+        _durationText = State(initialValue: existing?.durationText ?? "")
+        _isActive = State(initialValue: existing?.isActive ?? true)
+        _notes = State(initialValue: existing?.notes ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("药品与用法") {
+                    TextField("药品名称（如 盐酸二甲双胍缓释片）", text: $drugName)
+                    TextField("每次剂量（如 0.5g / 1片）", text: $dosage)
+                    TextField("频次与用法（如 每日2次 口服）", text: $frequency)
+                    TextField("疗程（可选，如 7天 / 长期）", text: $durationText)
+                    Toggle("目前仍在服用", isOn: $isActive)
+                    TextField("备注（可选，如 随餐服用）", text: $notes, axis: .vertical).lineLimit(2...4)
+                }
+                Section {
+                    Button(action: save) {
+                        Text("保存")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if existing != nil {
+                        Button("删除此用药记录", role: .destructive) {
+                            if let existing { context.delete(existing) }
+                            guard Persistence.save(context) else { return }
+                            state.toastMessage = "用药记录已删除"
+                            onDone()
+                        }
+                    }
+                }
+            }
+            .appListBackground()
+            .navigationTitle(existing == nil ? "记一种用药" : "编辑用药")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存", action: save)
+                        .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        guard !saved else { return }
+        let name = drugName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let med = existing ?? MedicationRecord(
+            member: member, drugName: name, startDate: encounter?.encounterDate ?? Date(), encounter: encounter
+        )
+        if existing == nil { context.insert(med) }
+        med.drugName = name
+        med.dosage = dosage.trimmingCharacters(in: .whitespaces).isEmpty ? nil : dosage.trimmingCharacters(in: .whitespaces)
+        med.frequency = frequency.trimmingCharacters(in: .whitespaces).isEmpty ? nil : frequency.trimmingCharacters(in: .whitespaces)
+        med.durationText = durationText.trimmingCharacters(in: .whitespaces).isEmpty ? nil : durationText.trimmingCharacters(in: .whitespaces)
+        med.isActive = isActive
+        med.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes.trimmingCharacters(in: .whitespaces)
+        guard Persistence.save(context) else { return }
+        saved = true
+        state.toastMessage = existing == nil ? "已记录用药" : "用药已更新"
         onDone()
     }
 }

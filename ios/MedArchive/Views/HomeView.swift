@@ -285,18 +285,6 @@ struct HomeView: View {
                             }
                         }
                     }
-
-                    Button {
-                        showManualEncounter = true
-                    } label: {
-                        Label("没带单据？手动记一次看病", systemImage: "square.and.pencil")
-                            .font(.footnote)
-                            .foregroundStyle(AppTheme.secondary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 4)
                 }
             }
             .padding(.horizontal, 16)

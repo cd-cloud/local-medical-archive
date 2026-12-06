@@ -37,6 +37,7 @@ from ..models import (
     FamilyMember,
     Indicator,
     IndicatorCategory,
+    Medication,
     Observation,
 )
 
@@ -120,6 +121,19 @@ def _from_portable_candidate(cand: dict) -> dict:
         }
     elif kind == "condition_link":
         value["name"] = cand.get("name")
+    elif kind == "action_item":
+        value = {
+            "title": cand.get("name") or cand.get("title"),
+            "action_type": cand.get("actionType"),
+            "due_date": cand.get("dateString"),
+        }
+    elif kind == "medication":
+        value = {
+            "name": cand.get("name"),
+            "dosage": cand.get("dosage"),
+            "frequency": cand.get("frequency"),
+            "duration_text": cand.get("durationText"),
+        }
     return {
         "kind": kind,
         "value": value,
@@ -139,9 +153,9 @@ def _to_portable_candidate(cand: dict) -> dict:
         "kind": cand.get("kind"),
         "provider": cand.get("provider") or "rule",
         "documentType": v.get("document_type"),
-        "dateString": v.get("date"),
+        "dateString": v.get("date") or (v.get("due_date") if cand.get("kind") == "action_item" else None),
         "hospital": v.get("hospital"),
-        "name": v.get("name"),
+        "name": v.get("name") or (v.get("title") if cand.get("kind") == "action_item" else None),
         "rawName": v.get("raw_name"),
         "valueNumeric": v.get("value_numeric"),
         "valueText": v.get("value_text"),
@@ -154,6 +168,10 @@ def _to_portable_candidate(cand: dict) -> dict:
         "amountYuan": _opt_str(v.get("amount_yuan")),
         "selfPayYuan": _opt_str(v.get("self_pay_yuan")),
         "insurancePaidYuan": _opt_str(v.get("insurance_paid_yuan")),
+        "actionType": v.get("action_type"),
+        "dosage": v.get("dosage"),
+        "frequency": v.get("frequency"),
+        "durationText": v.get("duration_text"),
         "snippet": src.get("snippet"),
     }
 
@@ -169,6 +187,7 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
     observations = db.query(Observation).all()
     todos = db.query(ActionItem).all()
     expenses = db.query(Expense).all()
+    medications = db.query(Medication).all()
 
     enc_cond = db.query(EncounterCondition).all()
     doc_cond = db.query(DocumentCondition).all()
@@ -271,6 +290,15 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
              "reimbursementStatus": x.reimbursement_status, "notes": x.notes,
              "sourceType": x.source_type, "isConfirmed": bool(x.is_confirmed)}
             for x in expenses
+        ],
+        "medications": [
+            {"id": m.id, "memberId": m.member_id, "encounterId": m.encounter_id,
+             "documentId": m.document_id, "drugName": m.drug_name,
+             "dosage": m.dosage, "frequency": m.frequency, "durationText": m.duration_text,
+             "startDate": _date(m.start_date), "isActive": bool(m.is_active),
+             "notes": m.notes, "sourceSnippet": m.source_snippet,
+             "sourceType": m.source_type, "isConfirmed": bool(m.is_confirmed)}
+            for m in medications
         ],
     }
     json_bytes = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -399,7 +427,7 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         raise PortableBackupError("备份档案数据格式无效") from exc
     if not isinstance(backup, dict) or backup.get("format") != FORMAT:
         raise PortableBackupError("不支持的备份包格式版本")
-    for collection in ("members", "encounters", "documents", "indicators", "conditions", "observations", "actionItems", "expenses"):
+    for collection in ("members", "encounters", "documents", "indicators", "conditions", "observations", "actionItems", "expenses", "medications"):
         rows = backup.get(collection, [])
         if not isinstance(rows, list) or any(not isinstance(row, dict) or not row.get("id") for row in rows):
             raise PortableBackupError("备份档案条目格式无效")
@@ -425,6 +453,21 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             value = dto.get(field)
             if value is not None and (type(value) is not int or not 0 <= value <= 100_000_000_000):
                 raise PortableBackupError("备份中费用超出支持范围")
+    for dto in backup.get("medications", []):
+        drug_name = dto.get("drugName")
+        if not isinstance(drug_name, str) or not drug_name.strip() or len(drug_name.strip()) > 120:
+            raise PortableBackupError("备份中药品名称无效")
+        for field in ("dosage", "frequency", "durationText"):
+            value = dto.get(field)
+            if value is not None and (not isinstance(value, str) or len(value) > 100):
+                raise PortableBackupError("备份中用药剂量或用法字段过长")
+        for field in ("isActive", "isConfirmed"):
+            if field in dto and dto[field] is not None and not isinstance(dto[field], bool):
+                raise PortableBackupError("备份中用药状态字段无效")
+        start_raw = dto.get("startDate")
+        if start_raw is not None:
+            if not isinstance(start_raw, str) or _parse_dt(start_raw) is None:
+                raise PortableBackupError("备份中用药开始日期无效")
 
     member_map = {m.id: m for m in db.query(FamilyMember).all()}
     member_by_name = {m.display_name.strip().lower(): m for m in member_map.values()}
@@ -437,15 +480,21 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
     obs_rows = db.query(Observation).all()
     todo_rows = db.query(ActionItem).all()
     exp_rows = db.query(Expense).all()
+    med_rows = db.query(Medication).all()
     obs_ids = {o.id for o in obs_rows}
     todo_ids = {t.id for t in todo_rows}
     exp_ids = {x.id for x in exp_rows}
+    med_ids = {m.id for m in med_rows}
     obs_fp = {
         (o.member_id, o.indicator_id, o.value_numeric, o.value_text, _date(o.observed_at))
         for o in obs_rows
     }
     todo_fp = {(t.member_id, t.title.strip(), _date(t.due_at)) for t in todo_rows}
     exp_fp = {(x.encounter_id, x.total_amount_cents, _date(x.expense_date)) for x in exp_rows}
+    med_fp = {
+        (m.member_id, m.drug_name.strip(), m.dosage or "", m.frequency or "", _date(m.start_date))
+        for m in med_rows
+    }
 
     def _mid(raw: str | None) -> str | None:
         m = member_map.get(raw) if raw else None
@@ -683,6 +732,41 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             reimbursed_amount_cents=dto.get("reimbursedAmountCents"),
             reimbursement_status=dto.get("reimbursementStatus") or "not_submitted",
             notes=dto.get("notes"), source_type=dto.get("sourceType") or "ios_import",
+            is_confirmed=dto.get("isConfirmed", True),
+        ))
+        imported_records += 1
+
+    for dto in backup.get("medications", []):
+        mapped_mid = _mid(dto.get("memberId"))
+        if dto["id"] in med_ids or mapped_mid is None:
+            continue
+        name = dto["drugName"].strip()
+        mapped_eid = _eid(dto.get("encounterId"))
+        mapped_did = _did(dto.get("documentId"))
+        linked_enc = db.get(Encounter, mapped_eid) if mapped_eid else None
+        linked_doc = db.get(DocumentRef, mapped_did) if mapped_did else None
+        if (linked_enc is not None and linked_enc.member_id != mapped_mid) or (
+            linked_doc is not None and linked_doc.member_id is not None and linked_doc.member_id != mapped_mid
+        ):
+            db.rollback()
+            raise PortableBackupError("备份中用药与关联就诊或单据的成员不一致")
+        dosage = (dto.get("dosage") or "").strip() or None
+        frequency = (dto.get("frequency") or "").strip() or None
+        start = _parse_dt(dto.get("startDate"))
+        fp = (mapped_mid, name, dosage or "", frequency or "", _date(start))
+        if fp in med_fp:
+            continue
+        med_fp.add(fp)
+        med_ids.add(dto["id"])
+        db.add(Medication(
+            id=dto["id"], member_id=mapped_mid, encounter_id=mapped_eid,
+            document_id=mapped_did, drug_name=name,
+            dosage=dosage, frequency=frequency,
+            duration_text=(dto.get("durationText") or "").strip() or None,
+            start_date=start, is_active=dto.get("isActive", True),
+            notes=(dto.get("notes") or "").strip() or None,
+            source_snippet=dto.get("sourceSnippet"),
+            source_type=dto.get("sourceType") or "ios_import",
             is_confirmed=dto.get("isConfirmed", True),
         ))
         imported_records += 1

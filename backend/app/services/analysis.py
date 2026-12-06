@@ -2,7 +2,7 @@
 
 铁律(PRD FR-14 / §10.3):
 - 分析输出只是候选,存 analysis_runs.output_json;
-- 确认后才写入正式记录(Observation/Condition 关联/费用/单据字段),
+- 确认后才写入正式记录(Observation/Condition 关联/用药/费用/待办/单据字段),
   正式记录带来源与 is_confirmed=True;
 - 重新分析只产生新的 AnalysisRun,绝不覆盖已确认数据。
 """
@@ -24,6 +24,7 @@ from ..models import (
     DocumentRef,
     Expense,
     Indicator,
+    Medication,
     Observation,
 )
 
@@ -81,6 +82,8 @@ def candidate_fingerprint(cand: dict) -> str:
         return f"cond:{v.get('name') or ''}"
     if kind == "action_item":
         return f"todo:{v.get('title') or ''}|{v.get('due_date') or ''}"
+    if kind == "medication":
+        return f"med:{v.get('name') or ''}|{v.get('dosage') or ''}|{v.get('frequency') or ''}|{v.get('duration_text') or ''}"
     return f"{kind}:{v}"
 
 
@@ -447,6 +450,51 @@ def _apply_candidate(
         db.add(todo)
         db.commit()
         return {"created": "action_item", "id": todo.id}
+
+    if cand["kind"] == "medication":
+        if not doc.member_id:
+            raise ValueError("该单据未指定家庭成员,请先设置后再确认用药")
+        name = (value.get("name") or "").strip()
+        if not name or len(name) > 120:
+            raise ValueError("药品名称不能为空且不能超过 120 字")
+        for field in ("dosage", "frequency", "duration_text"):
+            raw = value.get(field)
+            if raw is not None and len(str(raw)) > 100:
+                raise ValueError("用药剂量或用法字段过长")
+        def _clean_part(raw) -> str | None:
+            if raw is None:
+                return None
+            return str(raw).strip() or None
+
+        dosage = _clean_part(value.get("dosage"))
+        frequency = _clean_part(value.get("frequency"))
+        duration = _clean_part(value.get("duration_text"))
+        existing_med = db.query(Medication).filter(
+            Medication.document_id == doc.id,
+            Medication.drug_name == name,
+            Medication.dosage == dosage,
+            Medication.frequency == frequency,
+            Medication.is_confirmed.is_(True),
+        ).first()
+        if existing_med is not None:
+            return {"created": "medication", "id": existing_med.id, "duplicate": True}
+        med = Medication(
+            member_id=doc.member_id,
+            encounter_id=doc.encounter_id,
+            document_id=doc.id,
+            drug_name=name,
+            dosage=dosage,
+            frequency=frequency,
+            duration_text=duration,
+            start_date=doc.document_date,
+            is_active=True,
+            source_snippet=source.get("snippet"),
+            source_type=cand.get("provider", "rule"),
+            is_confirmed=True,
+        )
+        db.add(med)
+        db.commit()
+        return {"created": "medication", "id": med.id}
 
     raise ValueError(f"不支持确认的候选类型: {cand['kind']}")
 

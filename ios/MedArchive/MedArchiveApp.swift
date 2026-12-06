@@ -1,5 +1,6 @@
 import SwiftData
 import SwiftUI
+import UIKit
 
 @main
 struct MedArchiveApp: App {
@@ -22,7 +23,7 @@ struct MedArchiveApp: App {
         let schema = Schema([
             FamilyMember.self, Encounter.self, MedicalDocument.self,
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ActionItemRecord.self, ExpenseRecord.self,
+            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self,
         ])
         #if DEBUG
         let inMemory = ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
@@ -72,6 +73,11 @@ struct MedArchiveApp: App {
                     Persistence.perform(container.mainContext) { try ArchiveRepository(context: container.mainContext).ensureSeedIndicators() }
                     Self.applyDatabaseFileProtection()
                     if !lockService.isLocked { DocumentIngestService.resumePending(context: container.mainContext) }
+                    #if DEBUG
+                    if let jsonArg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-UITestAIPasteJSON=") }) {
+                        UIPasteboard.general.string = String(jsonArg.dropFirst("-UITestAIPasteJSON=".count))
+                    }
+                    #endif
                     isSeedReady = true
                 }
                 .alert("提示", isPresented: Binding(
@@ -117,6 +123,7 @@ struct MedArchiveApp: App {
                     PrivacyOverlayHost(
                         isLocked: lockService.isLocked && !isLaunching,
                         showShield: scenePhase != .active && !appState.isScannerActive,
+                        isSceneActive: scenePhase == .active,
                         lockService: lockService
                     )
                 )

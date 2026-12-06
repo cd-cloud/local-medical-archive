@@ -8,22 +8,33 @@ struct GlobalSearchView: View {
     @Query private var observations: [ObservationRecord]
     @Query private var todos: [ActionItemRecord]
     @Query private var expenses: [ExpenseRecord]
+    @Query private var medications: [MedicationRecord]
     @State private var query = ""
     @State private var reviewDoc: MedicalDocument?
     @State private var editingObs: ObservationRecord?
     @State private var editingTodo: ActionItemRecord?
     @State private var editingExp: ExpenseRecord?
+    @State private var editingMed: MedicationRecord?
 
     private var memberEncounters: [Encounter] {
         encounters.filter { $0.member?.id == member?.id }
     }
     private var memberEncIDs: Set<UUID> { Set(memberEncounters.map(\.id)) }
     private var memberDocIDs: Set<UUID> { Set(documents.filter { $0.member?.id == member?.id }.map(\.id)) }
+    private var hospitalSynonyms: [String] {
+        SmartSuggestionService.shared.canonicalHospitals(matching: query)
+    }
+
+    private func matchesHospital(_ raw: String?) -> Bool {
+        guard let raw, !raw.isEmpty else { return false }
+        return raw.localizedStandardContains(query)
+            || hospitalSynonyms.contains(where: { raw.localizedStandardContains($0) })
+    }
 
     private var matchedEncounters: [Encounter] {
         guard !query.isEmpty else { return [] }
         return memberEncounters.filter {
-            ($0.hospital ?? "").localizedStandardContains(query)
+            matchesHospital($0.hospital)
                 || ($0.department ?? "").localizedStandardContains(query)
                 || ($0.diagnosisText ?? "").localizedStandardContains(query)
                 || ($0.summaryText ?? "").localizedStandardContains(query)
@@ -35,8 +46,18 @@ struct GlobalSearchView: View {
             let belongs = doc.member?.id == member?.id || doc.encounter.map({ memberEncIDs.contains($0.id) }) ?? false
             guard belongs else { return false }
             return doc.title.localizedStandardContains(query)
-                || (doc.hospital ?? "").localizedStandardContains(query)
+                || matchesHospital(doc.hospital)
                 || (doc.ocrText ?? "").localizedStandardContains(query)
+        }
+    }
+    private var matchedMedications: [MedicationRecord] {
+        guard !query.isEmpty else { return [] }
+        return medications.filter { med in
+            guard med.member?.id == member?.id, med.isConfirmed else { return false }
+            return med.drugName.localizedStandardContains(query)
+                || (med.dosage ?? "").localizedStandardContains(query)
+                || (med.frequency ?? "").localizedStandardContains(query)
+                || (med.notes ?? "").localizedStandardContains(query)
         }
     }
     private var matchedObservations: [ObservationRecord] {
@@ -152,6 +173,26 @@ struct GlobalSearchView: View {
                     }
                 }
             }
+            if !matchedMedications.isEmpty {
+                Section("用药记录(\(matchedMedications.count))") {
+                    ForEach(matchedMedications) { med in
+                        Button { editingMed = med } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(med.drugName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
+                                    Text([med.dosage, med.frequency].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if !med.isActive {
+                                    Text("已停药").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
             if !matchedExpenses.isEmpty {
                 Section("费用与报销(\(matchedExpenses.count))") {
                     ForEach(matchedExpenses) { x in
@@ -166,17 +207,31 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            if !query.isEmpty && matchedEncounters.isEmpty && matchedDocs.isEmpty
-                && matchedObservations.isEmpty && matchedTodos.isEmpty && matchedExpenses.isEmpty {
+            if query.isEmpty {
+                ContentUnavailableView(
+                    "搜索本机病历",
+                    systemImage: "magnifyingglass",
+                    description: Text("可搜医院（如北医三院）、药名、指标、待办和费用")
+                )
+                .listRowBackground(Color.clear)
+            } else if matchedEncounters.isEmpty && matchedDocs.isEmpty
+                && matchedObservations.isEmpty && matchedTodos.isEmpty && matchedExpenses.isEmpty && matchedMedications.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
         }
         .appListBackground()
         .navigationTitle("统一搜索")
-        .searchable(text: $query, prompt: "医院、药名、指标、待办、费用")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "医院、药名、指标、待办、费用")
         .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
         .sheet(item: $editingObs) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }
         .sheet(item: $editingTodo) { todo in TodoEditSheet(todo: todo) { editingTodo = nil } }
         .sheet(item: $editingExp) { exp in ExpenseEditSheet(exp: exp) { editingExp = nil } }
+        .sheet(item: $editingMed) { med in
+            if let m = med.member {
+                MedicationEditSheet(member: m, encounter: med.encounter, existing: med) { editingMed = nil }
+            }
+        }
     }
 }
