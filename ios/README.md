@@ -8,7 +8,7 @@
 ## 技术栈与目录
 
 - **UI**:SwiftUI + Swift Charts(iOS 17+)
-- **本地数据**:SwiftData(成员/就诊/单据/疾病/指标观测/待办/整数分费用)
+- **本地数据**:SwiftData(成员/就诊/单据/疾病/指标观测/用药/整数分费用)
 - **原件加密**:App 沙盒 `Documents/Originals/`,开启 `NSFileProtectionComplete`(锁屏即加密),
   SHA-256 单一原件去重;Face ID / 设备密码应用锁(`LocalAuthentication`)
 - **识别链路(全离线、零第三方 SDK)**:
@@ -24,7 +24,7 @@
 ios/
 ├── MedArchive.xcodeproj/        # 可直接用 Xcode 16+ 打开(同步目录,无需额外生成工具)
 ├── MedArchive/
-│   ├── MedArchiveApp.swift      # 入口、SwiftData 容器、Face ID 锁屏门、分享入库与提醒调度
+│   ├── MedArchiveApp.swift      # 入口、SwiftData 容器、Face ID 锁屏门、分享入库
 │   ├── Models/                  # SwiftData 模型与候选/金额值类型
 │   ├── Services/                # 原件加密存储、业务仓库、OCR、解析器、应用锁、
 │   │                            # ZIP/AES-GCM 备份、App Group 投递箱
@@ -83,7 +83,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   未配置 API 时核对页优先引导配置 API,免 API Key「AI App 脱敏接力」作为实验功能收在 AI 设置高级区(界面仅展示脱敏后的单据文字供核对，复制/分享时自动拼接提取格式说明)
 - [x] **数据级联与隐私加固**:删除就诊/单据/清除演示数据同步清理费用与疾病标签关联;锁屏状态下不处理分享投递箱;扫描页退后台同样覆盖隐私遮罩;
   OCR 全局最多 2 路并发、支持取消与单次回调保护;指标趋势采用直线折线避免样条过冲
-- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，Swift Testing 73/73 实际通过（0 跳过）；11 项 XCUITest 全部通过；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过。后续结果以实际 `.xcresult` 为准。
+- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，Swift Testing 74/74 实际通过（0 跳过）；11 项 XCUITest 全部通过；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证
@@ -93,7 +93,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - 指标记录可回看原件与就诊；就诊详情中的指标可进入同一成员的趋势页。
 - 保存失败撤回未保存修改并提示，成功保存后才关闭表单或提示成功。
 - 参考范围、异常标记等改变会要求重新核对；复核后更新对应指标，不重复生成相同记录。
-- 密码备份加密全部原件；导入前检查全部文件与哈希。参见 [备份格式](../docs/portable-backup-format.md)。
+- 密码备份加密与导入校验（后续版本启用，当前已关闭入口）。参见 [备份格式](../docs/portable-backup-format.md)。
 - API Key 绑定协议、主机及端口；改变服务地址会清除旧密钥绑定和外发授权。升级前未绑定地址的密钥需重新保存。
 
 在 macOS 可先执行 `bash scripts/verify_ios_core.sh` 验证生产核心逻辑；完整验证使用共享 Scheme `MedArchive`。

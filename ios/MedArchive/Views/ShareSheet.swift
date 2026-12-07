@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 系统分享面板(AirDrop / 存储到文件 / 发送到电脑)
+/// 系统分享面板（当前用于免 Key AI 接力分享提示词；备份导出后续版本启用）
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
 

@@ -60,7 +60,7 @@ struct DocumentScannerView: UIViewControllerRepresentable {
             let message = error.localizedDescription
             Task { @MainActor in
                 cancel()
-                PersistenceErrors.shared.message = "扫描未完成：\(message)。可改用相册或 PDF；如相机权限被拒绝，可到「我的 → 隐私锁与提醒 → 打开系统权限设置」恢复。"
+                PersistenceErrors.shared.message = "扫描未完成：\(message)。可改用相册或 PDF；如相机权限被拒绝，可到「我的 → 设置 → 隐私锁 → 打开系统权限设置」恢复。"
             }
         }
     }

@@ -81,7 +81,7 @@ private extension Array {
 }
 
 /// 极简三格根容器：底部只有「病历 | + 录入 | 我的」。
-/// 任何来源导入的单据（底部 + / 系统分享扩展 / 备份包）均在此统一弹出核对 → 归档两步直达流程。
+/// 任何来源导入的单据（底部 + / 系统分享扩展）均在此统一弹出核对 → 归档两步直达流程。
 struct RootTabView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state

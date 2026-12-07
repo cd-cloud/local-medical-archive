@@ -67,7 +67,9 @@ struct DocumentReviewSheet: View {
         let firstPending = session.docs.firstIndex(where: { !$0.isReady })
             ?? session.docs.firstIndex(where: { doc in
                 let list = (try? JSONDecoder().decode([ParsedCandidate].self, from: doc.candidatesData ?? Data())) ?? []
-                return list.indices.contains { !doc.confirmedIndices.contains($0) && !doc.rejectedIndices.contains($0) }
+                return list.indices.contains {
+                    list[$0].kind != .actionItem && !doc.confirmedIndices.contains($0) && !doc.rejectedIndices.contains($0)
+                }
             }) ?? 0
         _currentIndex = State(initialValue: firstPending)
     }
@@ -83,7 +85,8 @@ struct DocumentReviewSheet: View {
 
     private var pendingIndices: [Int] {
         candidates.indices.filter {
-            !currentDoc.confirmedIndices.contains($0) && !currentDoc.rejectedIndices.contains($0)
+            candidates[$0].kind != .actionItem
+                && !currentDoc.confirmedIndices.contains($0) && !currentDoc.rejectedIndices.contains($0)
         }
     }
 
@@ -285,13 +288,16 @@ struct DocumentReviewSheet: View {
                             .listRowBackground(Color.clear)
                         }
 
-                        if !doc.rejectedIndices.isEmpty {
+                        let visibleRejected = doc.rejectedIndices.filter {
+                            $0 < candidates.count && candidates[$0].kind != .actionItem
+                        }
+                        if !visibleRejected.isEmpty {
                             Section {
                                 Button {
                                     withAnimation { showIgnored.toggle() }
                                 } label: {
                                     HStack {
-                                        Text("已忽略 \(doc.rejectedIndices.count) 项")
+                                        Text("已忽略 \(visibleRejected.count) 项")
                                             .font(.caption)
                                             .foregroundStyle(AppTheme.secondary)
                                         Spacer()
@@ -303,18 +309,16 @@ struct DocumentReviewSheet: View {
                                 .buttonStyle(.plain)
 
                                 if showIgnored {
-                                    ForEach(doc.rejectedIndices, id: \.self) { idx in
-                                        if idx < candidates.count {
-                                            HStack {
-                                                Text(candidates[idx].displaySummary)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .strikethrough()
-                                                Spacer()
-                                                Button("恢复") { setIgnored(idx, false) }
-                                                    .buttonStyle(.bordered)
-                                                    .controlSize(.mini)
-                                            }
+                                    ForEach(visibleRejected, id: \.self) { idx in
+                                        HStack {
+                                            Text(candidates[idx].displaySummary)
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .strikethrough()
+                                            Spacer()
+                                            Button("恢复") { setIgnored(idx, false) }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
                                         }
                                     }
                                 }

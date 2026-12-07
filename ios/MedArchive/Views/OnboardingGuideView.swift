@@ -95,8 +95,8 @@ struct OnboardingIntroPager: View {
                     )
                     featureRow(
                         icon: "faceid",
-                        title: "面容锁与加密备份",
-                        detail: "可开启面容锁保护隐私，换机可导出加密备份包"
+                        title: "面容锁保护隐私",
+                        detail: "可开启面容锁保护隐私，全部数据仅存当前 iPhone"
                     )
                 }
                 .padding(.horizontal, 24)
@@ -128,7 +128,7 @@ struct OnboardingIntroPager: View {
                     guideStep(
                         number: "3", icon: "calendar.badge.plus",
                         title: "记为一次看病",
-                        detail: "确认后自动归入时间线，生成指标趋势与复查提醒"
+                        detail: "确认后自动归入时间线，生成指标趋势与费用汇总"
                     )
                 }
                 .padding(.horizontal, 24)

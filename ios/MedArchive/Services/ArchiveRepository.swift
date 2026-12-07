@@ -370,7 +370,7 @@ struct ArchiveRepository {
     // MARK: - 候选确认
 
     /// 保存新解析出的候选;若该单据此前已核对过,按内容指纹继承已确认与已忽略状态,
-    /// 避免「重新识别」把人工驳回的错误项或已确认项重新丢回待办。
+    /// 避免「重新识别」把人工驳回的错误项或已确认项重新丢回待核对。
     func saveCandidates(_ candidates: [ParsedCandidate], on doc: MedicalDocument) throws {
         let previous = self.candidates(of: doc)
         if !previous.isEmpty && (!doc.confirmedIndices.isEmpty || !doc.rejectedIndices.isEmpty) {
@@ -534,12 +534,22 @@ struct ArchiveRepository {
     func confirmAll(on doc: MedicalDocument, overrides: [Int: ParsedCandidate] = [:]) -> [Int: String] {
         let list = candidates(of: doc)
         var errors: [Int: String] = [:]
+        var rejectedLegacyTodo = false
         for idx in list.indices where !doc.confirmedIndices.contains(idx) && !doc.rejectedIndices.contains(idx) {
+            if list[idx].kind == .actionItem {
+                doc.rejectedIndices.append(idx)
+                rejectedLegacyTodo = true
+                continue
+            }
             do {
                 try confirmCandidate(on: doc, at: idx, override: overrides[idx])
             } catch {
                 errors[idx] = error.localizedDescription
             }
+        }
+        if rejectedLegacyTodo {
+            doc.rejectedIndices.sort()
+            _ = Persistence.save(context)
         }
         return errors
     }
