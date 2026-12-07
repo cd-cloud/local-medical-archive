@@ -105,7 +105,7 @@ struct AIBatchOrganizeView: View {
                     .accessibilityIdentifier("configure_ai_from_batch")
                 }
             } footer: {
-                Text("AI 仅读取已保存单据里的文字，生成诊断、摘要、指标、用药、费用与待办草稿；由你逐条点「采用并写入」后才进入正式档案。")
+                Text("AI 仅读取已保存单据里的文字，生成诊断、摘要、指标、用药与费用草稿；由你逐条点「采用并写入」后才进入正式档案。")
             }
 
             if let errorMessage {
@@ -193,7 +193,7 @@ struct AIBatchOrganizeView: View {
                     reviewItems.removeAll { $0.id == req.encounter.id }
                     reviewItems.insert(EncounterDraftItem(id: req.encounter.id, encounter: req.encounter, draft: draft), at: 0)
                     return (draft.observations?.count ?? 0) + (draft.expenses?.count ?? 0)
-                        + (draft.medications?.count ?? 0) + (draft.action_items?.count ?? 0) + (draft.conditions?.count ?? 0)
+                        + (draft.medications?.count ?? 0) + (draft.conditions?.count ?? 0)
                 },
                 onDone: { externalRequest = nil }
             )
@@ -212,7 +212,7 @@ struct AIBatchOrganizeView: View {
             if let sum = d.summary_text, !sum.isEmpty {
                 Text(sum).font(.caption).foregroundStyle(AppTheme.ink)
             }
-            Text("疾病 \(d.conditions?.count ?? 0) · 指标 \(d.observations?.count ?? 0) · 用药 \(d.medications?.count ?? 0) · 费用 \(d.expenses?.count ?? 0) · 待办 \(d.action_items?.count ?? 0)")
+            Text("疾病 \(d.conditions?.count ?? 0) · 指标 \(d.observations?.count ?? 0) · 用药 \(d.medications?.count ?? 0) · 费用 \(d.expenses?.count ?? 0)")
                 .font(.caption)
                 .foregroundStyle(AppTheme.primary)
             DisclosureGroup("查看拟写入明细") {
@@ -231,9 +231,6 @@ struct AIBatchOrganizeView: View {
                     }
                     ForEach(Array((d.expenses ?? []).enumerated()), id: \.offset) { _, e in
                         Text("费用：总费用 \(e.total_yuan ?? "-") 元（自付 \(e.self_pay_yuan ?? "-") / 医保 \(e.insurance_paid_yuan ?? "-")）")
-                    }
-                    ForEach(Array((d.action_items ?? []).enumerated()), id: \.offset) { _, t in
-                        Text("待办：\(t.title ?? "-")\(t.due_date.map { "（截止 \($0)）" } ?? "")")
                     }
                 }
                 .font(.caption)

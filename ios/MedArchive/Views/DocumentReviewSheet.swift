@@ -57,7 +57,6 @@ struct DocumentReviewSheet: View {
     @State private var showAIChoice = false
     @State private var showAISettingsSheet = false
     @State private var previewTab: PreviewTab?
-    @State private var needsReminderPrompt = false
 
     init(session: ReviewSession,
          onBatchFinished: (([MedicalDocument]) -> Void)? = nil,
@@ -196,7 +195,7 @@ struct DocumentReviewSheet: View {
                                 .padding(.vertical, 6)
                             } else {
                                 ForEach(candidates.indices, id: \.self) { idx in
-                                    if !doc.rejectedIndices.contains(idx) {
+                                    if !doc.rejectedIndices.contains(idx) && candidates[idx].kind != .actionItem {
                                         CandidateRow(
                                             candidate: $candidates[idx],
                                             isConfirmed: doc.confirmedIndices.contains(idx),
@@ -210,8 +209,6 @@ struct DocumentReviewSheet: View {
                                                     state.toastMessage = "已记入档案，可在「病历 → 指标」中点按修改"
                                                 case .expense:
                                                     state.toastMessage = "已记入档案，可在「我的 → 费用与报销」中修改"
-                                                case .actionItem:
-                                                    state.toastMessage = "已记入档案，可在「我的 → 待办事项」中修改"
                                                 case .medication:
                                                     state.toastMessage = "已记入用药记录，可在就诊详情中查看或修改"
                                                 default:
@@ -267,7 +264,6 @@ struct DocumentReviewSheet: View {
                                     Button { addCandidate(of: .medication) } label: { Label("补一条用药 / 药品", systemImage: "pills") }
                                     Button { addCandidate(of: .expense) } label: { Label("补一条费用金额", systemImage: "yensign.circle") }
                                     Button { addCandidate(of: .conditionLink) } label: { Label("补一条诊断 / 疾病", systemImage: "cross.case") }
-                                    Button { addCandidate(of: .actionItem) } label: { Label("补一条复查待办", systemImage: "bell") }
                                     Divider()
                                     Button { addCandidate(of: .documentType) } label: { Label("改单据类型", systemImage: "doc.text") }
                                     Button { addCandidate(of: .date) } label: { Label("补单据日期", systemImage: "calendar") }
@@ -472,7 +468,7 @@ struct DocumentReviewSheet: View {
         case .conditionLink:
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "")
         case .actionItem:
-            fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "", actionType: ActionKind.followup.rawValue)
+            return
         }
         candidates.append(fresh)
         guard saveDrafts() else { return }
@@ -481,6 +477,15 @@ struct DocumentReviewSheet: View {
 
     private func loadCandidatesForCurrent() {
         candidates = ArchiveRepository(context: context).candidates(of: currentDoc)
+        // 旧版单据可能包含待办候选：自动并入已忽略，避免待办功能移除后老单据一直卡在「待核对」
+        let legacyTodoIndices = candidates.indices.filter {
+            candidates[$0].kind == .actionItem && !currentDoc.rejectedIndices.contains($0)
+        }
+        if !legacyTodoIndices.isEmpty {
+            currentDoc.rejectedIndices.append(contentsOf: legacyTodoIndices)
+            currentDoc.rejectedIndices.sort()
+            _ = Persistence.save(context)
+        }
         confirmError = nil
         newlyAddedIndex = nil
         showIgnored = false
@@ -555,17 +560,10 @@ struct DocumentReviewSheet: View {
         for idx in candidates.indices {
             overrides[idx] = candidates[idx]
         }
-        let hasFutureTodo = pendingIndices.contains { idx in
-            guard candidates[idx].kind == .actionItem,
-                  let ds = candidates[idx].dateString,
-                  let due = ArchiveRepository.parseISODate(ds) else { return false }
-            return NotificationService.shouldPromptForReminder(dueDate: due)
-        }
         let errors = ArchiveRepository(context: context).confirmAll(on: currentDoc, overrides: overrides)
         if errors.isEmpty {
             confirmError = nil
             newlyAddedIndex = nil
-            needsReminderPrompt = needsReminderPrompt || hasFutureTodo
             handleCurrentDocCompleted()
         } else {
             confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 忽略")"
@@ -606,10 +604,6 @@ struct DocumentReviewSheet: View {
             currentIndex = nextIdx
             state.toastMessage = "第 \(finishedNo) 张已保存，请核对第 \(nextIdx + 1) / \(session.docs.count) 张"
             return
-        }
-        if needsReminderPrompt {
-            needsReminderPrompt = false
-            NotificationService.promptForReminderIfNeeded(dueDate: Date(), state: state, context: context)
         }
         dismiss()
         if session.isBatchImport {
@@ -813,27 +807,7 @@ struct CandidateRow: View {
         case .conditionLink:
             SmartSuggestField(placeholder: "疾病名称", text: binding(\.name), kind: .condition, history: suggestionHistory)
         case .actionItem:
-            TextField("待办事项(如 3个月后复查)", text: binding(\.name))
-            Picker("待办类型", selection: Binding(
-                get: { ActionKind(rawValue: candidate.actionType ?? "") ?? .followup },
-                set: { candidate.actionType = $0.rawValue }
-            )) {
-                ForEach(ActionKind.allCases) { Text($0.label).tag($0) }
-            }
-            Toggle("有截止日期", isOn: Binding(
-                get: { candidate.dateString != nil },
-                set: { candidate.dateString = $0 ? (candidate.dateString ?? Date().medicalDateString) : nil }
-            ))
-            if candidate.dateString != nil {
-                DatePicker(
-                    "截止日期",
-                    selection: Binding(
-                        get: { candidate.dateString.flatMap(ArchiveRepository.parseISODate) ?? Date() },
-                        set: { candidate.dateString = $0.medicalDateString }
-                    ),
-                    displayedComponents: .date
-                )
-            }
+            EmptyView()
         case .medication:
             TextField("药品名称（如 盐酸二甲双胍缓释片）", text: binding(\.name))
             HStack {
@@ -868,31 +842,52 @@ private struct ObservationValueTextField: View {
 
     private var upstream: String { text ?? numeric?.cleanNumberString ?? "" }
 
+    private var isInvalidDecimal: Bool {
+        guard keyboard == .decimalPad else { return false }
+        let trimmed = draft.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return false }
+        return Double(trimmed)?.isFinite != true
+    }
+
     var body: some View {
-        TextField(title, text: $draft)
-            .keyboardType(keyboard)
-            .focused($focused)
-            .onAppear { draft = upstream }
-            .onChange(of: upstream) { _, newValue in
-                if !focused { draft = newValue }
-            }
-            .onChange(of: focused) { _, isFocused in
-                if !isFocused { draft = upstream }
-            }
-            .onChange(of: draft) { _, raw in
-                if keyboard == .decimalPad {
-                    let trimmed = raw.trimmingCharacters(in: .whitespaces)
-                    if trimmed.isEmpty {
-                        numeric = nil
-                    } else if let value = Double(trimmed), value.isFinite {
-                        numeric = value
-                    }
-                } else {
-                    let parsed = ObservationValueParser.parse(raw)
-                    numeric = parsed.numeric
-                    text = parsed.text
+        VStack(alignment: .leading, spacing: 3) {
+            TextField(title, text: $draft)
+                .keyboardType(keyboard)
+                .focused($focused)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.red.opacity(isInvalidDecimal ? 0.7 : 0), lineWidth: 1)
+                )
+                .onAppear { draft = upstream }
+                .onChange(of: upstream) { _, newValue in
+                    if !focused { draft = newValue }
                 }
+                .onChange(of: focused) { _, isFocused in
+                    if !isFocused { draft = upstream }
+                }
+                .onChange(of: draft) { _, raw in
+                    if keyboard == .decimalPad {
+                        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                        if trimmed.isEmpty {
+                            numeric = nil
+                        } else if let value = Double(trimmed), value.isFinite {
+                            numeric = value
+                        } else {
+                            // 粘贴了非法字符（如 "1.2.3" / "abc"）时清空旧值，绝不把界面上看不到的旧数值静默提交
+                            numeric = nil
+                        }
+                    } else {
+                        let parsed = ObservationValueParser.parse(raw)
+                        numeric = parsed.numeric
+                        text = parsed.text
+                    }
+                }
+            if isInvalidDecimal {
+                Text("请输入有效数字")
+                    .font(.caption2)
+                    .foregroundStyle(.red)
             }
+        }
     }
 }
 

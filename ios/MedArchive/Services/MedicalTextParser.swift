@@ -113,15 +113,6 @@ struct MedicalTextParser: Sendable {
         #"([A-Za-z][A-Za-z0-9\-]{1,10}\s+[\p{Han}]{2,14}|[\p{Han}][\p{Han}A-Za-z0-9\-()（）]{1,16}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?)\s*[:：]?\s+(阴性(?:\(\-\))?|阳性(?:\(\+\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\-]{1,4}|\(\-\)|\(\+\)|\+\-|[1-4]\+)(?=\s|$)(?:\s+(阴性(?:\(\-\))?|正常|未检出|\(-\)))?"#
     )
 
-    // 复查 / 随访待办提取
-    private static let relativeTodoRegex = rx(
-        #"(?:建议|请于|需于|嘱)?\s*(\d{1,2}|[一二两三四五六七八九十半])\s*(天|日|周|星期|个月|月|年)\s*(?:后|内|左右)?\s*((?:复查|复诊|随访|回院|门诊随诊|再来院|拆线|换药)[^。；;\n]{0,24})"#
-    )
-    private static let datedTodoRegex = rx(
-        #"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?\s*(?:左右|前后)?\s*((?:门诊|回院|来院)?(?:复查|复诊|随访|拆线|换药|取报告)[^。；;\n]{0,24})"#
-    )
-    private static let cnNums: [String: Int] = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
-
     private static let totalPrimaryRegex = rx(
         sharedRules?.expense_patterns.total_primary ?? sharedRules?.expense_patterns.total
         ?? #"(?:医疗费总额|费用总额|费用合计|总费用|金额合计(?:[（(]小写[）)])?|金额[（(]小写[）)]|合计金额|价税合计|总计金额|本次医疗费用|发生费用|总金额|实收金额|实付金额|缴费金额|支付金额)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#
@@ -156,13 +147,6 @@ struct MedicalTextParser: Sendable {
     private static let drugFeeRegex = rx(
         #"(?:药费金额|药费合计|药品金额|药品总额|药费)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#
     )
-    private static let examItemRegex = rx(#"(?:检查项目|检验项目|申请项目|预约项目|项目名称|检查名称|治疗项目)[:：]\s*([^\n]+)"#)
-    private static let examApptRegex = rx(
-        #"(?:预约时间|检查时间|预约日期|检查日期|报到时间|手术时间|到检时间)[:：]?\s*((?:20\d{2})\s*[年\-/\.]\s*\d{1,2}\s*[月\-/\.]\s*\d{1,2}\s*日?[^\n]{0,24})"#
-    )
-    private static let examPlaceRegex = rx(#"(?:检查地点|检查地址|检查科室|报到地点|就诊地点|检查位置|检查诊室)[:：]\s*([^\n]+)"#)
-    private static let examNotesRegex = rx(#"(?:注意事项|检查须知|准备事项|温馨提示)[:：]?\s*\n?((?:[^\n]+\n?){1,4})"#)
-
     private static let drugLineRegex = rx(
         #"^(?:\d{1,2}\s*[\.、）\)](?!\d)\s*)?((?:\d+(?:\.\d+)?\s*%\s*)?[^\s:：\d][^\n:：]{1,38}?(?:缓释片|控释片|肠溶片|分散片|咀嚼片|含片|软胶囊|胶囊|颗粒|丸|口服液|注射液|注射用[^\s×*]{0,12}|粉针|片|散|膏|栓|针|喷雾|滴眼液|滴鼻液|洗剂|贴剂|混悬液|糖浆|溶液))(?:\s*([\d\.]+\s*(?:mg|g|μg|ug|ml|mL|IU|U|万单位|单位|%)(?:\s*[×x*\/]\s*[^\s×x*]{1,12}){0,2}))?(?:\s+(.*))?$"#,
         caseInsensitive: true
@@ -296,127 +280,6 @@ struct MedicalTextParser: Sendable {
             selfPayYuan: selfPick?.0,
             insurancePaidYuan: insPick?.0,
             snippet: snippets.joined(separator: "; ")
-        )
-    }
-
-    private func extractActionItems(in text: String, baseDateISO: String?) -> [ParsedCandidate] {
-        let baseDate = baseDateISO.flatMap { CachedDateFormatters.parseISODate($0) }
-        var out: [ParsedCandidate] = []
-        var seen = Set<String>()
-        let cal = Calendar.current
-
-        let disclaimerWords = ["如有疑问", "有疑问", "有异议", "对本标本", "本标本负责", "仅对本次", "结果仅对", "免责"]
-
-        for m in Self.relativeTodoRegex.matches(in: text, range: text.fullNSRange) {
-            if let r = Range(m.range, in: text) {
-                let prefixStart = text.index(r.lowerBound, offsetBy: -24, limitedBy: text.startIndex) ?? text.startIndex
-                let prefixCtx = String(text[prefixStart..<r.lowerBound])
-                if disclaimerWords.contains(where: { prefixCtx.contains($0) }) { continue }
-            }
-            let rawNum = text.substring(nsRange: m.range(at: 1))
-            let unit = text.substring(nsRange: m.range(at: 2))
-            let action = text.substring(nsRange: m.range(at: 3)).trimmingCharacters(in: CharacterSet(charactersIn: " ，,、:："))
-            guard action.count >= 2 else { continue }
-            let title = action.hasPrefix(rawNum) ? action : "\(rawNum)\(unit)后\(action)"
-            guard seen.insert(title).inserted else { continue }
-
-            var dueStr: String?
-            if let baseDate {
-                var days = 0
-                if rawNum == "半" {
-                    days = unit.contains("月") ? 15 : (unit == "年" ? 180 : 3)
-                } else if let n = Int(rawNum) ?? Self.cnNums[rawNum], n > 0 {
-                    switch unit {
-                    case "天", "日": days = n
-                    case "周", "星期": days = n * 7
-                    case "个月", "月": days = n * 30
-                    case "年": days = n * 365
-                    default: days = 0
-                    }
-                }
-                if days > 0, let d = cal.date(byAdding: .day, value: days, to: baseDate) {
-                    dueStr = d.medicalDateString
-                }
-            }
-            let kind = action.contains("复查") ? ActionKind.exam.rawValue : ActionKind.followup.rawValue
-            out.append(ParsedCandidate(
-                kind: .actionItem, provider: "swift_rules",
-                dateString: dueStr, name: String(title.prefix(60)),
-                actionType: kind, snippet: text.substring(nsRange: m.range)
-            ))
-        }
-
-        for m in Self.datedTodoRegex.matches(in: text, range: text.fullNSRange) {
-            guard let iso = Self.buildISODate(match: m, in: text) else { continue }
-            let action = text.substring(nsRange: m.range(at: 4)).trimmingCharacters(in: CharacterSet(charactersIn: " ，,、:："))
-            guard action.count >= 2, seen.insert(action).inserted else { continue }
-            let kind: String
-            if action.contains("复查") { kind = ActionKind.exam.rawValue }
-            else if action.contains("取报告") { kind = ActionKind.document.rawValue }
-            else { kind = ActionKind.followup.rawValue }
-            out.append(ParsedCandidate(
-                kind: .actionItem, provider: "swift_rules",
-                dateString: iso, name: String(action.prefix(60)),
-                actionType: kind, snippet: text.substring(nsRange: m.range)
-            ))
-        }
-
-        return out
-    }
-
-    private static func cleanColumnValue(_ raw: String) -> String {
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let r = s.range(of: #"\s{2,}|(?:申请医生|申请医师|科室|姓名|门诊号|住院号|申请日期|开单日期|执行科室)[:：]?"#, options: .regularExpression) {
-            s = String(s[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
-        }
-        return s.trimmingCharacters(in: CharacterSet(charactersIn: " ，,、;；"))
-    }
-
-    private func extractGuidanceExam(in text: String) -> ParsedCandidate? {
-        guard let im = Self.examItemRegex.firstMatch(in: text, range: text.fullNSRange) else { return nil }
-        let rawItem = Self.cleanColumnValue(text.substring(nsRange: im.range(at: 1)))
-        guard (2...40).contains(rawItem.count) else { return nil }
-        let item = String(rawItem.prefix(40))
-
-        var dueISO: String?
-        var apptText: String?
-        if let am = Self.examApptRegex.firstMatch(in: text, range: text.fullNSRange) {
-            let rawAppt = text.substring(nsRange: am.range(at: 1)).trimmingCharacters(in: .whitespaces)
-            if let dm = Self.dateRegex.firstMatch(in: rawAppt, range: rawAppt.fullNSRange),
-               let swiftRange = Range(dm.range, in: rawAppt) {
-                dueISO = Self.buildISODate(match: dm, in: rawAppt)
-                let tailRange = NSRange(swiftRange.upperBound..<rawAppt.endIndex, in: rawAppt)
-                let timePart = Self.cleanColumnValue(rawAppt.substring(nsRange: tailRange))
-                apptText = timePart.isEmpty ? dueISO : "\(dueISO ?? "") \(timePart)".trimmingCharacters(in: .whitespaces)
-            }
-        }
-        let place = Self.examPlaceRegex.firstMatch(in: text, range: text.fullNSRange)
-            .map { Self.cleanColumnValue(text.substring(nsRange: $0.range(at: 1))) }
-
-        var notes: [String] = []
-        if let nm = Self.examNotesRegex.firstMatch(in: text, range: text.fullNSRange) {
-            let stopWords = ["报告时间", "送检", "医师", "医生签名", "审核", "收费", "此结果", "如有疑问", "打印时间"]
-            for line in text.substring(nsRange: nm.range(at: 1)).components(separatedBy: .newlines) {
-                let clean = line.trimmingCharacters(in: .whitespaces)
-                if clean.isEmpty || stopWords.contains(where: { clean.contains($0) }) { break }
-                notes.append(clean)
-                if notes.count >= 3 { break }
-            }
-        }
-
-        let hasExamWord = item.range(of: #"检查|检验|彩超|CT|MRI|B超|镜|造影|手术|心电图|测定|筛查|拍片"#, options: .regularExpression) != nil
-        let title = hasExamWord ? item : "\(item)检查"
-        var details: [String] = []
-        if let apptText, !apptText.isEmpty { details.append("预约时间：\(apptText)") }
-        if let place, !place.isEmpty { details.append("地点：\(place)") }
-        if !notes.isEmpty { details.append("注意事项：\n" + notes.joined(separator: "\n")) }
-        let snippet = details.isEmpty ? text.substring(nsRange: im.range) : details.joined(separator: "\n")
-
-        return ParsedCandidate(
-            kind: .actionItem, provider: "swift_rules",
-            dateString: dueISO, name: title,
-            actionType: ActionKind.exam.rawValue,
-            snippet: String(snippet.prefix(240))
         )
     }
 
@@ -600,10 +463,6 @@ struct MedicalTextParser: Sendable {
             }
         }
 
-        if detected?.0 == .guidance, let exam = extractGuidanceExam(in: trimmed) {
-            out.append(exam)
-        }
-        out.append(contentsOf: extractActionItems(in: trimmed, baseDateISO: detectedDate?.0))
         return out
     }
 

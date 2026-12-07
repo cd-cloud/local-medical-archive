@@ -172,7 +172,7 @@ final class AISettingsStore {
         return "\(k.prefix(3))****\(k.suffix(4))"
     }
 
-    /// 开关开启且配置完整可用才算就绪;用户只打开开关但未填 Key/未授权时,仍回退免 Key 手机 AI 帮看
+    /// 开关开启且配置完整可用才算就绪；未就绪时核对页会优先引导完成配置，或由用户手动选择免 Key 手机 AI 帮看
     var isAPIReady: Bool {
         _ = keyRevision
         return Self.isConfigurationReady(
@@ -290,11 +290,6 @@ struct AIDocumentExtraction: Codable, Sendable {
             insurance_paid_yuan = c.decodeFlexibleString(forKey: .insurance_paid_yuan)
         }
     }
-    struct Todo: Codable, Sendable {
-        var title: String?
-        var action_type: String?
-        var due_date: String?
-    }
     struct Med: Codable, Sendable {
         var name: String?
         var dosage: String?
@@ -329,7 +324,6 @@ struct AIDocumentExtraction: Codable, Sendable {
     var observations: [Obs]?
     var expense: Exp?
     var medications: [Med]? = nil
-    var action_items: [Todo]?
 }
 
 struct AIEncounterDraft: Codable, Sendable {
@@ -342,7 +336,6 @@ struct AIEncounterDraft: Codable, Sendable {
     var observations: [AIDocumentExtraction.Obs]?
     var expenses: [AIDocumentExtraction.Exp]?
     var medications: [AIDocumentExtraction.Med]? = nil
-    var action_items: [AIDocumentExtraction.Todo]?
 
     var hasContent: Bool {
         let hasScalar = [encounter_date, hospital, department, diagnosis_text, summary_text]
@@ -352,7 +345,6 @@ struct AIEncounterDraft: Codable, Sendable {
             observations?.isEmpty == false,
             expenses?.isEmpty == false,
             medications?.isEmpty == false,
-            action_items?.isEmpty == false,
         ].contains(true)
         return hasScalar || hasList
     }
@@ -376,8 +368,8 @@ struct AIService: Sendable {
         }
         return PromptPack(
             system: "你是医疗档案结构化整理助手。仅输出合法 JSON,不做诊断建议,不臆测数值。",
-            document_prompt_template: "提取单据类型、日期、医院、诊断、检验指标、费用、用药、待办为 JSON:\n{{OCR_TEXT}}",
-            encounter_prompt_template: "整理本次就诊的诊断、摘要、疾病、指标、用药、费用与待办为 JSON:\n{{OCR_TEXT}}"
+            document_prompt_template: "提取单据类型、日期、医院、诊断、检验指标、费用、用药为 JSON:\n{{OCR_TEXT}}",
+            encounter_prompt_template: "整理本次就诊的诊断、摘要、疾病、指标、用药、费用为 JSON:\n{{OCR_TEXT}}"
         )
     }()
 
@@ -413,15 +405,6 @@ struct AIService: Sendable {
         for m in result.medications ?? [] {
             guard let cand = medicationCandidate(m, provider: provider) else { continue }
             out.append(cand)
-        }
-        for t in result.action_items ?? [] {
-            let title = t.title?.trimmingCharacters(in: .whitespaces) ?? ""
-            guard !title.isEmpty else { continue }
-            let due = t.due_date.flatMap { CachedDateFormatters.parseISODate($0) != nil ? $0 : nil }
-            out.append(ParsedCandidate(
-                kind: .actionItem, provider: provider,
-                dateString: due, name: title, actionType: t.action_type
-            ))
         }
         return out
     }

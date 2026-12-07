@@ -13,7 +13,8 @@ struct PortableBackup: Codable, Sendable {
     var conditions: [ConditionDTO]
     var indicators: [IndicatorDTO]
     var observations: [ObservationDTO]
-    var actionItems: [ActionItemDTO]
+    /// 仅为跨端备份格式兼容保留：iOS 已移除待办功能，导出恒为空数组，导入旧备份时忽略
+    var actionItems: [ActionItemDTO] = []
     var expenses: [ExpenseDTO]
     var medications: [MedicationDTO] = []
 
@@ -32,14 +33,14 @@ struct PortableBackup: Codable, Sendable {
         conditions = try c.decode([ConditionDTO].self, forKey: .conditions)
         indicators = try c.decode([IndicatorDTO].self, forKey: .indicators)
         observations = try c.decode([ObservationDTO].self, forKey: .observations)
-        actionItems = try c.decode([ActionItemDTO].self, forKey: .actionItems)
+        actionItems = try c.decodeIfPresent([ActionItemDTO].self, forKey: .actionItems) ?? []
         expenses = try c.decode([ExpenseDTO].self, forKey: .expenses)
         medications = try c.decodeIfPresent([MedicationDTO].self, forKey: .medications) ?? []
     }
 
     init(createdAt: String, source: String, members: [MemberDTO], encounters: [EncounterDTO],
          documents: [DocumentDTO], conditions: [ConditionDTO], indicators: [IndicatorDTO],
-         observations: [ObservationDTO], actionItems: [ActionItemDTO], expenses: [ExpenseDTO],
+         observations: [ObservationDTO], actionItems: [ActionItemDTO] = [], expenses: [ExpenseDTO],
          medications: [MedicationDTO] = []) {
         self.createdAt = createdAt
         self.source = source

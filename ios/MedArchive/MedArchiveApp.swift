@@ -23,7 +23,7 @@ struct MedArchiveApp: App {
         let schema = Schema([
             FamilyMember.self, Encounter.self, MedicalDocument.self,
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self,
+            ExpenseRecord.self, MedicationRecord.self,
         ])
         #if DEBUG
         let inMemory = ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
@@ -151,6 +151,5 @@ struct MedArchiveApp: App {
         if SharedInboxService.lastFailureCount > 0 {
             PersistenceErrors.shared.message = "有 \(SharedInboxService.lastFailureCount) 份分享文件未能入库，原件仍保留在投递箱。请检查手机空间后返回 App 重试。"
         }
-        NotificationService.rescheduleAll(context: container.mainContext)
     }
 }

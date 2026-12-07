@@ -63,17 +63,3 @@ enum ReimbursementStatus: String, Codable, CaseIterable, Identifiable {
         }
     }
 }
-
-enum ActionKind: String, Codable, CaseIterable, Identifiable {
-    case followup, exam, document, reimbursement, other
-    var id: String { rawValue }
-    var label: String {
-        switch self {
-        case .followup: "复诊"
-        case .exam: "检查/检验"
-        case .document: "资料补办"
-        case .reimbursement: "报销"
-        case .other: "其他"
-        }
-    }
-}

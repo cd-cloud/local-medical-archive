@@ -1,21 +1,16 @@
 import SwiftData
 import SwiftUI
 
-/// 「我的」Tab：收敛全部低频与管理工具（待办、费用、疾病标签、AI 批量整理、家人与隐私设置）
+/// 「我的」Tab：收敛全部低频与管理工具（费用、疾病标签、家人与隐私设置）
 struct MoreView: View {
     let member: FamilyMember?
     @Environment(AppState.self) private var state
-    @Query private var todos: [ActionItemRecord]
     @Query private var expenses: [ExpenseRecord]
     @Query private var documents: [MedicalDocument]
     @Query private var encounters: [Encounter]
     @State private var showGuide = false
     @State private var showReplayIntro = false
     @State private var pendingReplayIntro = false
-
-    private var pendingTodoCount: Int {
-        todos.filter { $0.member?.id == member?.id && !$0.isDone && !$0.isCancelled }.count
-    }
 
     private var yearExpenseCents: Decimal {
         let year = Calendar.current.component(.year, from: Date())
@@ -59,17 +54,6 @@ struct MoreView: View {
             }
 
             Section("健康工具") {
-                NavigationLink(value: MoreDestination.todos) {
-                    HStack {
-                        Label("待办事项", systemImage: "bell.badge")
-                        Spacer()
-                        if pendingTodoCount > 0 {
-                            Text("\(pendingTodoCount)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(AppTheme.primary)
-                        }
-                    }
-                }
                 NavigationLink(value: MoreDestination.expenses) {
                     HStack {
                         Label("费用与报销", systemImage: "yensign.circle")

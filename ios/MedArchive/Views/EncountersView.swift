@@ -13,20 +13,16 @@ struct EncounterDetailView: View {
     @Query private var observations: [ObservationRecord]
     @Query private var expenses: [ExpenseRecord]
     @Query private var conditions: [ConditionTag]
-    @Query private var todos: [ActionItemRecord]
     @Query private var medications: [MedicationRecord]
     @Query private var allIndicators: [IndicatorDefinition]
     @State private var showEdit = false
     @State private var showDeleteConfirm = false
     @State private var showScanner = false
     @State private var showFileImporter = false
-    @State private var showNewTodo = false
     @State private var showAddObs = false
     @State private var showAddMed = false
     @State private var showAddExp = false
     @State private var editingMed: MedicationRecord?
-    @State private var newTodoTitle = ""
-    @State private var newTodoDue = Date()
     @State private var reviewSession: ReviewSession?
     @State private var pendingReviewDocs: [MedicalDocument] = []
 
@@ -41,9 +37,6 @@ struct EncounterDetailView: View {
     }
     private var encConditions: [ConditionTag] {
         conditions.filter { $0.encounterIDs.contains(encounter.id) }
-    }
-    private var encTodos: [ActionItemRecord] {
-        todos.filter { $0.encounter?.id == encounter.id && !$0.isCancelled }
     }
 
     static func abnormalFlag(for obs: ObservationRecord) -> String? {
@@ -211,56 +204,6 @@ struct EncounterDetailView: View {
             } header: {
                 Text("原始单据(\(encounter.documents.count))")
             }
-
-            if !encTodos.isEmpty || showNewTodo {
-                Section("关联待办(\(encTodos.count))") {
-                    ForEach(encTodos) { t in
-                        HStack {
-                            Button {
-                                t.isDone.toggle()
-                                guard Persistence.save(context) else { return }
-                                NotificationService.schedule(for: t)
-                            } label: {
-                                Image(systemName: t.isDone ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(t.isDone ? .green : AppTheme.primary)
-                            }
-                            .buttonStyle(.plain)
-                            Text(t.title).font(.subheadline).strikethrough(t.isDone)
-                            Spacer()
-                            if let due = t.dueDate {
-                                Text(due.medicalDateString).font(.caption)
-                                    .foregroundStyle(t.isOverdue ? .red : .secondary)
-                            }
-                        }
-                    }
-                    if showNewTodo {
-                        TextField("待办事项（如：复查肝功）", text: $newTodoTitle)
-                        DatePicker("截止日期", selection: $newTodoDue, displayedComponents: .date)
-                        HStack {
-                            Button("取消") { showNewTodo = false; newTodoTitle = "" }.foregroundStyle(.secondary)
-                            Spacer()
-                            Button("添加") {
-                                guard let member = encounter.member,
-                                      !newTodoTitle.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                                let t = ActionItemRecord(
-                                    member: member,
-                                    title: newTodoTitle.trimmingCharacters(in: .whitespaces),
-                                    dueDate: newTodoDue,
-                                    encounter: encounter
-                                )
-                                context.insert(t)
-                                guard Persistence.save(context) else { return }
-                                NotificationService.schedule(for: t)
-                                NotificationService.promptForReminderIfNeeded(dueDate: t.dueDate, state: state, context: context)
-                                newTodoTitle = ""
-                                showNewTodo = false
-                                state.toastMessage = "已添加关联待办"
-                            }
-                            .disabled(newTodoTitle.trimmingCharacters(in: .whitespaces).isEmpty)
-                        }
-                    }
-                }
-            }
         }
         .appListBackground()
         .navigationTitle("\(encounter.encounterDate?.medicalDateString ?? "未定") \(encounter.hospital ?? "")")
@@ -287,9 +230,6 @@ struct EncounterDetailView: View {
                         }
                         Button { showAddExp = true } label: {
                             Label("记一笔费用", systemImage: "yensign.circle")
-                        }
-                        Button { showNewTodo = true } label: {
-                            Label("添加复查待办", systemImage: "bell.badge.plus")
                         }
                     }
                     Section {
@@ -497,7 +437,7 @@ struct EncounterEditSheet: View {
                         Text("更多管理")
                     } footer: {
                         if !mergeableEncounters.isEmpty {
-                            Text("合并后，所选就诊的单据、指标、用药、费用与待办会并入本次就诊。")
+                            Text("合并后，所选就诊的单据、指标、用药与费用会并入本次就诊。")
                         }
                     }
                 }

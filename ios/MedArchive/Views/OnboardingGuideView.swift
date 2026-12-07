@@ -76,7 +76,7 @@ struct OnboardingIntroPager: View {
                     Text("拍一张，自动整理病历")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(AppTheme.ink)
-                    Text("化验单、门诊病历、发票拍照即存\n自动提取指标、费用和复诊待办")
+                    Text("化验单、门诊病历、发票拍照即存\n自动提取指标、费用和用药")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
                         .multilineTextAlignment(.center)
@@ -192,7 +192,7 @@ struct AppGuideView: View {
                 Section("日常使用三步走") {
                     guideRow("1. 添加单据", "点底部「+」拍照扫描、相册选图、导入 PDF，或在微信报告里点「转发 → 其他应用打开 → 就诊档案」。")
                     guideRow("2. 核对与归档", "确认识别出的指标、费用与日期 → 点「没问题，确认保存」→ 选择「记为一次新看病」或并入已有就诊。")
-                    guideRow("3. 查看与跟进", "在「病历 → 指标」查看趋势，在「我的 → 待办事项 / 费用与报销 / 疾病档案」查看汇总。")
+                    guideRow("3. 查看与跟进", "在「病历 → 指标」查看趋势，在「我的 → 费用与报销 / 疾病档案」查看汇总。")
                 }
                 Section("输入小技巧") {
                     guideRow("智能联想", "在医院、科室、疾病输入框点一下，即可选择最近或高频选项；输入「北」「北京大学」或拼音首字母「bysy」都能联想「北京大学第三医院」。")
@@ -200,7 +200,7 @@ struct AppGuideView: View {
                 }
                 Section("隐私与安全") {
                     guideRow("100% 开源 · 零数据收集", "不注册账号、无广告与统计 SDK，所有原件与数据仅保存在本机，断网也能正常使用。")
-                    guideRow("面容锁与隐私保护", "在「设置与备份 → 隐私锁与提醒」中可开关面容/密码锁定与锁屏通知隐藏病情；从相册选图使用系统选择器，无需授予完整相册权限。")
+                    guideRow("面容锁与隐私保护", "在「设置与备份 → 隐私锁」中可开关面容/密码锁定；不申请通知或完整相册权限，选图使用系统选择器。")
                     guideRow("备份与换机", "在「设置与备份 → 备份与换机」中导出带密码的 .lma-backup 加密备份包，通过 AirDrop 或文件传到新手机。")
                 }
                 if let onReplayWelcome {

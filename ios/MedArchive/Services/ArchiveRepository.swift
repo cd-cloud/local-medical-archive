@@ -137,12 +137,11 @@ struct ArchiveRepository {
         }
     }
 
-    /// 删除就诊：原始单据移回待整理；单据派生的指标/费用/待办/用药保留并解除就诊关联；
+    /// 删除就诊：原始单据移回待整理；单据派生的指标/费用/用药保留并解除就诊关联；
     /// 无单据来源的手工补录记录随就诊一并删除，避免成为按成员过滤后永久不可见的孤儿数据。
     func deleteEncounter(_ encounter: Encounter) throws {
         let encID = encounter.id
         for doc in encounter.documents { doc.encounter = nil }
-        var notificationIDs = Set<UUID>()
         let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
         for obs in allObs where obs.encounter?.id == encID {
             if obs.document != nil { obs.encounter = nil } else { context.delete(obs) }
@@ -150,15 +149,6 @@ struct ArchiveRepository {
         let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
         for exp in allExp where exp.encounter?.id == encID {
             if exp.document != nil { exp.encounter = nil } else { context.delete(exp) }
-        }
-        let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
-        for todo in allTodos where todo.encounter?.id == encID {
-            if todo.sourceDocument != nil {
-                todo.encounter = nil
-            } else {
-                notificationIDs.insert(todo.id)
-                context.delete(todo)
-            }
         }
         let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
         for med in allMeds where med.encounter?.id == encID {
@@ -170,14 +160,12 @@ struct ArchiveRepository {
         }
         context.delete(encounter)
         try Persistence.commit(context)
-        for id in notificationIDs { NotificationService.cancel(for: id) }
     }
 
-    /// 删除家庭成员并级联清理其单据、就诊、指标、待办、费用与本地通知(单一原件库中仍被引用的原件保留)
+    /// 删除家庭成员并级联清理其单据、就诊、指标、费用与用药(单一原件库中仍被引用的原件保留)
     func deleteMember(_ member: FamilyMember) throws {
         let encIDs = Set(member.encounters.map(\.id))
         let docIDs = Set(member.documents.map(\.id))
-        var notificationIDs = Set(member.actionItems.map(\.id))
         let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
         for obs in allObs where obs.member?.id == member.id || obs.encounter.map({ encIDs.contains($0.id) }) == true {
             context.delete(obs)
@@ -186,11 +174,6 @@ struct ArchiveRepository {
         for exp in allExp where exp.encounter.map({ encIDs.contains($0.id) }) == true
             || exp.document.map({ docIDs.contains($0.id) }) == true {
             context.delete(exp)
-        }
-        let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
-        for t in allTodos where t.member?.id == member.id || t.encounter.map({ encIDs.contains($0.id) }) == true {
-            notificationIDs.insert(t.id)
-            context.delete(t)
         }
         let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
         for med in allMeds where med.member?.id == member.id
@@ -210,13 +193,12 @@ struct ArchiveRepository {
         }
         context.delete(member)
         try Persistence.commit(context)
-        for id in notificationIDs { NotificationService.cancel(for: id) }
         for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
             store.delete(storedFileName: stored)
         }
     }
 
-    /// 将单据移回收件箱,并同步剥离其派生指标、费用与待办的就诊关联(与 Web 端行为一致)
+    /// 将单据移回收件箱,并同步剥离其派生指标与费用的就诊关联(与 Web 端行为一致)
     func detachDocumentFromEncounter(_ doc: MedicalDocument) throws {
         doc.encounter = nil
         let docID = doc.id
@@ -224,14 +206,12 @@ struct ArchiveRepository {
         for obs in allObs where obs.document?.id == docID { obs.encounter = nil }
         let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
         for exp in allExp where exp.document?.id == docID { exp.encounter = nil }
-        let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
-        for todo in allTodos where todo.sourceDocument?.id == docID { todo.encounter = nil }
         let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
         for med in allMeds where med.document?.id == docID { med.encounter = nil }
         try Persistence.commit(context)
     }
 
-    /// 合并两个属于同一成员的就诊:将 source 下所有单据、指标、费用、待办、用药和疾病关联转移到 target 并删除 source
+    /// 合并两个属于同一成员的就诊:将 source 下所有单据、指标、费用、用药和疾病关联转移到 target 并删除 source
     func mergeEncounter(source: Encounter, into target: Encounter) throws {
         guard source.id != target.id, source.member?.id == target.member?.id else {
             throw RepositoryError.memberRequired
@@ -243,8 +223,6 @@ struct ArchiveRepository {
         for obs in allObs where obs.encounter?.id == source.id { obs.encounter = target }
         let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
         for exp in allExp where exp.encounter?.id == source.id { exp.encounter = target }
-        let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
-        for todo in allTodos where todo.encounter?.id == source.id { todo.encounter = target }
         let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
         for med in allMeds where med.encounter?.id == source.id { med.encounter = target }
         let tags = try context.fetch(FetchDescriptor<ConditionTag>())
@@ -376,11 +354,6 @@ struct ArchiveRepository {
         for exp in expenses where exp.document.map({ docIDs.contains($0.id) }) ?? false {
             exp.encounter = target
         }
-        let todos = try context.fetch(FetchDescriptor<ActionItemRecord>())
-        for todo in todos where todo.sourceDocument.map({ docIDs.contains($0.id) }) ?? false {
-            todo.encounter = target
-            todo.member = member
-        }
         let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
         for med in meds where med.document.map({ docIDs.contains($0.id) }) ?? false {
             med.encounter = target
@@ -436,7 +409,10 @@ struct ArchiveRepository {
     func isReviewComplete(_ doc: MedicalDocument) -> Bool {
         let list = candidates(of: doc)
         guard !list.isEmpty else { return doc.isReady }
-        return list.indices.allSatisfy { doc.confirmedIndices.contains($0) || doc.rejectedIndices.contains($0) }
+        // 旧版待办候选已废弃，不阻塞核对完成状态
+        return list.indices.allSatisfy {
+            list[$0].kind == .actionItem || doc.confirmedIndices.contains($0) || doc.rejectedIndices.contains($0)
+        }
     }
 
     func candidates(of doc: MedicalDocument) -> [ParsedCandidate] {
@@ -449,7 +425,6 @@ struct ArchiveRepository {
         guard list.indices.contains(index) else { return }
         if doc.confirmedIndices.contains(index) || doc.rejectedIndices.contains(index) { return }
         let cand = updated ?? list[index]
-        var scheduledTodo: ActionItemRecord?
 
         switch cand.kind {
         case .documentType:
@@ -522,27 +497,8 @@ struct ArchiveRepository {
                 tag.encounterIDs.append(encID)
             }
         case .actionItem:
-            guard let member = doc.member else { throw RepositoryError.memberRequired }
-            let title = (cand.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !title.isEmpty else { throw RepositoryError.missingValue }
-            let due = cand.dateString.flatMap(Self.parseISODate)
-            let kind = ActionKind(rawValue: cand.actionType ?? "") ?? .followup
-            let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
-            let exists = allTodos.contains {
-                $0.member?.id == member.id && $0.title == title
-                    && $0.dueDate?.medicalDateString == due?.medicalDateString
-            }
-            if !exists {
-                let instructions = (cand.snippet?.contains("注意事项") == true || cand.snippet?.contains("预约时间") == true)
-                    ? cand.snippet : nil
-                let todo = ActionItemRecord(
-                    member: member, title: title, kind: kind, dueDate: due,
-                    encounter: doc.encounter, instructionsText: instructions, sourceDocument: doc,
-                    sourceSnippet: cand.snippet, sourceType: cand.provider
-                )
-                context.insert(todo)
-                scheduledTodo = todo
-            }
+            // 兼容旧版单据中已保存的待办候选：待办功能已移除，不再生成任何记录
+            return
         case .medication:
             guard let member = doc.member else { throw RepositoryError.memberRequired }
             let name = (cand.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -572,7 +528,6 @@ struct ArchiveRepository {
         doc.confirmedIndices.append(index)
         doc.confirmedIndices.sort()
         try Persistence.commit(context)
-        if let scheduledTodo { NotificationService.schedule(for: scheduledTodo) }
     }
 
     @discardableResult
@@ -595,13 +550,12 @@ struct ArchiveRepository {
         return cents
     }
 
-    /// 应用经用户确认的 AI 就诊整理草稿:仅补全空缺字段,指标/用药/费用/待办/疾病按内容幂等去重
+    /// 应用经用户确认的 AI 就诊整理草稿:仅补全空缺字段,指标/用药/费用/疾病按内容幂等去重
     @discardableResult
     func applyEncounterDraft(_ draft: AIEncounterDraft, to encounter: Encounter) throws -> Int {
         guard let member = encounter.member else { return 0 }
         var added = 0
         var touched = false
-        var scheduledTodos: [ActionItemRecord] = []
 
         if encounter.encounterDate == nil, let d = draft.encounter_date.flatMap(Self.parseISODate) {
             encounter.encounterDate = d
@@ -699,33 +653,10 @@ struct ArchiveRepository {
             }
         }
 
-        var allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
-        for t in draft.action_items ?? [] {
-            let title = t.title?.trimmingCharacters(in: .whitespaces) ?? ""
-            guard !title.isEmpty else { continue }
-            let due = t.due_date.flatMap(Self.parseISODate)
-            let dup = allTodos.contains {
-                $0.member?.id == member.id && $0.title == title
-                    && $0.dueDate?.medicalDateString == due?.medicalDateString
-            }
-            if !dup {
-                let todo = ActionItemRecord(
-                    member: member, title: title,
-                    kind: ActionKind(rawValue: t.action_type ?? "") ?? .followup,
-                    dueDate: due, encounter: encounter, sourceType: "ai_confirmed"
-                )
-                context.insert(todo)
-                allTodos.append(todo)
-                scheduledTodos.append(todo)
-                added += 1
-            }
-        }
-
         if touched || added > 0 {
             encounter.sourceType = encounter.sourceType == "manual" ? "mixed" : "ai_confirmed"
         }
         try Persistence.commit(context)
-        for todo in scheduledTodos { NotificationService.schedule(for: todo) }
         return added
     }
 
@@ -883,10 +814,6 @@ struct ArchiveRepository {
             totalCents: 48650, selfPayCents: 17450, insurancePaidCents: 31200,
             reimbursedCents: 31200, status: .reimbursed
         ))
-        context.insert(ActionItemRecord(
-            member: m, title: "3 个月后复查糖化血红蛋白与肾功能", kind: .exam,
-            dueDate: Self.parseISODate("2027-02-20"), encounter: enc
-        ))
         let t1 = try findOrCreateCondition(name: "2型糖尿病")
         let t2 = try findOrCreateCondition(name: "高血压")
         t1.encounterIDs.append(enc.id)
@@ -913,7 +840,6 @@ struct ArchiveRepository {
             context.delete(exp)
         }
         for doc in demoDocs { context.delete(doc) }
-        let notificationIDs = demoMembers.flatMap { $0.actionItems.map(\.id) }
         for m in demoMembers { context.delete(m) }
         let tags = try context.fetch(FetchDescriptor<ConditionTag>())
         for tag in tags {
@@ -921,7 +847,6 @@ struct ArchiveRepository {
             tag.documentIDs.removeAll { demoDocIDs.contains($0) }
         }
         try Persistence.commit(context)
-        for id in notificationIDs { NotificationService.cancel(for: id) }
         for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
             store.delete(storedFileName: stored)
         }

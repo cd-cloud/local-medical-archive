@@ -380,47 +380,80 @@ struct OCRService: Sendable {
 
     private func recognizeSingleCGImage(_ cgImage: CGImage) async throws -> String {
         try Task.checkCancellation()
-        return try await withCheckedThrowingContinuation { continuation in
-            let gate = OCRResumeGate()
-            let request = VNRecognizeTextRequest { request, error in
-                if let error {
-                    gate.resumeOnce { continuation.resume(throwing: error) }
-                    return
+        let requestBox = VisionRequestBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let gate = OCRResumeGate()
+                let request = VNRecognizeTextRequest { request, error in
+                    if let error {
+                        gate.resumeOnce { continuation.resume(throwing: error) }
+                        return
+                    }
+                    let observations = (request.results as? [VNRecognizedTextObservation]) ?? []
+                    let blocks: [OCRTextBlock] = observations.compactMap { obs in
+                        guard let candidate = obs.topCandidates(1).first else { return nil }
+                        let box = obs.boundingBox
+                        return OCRTextBlock(
+                            text: candidate.string.trimmingCharacters(in: .whitespaces),
+                            minX: box.minX, midY: box.midY, height: box.height, width: box.width
+                        )
+                    }
+                    gate.resumeOnce { continuation.resume(returning: Self.reconstructLines(from: blocks)) }
                 }
-                let observations = (request.results as? [VNRecognizedTextObservation]) ?? []
-                let blocks: [OCRTextBlock] = observations.compactMap { obs in
-                    guard let candidate = obs.topCandidates(1).first else { return nil }
-                    let box = obs.boundingBox
-                    return OCRTextBlock(
-                        text: candidate.string.trimmingCharacters(in: .whitespaces),
-                        minX: box.minX, midY: box.midY, height: box.height, width: box.width
-                    )
+                request.recognitionLevel = .accurate
+                request.recognitionLanguages = ["zh-Hans", "en-US"]
+                request.usesLanguageCorrection = true
+                request.customWords = Self.medicalCustomWords
+                if #available(iOS 16.0, *) {
+                    request.revision = VNRecognizeTextRequestRevision3
                 }
-                gate.resumeOnce { continuation.resume(returning: Self.reconstructLines(from: blocks)) }
-            }
-            request.recognitionLevel = .accurate
-            request.recognitionLanguages = ["zh-Hans", "en-US"]
-            request.usesLanguageCorrection = true
-            request.customWords = Self.medicalCustomWords
-            if #available(iOS 16.0, *) {
-                request.revision = VNRecognizeTextRequestRevision3
-            }
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            // 同步 Vision 推理放到专用队列，避免占用 Swift 并发协同线程池；取消时不启动新推理
-            Self.visionQueue.async {
-                do {
-                    try Task.checkCancellation()
-                    try handler.perform([request])
-                } catch {
-                    gate.resumeOnce { continuation.resume(throwing: error) }
+                requestBox.attach(request)
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                // 同步 Vision 推理放到专用队列，避免占用 Swift 并发协同线程池；取消时中断推理
+                Self.visionQueue.async {
+                    do {
+                        try Task.checkCancellation()
+                        try handler.perform([request])
+                    } catch {
+                        gate.resumeOnce { continuation.resume(throwing: error) }
+                    }
                 }
             }
+        } onCancel: {
+            requestBox.cancel()
         }
     }
 
     private static let visionQueue = DispatchQueue(
         label: "com.cdcloud.localmedicalarchive.vision", qos: .userInitiated, attributes: .concurrent
     )
+}
+
+/// 持有当前 Vision 请求，使 Swift Task 取消时能同步调用 VNRequest.cancel() 中断正在执行的 OCR。
+private final class VisionRequestBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var request: VNRecognizeTextRequest?
+    private var cancelled = false
+
+    func attach(_ request: VNRecognizeTextRequest) {
+        lock.lock()
+        if cancelled {
+            lock.unlock()
+            request.cancel()
+            return
+        }
+        self.request = request
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let current = request
+        request = nil
+        lock.unlock()
+        current?.cancel()
+    }
 }
 
 /// 保证 continuation 仅恢复一次（Vision 回调报错与 perform 抛错不会双重 resume 崩溃）。

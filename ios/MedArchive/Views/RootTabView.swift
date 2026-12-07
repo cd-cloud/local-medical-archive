@@ -5,12 +5,12 @@ import UniformTypeIdentifiers
 import VisionKit
 
 enum MoreDestination: Hashable {
-    case conditions, todos, expenses, search, aiOrganize, aiSettings, settings
+    case conditions, expenses, aiOrganize, aiSettings, settings
     case familyMembers, privacyAlerts, backupSettings, externalAIHandoffGuide
 }
 
 enum RecordsDestination: Hashable {
-    case inbox, search, todos, encounter(UUID)
+    case inbox, search, encounter(UUID)
 }
 
 enum RecordsSubTab: String, Hashable {
@@ -46,19 +46,9 @@ final class AppState {
     /// 文档扫描相机打开期间抑制 .inactive 遮罩,避免首次相机权限弹窗打断扫描器启动
     var isScannerActive = false
 
-    func navigateToMore(_ dest: MoreDestination) {
-        selectedTab = .more
-        morePath = [dest]
-    }
-
     func navigateToInbox() {
         selectedTab = .records
         recordsPath = [.inbox]
-    }
-
-    func navigateToRecordsTodos() {
-        selectedTab = .records
-        recordsPath = [.todos]
     }
 
     init() {
@@ -154,7 +144,6 @@ struct RootTabView: View {
                             switch dest {
                             case .inbox: InboxView(member: currentMember).navigationBarHidden(false)
                             case .search: GlobalSearchView(member: currentMember).navigationBarHidden(false)
-                            case .todos: TodosView(member: currentMember).navigationBarHidden(false)
                             case .encounter(let id):
                                 if let enc = allEncounters.first(where: { $0.id == id }) {
                                     EncounterDetailView(encounter: enc)
@@ -170,9 +159,7 @@ struct RootTabView: View {
                         .navigationDestination(for: MoreDestination.self) { dest in
                             switch dest {
                             case .conditions: ConditionsView(member: currentMember)
-                            case .todos: TodosView(member: currentMember).navigationBarHidden(false)
                             case .expenses: ExpensesView(member: currentMember)
-                            case .search: GlobalSearchView(member: currentMember).navigationBarHidden(false)
                             case .aiOrganize: AIBatchOrganizeView(member: currentMember)
                             case .aiSettings: AISettingsPage()
                             case .settings: SettingsView()

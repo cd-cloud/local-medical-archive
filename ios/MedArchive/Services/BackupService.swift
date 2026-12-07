@@ -34,7 +34,6 @@ struct BackupService {
         let conditions = try context.fetch(FetchDescriptor<ConditionTag>())
         let indicators = try context.fetch(FetchDescriptor<IndicatorDefinition>())
         let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
-        let todos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
         let medications = try context.fetch(FetchDescriptor<MedicationRecord>())
 
@@ -80,14 +79,7 @@ struct BackupService {
                              referenceText: o.referenceText, hospitalOrLab: o.hospitalOrLab,
                              sourceSnippet: o.sourceSnippet, sourceType: o.sourceType, isConfirmed: o.isConfirmed)
             },
-            actionItems: todos.compactMap { t in
-                guard let mid = t.member?.id.uuidString else { return nil }
-                return .init(id: t.id.uuidString, memberId: mid, encounterId: t.encounter?.id.uuidString,
-                             documentId: t.sourceDocument?.id.uuidString, actionType: t.kindRaw, title: t.title,
-                             instructionsText: t.instructionsText, dueAt: Self.dateString(t.dueDate),
-                             status: t.isDone ? "done" : (t.isCancelled ? "cancelled" : "pending"),
-                             sourceSnippet: t.sourceSnippet, sourceType: t.sourceType)
-            },
+            actionItems: [],
             expenses: expenses.map { x in
                 .init(id: x.id.uuidString, encounterId: x.encounter?.id.uuidString, documentId: x.document?.id.uuidString,
                       expenseDate: Self.dateString(x.expenseDate), totalAmountCents: x.totalCents,
@@ -189,7 +181,6 @@ struct BackupService {
         let existingConditions = try context.fetch(FetchDescriptor<ConditionTag>())
         let existingIndicators = try context.fetch(FetchDescriptor<IndicatorDefinition>())
         let existingObs = try context.fetch(FetchDescriptor<ObservationRecord>())
-        let existingTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
         let existingExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
         let existingMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
 
@@ -205,14 +196,10 @@ struct BackupService {
         var indMap: [UUID: IndicatorDefinition] = Dictionary(uniqueKeysWithValues: existingIndicators.map { ($0.id, $0) })
         var condMap: [UUID: ConditionTag] = Dictionary(uniqueKeysWithValues: existingConditions.map { ($0.id, $0) })
         let obsIDs = Set(existingObs.map(\.id))
-        let todoIDs = Set(existingTodos.map(\.id))
         let expIDs = Set(existingExpenses.map(\.id))
         let medIDs = Set(existingMeds.map(\.id))
         var obsFP = Set(existingObs.map {
             "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.observedAt.medicalDateString)"
-        })
-        var todoFP = Set(existingTodos.map {
-            "\($0.member?.id.uuidString ?? "")|\($0.title.trimmingCharacters(in: .whitespaces))|\($0.dueDate?.medicalDateString ?? "")"
         })
         var expFP = Set(existingExpenses.compactMap { x -> String? in
             guard let eid = x.encounter?.id else { return nil }
@@ -294,8 +281,11 @@ struct BackupService {
             let fileKey = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
             guard let fileData = files[fileKey] else { throw BackupError.missingOriginal }
             let digest = dto.sha256.isEmpty ? store.sha256(of: fileData) : dto.sha256
-            // 统一按 SHA-256 命名落盘，避免不同备份中同名 report.jpg 互相覆盖或绑定到错误原件
-            let stored = try store.save(data: fileData, originalFileName: dto.originalFilename ?? fileKey).storedFileName
+            // 统一按 SHA-256 命名落盘，扩展名优先取实际归档文件 archiveFile（避免 HEIC 原图转 JPEG 后被错误存成 .heic）
+            let archiveExt = (fileKey as NSString).pathExtension
+            let fallbackName = dto.originalFilename ?? fileKey
+            let nameForStorage = archiveExt.isEmpty ? fallbackName : "original.\(archiveExt)"
+            let stored = try store.save(data: fileData, originalFileName: nameForStorage).storedFileName
             let doc = MedicalDocument(
                 member: dto.memberId.flatMap { memberMap[uuid($0)] }, title: dto.title,
                 storedFileName: stored, originalFileName: dto.originalFilename,
@@ -376,31 +366,7 @@ struct BackupService {
             imported += 1
         }
 
-        var importedTodos: [ActionItemRecord] = []
-        for dto in backup.actionItems {
-            let id = uuid(dto.id)
-            guard !todoIDs.contains(id), let member = memberMap[uuid(dto.memberId)] else { continue }
-            let title = dto.title.trimmingCharacters(in: .whitespaces)
-            guard !title.isEmpty else { continue }
-            let due = Self.parseDate(dto.dueAt)
-            let fp = "\(member.id.uuidString)|\(title)|\(due?.medicalDateString ?? "")"
-            if todoFP.contains(fp) { continue }
-            todoFP.insert(fp)
-            let todo = ActionItemRecord(
-                member: member, title: title, kind: ActionKind(rawValue: dto.actionType) ?? .other,
-                dueDate: due, encounter: dto.encounterId.flatMap { encMap[uuid($0)] },
-                instructionsText: dto.instructionsText,
-                sourceDocument: dto.documentId.flatMap { docMap[uuid($0)] },
-                sourceSnippet: dto.sourceSnippet, sourceType: dto.sourceType
-            )
-            todo.id = id
-            todo.isDone = dto.status == "done"
-            todo.isCancelled = dto.status == "cancelled"
-            context.insert(todo)
-            importedTodos.append(todo)
-            imported += 1
-        }
-
+        // 电脑端旧备份可能带有 actionItems，iOS 已移除待办功能，解码兼容但直接忽略
         for dto in backup.expenses {
             let id = uuid(dto.id)
             guard !expIDs.contains(id) else { continue }
@@ -455,8 +421,6 @@ struct BackupService {
 
         try Persistence.commit(context)
         completed = true
-        // 事务提交成功后再注册本地通知，避免导入回滚留下幽灵提醒
-        for todo in importedTodos { NotificationService.schedule(for: todo) }
         return imported
     }
 

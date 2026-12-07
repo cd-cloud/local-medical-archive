@@ -132,7 +132,6 @@ enum ZipArchive {
         let compSize: Int
         let rawSize: Int
         let localOffset: Int
-        let nextOffset: Int
     }
 
     /// 仅解析 EOCD 与中央目录（不解压任何条目），校验单文件上限、总大小与压缩比，阻断 ZIP 炸弹预分配 OOM。
@@ -192,8 +191,7 @@ enum ZipArchive {
             }
             headers.append(EntryHeader(
                 name: name, method: method, crc: crc,
-                compSize: compSize, rawSize: rawSize, localOffset: Int(localOffset32),
-                nextOffset: nameEnd + Int(extraLen) + Int(commentLen)
+                compSize: compSize, rawSize: rawSize, localOffset: Int(localOffset32)
             ))
             ptr = nameEnd + Int(extraLen) + Int(commentLen)
         }

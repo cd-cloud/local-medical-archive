@@ -222,25 +222,6 @@ struct AppStateTests {
         s2.selectMember(from: [m1])
         #expect(s2.selectedMemberID == m1.id)
     }
-
-    @MainActor
-    @Test func notificationBodyHidesSensitiveDetailByDefaultAndRestoresWhenDisabled() {
-        let key = "medarchive.notifications.hideDetail"
-        let saved = UserDefaults.standard.object(forKey: key)
-        defer {
-            if let saved { UserDefaults.standard.set(saved, forKey: key) }
-            else { UserDefaults.standard.removeObject(forKey: key) }
-        }
-
-        UserDefaults.standard.removeObject(forKey: key)
-        #expect(NotificationService.hideSensitiveDetail)
-        let hidden = NotificationService.notificationBody(member: "妈妈", title: "复查甲状腺")
-        #expect(!hidden.contains("妈妈"))
-        #expect(!hidden.contains("甲状腺"))
-
-        NotificationService.hideSensitiveDetail = false
-        #expect(NotificationService.notificationBody(member: "妈妈", title: "复查甲状腺") == "妈妈：复查甲状腺")
-    }
 }
 
 struct OCRReconstructionTests {
@@ -349,7 +330,7 @@ struct ArchiveRepositoryTests {
         let schema = Schema([
             FamilyMember.self, Encounter.self, MedicalDocument.self,
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self,
+            ExpenseRecord.self, MedicationRecord.self,
         ])
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
@@ -516,7 +497,6 @@ struct ArchiveRepositoryTests {
         let ind = try repo.findOrCreateIndicator(name: "肌酐")
         repo.context.insert(ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 80, encounter: enc))
         repo.context.insert(ExpenseRecord(encounter: enc, totalCents: 1000))
-        repo.context.insert(ActionItemRecord(member: m, title: "复查", encounter: enc))
         let tag = try repo.findOrCreateCondition(name: "高血压")
         tag.encounterIDs.append(enc.id)
         tag.documentIDs.append(doc.id)
@@ -530,7 +510,6 @@ struct ArchiveRepositoryTests {
         #expect(try repo.context.fetch(FetchDescriptor<Encounter>()).isEmpty)
         #expect(try repo.context.fetch(FetchDescriptor<MedicalDocument>()).isEmpty)
         #expect(try repo.context.fetch(FetchDescriptor<ExpenseRecord>()).isEmpty)
-        #expect(try repo.context.fetch(FetchDescriptor<ActionItemRecord>()).isEmpty)
         let remainingObs = try repo.context.fetch(FetchDescriptor<ObservationRecord>())
         #expect(remainingObs.count == 1 && remainingObs[0].member?.id == other.id)
         #expect(tag.encounterIDs.isEmpty && tag.documentIDs.isEmpty)
@@ -585,17 +564,14 @@ struct ArchiveRepositoryTests {
         let obs = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 0.01,
                                     valueText: "<0.01", unit: "mIU/L", document: doc, encounter: enc)
         let exp = ExpenseRecord(encounter: enc, totalCents: 1200, document: doc)
-        let todo = ActionItemRecord(member: m, title: "复查甲功", encounter: enc, sourceDocument: doc)
         repo.context.insert(obs)
         repo.context.insert(exp)
-        repo.context.insert(todo)
         try repo.context.save()
 
         try repo.detachDocumentFromEncounter(doc)
         #expect(doc.encounter == nil)
         #expect(obs.encounter == nil)
         #expect(exp.encounter == nil)
-        #expect(todo.encounter == nil)
 
         // 不等号数值编辑解析保留数值与阈值文本
         let parsedIneq = ObservationValueParser.parse("<0.01")
@@ -635,13 +611,11 @@ struct ArchiveRepositoryTests {
                 .init(name: "白细胞计数", value_numeric: 6.35, value_text: nil, unit: nil, reference_low: 4.0, reference_high: 9.2, flag: nil),
                 .init(name: "尿蛋白", value_numeric: nil, value_text: "阴性", unit: nil, reference_low: nil, reference_high: nil, flag: nil),
             ],
-            expense: .init(total_yuan: "120.00", self_pay_yuan: "40.00", insurance_paid_yuan: "80.00"),
-            action_items: [.init(title: "1个月后复查", action_type: "exam", due_date: "2026-12-20")]
+            expense: .init(total_yuan: "120.00", self_pay_yuan: "40.00", insurance_paid_yuan: "80.00")
         )
         let aiCands = AIService.candidates(from: extraction, provider: "ai:stub")
         #expect(aiCands.filter { $0.kind == .observation }.count == 2)
         #expect(aiCands.first { $0.name == "白细胞计数" }?.unit == "10^9/L")
-        #expect(aiCands.filter { $0.kind == .actionItem }.count == 1)
 
         let ruleCands = [
             ParsedCandidate(kind: .documentType, provider: "swift_rules", documentType: "other"),
@@ -659,8 +633,7 @@ struct ArchiveRepositoryTests {
             summary_text: "定期复查。",
             conditions: ["高脂血症"],
             observations: extraction.observations,
-            expenses: [extraction.expense!],
-            action_items: extraction.action_items
+            expenses: [extraction.expense!]
         )
         let first = try repo.applyEncounterDraft(draft, to: enc)
         #expect(first >= 4)
@@ -669,7 +642,6 @@ struct ArchiveRepositoryTests {
         #expect(enc.diagnosisText == "高脂血症")
         #expect(try repo.context.fetch(FetchDescriptor<ExpenseRecord>()).count == 1)
         #expect(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
-        #expect(try repo.context.fetch(FetchDescriptor<ActionItemRecord>()).count == 1)
         #expect(AIService.stripCodeFences("```json\n{\"a\":1}\n```") == "{\"a\":1}")
     }
 
@@ -711,7 +683,7 @@ struct ArchiveRepositoryTests {
         let draft = try ExternalAIBridgeService.parseEncounterReply(encReply)
         #expect(draft.diagnosis_text == "高脂血症")
 
-        // 同一份草稿内含重复指标/费用/待办时,applyEncounterDraft 应去重只写一次
+        // 同一份草稿内含重复指标/费用时,applyEncounterDraft 应去重只写一次；旧回复中的 action_items 键兼容忽略
         let (container, repo) = try makeRepo()
         defer { withExtendedLifetime(container) {} }
         let member = FamilyMember(displayName: "测试成员")
@@ -720,17 +692,16 @@ struct ArchiveRepositoryTests {
         repo.context.insert(enc)
         try repo.context.save()
         let inserted = try repo.applyEncounterDraft(draft, to: enc)
-        #expect(inserted == 4)
+        #expect(inserted == 3)
         #expect(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).count == 1)
         #expect(try repo.context.fetch(FetchDescriptor<ExpenseRecord>()).count == 1)
-        #expect(try repo.context.fetch(FetchDescriptor<ActionItemRecord>()).count == 1)
 
         #expect(throws: AIConfigError.self) {
             _ = try ExternalAIBridgeService.parseDocumentReply("这不是有效的 JSON 回复")
         }
     }
 
-    @Test func expandedOCRParserHandlesComplexLabsOneSidedRefsBPExpensesTodosAndTiledMerge() {
+    @Test func expandedOCRParserHandlesComplexLabsOneSidedRefsBPExpensesAndTiledMerge() {
         let parser = MedicalTextParser()
         let labOCR = """
         北京协和医院临床检验报告单
@@ -771,8 +742,7 @@ struct ArchiveRepositoryTests {
         let usCands = parser.parse(text: usOCR)
         #expect(usCands.contains { $0.kind == .conditionLink && ($0.name ?? "").contains("甲状腺右叶结节") })
         #expect(usCands.contains { $0.kind == .conditionLink && ($0.name ?? "").contains("脂肪肝") })
-        #expect(usCands.contains { $0.kind == .actionItem && $0.dateString == "2027-01-30" })
-        #expect(usCands.contains { $0.kind == .actionItem && $0.dateString == "2027-01-15" })
+        #expect(!usCands.contains { $0.kind == .actionItem })
 
         let inferOCR = """
         医保结算单
@@ -848,7 +818,7 @@ struct ArchiveRepositoryTests {
             encounter_date: "2026-11-22", hospital: nil, department: nil,
             diagnosis_text: nil, summary_text: nil, conditions: nil,
             observations: [.init(name: "白细胞计数", value_numeric: 6.35, value_text: nil, unit: "10^9/L", reference_low: nil, reference_high: nil, flag: nil)],
-            expenses: nil, action_items: nil
+            expenses: nil
         )
         #expect(try repo.applyEncounterDraft(draft, to: e1) == 1)
         #expect(try repo.applyEncounterDraft(draft, to: e2) == 1)
@@ -1166,7 +1136,7 @@ struct UXWalkthroughRegressionTests {
         let schema = Schema([
             FamilyMember.self, Encounter.self, MedicalDocument.self,
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self,
+            ExpenseRecord.self, MedicationRecord.self,
         ])
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
@@ -1192,7 +1162,7 @@ struct UXWalkthroughRegressionTests {
         #expect(optedIn.isLocked)
     }
 
-    @Test func guidanceSlipExtractsExamAppointmentAndInstructions() {
+    @Test func guidanceSlipClassifiesAsGuidanceWithoutTodoExtraction() {
         let text = """
         北京大学第三医院检查导引单
         姓名：张伟    门诊号：M2026120501
@@ -1208,13 +1178,7 @@ struct UXWalkthroughRegressionTests {
         let cands = MedicalTextParser().parse(text: text)
         #expect(cands.first(where: { $0.kind == .documentType })?.documentType == DocumentKind.guidance.rawValue)
         #expect(cands.first(where: { $0.kind == .date })?.dateString == "2026-12-05")
-        let exam = cands.first(where: { $0.kind == .actionItem })
-        #expect(exam != nil)
-        #expect(exam?.name == "腹部彩超（肝胆胰脾）")
-        #expect(exam?.dateString == "2026-12-08")
-        #expect(exam?.actionType == ActionKind.exam.rawValue)
-        #expect(exam?.snippet?.contains("空腹8小时") == true)
-        #expect(exam?.snippet?.contains("门诊楼3层") == true)
+        #expect(!cands.contains { $0.kind == .actionItem })
     }
 
     @Test func prescriptionExtractsMedicationsDosageAndDrugFee() {
@@ -1355,23 +1319,6 @@ struct UXWalkthroughRegressionTests {
         #expect(EncounterDetailView.abnormalFlag(for: low) == "↓")
     }
 
-    @Test func reminderPromptOnlyForTodayOrFutureAndWhenDisabled() {
-        let saved = NotificationService.isEnabled
-        defer { NotificationService.isEnabled = saved }
-        NotificationService.isEnabled = false
-        let now = ArchiveRepository.parseISODate("2026-12-06")!
-        let past = ArchiveRepository.parseISODate("2023-05-01")!
-        let future = ArchiveRepository.parseISODate("2026-12-08")!
-
-        #expect(!NotificationService.shouldPromptForReminder(dueDate: past, now: now))
-        #expect(NotificationService.shouldPromptForReminder(dueDate: now, now: now))
-        #expect(NotificationService.shouldPromptForReminder(dueDate: future, now: now))
-        #expect(!NotificationService.shouldPromptForReminder(dueDate: nil, now: now))
-
-        NotificationService.isEnabled = true
-        #expect(!NotificationService.shouldPromptForReminder(dueDate: future, now: now))
-    }
-
     @Test func explicitDiagnosisOverrideAndStaticBatchSummaryAreConsistent() throws {
         let (container, repo) = try makeRepo()
         defer { withExtendedLifetime(container) {} }
@@ -1461,16 +1408,6 @@ struct UXWalkthroughRegressionTests {
         #expect(!emptyDraft.hasContent)
         let valid = try ExternalAIBridgeService.parseEncounterReply(#"{"summary_text": "复诊记录"}"#)
         #expect(valid.hasContent)
-    }
-
-    @Test func newTodoInfersCategoryFromTitleWithoutManualPicker() {
-        #expect(TodosView.inferredKind(for: "3 个月后复查糖化血红蛋白") == .exam)
-        #expect(TodosView.inferredKind(for: "下周做腹部彩超") == .exam)
-        #expect(TodosView.inferredKind(for: "取病理报告") == .document)
-        #expect(TodosView.inferredKind(for: "补充住院发票") == .document)
-        #expect(TodosView.inferredKind(for: "提交商保报销材料") == .reimbursement)
-        #expect(TodosView.inferredKind(for: "带老人去门诊看看") == .followup)
-        #expect(TodosView.inferredKind(for: "3个月后复查肾功能并取报告") == .exam)
     }
 
     @Test func incompleteAPIConfigurationFallsBackToExternalHandoffReadiness() {
@@ -1604,8 +1541,6 @@ struct UXWalkthroughRegressionTests {
         let ind = try repo.findOrCreateIndicator(name: "肌酐")
         let manualObs = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 70, document: nil, encounter: enc)
         ctx.insert(manualObs)
-        let manualTodo = ActionItemRecord(member: m, title: "手工待办", encounter: enc, sourceDocument: nil)
-        ctx.insert(manualTodo)
         try Persistence.commit(ctx)
 
         try repo.deleteDocument(doc)
@@ -1616,7 +1551,6 @@ struct UXWalkthroughRegressionTests {
         #expect(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).isEmpty)
         #expect(try ctx.fetch(FetchDescriptor<MedicationRecord>()).isEmpty)
         #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).isEmpty)
-        #expect(try ctx.fetch(FetchDescriptor<ActionItemRecord>()).isEmpty)
         #expect(!tag.encounterIDs.contains(enc.id))
 
         // 即使用户修改了演示成员备注，也能通过 isDemo 清除演示数据及其费用
@@ -1705,7 +1639,7 @@ struct UXWalkthroughRegressionTests {
         #expect(!ZipArchive.containsEncryptedPayload(in: bomb))
 
         // 投递箱毒丸 .json：首次计入失败并清理，第二次不再重复报错
-        let container = try ModelContainer(for: Schema([FamilyMember.self, Encounter.self, MedicalDocument.self, ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self, ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self]), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: Schema([FamilyMember.self, Encounter.self, MedicalDocument.self, ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self, ExpenseRecord.self, MedicationRecord.self]), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         defer { withExtendedLifetime(container) {} }
         container.mainContext.insert(FamilyMember(displayName: "本人"))
         try container.mainContext.save()

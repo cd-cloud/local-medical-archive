@@ -6,13 +6,11 @@ struct GlobalSearchView: View {
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @Query private var observations: [ObservationRecord]
-    @Query private var todos: [ActionItemRecord]
     @Query private var expenses: [ExpenseRecord]
     @Query private var medications: [MedicationRecord]
     @State private var query = ""
     @State private var reviewDoc: MedicalDocument?
     @State private var editingObs: ObservationRecord?
-    @State private var editingTodo: ActionItemRecord?
     @State private var editingExp: ExpenseRecord?
     @State private var editingMed: MedicationRecord?
 
@@ -70,14 +68,6 @@ struct GlobalSearchView: View {
                 || aliases.localizedStandardContains(query)
                 || (obs.valueText ?? "").localizedStandardContains(query)
                 || (obs.hospitalOrLab ?? "").localizedStandardContains(query)
-        }
-    }
-    private var matchedTodos: [ActionItemRecord] {
-        guard !query.isEmpty else { return [] }
-        return todos.filter { t in
-            guard t.member?.id == member?.id else { return false }
-            return t.title.localizedStandardContains(query)
-                || (t.instructionsText ?? "").localizedStandardContains(query)
         }
     }
     private var matchedExpenses: [ExpenseRecord] {
@@ -157,22 +147,6 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            if !matchedTodos.isEmpty {
-                Section("待办事项(\(matchedTodos.count))") {
-                    ForEach(matchedTodos) { t in
-                        Button { editingTodo = t } label: {
-                            HStack {
-                                BadgeView(text: t.kind.label, tint: t.isOverdue ? .red : AppTheme.secondary)
-                                Text(t.title).font(.subheadline).foregroundStyle(AppTheme.ink).lineLimit(1)
-                                Spacer()
-                                if let due = t.dueDate {
-                                    Text(due.medicalDateString).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             if !matchedMedications.isEmpty {
                 Section("用药记录(\(matchedMedications.count))") {
                     ForEach(matchedMedications) { med in
@@ -211,11 +185,11 @@ struct GlobalSearchView: View {
                 ContentUnavailableView(
                     "搜索本机病历",
                     systemImage: "magnifyingglass",
-                    description: Text("可搜医院（如北医三院）、药名、指标、待办和费用")
+                    description: Text("可搜医院（如北医三院）、药名、指标和费用")
                 )
                 .listRowBackground(Color.clear)
             } else if matchedEncounters.isEmpty && matchedDocs.isEmpty
-                && matchedObservations.isEmpty && matchedTodos.isEmpty && matchedExpenses.isEmpty && matchedMedications.isEmpty {
+                && matchedObservations.isEmpty && matchedExpenses.isEmpty && matchedMedications.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
         }
@@ -223,10 +197,9 @@ struct GlobalSearchView: View {
         .navigationTitle("统一搜索")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "医院、药名、指标、待办、费用")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "医院、药名、指标、费用")
         .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
         .sheet(item: $editingObs) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }
-        .sheet(item: $editingTodo) { todo in TodoEditSheet(todo: todo) { editingTodo = nil } }
         .sheet(item: $editingExp) { exp in ExpenseEditSheet(exp: exp) { editingExp = nil } }
         .sheet(item: $editingMed) { med in
             if let m = med.member {

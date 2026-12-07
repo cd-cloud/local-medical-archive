@@ -213,10 +213,11 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["爸爸 的档案"].waitForExistence(timeout: 5))
     }
 
-    func testConditionDetailTodoAndExpenseEditFlows() {
+    func testConditionDetailAndExpenseEditFlows() {
         let app = launchApp(extraArgs: ["-DemoMode"])
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["待办事项"].exists, "待办功能已移除,「我的」不再显示待办入口")
         let condEntry = app.buttons["疾病档案"]
         XCTAssertTrue(condEntry.waitForExistence(timeout: 3))
 
@@ -233,15 +234,7 @@ final class MedArchiveUITests: XCTestCase {
         app.navigationBars.buttons["疾病档案"].tap()
         app.navigationBars.buttons["我的"].tap()
 
-        // 2. 待办点击可编辑
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '待办事项'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["待办事项"].waitForExistence(timeout: 3))
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '3 个月后复查糖化血红蛋白'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["编辑待办"].waitForExistence(timeout: 3))
-        app.buttons["取消"].tap()
-        app.navigationBars.buttons["我的"].tap()
-
-        // 3. 费用汇总与编辑医保/报销
+        // 2. 费用汇总与编辑医保/报销
         app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["合计汇总"].waitForExistence(timeout: 3))
@@ -251,14 +244,14 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["取消"].tap()
     }
 
-    func testDynamicTodoBannerEncounterDetailAndSearchOnRecordsTab() {
+    func testInboxBannerEncounterDetailAndSearchOnRecordsTab() {
         let app = launchApp(extraArgs: ["-DemoMode"])
 
-        // 1. 有待办时顶部出现轻量动态提醒条，点进待办后返回应直接回到病历页（不跨 Tab 掉进「我的」）
-        let todoBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '复查糖化血红蛋白'")).firstMatch
-        XCTAssertTrue(todoBanner.waitForExistence(timeout: 3))
-        todoBanner.tap()
-        XCTAssertTrue(app.navigationBars["待办事项"].waitForExistence(timeout: 3))
+        // 1. 有待整理单据时顶部出现轻量动态提醒条，点进待整理后返回应直接回到病历页
+        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch
+        XCTAssertTrue(inboxBanner.waitForExistence(timeout: 3))
+        inboxBanner.tap()
+        XCTAssertTrue(app.navigationBars["待整理单据"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["tab_add"].exists, "进入二级页时底部三格导航栏应自动隐藏")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 

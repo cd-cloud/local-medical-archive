@@ -77,7 +77,7 @@ struct BackupAndShareTests {
         let schema = Schema([
             FamilyMember.self, Encounter.self, MedicalDocument.self,
             ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self,
+            ExpenseRecord.self, MedicationRecord.self,
         ])
         return try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
@@ -151,14 +151,12 @@ struct BackupAndShareTests {
         let members = try container.mainContext.fetch(FetchDescriptor<FamilyMember>())
         let obs = try container.mainContext.fetch(FetchDescriptor<ObservationRecord>())
         let exp = try container.mainContext.fetch(FetchDescriptor<ExpenseRecord>())
-        let todos = try container.mainContext.fetch(FetchDescriptor<ActionItemRecord>())
         let docs = try container.mainContext.fetch(FetchDescriptor<MedicalDocument>())
         let meds = try container.mainContext.fetch(FetchDescriptor<MedicationRecord>())
         #expect(members.contains { $0.displayName == "妈妈" && $0.birthYear == 1958 })
         #expect(members.contains { $0.displayName == "爸爸" })
         #expect(obs.contains { $0.valueNumeric == 69.0 })
         #expect(exp.contains { $0.totalCents == 48650 && $0.selfPayCents == 17450 })
-        #expect(todos.contains { $0.title.contains("AI建议") })
         #expect(docs.count == 5)
         #expect(meds.contains { $0.drugName == "盐酸二甲双胍缓释片" && $0.dosage == "0.5g" })
     }

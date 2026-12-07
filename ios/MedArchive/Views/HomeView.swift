@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 极简聚焦主屏（「病历」Tab）：
 /// 顶部像短视频 App 一样极简：左成员切换 · 中「看病 | 指标」轻切 · 右搜索；
-/// 无数据时只给一个清晰引导行动；有数据时仅在有待办/待整理单据时出现动态提醒条，其余空间留给干净的病历时间线。
+/// 无数据时只给一个清晰引导行动；有数据时仅在有待整理单据时出现动态提醒条，其余空间留给干净的病历时间线。
 struct HomeView: View {
     let member: FamilyMember?
     var onAddMember: (() -> Void)? = nil
@@ -13,7 +13,6 @@ struct HomeView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query private var documents: [MedicalDocument]
     @Query private var encounters: [Encounter]
-    @Query private var todos: [ActionItemRecord]
     @Query private var observations: [ObservationRecord]
 
     @State private var showManualEncounter = false
@@ -33,11 +32,6 @@ struct HomeView: View {
 
     private var inboxCount: Int {
         documents.filter { $0.encounter == nil && ($0.member?.id == member?.id) }.count
-    }
-
-    private var pendingTodos: [ActionItemRecord] {
-        todos.filter { $0.member?.id == member?.id && !$0.isDone && !$0.isCancelled }
-            .sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
     }
 
     private func abnormalCount(for enc: Encounter) -> Int {
@@ -179,7 +173,7 @@ struct HomeView: View {
     private var encountersFeed: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if memberEncounters.isEmpty && inboxCount == 0 && pendingTodos.isEmpty {
+                if memberEncounters.isEmpty && inboxCount == 0 {
                     freshEmptyHero
                     Button { showManualEncounter = true } label: {
                         Label("没有单据？记一次看病", systemImage: "calendar.badge.plus")
@@ -212,41 +206,6 @@ struct HomeView: View {
                             .padding(14)
                             .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.orange.opacity(0.3)))
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if let nextTodo = pendingTodos.first {
-                        Button {
-                            state.navigateToRecordsTodos()
-                        } label: {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 10) {
-                                    todoLeadingIcon(nextTodo)
-                                    Text(nextTodo.title)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(AppTheme.ink)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 4)
-                                    todoTrailingMeta(nextTodo, count: pendingTodos.count)
-                                }
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(spacing: 10) {
-                                        todoLeadingIcon(nextTodo)
-                                        Text(nextTodo.title)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(AppTheme.ink)
-                                            .lineLimit(2)
-                                    }
-                                    HStack(spacing: 8) {
-                                        Spacer(minLength: 0)
-                                        todoTrailingMeta(nextTodo, count: pendingTodos.count)
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 11)
-                            .appCardBackground(cornerRadius: 12)
                         }
                         .buttonStyle(.plain)
                     }
@@ -446,49 +405,6 @@ struct HomeView: View {
         }
     }
 
-    private func todoLeadingIcon(_ todo: ActionItemRecord) -> some View {
-        Image(systemName: todo.isOverdue ? "bell.badge.fill" : "bell.fill")
-            .font(.subheadline)
-            .foregroundStyle(todo.isOverdue ? .red : AppTheme.primary)
-    }
-
-    @ViewBuilder
-    private func todoTrailingMeta(_ todo: ActionItemRecord, count: Int) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            HStack(spacing: 6) {
-                if let due = todo.dueDate {
-                    Text(due.medicalDateString)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(todo.isOverdue ? .red : AppTheme.secondary)
-                        .lineLimit(1)
-                }
-                if count > 1 {
-                    BadgeView(text: "共\(count)项", tint: todo.isOverdue ? .red : AppTheme.primary)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(AppTheme.secondary)
-            }
-        } else {
-            HStack(spacing: 8) {
-                if let due = todo.dueDate {
-                    Text(due.medicalDateString)
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(todo.isOverdue ? .red : AppTheme.secondary)
-                        .fixedSize()
-                }
-                if count > 1 {
-                    BadgeView(text: "共\(count)项", tint: todo.isOverdue ? .red : AppTheme.primary)
-                        .fixedSize()
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundStyle(AppTheme.secondary)
-            }
-        }
-    }
 }
 
 struct SectionCard<Content: View>: View {

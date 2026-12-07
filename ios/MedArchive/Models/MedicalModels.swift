@@ -13,7 +13,6 @@ final class FamilyMember {
     @Relationship(deleteRule: .cascade, inverse: \Encounter.member) var encounters: [Encounter] = []
     @Relationship(deleteRule: .nullify, inverse: \MedicalDocument.member) var documents: [MedicalDocument] = []
     @Relationship(deleteRule: .cascade, inverse: \ObservationRecord.member) var observations: [ObservationRecord] = []
-    @Relationship(deleteRule: .cascade, inverse: \ActionItemRecord.member) var actionItems: [ActionItemRecord] = []
     @Relationship(deleteRule: .cascade, inverse: \MedicationRecord.member) var medications: [MedicationRecord] = []
 
     init(displayName: String, birthYear: Int? = nil, notes: String? = nil) {
@@ -181,51 +180,6 @@ final class ObservationRecord {
         self.sourceSnippet = sourceSnippet
         self.sourceType = sourceType
         self.isConfirmed = isConfirmed
-        self.createdAt = Date()
-    }
-}
-
-@Model
-final class ActionItemRecord {
-    @Attribute(.unique) var id: UUID
-    var member: FamilyMember?
-    var encounter: Encounter?
-    var sourceDocument: MedicalDocument?
-    var kindRaw: String
-    var title: String
-    var instructionsText: String?
-    var dueDate: Date?
-    var isDone: Bool
-    var isCancelled: Bool
-    var sourceSnippet: String?
-    var sourceType: String
-    var createdAt: Date
-
-    var kind: ActionKind {
-        get { ActionKind(rawValue: kindRaw) ?? .other }
-        set { kindRaw = newValue.rawValue }
-    }
-
-    var isOverdue: Bool {
-        guard !isDone, !isCancelled, let dueDate else { return false }
-        return Calendar.current.startOfDay(for: dueDate) < Calendar.current.startOfDay(for: Date())
-    }
-
-    init(member: FamilyMember, title: String, kind: ActionKind = .followup,
-         dueDate: Date? = nil, encounter: Encounter? = nil, instructionsText: String? = nil,
-         sourceDocument: MedicalDocument? = nil, sourceSnippet: String? = nil, sourceType: String = "manual") {
-        self.id = UUID()
-        self.member = member
-        self.title = title
-        self.kindRaw = kind.rawValue
-        self.dueDate = dueDate
-        self.encounter = encounter
-        self.instructionsText = instructionsText
-        self.sourceDocument = sourceDocument
-        self.sourceSnippet = sourceSnippet
-        self.sourceType = sourceType
-        self.isDone = false
-        self.isCancelled = false
         self.createdAt = Date()
     }
 }

@@ -9,7 +9,7 @@ struct SettingsView: View {
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @State private var showClearDemoConfirm = false
 
-    private var hasDemo: Bool { members.contains { $0.notes == "虚构演示数据" } }
+    private var hasDemo: Bool { members.contains { $0.isDemo || $0.notes == "虚构演示数据" } }
 
     var body: some View {
         List {
@@ -35,7 +35,7 @@ struct SettingsView: View {
                 }
 
                 NavigationLink(value: MoreDestination.privacyAlerts) {
-                    Label("隐私锁与提醒", systemImage: "lock.shield")
+                    Label("隐私锁", systemImage: "lock.shield")
                 }
 
                 NavigationLink(value: MoreDestination.backupSettings) {
@@ -189,11 +189,8 @@ struct ExternalAIHandoffGuideView: View {
 }
 
 struct PrivacyAndAlertsSettingsView: View {
-    @Environment(\.modelContext) private var context
     @Environment(AppLockService.self) private var lockService
     @Environment(AppState.self) private var state
-    @State private var notifyEnabled = NotificationService.isEnabled
-    @State private var hideNotifyDetail = NotificationService.hideSensitiveDetail
 
     var body: some View {
         Form {
@@ -211,38 +208,13 @@ struct PrivacyAndAlertsSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-                Toggle("待办到期当天上午 9 点本地提醒", isOn: Binding(
-                    get: { notifyEnabled },
-                    set: { newVal in
-                        if newVal {
-                            Task {
-                                let granted = await NotificationService.requestAuthorization()
-                                notifyEnabled = granted
-                                if granted { NotificationService.rescheduleAll(context: context) }
-                            }
-                        } else {
-                            NotificationService.isEnabled = false
-                            notifyEnabled = false
-                            NotificationService.cancelAll()
-                        }
-                    }
-                ))
-                Toggle("锁屏通知隐藏病情详情", isOn: Binding(
-                    get: { hideNotifyDetail },
-                    set: { newVal in
-                        NotificationService.hideSensitiveDetail = newVal
-                        hideNotifyDetail = newVal
-                        NotificationService.rescheduleAll(context: context)
-                    }
-                ))
-                .disabled(!notifyEnabled)
                 Link("打开系统权限设置", destination: URL(string: UIApplication.openSettingsURLString)!)
             } footer: {
-                Text("原件与结构化数据默认保存在本机；主动使用外部 AI 时，确认的脱敏文本会发往所选服务，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK，默认不在锁屏通知中显示成员姓名与病情。从相册选图使用系统选择器，无需授予完整相册权限。")
+                Text("原件与结构化数据默认保存在本机，锁屏时由 iOS 完整数据保护加密；无统计或广告 SDK，不申请通知或完整相册权限；主动使用外部 AI 时，仅发送你确认的脱敏文本。")
             }
         }
         .appListBackground()
-        .navigationTitle("隐私锁与提醒")
+        .navigationTitle("隐私锁")
         .navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -475,7 +447,7 @@ struct AISettingsSection: View {
                     .foregroundStyle(AppTheme.ink)
             }
         } footer: {
-            Text("不配置 Key 时，点单据核对页的「AI 帮我重读」即可用手机里的 AI App 帮看。配置 API 后仅发送识别文字，所有结果仍需你核对确认。")
+            Text("配置 API 后仅发送脱敏后的识别文字，所有结果仍需你核对确认；不配置 Key 时，可在单据核对页点「AI 帮我重读」选择下方的免 Key 手机 AI 帮看（实验）。")
         }
     }
 
@@ -528,7 +500,7 @@ struct MemberEditSheet: View {
     @State private var showDeleteConfirm = false
 
     private var recordCount: Int {
-        member.documents.count + member.encounters.count + member.observations.count + member.actionItems.count
+        member.documents.count + member.encounters.count + member.observations.count + member.medications.count
     }
 
     init(member: FamilyMember, onDone: @escaping () -> Void) {
