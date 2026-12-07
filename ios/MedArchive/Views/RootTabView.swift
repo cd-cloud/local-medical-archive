@@ -6,6 +6,7 @@ import VisionKit
 
 enum MoreDestination: Hashable {
     case conditions, todos, expenses, search, aiOrganize, aiSettings, settings
+    case familyMembers, privacyAlerts, backupSettings, externalAIHandoffGuide
 }
 
 enum RecordsDestination: Hashable {
@@ -42,12 +43,8 @@ final class AppState {
     var autoReviewDocID: UUID?
     var pendingReviewBatchIDs: [UUID] = []
     var pendingBackupURL: URL?
-    var screenshotCandidates: [ScreenshotCandidate] = []
-    var lastExternalImportAt: Date?
-    /// 文档扫描相机打开期间抑制 .inactive 遮罩与锁定,避免首次相机权限弹窗打断扫描器启动
+    /// 文档扫描相机打开期间抑制 .inactive 遮罩,避免首次相机权限弹窗打断扫描器启动
     var isScannerActive = false
-    /// 免 Key AI App 接力窗口打开期间抑制微信截图感知弹窗,避免从 Kimi/ChatGPT 切回时被打断
-    var isExternalAIAssistActive = false
 
     func navigateToMore(_ dest: MoreDestination) {
         selectedTab = .more
@@ -94,10 +91,9 @@ private extension Array {
 }
 
 /// 极简三格根容器：底部只有「病历 | + 录入 | 我的」。
-/// 任何来源导入的单据（底部 + / 微信截图感知 / 系统分享）均在此统一弹出核对 → 归档两步直达流程。
+/// 任何来源导入的单据（底部 + / 系统分享扩展 / 备份包）均在此统一弹出核对 → 归档两步直达流程。
 struct RootTabView: View {
     @Environment(\.modelContext) private var context
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppState.self) private var state
     @Environment(AppLockService.self) private var lockService
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
@@ -105,15 +101,13 @@ struct RootTabView: View {
     @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
 
     private enum PendingCaptureAction {
-        case scan, photos, pdf, visit, screenshotSense
+        case scan, photos, pdf, visit
     }
 
     @State private var showOnboarding = false
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
-    @State private var screenshotCheckTask: Task<Void, Never>?
-    @State private var showScreenshotSenseIntro = false
 
     // 全局录入（拍照 / 相册 / PDF）与统一两步核对归档流程
     @State private var pendingCaptureAction: PendingCaptureAction?
@@ -182,6 +176,10 @@ struct RootTabView: View {
                             case .aiOrganize: AIBatchOrganizeView(member: currentMember)
                             case .aiSettings: AISettingsPage()
                             case .settings: SettingsView()
+                            case .familyMembers: FamilyMembersSettingsView()
+                            case .privacyAlerts: PrivacyAndAlertsSettingsView()
+                            case .backupSettings: BackupSettingsView()
+                            case .externalAIHandoffGuide: ExternalAIHandoffGuideView()
                             }
                         }
                 }
@@ -220,16 +218,10 @@ struct RootTabView: View {
         }
         .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
         .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                detectScreenshotsIfNeeded()
-            }
-        }
         .onChange(of: lockService.isLocked) { _, isLocked in
             if !isLocked {
                 handleIncomingBackupIfNeeded()
                 consumeAutoReviewIfNeeded()
-                detectScreenshotsIfNeeded()
             }
         }
         .onChange(of: showOnboarding) { _, showing in
@@ -262,13 +254,10 @@ struct RootTabView: View {
                     showFileImporter = true
                 case .visit:
                     showManualEncounter = true
-                case .screenshotSense:
-                    showScreenshotSenseIntro = true
                 }
             }) {
                 QuickCaptureSheet(
                     memberName: currentMember?.displayName ?? "",
-                    screenshotSenseActive: ScreenshotSenseService.isEnabled && ScreenshotSenseService.isPhotoAccessGranted(),
                     onScan: {
                         pendingCaptureAction = .scan
                         state.showCaptureSheet = false
@@ -283,10 +272,6 @@ struct RootTabView: View {
                     },
                     onManualVisit: {
                         pendingCaptureAction = .visit
-                        state.showCaptureSheet = false
-                    },
-                    onScreenshotSense: {
-                        pendingCaptureAction = .screenshotSense
                         state.showCaptureSheet = false
                     }
                 )
@@ -385,23 +370,6 @@ struct RootTabView: View {
                     )
                 }
             }
-            .sheet(isPresented: Binding(
-                get: { !state.screenshotCandidates.isEmpty && !showOnboarding && !lockService.isLocked },
-                set: { newValue in
-                    if !newValue {
-                        ScreenshotSenseService.markSeen(state.screenshotCandidates.map(\.id))
-                        state.screenshotCandidates = []
-                    }
-                }
-            )) {
-                ScreenshotImportSheet(
-                    candidates: state.screenshotCandidates,
-                    defaultMember: currentMember,
-                    onDismiss: { state.screenshotCandidates = [] }
-                )
-                .environment(\.modelContext, context)
-                .presentationDetents([.medium, .large])
-            }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingSheet(isInitial: true, onCreated: { m in
                     state.selectedMemberID = m.id
@@ -415,26 +383,6 @@ struct RootTabView: View {
                     state.showAddMember = false
                 }, onDone: { state.showAddMember = false })
                 .environment(\.modelContext, context)
-            }
-            .sheet(isPresented: $showScreenshotSenseIntro) {
-                ScreenshotSenseIntroSheet(
-                    onEnable: {
-                        ScreenshotSenseService.isEnabled = true
-                        showScreenshotSenseIntro = false
-                        Task { @MainActor in
-                            let granted = await ScreenshotSenseService.requestAccessIfNeeded()
-                            if granted {
-                                detectScreenshotsIfNeeded()
-                            } else {
-                                state.toastMessage = "未获得照片访问权限，可稍后在系统设置中开启"
-                            }
-                        }
-                    },
-                    onDecline: {
-                        showScreenshotSenseIntro = false
-                    }
-                )
-                .presentationDetents([.medium])
             }
             .alert("导入备份包", isPresented: $showImportPasswordAlert) {
                 SecureField("备份密码", text: $importPassword)
@@ -577,9 +525,6 @@ struct RootTabView: View {
     private func handleIncomingBackupIfNeeded() {
         guard let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
         state.pendingBackupURL = nil
-        state.lastExternalImportAt = Date()
-        screenshotCheckTask?.cancel()
-        state.screenshotCandidates = []
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: url) else {
@@ -617,39 +562,6 @@ struct RootTabView: View {
         #endif
         if members.isEmpty {
             showOnboarding = true
-        }
-    }
-
-    /// 仅在用户已开启并授权照片访问后,切回前台时静默检测最近 5 分钟的新截图;未授权时不主动弹窗打扰。
-    private func detectScreenshotsIfNeeded() {
-        guard scenePhase == .active,
-              !lockService.isLocked,
-              !showOnboarding,
-              !state.showAddMember,
-              !state.isExternalAIAssistActive,
-              !showScreenshotSenseIntro,
-              !members.isEmpty,
-              state.pendingBackupURL == nil,
-              pendingImportData == nil,
-              state.autoReviewDocID == nil,
-              reviewSession == nil,
-              state.screenshotCandidates.isEmpty else { return }
-        if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
-            return
-        }
-        screenshotCheckTask?.cancel()
-        screenshotCheckTask = Task { @MainActor in
-            let found = await ScreenshotSenseService.fetchUnseenRecentScreenshots(
-                requestPermission: false
-            )
-            guard !Task.isCancelled, !found.isEmpty else { return }
-            guard !showOnboarding, !lockService.isLocked, !state.isExternalAIAssistActive,
-                  state.pendingBackupURL == nil,
-                  state.autoReviewDocID == nil, reviewSession == nil, state.screenshotCandidates.isEmpty else { return }
-            if let lastImport = state.lastExternalImportAt, Date().timeIntervalSince(lastImport) < 5 {
-                return
-            }
-            state.screenshotCandidates = found
         }
     }
 }
@@ -736,12 +648,10 @@ struct MinimalBottomBar: View {
 /// 点击中间「+」弹出的傻瓜式录入面板：1 个超大主按钮（拍照）+ 2 个轻量按钮（相册 / PDF）
 struct QuickCaptureSheet: View {
     let memberName: String
-    let screenshotSenseActive: Bool
     let onScan: () -> Void
     let onPhotos: () -> Void
     let onPDF: () -> Void
     let onManualVisit: () -> Void
-    let onScreenshotSense: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -827,23 +737,11 @@ struct QuickCaptureSheet: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("add_manual_visit")
 
-            if screenshotSenseActive {
-                Label("微信截图自动导入已开启，也可在微信里直接转发报告", systemImage: "checkmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 2)
-            } else {
-                Button(action: onScreenshotSense) {
-                    Label("自动导入微信截图（可选，点这里开启）", systemImage: "camera.viewfinder")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.plain)
+            Text("从相册选图无需授予完整相册权限；也可在微信或「文件」中直接分享报告到本 App")
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondary)
+                .multilineTextAlignment(.center)
                 .padding(.top, 2)
-                .accessibilityIdentifier("enable_screenshot_sense")
-            }
 
             Spacer(minLength: 0)
         }
@@ -851,66 +749,6 @@ struct QuickCaptureSheet: View {
         .padding(.bottom, 20)
         }
         .background(AppTheme.bg)
-    }
-}
-
-/// 截图感知首次开启前的说明卡片:先讲清楚用途与隐私,再触发系统照片权限弹窗
-struct ScreenshotSenseIntroSheet: View {
-    let onEnable: () -> Void
-    let onDecline: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 12) {
-                    Image(systemName: "rectangle.stack.badge.plus")
-                        .font(.system(size: 36))
-                        .foregroundStyle(AppTheme.primary)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("一键导入微信报告截图")
-                            .font(.headline)
-                        Text("纯本机检测 · 不上传任何图片")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
-                    }
-                }
-                .padding(.top, 8)
-
-                Text("在微信小程序或公众号看到医院报告时，直接手机截图并切回本 App，即可自动弹出刚截取的图片，一键识别归档。")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.ink)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("仅检查最近 5 分钟内新增的系统截图", systemImage: "clock")
-                    Label("需要访问「照片」权限，可随时在设置中关闭", systemImage: "photo.on.rectangle")
-                    Label("相机权限会在点击「拍照扫描」时申请；通知权限会在开启「待办提醒」时申请", systemImage: "bell")
-                }
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondary)
-
-                Spacer()
-
-                VStack(spacing: 10) {
-                    Button("开启截图感知并授权") { onEnable() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(AppTheme.primary)
-                        .frame(maxWidth: .infinity)
-                        .controlSize(.large)
-                    Button("暂不开启") { onDecline() }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AppTheme.secondary)
-                }
-            }
-            .padding(20)
-            .background(AppTheme.bg)
-            .navigationTitle("截图导入")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭", action: onDecline)
-                }
-            }
-        }
     }
 }
 

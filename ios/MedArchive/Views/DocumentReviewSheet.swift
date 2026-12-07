@@ -54,6 +54,8 @@ struct DocumentReviewSheet: View {
     @State private var aiExtracting = false
     @State private var autoAIAttempted = Set<UUID>()
     @State private var showExternalAI = false
+    @State private var showAIChoice = false
+    @State private var showAISettingsSheet = false
     @State private var previewTab: PreviewTab?
     @State private var needsReminderPrompt = false
 
@@ -256,7 +258,7 @@ struct DocumentReviewSheet: View {
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(analyzing || aiExtracting)
-                                    .accessibilityHint(AISettingsStore.shared.isAPIReady ? "用已配置的 AI 模型补充提取" : "无需密钥，隐私打码后交给你手机里的 AI App 帮看")
+                                    .accessibilityHint(AISettingsStore.shared.isAPIReady ? "用已配置的 AI 模型补充提取" : "未配置 API，可选择配置 API 或使用免 Key 手机 AI 帮看")
                                     .accessibilityIdentifier("ai_reread_button")
                                 }
 
@@ -398,6 +400,16 @@ struct DocumentReviewSheet: View {
             .sheet(item: $previewTab) { tab in
                 DocumentComparePreview(doc: doc, initialTab: tab)
             }
+            .confirmationDialog("AI 辅助识别", isPresented: $showAIChoice, titleVisibility: .visible) {
+                Button("配置 AI API（推荐，一键自动识别）") { showAISettingsSheet = true }
+                Button("免 Key 手机 AI App 帮看（实验，需手动复制粘贴）") { showExternalAI = true }
+                Button("取消", role: .cancel) {}
+            }
+            .sheet(isPresented: $showAISettingsSheet) {
+                NavigationStack {
+                    AISettingsPage(showsBatchOrganizeLink: false)
+                }
+            }
             .sheet(isPresented: $showExternalAI) {
                 ExternalAIAssistSheet(
                     reviewText: ExternalAIBridgeService.reviewableDocumentText(ocrText: currentDoc.ocrText ?? ""),
@@ -437,7 +449,7 @@ struct DocumentReviewSheet: View {
         if AISettingsStore.shared.isAPIReady {
             runAIExtraction()
         } else {
-            showExternalAI = true
+            showAIChoice = true
         }
     }
 

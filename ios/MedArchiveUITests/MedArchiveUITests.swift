@@ -4,7 +4,7 @@ import XCTest
 final class MedArchiveUITests: XCTestCase {
     private func launchApp(extraArgs: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock", "-DisableCoachMark"] + extraArgs
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark"] + extraArgs
         app.launch()
         return app
     }
@@ -64,7 +64,7 @@ final class MedArchiveUITests: XCTestCase {
     func testEmptyHeroSingleCTAAndSmartInputSuggestions() {
         let app = launchApp()
         app.terminate()
-        app.launchArguments = ["-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock", "-ResetOnboardingState"]
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-ResetOnboardingState"]
         app.launch()
 
         let skip = app.buttons["onboarding_skip"]
@@ -129,7 +129,7 @@ final class MedArchiveUITests: XCTestCase {
 
     func testDemoModeShowsActionableInboxAndTrendWithoutBubble() {
         let app = XCUIApplication()
-        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableScreenshotSense", "-DisableAppLock"]
+        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableAppLock"]
         app.launch()
 
         // 演示数据包含 1 份已归档单据与 1 份待整理单据,首页不再弹悬浮气泡或重复手动建档按钮
@@ -148,7 +148,7 @@ final class MedArchiveUITests: XCTestCase {
     func testMinimalThreeSlotNavigationAndQuickCaptureSheet() {
         let app = launchApp(extraArgs: ["-DemoMode"])
 
-        // 1. 底部中间「+」弹出极简录入卡片,截图感知在底部按需开启
+        // 1. 底部中间「+」弹出极简录入卡片（拍照 / 相册 / PDF / 记一次看病）
         let addBtn = app.buttons["tab_add"]
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
         addBtn.tap()
@@ -157,7 +157,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["从相册选图"].exists)
         XCTAssertTrue(app.buttons["导入 PDF"].exists)
         XCTAssertTrue(app.buttons["add_manual_visit"].exists)
-        XCTAssertTrue(app.buttons["enable_screenshot_sense"].exists)
+        XCTAssertFalse(app.buttons["enable_screenshot_sense"].exists, "截图感知已移除,不再索取完整相册权限")
         // 等待半屏卡片完全展开后再下滑关闭
         dismissSheetIfNeeded(app, title: "添加就诊或单据")
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
@@ -281,7 +281,7 @@ final class MedArchiveUITests: XCTestCase {
     func testPrivacyOverlayCoversPresentedSheetWhenBackgrounded() {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-DemoMode", "-InMemoryStore", "-DisableScreenshotSense", "-DisableCoachMark",
+            "-DemoMode", "-InMemoryStore", "-DisableCoachMark",
             "-UITestStartUnlockedThenHoldLock", "-medarchive.applock.enabled", "YES",
         ]
         app.launch()
@@ -306,7 +306,7 @@ final class MedArchiveUITests: XCTestCase {
 
     func testFreshInstallDefaultDoesNotLockOutNewUser() {
         let app = XCUIApplication()
-        app.launchArguments = ["-DisableScreenshotSense"]
+        app.launchArguments = ["-InMemoryStore"]
         app.launch()
 
         XCTAssertFalse(app.otherElements["app_lock_screen"].waitForExistence(timeout: 2),
@@ -353,6 +353,18 @@ final class MedArchiveUITests: XCTestCase {
         manualAdd.tap()
         XCTAssertTrue(app.buttons["补一条检验指标"].waitForExistence(timeout: 2), "点手动补一条应能展开补充菜单")
         app.navigationBars["核对单据"].tap()
+
+        if !app.buttons["ai_reread_button"].isHittable { app.collectionViews.firstMatch.swipeDown() }
+        app.buttons["ai_reread_button"].tap()
+        XCTAssertTrue(app.buttons["配置 AI API（推荐，一键自动识别）"].waitForExistence(timeout: 2),
+                      "未配置 API 时优先引导配置 API")
+        let externalOption = app.buttons["免 Key 手机 AI App 帮看（实验，需手动复制粘贴）"]
+        XCTAssertTrue(externalOption.exists, "免 Key 手机 AI 接力降级为次选实验入口")
+        externalOption.tap()
+        XCTAssertTrue(app.navigationBars["用手机 AI App 帮看"].waitForExistence(timeout: 3),
+                      "选择实验入口应能打开免 Key 接力页")
+        app.navigationBars["用手机 AI App 帮看"].buttons["关闭"].tap()
+        XCTAssertTrue(app.navigationBars["用手机 AI App 帮看"].waitForNonExistence(timeout: 3))
 
         let compareBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '原图 / 原文'")).firstMatch
         XCTAssertTrue(compareBtn.waitForExistence(timeout: 3))
@@ -401,11 +413,18 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
         app.buttons["BackButton"].tap()
         app.buttons["tab_more"].tap()
-        app.buttons["AI 批量整理旧病历"].tap()
-        XCTAssertTrue(app.navigationBars["AI 批量整理"].waitForExistence(timeout: 3))
-        app.buttons["配置自动批量整理（可选 API Key）"].tap()
+        XCTAssertFalse(app.buttons["AI 批量整理旧病历"].exists, "AI 批量整理应从「我的」一级入口收进 AI 设置")
+        app.buttons["设置与备份"].tap()
+        XCTAssertTrue(app.navigationBars["设置与备份"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'AI 辅助识别'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3))
+        app.buttons["open_ai_batch_organize"].tap()
+        XCTAssertTrue(app.navigationBars["AI 批量整理"].waitForExistence(timeout: 3))
+        app.buttons["configure_ai_from_batch"].tap()
+        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3))
+        app.buttons["open_external_ai_guide"].tap()
+        XCTAssertTrue(app.navigationBars["免 Key 手机 AI 帮看"].waitForExistence(timeout: 3))
         app.buttons["BackButton"].tap()
-        XCTAssertTrue(app.navigationBars["AI 批量整理"].waitForExistence(timeout: 3), "从 AI 设置返回应回到批量整理页")
+        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3), "从免 Key 说明返回应回到 AI 辅助识别页")
     }
 }

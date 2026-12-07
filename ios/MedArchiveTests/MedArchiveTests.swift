@@ -200,31 +200,6 @@ struct MedicalTextParserTests {
 
 @MainActor
 struct AppStateTests {
-    @Test func screenshotSenseTracksSeenIDsWithoutRepeatNagging() {
-        let key = "lma_screenshot_seen_ids"
-        let enabledKey = "lma_screenshot_sense_enabled"
-        let savedIDs = UserDefaults.standard.stringArray(forKey: key)
-        let savedEnabled = UserDefaults.standard.object(forKey: enabledKey)
-        defer {
-            if let savedIDs { UserDefaults.standard.set(savedIDs, forKey: key) }
-            else { UserDefaults.standard.removeObject(forKey: key) }
-            if let savedEnabled { UserDefaults.standard.set(savedEnabled, forKey: enabledKey) }
-            else { UserDefaults.standard.removeObject(forKey: enabledKey) }
-        }
-
-        UserDefaults.standard.removeObject(forKey: key)
-        UserDefaults.standard.removeObject(forKey: enabledKey)
-        #expect(ScreenshotSenseService.isEnabled == ScreenshotSenseService.isPhotoAccessGranted(),
-                "未显式设置时,仅已授权照片访问的老用户默认开启,新用户默认关闭")
-        ScreenshotSenseService.isEnabled = true
-        let batch = ["shot-1", "shot-2"]
-        #expect(ScreenshotSenseService.unseenIDs(among: batch) == batch)
-        ScreenshotSenseService.markSeen(batch)
-        #expect(ScreenshotSenseService.unseenIDs(among: ["shot-1", "shot-2", "shot-3"]) == ["shot-3"])
-        ScreenshotSenseService.isEnabled = false
-        #expect(!ScreenshotSenseService.isEnabled)
-    }
-
     @Test func selectedMemberPersistsAndFallsBackWhenDeleted() {
         let key = "lma_selected_member_id"
         let saved = UserDefaults.standard.string(forKey: key)

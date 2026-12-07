@@ -128,14 +128,9 @@ struct ExternalAIAssistSheet: View {
                 }
             }
             .onAppear {
-                state.isExternalAIAssistActive = true
                 installed = ExternalAIBridgeService.installedApps()
-
             }
             .onChange(of: editablePrompt) { _, _ in reviewed = false; copied = false }
-            .onDisappear {
-                state.isExternalAIAssistActive = false
-            }
             .sheet(isPresented: $showShare) {
                 ShareSheet(items: [buildOutboundText(editablePrompt)])
             }

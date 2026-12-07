@@ -14,9 +14,7 @@ struct SettingsView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink {
-                    FamilyMembersSettingsView()
-                } label: {
+                NavigationLink(value: MoreDestination.familyMembers) {
                     HStack {
                         Label("家庭成员管理", systemImage: "person.2")
                         Spacer()
@@ -26,29 +24,21 @@ struct SettingsView: View {
                     }
                 }
 
-                NavigationLink {
-                    AISettingsPage()
-                } label: {
+                NavigationLink(value: MoreDestination.aiSettings) {
                     HStack {
                         Label("AI 辅助识别", systemImage: "sparkles")
                         Spacer()
-                        Text(AISettingsStore.shared.isAPIReady
-                             ? "已配置 API"
-                             : (AISettingsStore.shared.enabled ? "手机 AI 帮看（API 待完善）" : "手机 AI 帮看"))
+                        Text(AISettingsStore.shared.isAPIReady ? "已配置 API" : "未配置 API")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                     }
                 }
 
-                NavigationLink {
-                    PrivacyAndAlertsSettingsView()
-                } label: {
+                NavigationLink(value: MoreDestination.privacyAlerts) {
                     Label("隐私锁与提醒", systemImage: "lock.shield")
                 }
 
-                NavigationLink {
-                    BackupSettingsView()
-                } label: {
+                NavigationLink(value: MoreDestination.backupSettings) {
                     Label("备份与换机", systemImage: "externaldrive.badge.icloud")
                 }
             }
@@ -82,7 +72,7 @@ struct SettingsView: View {
     }
 }
 
-private struct FamilyMembersSettingsView: View {
+struct FamilyMembersSettingsView: View {
     @Environment(AppState.self) private var state
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @State private var editingMember: FamilyMember?
@@ -127,23 +117,42 @@ private struct FamilyMembersSettingsView: View {
 }
 
 struct AISettingsPage: View {
+    /// 以弹窗形式从单据核对页打开时隐藏批量整理跳转（避免脱离「我的」导航栈）
+    var showsBatchOrganizeLink: Bool = true
+
     var body: some View {
         Form {
-            Section {
-                Text("无需任何配置：识别不准时，在单据核对页点「AI 帮我重读」，会先把常见隐私信息打码，再交给你手机里的 Kimi / 豆包 / ChatGPT 帮看。")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.ink)
-            } header: {
-                Text("手机 AI App 帮看（默认可用，无需配置）")
-            }
             AISettingsSection()
             if AISettingsStore.shared.enabled && !AISettingsStore.shared.isAPIReady {
                 Section {
-                    Label("API 尚未配置完整（需填写并保存 Key、同意远程发送授权）。完成前单据页会自动使用上方的免 Key 手机 AI 帮看，不影响使用。",
+                    Label("API 尚未配置完整（需填写并保存 Key、同意远程发送授权）。完成前点单据核对页的「AI 帮我重读」会提示先完成配置，或临时选用免 Key 手机 AI 帮看。",
                           systemImage: "info.circle.fill")
                         .font(.caption)
                         .foregroundStyle(AppTheme.primary)
                 }
+            }
+            Section {
+                if showsBatchOrganizeLink {
+                    NavigationLink(value: MoreDestination.aiOrganize) {
+                        Label("AI 批量整理旧病历", systemImage: "sparkles")
+                    }
+                    .accessibilityIdentifier("open_ai_batch_organize")
+                    NavigationLink(value: MoreDestination.externalAIHandoffGuide) {
+                        Label("免 Key 手机 AI App 帮看（实验）", systemImage: "arrow.up.forward.app")
+                    }
+                    .accessibilityIdentifier("open_external_ai_guide")
+                } else {
+                    NavigationLink {
+                        ExternalAIHandoffGuideView()
+                    } label: {
+                        Label("免 Key 手机 AI App 帮看（实验）", systemImage: "arrow.up.forward.app")
+                    }
+                    .accessibilityIdentifier("open_external_ai_guide")
+                }
+            } header: {
+                Text("高级 / 实验功能")
+            } footer: {
+                Text("AI 仅读取你确认后的脱敏文字，提取结果需逐项核对后才会写入正式档案。")
             }
         }
         .appListBackground()
@@ -152,13 +161,39 @@ struct AISettingsPage: View {
     }
 }
 
-private struct PrivacyAndAlertsSettingsView: View {
+/// 免 Key 手机 AI App 接力说明（实验功能，收在 AI 设置高级区，不作为默认主推）
+struct ExternalAIHandoffGuideView: View {
+    var body: some View {
+        Form {
+            Section("这是什么") {
+                Text("没有 API Key 时，可借用手机里已安装的 Kimi、豆包、DeepSeek 或 ChatGPT App 帮看单据：App 先把常见隐私信息打码，由你核对后复制过去，再把 AI 回复粘回来自动提取字段。")
+                    .font(.subheadline)
+            }
+            Section("使用步骤") {
+                Label("在单据核对页点「AI 帮我重读」，选择「免 Key 手机 AI App 帮看」", systemImage: "1.circle")
+                Label("核对打码后的文字，点「复制提示词」", systemImage: "2.circle")
+                Label("切换到手机里的 AI App 粘贴并发送，复制它的完整回复", systemImage: "3.circle")
+                Label("回到就诊档案点「粘贴并导入」，核对提取结果后确认保存", systemImage: "4.circle")
+            }
+            .font(.subheadline)
+            Section {
+                Label("需要手动切换 App 与复制粘贴，适合偶尔补漏；经常整理建议配置 API Key 一键完成。", systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+        }
+        .appListBackground()
+        .navigationTitle("免 Key 手机 AI 帮看")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct PrivacyAndAlertsSettingsView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppLockService.self) private var lockService
     @Environment(AppState.self) private var state
     @State private var notifyEnabled = NotificationService.isEnabled
     @State private var hideNotifyDetail = NotificationService.hideSensitiveDetail
-    @State private var screenshotSenseEnabled = ScreenshotSenseService.isEnabled && ScreenshotSenseService.isPhotoAccessGranted()
 
     var body: some View {
         Form {
@@ -176,24 +211,6 @@ private struct PrivacyAndAlertsSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-                Toggle("切回 App 时感知微信新截图", isOn: Binding(
-                    get: { screenshotSenseEnabled && ScreenshotSenseService.isPhotoAccessGranted() },
-                    set: { newVal in
-                        if !newVal {
-                            ScreenshotSenseService.isEnabled = false
-                            screenshotSenseEnabled = false
-                            return
-                        }
-                        Task {
-                            let granted = await ScreenshotSenseService.requestAccessIfNeeded()
-                            ScreenshotSenseService.isEnabled = granted
-                            screenshotSenseEnabled = granted
-                            if !granted {
-                                state.toastMessage = "未获得照片权限，可点下方「打开系统权限设置」允许访问照片"
-                            }
-                        }
-                    }
-                ))
                 Toggle("待办到期当天上午 9 点本地提醒", isOn: Binding(
                     get: { notifyEnabled },
                     set: { newVal in
@@ -221,19 +238,16 @@ private struct PrivacyAndAlertsSettingsView: View {
                 .disabled(!notifyEnabled)
                 Link("打开系统权限设置", destination: URL(string: UIApplication.openSettingsURLString)!)
             } footer: {
-                Text("原件与结构化数据默认保存在本机；主动使用外部 AI 时，确认的文本会发往所选服务，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK，默认不在锁屏通知中显示成员姓名与病情。截图感知仅检查最近 5 分钟的新截图。")
+                Text("原件与结构化数据默认保存在本机；主动使用外部 AI 时，确认的脱敏文本会发往所选服务，锁屏时由 iOS 完整数据保护加密；提醒为纯本地通知，无统计或广告 SDK，默认不在锁屏通知中显示成员姓名与病情。从相册选图使用系统选择器，无需授予完整相册权限。")
             }
         }
         .appListBackground()
         .navigationTitle("隐私锁与提醒")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            screenshotSenseEnabled = ScreenshotSenseService.isEnabled && ScreenshotSenseService.isPhotoAccessGranted()
-        }
     }
 }
 
-private struct BackupSettingsView: View {
+struct BackupSettingsView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @State private var backupPassword = ""

@@ -44,8 +44,6 @@
         </array>
 	<key>NSCameraUsageDescription</key>
 	<string>用于扫描化验单、门诊病历和发票等就诊单据，照片仅在您的设备本地识别与保存。</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>用于导入您拍摄的就诊单据照片，以及在您切回本 App 时感知刚截取的报告截图（如微信小程序报告）；识别与归档均在本地完成。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于在打开就诊档案时验证您的身份，保护家人病历隐私。</string>
 	<key>LSApplicationQueriesSchemes</key>

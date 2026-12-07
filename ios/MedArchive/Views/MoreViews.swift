@@ -85,9 +85,6 @@ struct MoreView: View {
                 NavigationLink(value: MoreDestination.conditions) {
                     Label("疾病档案", systemImage: "cross.case")
                 }
-                NavigationLink(value: MoreDestination.aiOrganize) {
-                    Label("AI 批量整理旧病历", systemImage: "sparkles")
-                }
             }
 
             Section {

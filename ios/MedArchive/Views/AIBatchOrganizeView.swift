@@ -95,13 +95,14 @@ struct AIBatchOrganizeView: View {
                         .disabled(visibleEncounters.isEmpty)
                     }
                 } else {
-                    Label("点下方「用 AI 整理」，即可借用你手机里的 Kimi / 豆包 / ChatGPT 帮看，无需配置。", systemImage: "info.circle")
+                    Label("未配置 API Key。可点下方「用 AI 整理」临时借用手机里的 AI App 帮看（实验功能，需手动复制粘贴）。", systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
-                    Button("配置自动批量整理（可选 API Key）") {
-                        state.morePath.append(.aiSettings)
+                    Button("去 AI 设置配置 API Key（推荐）") {
+                        state.morePath = [.settings, .aiSettings]
                     }
                     .font(.caption)
+                    .accessibilityIdentifier("configure_ai_from_batch")
                 }
             } footer: {
                 Text("AI 仅读取已保存单据里的文字，生成诊断、摘要、指标、用药、费用与待办草稿；由你逐条点「采用并写入」后才进入正式档案。")
@@ -214,6 +215,34 @@ struct AIBatchOrganizeView: View {
             Text("疾病 \(d.conditions?.count ?? 0) · 指标 \(d.observations?.count ?? 0) · 用药 \(d.medications?.count ?? 0) · 费用 \(d.expenses?.count ?? 0) · 待办 \(d.action_items?.count ?? 0)")
                 .font(.caption)
                 .foregroundStyle(AppTheme.primary)
+            DisclosureGroup("查看拟写入明细") {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let conds = d.conditions, !conds.isEmpty {
+                        Text("疾病标签：\(conds.joined(separator: "、"))")
+                    }
+                    ForEach(Array((d.observations ?? []).enumerated()), id: \.offset) { _, o in
+                        let val = o.value_text ?? o.value_numeric?.cleanNumberString ?? ""
+                        let range = (o.reference_low != nil || o.reference_high != nil)
+                            ? "（参考 \(o.reference_low?.cleanNumberString ?? "-") ~ \(o.reference_high?.cleanNumberString ?? "-")）" : ""
+                        Text("指标：\(o.name ?? "-") \(val) \(o.unit ?? "")\(range)")
+                    }
+                    ForEach(Array((d.medications ?? []).enumerated()), id: \.offset) { _, m in
+                        Text("用药：\([m.name, m.dosage, m.frequency, m.duration_text].compactMap { $0 }.joined(separator: " · "))")
+                    }
+                    ForEach(Array((d.expenses ?? []).enumerated()), id: \.offset) { _, e in
+                        Text("费用：总费用 \(e.total_yuan ?? "-") 元（自付 \(e.self_pay_yuan ?? "-") / 医保 \(e.insurance_paid_yuan ?? "-")）")
+                    }
+                    ForEach(Array((d.action_items ?? []).enumerated()), id: \.offset) { _, t in
+                        Text("待办：\(t.title ?? "-")\(t.due_date.map { "（截止 \($0)）" } ?? "")")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
+            }
+            .font(.caption.weight(.medium))
+            .tint(AppTheme.primary)
             HStack {
                 Button("采用并写入") {
                     var added = 0
