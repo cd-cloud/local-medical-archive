@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 import VisionKit
 
 enum MoreDestination: Hashable {
-    case conditions, todos, expenses, search, aiOrganize, settings
+    case conditions, todos, expenses, search, aiOrganize, aiSettings, settings
 }
 
 enum RecordsDestination: Hashable {
@@ -180,6 +180,7 @@ struct RootTabView: View {
                             case .expenses: ExpensesView(member: currentMember)
                             case .search: GlobalSearchView(member: currentMember).navigationBarHidden(false)
                             case .aiOrganize: AIBatchOrganizeView(member: currentMember)
+                            case .aiSettings: AISettingsPage()
                             case .settings: SettingsView()
                             }
                         }

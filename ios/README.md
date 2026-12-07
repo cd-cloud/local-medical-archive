@@ -83,7 +83,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - [x] **可选 AI 识别与整理**:自填 OpenAI 兼容 API Key(存 Keychain)单张/自动提取与批量整理已归档就诊,
   覆盖类型/日期/医院/诊断/指标/用药/费用/待办;以及免 API Key「AI App 脱敏接力」
   (界面仅展示脱敏后的单据文字供核对，复制/分享时自动拼接提取格式说明)
-- 2026-12-07 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，Swift Testing 72/72 实际通过（0 跳过）；10 项 XCUITest 全部通过；Release 真机目标编译（不签名）与静态分析通过。后续结果以实际 `.xcresult` 为准。
+- 2026-12-07 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，Swift Testing 73/73 实际通过（0 跳过）；11 项 XCUITest 全部通过；Release 真机目标编译（不签名）与静态分析通过。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

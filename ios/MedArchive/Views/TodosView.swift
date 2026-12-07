@@ -11,11 +11,12 @@ struct TodosView: View {
 
     static func inferredKind(for title: String) -> ActionKind {
         if title.contains("报销") { return .reimbursement }
-        if title.contains("报告") || title.contains("资料") || title.contains("病历") || title.contains("发票") {
-            return .document
-        }
+        // 主行动是复查/检查时优先归为检查,避免「复查并取报告」被误归为取资料
         if title.range(of: "复查|复诊|检查|检验|彩超|B超|CT|MRI|抽血|化验|拆线|换药", options: .regularExpression) != nil {
             return .exam
+        }
+        if title.contains("报告") || title.contains("资料") || title.contains("病历") || title.contains("发票") {
+            return .document
         }
         return .followup
     }

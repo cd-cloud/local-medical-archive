@@ -1495,6 +1495,20 @@ struct UXWalkthroughRegressionTests {
         #expect(TodosView.inferredKind(for: "补充住院发票") == .document)
         #expect(TodosView.inferredKind(for: "提交商保报销材料") == .reimbursement)
         #expect(TodosView.inferredKind(for: "带老人去门诊看看") == .followup)
+        #expect(TodosView.inferredKind(for: "3个月后复查肾功能并取报告") == .exam)
+    }
+
+    @Test func incompleteAPIConfigurationFallsBackToExternalHandoffReadiness() {
+        let kimi = "https://api.moonshot.cn/v1"
+        let model = "kimi-k2-0905-preview"
+        #expect(!AISettingsStore.isConfigurationReady(enabled: false, baseURL: kimi, model: model, hasAPIKey: true, allowRemote: true))
+        #expect(!AISettingsStore.isConfigurationReady(enabled: true, baseURL: kimi, model: model, hasAPIKey: false, allowRemote: false))
+        #expect(!AISettingsStore.isConfigurationReady(enabled: true, baseURL: kimi, model: model, hasAPIKey: false, allowRemote: true))
+        #expect(!AISettingsStore.isConfigurationReady(enabled: true, baseURL: kimi, model: model, hasAPIKey: true, allowRemote: false))
+        #expect(AISettingsStore.isConfigurationReady(enabled: true, baseURL: kimi, model: model, hasAPIKey: true, allowRemote: true))
+        #expect(AISettingsStore.isConfigurationReady(enabled: true, baseURL: "http://127.0.0.1:11434/v1", model: "qwen3:8b", hasAPIKey: false, allowRemote: false))
+        #expect(!AISettingsStore.isConfigurationReady(enabled: true, baseURL: "not a url", model: "qwen3:8b", hasAPIKey: true, allowRemote: true))
+        #expect(!AISettingsStore.isConfigurationReady(enabled: true, baseURL: kimi, model: "   ", hasAPIKey: true, allowRemote: true))
     }
 
     @Test func externalAISheetShowsOnlyMedicalTextAndWrapsInstructionsOnSend() {

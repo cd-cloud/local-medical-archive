@@ -71,7 +71,7 @@ struct AIBatchOrganizeView: View {
             Section {
                 Toggle("只看还没整理完整的看病记录", isOn: $onlyIncomplete)
                     .font(.subheadline)
-                if AISettingsStore.shared.enabled {
+                if AISettingsStore.shared.isAPIReady {
                     if running {
                         VStack(alignment: .leading, spacing: 6) {
                             ProgressView(value: Double(progressDone), total: Double(max(progressTotal, 1)))
@@ -99,7 +99,7 @@ struct AIBatchOrganizeView: View {
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                     Button("配置自动批量整理（可选 API Key）") {
-                        state.navigateToMore(.settings)
+                        state.morePath.append(.aiSettings)
                     }
                     .font(.caption)
                 }
@@ -128,7 +128,7 @@ struct AIBatchOrganizeView: View {
                 ForEach(visibleEncounters) { enc in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {
-                            if AISettingsStore.shared.enabled {
+                            if AISettingsStore.shared.isAPIReady {
                                 Button {
                                     if selectedIDs.contains(enc.id) { selectedIDs.remove(enc.id) }
                                     else { selectedIDs.insert(enc.id) }
@@ -150,7 +150,7 @@ struct AIBatchOrganizeView: View {
                         }
                         HStack {
                             Spacer()
-                            if AISettingsStore.shared.enabled {
+                            if AISettingsStore.shared.isAPIReady {
                                 Button("自动整理") {
                                     startBatch(targets: [enc])
                                 }

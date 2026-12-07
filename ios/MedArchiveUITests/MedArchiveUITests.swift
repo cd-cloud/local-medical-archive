@@ -17,6 +17,12 @@ final class MedArchiveUITests: XCTestCase {
         field.typeText(text)
     }
 
+    private func waitForSwitchValue(_ element: XCUIElement, _ expected: String, timeout: TimeInterval = 3) -> Bool {
+        let predicate = NSPredicate(format: "value == %@", expected)
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
     private func dismissSheetIfNeeded(_ app: XCUIApplication, title: String) {
         let closeBtn = app.buttons["close_capture_sheet"]
         if closeBtn.waitForExistence(timeout: 2) {
@@ -346,5 +352,42 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["原件与识别对照"].waitForExistence(timeout: 3))
         app.buttons["识别原文"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '检验报告单'")).firstMatch.waitForExistence(timeout: 2))
+    }
+
+    func testEditEncounterDateToggleAndAISettingsDeepLink() {
+        let app = launchApp(extraArgs: ["-DemoMode"])
+
+        let archivedCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch
+        XCTAssertTrue(archivedCard.waitForExistence(timeout: 5))
+        archivedCard.tap()
+        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+
+        app.buttons["补充资料"].tap()
+        app.buttons["编辑就诊信息"].tap()
+        XCTAssertTrue(app.navigationBars["编辑就诊"].waitForExistence(timeout: 3))
+        let dateSwitch = app.switches["已知就诊日期"]
+        XCTAssertTrue(dateSwitch.waitForExistence(timeout: 3), "编辑已有就诊时必须保留双向日期开关")
+        XCTAssertEqual(dateSwitch.value as? String, "1")
+        let datePickerButton = app.buttons["日期选择器"]
+        XCTAssertTrue(datePickerButton.exists)
+        let dateToggleKnob = dateSwitch.switches.firstMatch.exists ? dateSwitch.switches.firstMatch : dateSwitch
+        dateToggleKnob.tap()
+        XCTAssertTrue(waitForSwitchValue(dateSwitch, "0"), "点击后开关必须真正关闭")
+        XCTAssertTrue(datePickerButton.waitForNonExistence(timeout: 4), "关闭开关后应能清空为未定日期")
+        XCTAssertTrue(dateSwitch.exists, "关闭后开关不得消失,用户应能反悔重新打开")
+        dateToggleKnob.tap()
+        XCTAssertTrue(waitForSwitchValue(dateSwitch, "1"), "再次点击后开关必须重新打开")
+        XCTAssertTrue(datePickerButton.waitForExistence(timeout: 4))
+        app.buttons["取消"].tap()
+
+        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+        app.buttons["BackButton"].tap()
+        app.buttons["tab_more"].tap()
+        app.buttons["AI 批量整理旧病历"].tap()
+        XCTAssertTrue(app.navigationBars["AI 批量整理"].waitForExistence(timeout: 3))
+        app.buttons["配置自动批量整理（可选 API Key）"].tap()
+        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3))
+        app.buttons["BackButton"].tap()
+        XCTAssertTrue(app.navigationBars["AI 批量整理"].waitForExistence(timeout: 3), "从 AI 设置返回应回到批量整理页")
     }
 }

@@ -170,6 +170,28 @@ final class AISettingsStore {
         return "\(k.prefix(3))****\(k.suffix(4))"
     }
 
+    /// 开关开启且配置完整可用才算就绪;用户只打开开关但未填 Key/未授权时,仍回退免 Key 手机 AI 帮看
+    var isAPIReady: Bool {
+        _ = keyRevision
+        return Self.isConfigurationReady(
+            enabled: enabled, baseURL: baseURL, model: model,
+            hasAPIKey: hasAPIKey, allowRemote: allowRemote
+        )
+    }
+
+    nonisolated static func isConfigurationReady(
+        enabled: Bool, baseURL: String, model: String, hasAPIKey: Bool, allowRemote: Bool
+    ) -> Bool {
+        let trimmedURL = baseURL.trimmingCharacters(in: .whitespaces)
+        guard enabled,
+              AIEndpointPolicy.origin(trimmedURL) != nil,
+              !model.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        if !AIEndpointPolicy.isLocal(trimmedURL) {
+            return allowRemote && hasAPIKey
+        }
+        return true
+    }
+
     nonisolated static func isLocalEndpoint(_ raw: String) -> Bool {
         AIEndpointPolicy.isLocal(raw)
     }

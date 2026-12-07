@@ -465,8 +465,9 @@ struct EncounterEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if existing != nil && !hasDate {
-                    Toggle("补充就诊日期", isOn: $hasDate)
+                // 新建默认今天不增加开关负担;编辑已有就诊时可双向补填或清空为未定日期
+                if existing != nil {
+                    Toggle("已知就诊日期", isOn: $hasDate)
                 }
                 if hasDate {
                     DatePicker("就诊日期", selection: $date, displayedComponents: .date)

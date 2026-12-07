@@ -32,7 +32,9 @@ struct SettingsView: View {
                     HStack {
                         Label("AI 辅助识别", systemImage: "sparkles")
                         Spacer()
-                        Text(AISettingsStore.shared.enabled ? "已配置 API" : "手机 AI 帮看")
+                        Text(AISettingsStore.shared.isAPIReady
+                             ? "已配置 API"
+                             : (AISettingsStore.shared.enabled ? "手机 AI 帮看（API 待完善）" : "手机 AI 帮看"))
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                     }
@@ -124,7 +126,7 @@ private struct FamilyMembersSettingsView: View {
     }
 }
 
-private struct AISettingsPage: View {
+struct AISettingsPage: View {
     var body: some View {
         Form {
             Section {
@@ -135,6 +137,14 @@ private struct AISettingsPage: View {
                 Text("手机 AI App 帮看（默认可用，无需配置）")
             }
             AISettingsSection()
+            if AISettingsStore.shared.enabled && !AISettingsStore.shared.isAPIReady {
+                Section {
+                    Label("API 尚未配置完整（需填写并保存 Key、同意远程发送授权）。完成前单据页会自动使用上方的免 Key 手机 AI 帮看，不影响使用。",
+                          systemImage: "info.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.primary)
+                }
+            }
         }
         .appListBackground()
         .navigationTitle("AI 辅助识别")

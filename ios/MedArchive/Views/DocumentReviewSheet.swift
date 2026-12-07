@@ -250,7 +250,7 @@ struct DocumentReviewSheet: View {
                                             Text(aiExtracting ? "AI 正在重读单据…" : "识别不准？让 AI 帮我重读")
                                                 .font(.subheadline.weight(.medium))
                                                 .foregroundStyle(AppTheme.ink)
-                                            Text(AISettingsStore.shared.enabled
+                                            Text(AISettingsStore.shared.isAPIReady
                                                  ? "将用你配置的 AI 模型补充提取"
                                                  : "无需密钥：隐私打码后交给你手机里的 Kimi / 豆包 / ChatGPT 帮看")
                                                 .font(.caption)
@@ -430,7 +430,7 @@ struct DocumentReviewSheet: View {
     }
 
     private func triggerSmartAI() {
-        if AISettingsStore.shared.enabled {
+        if AISettingsStore.shared.isAPIReady {
             runAIExtraction()
         } else {
             showExternalAI = true
@@ -502,7 +502,7 @@ struct DocumentReviewSheet: View {
 
     private func maybeAutoRunAI() {
         let s = AISettingsStore.shared
-        guard s.enabled, s.autoExtractOnScan, currentDoc.isReady,
+        guard s.isAPIReady, s.autoExtractOnScan, currentDoc.isReady,
               !(currentDoc.ocrText ?? "").isEmpty,
               !autoAIAttempted.contains(currentDoc.id) else { return }
         autoAIAttempted.insert(currentDoc.id)
