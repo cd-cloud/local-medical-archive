@@ -12,7 +12,13 @@ final class PrivacyOverlayWindowController {
     private var overlayWindow: UIWindow?
 
     func update(scene: UIWindowScene?, isLocked: Bool, showShield: Bool, isSceneActive: Bool, lockService: AppLockService) {
-        if let scene { self.scene = scene }
+        if let scene, scene.activationState != .unattached,
+           self.scene !== scene || overlayWindow?.windowScene !== scene {
+            overlayWindow?.isHidden = true
+            overlayWindow?.rootViewController = nil
+            overlayWindow = nil
+            self.scene = scene
+        }
         let shouldShow = isLocked || showShield
         guard shouldShow, let activeScene = self.scene else {
             hide()
@@ -163,10 +169,11 @@ struct AppLockScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("app_lock_screen")
         .onAppear {
-            if autoUnlock || scenePhase == .active { lockService.unlock() }
+            // 独立 UIWindow 的 scenePhase 与主窗口不完全同步，仅按主场景传入的 autoUnlock 触发，避免后台误弹面容验证
+            if autoUnlock { lockService.unlock() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { lockService.unlock() }
+            if autoUnlock && phase == .active { lockService.unlock() }
         }
         .onChange(of: autoUnlock) { _, active in
             if active { lockService.unlock() }

@@ -379,10 +379,12 @@ struct OCRService: Sendable {
     }
 
     private func recognizeSingleCGImage(_ cgImage: CGImage) async throws -> String {
-        try await withCheckedThrowingContinuation { continuation in
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            let gate = OCRResumeGate()
             let request = VNRecognizeTextRequest { request, error in
                 if let error {
-                    continuation.resume(throwing: error)
+                    gate.resumeOnce { continuation.resume(throwing: error) }
                     return
                 }
                 let observations = (request.results as? [VNRecognizedTextObservation]) ?? []
@@ -394,7 +396,7 @@ struct OCRService: Sendable {
                         minX: box.minX, midY: box.midY, height: box.height, width: box.width
                     )
                 }
-                continuation.resume(returning: Self.reconstructLines(from: blocks))
+                gate.resumeOnce { continuation.resume(returning: Self.reconstructLines(from: blocks)) }
             }
             request.recognitionLevel = .accurate
             request.recognitionLanguages = ["zh-Hans", "en-US"]
@@ -404,11 +406,36 @@ struct OCRService: Sendable {
                 request.revision = VNRecognizeTextRequestRevision3
             }
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(throwing: OCRServiceError.recognitionFailed)
+            // 同步 Vision 推理放到专用队列，避免占用 Swift 并发协同线程池；取消时不启动新推理
+            Self.visionQueue.async {
+                do {
+                    try Task.checkCancellation()
+                    try handler.perform([request])
+                } catch {
+                    gate.resumeOnce { continuation.resume(throwing: error) }
+                }
             }
         }
+    }
+
+    private static let visionQueue = DispatchQueue(
+        label: "com.cdcloud.localmedicalarchive.vision", qos: .userInitiated, attributes: .concurrent
+    )
+}
+
+/// 保证 continuation 仅恢复一次（Vision 回调报错与 perform 抛错不会双重 resume 崩溃）。
+final class OCRResumeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var didResume = false
+
+    func resumeOnce(_ body: () -> Void) {
+        lock.lock()
+        guard !didResume else {
+            lock.unlock()
+            return
+        }
+        didResume = true
+        lock.unlock()
+        body()
     }
 }

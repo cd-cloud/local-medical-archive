@@ -100,14 +100,14 @@ struct RegressionTests {
         #expect(doc.ocrEngine == "failed")
     }
 
-    @Test func missingOriginalPreventsExportInsteadOfSilentlySkippingIt() throws {
+    @Test func missingOriginalPreventsExportInsteadOfSilentlySkippingIt() async throws {
         let container = try container()
         let context = container.mainContext
         let doc = MedicalDocument(member: nil, title: "缺失原件", storedFileName: "\(UUID()).pdf",
                                   originalFileName: "missing.pdf", mimeType: "application/pdf", sha256: UUID().uuidString)
         context.insert(doc)
         try context.save()
-        #expect(throws: BackupError.self) { _ = try BackupService(context: context).exportBackup(password: "pw") }
+        await #expect(throws: BackupError.self) { _ = try await BackupService(context: context).exportBackup(password: "pw") }
     }
 
     @Test func sharingRetainsOriginalAndMetadataWhenStorageFails() throws {

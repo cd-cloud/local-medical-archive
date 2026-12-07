@@ -186,6 +186,7 @@ enum MoneyParser {
             .replacingOccurrences(of: "¥", with: "")
             .replacingOccurrences(of: "￥", with: "")
             .replacingOccurrences(of: "元", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         // 仅允许标准千分位格式(如 12,480.50),拒绝非法小数逗号("48,6")
         let normalized: String

@@ -84,14 +84,14 @@ struct BackupAndShareTests {
         ])
     }
 
-    @Test func encryptedBackupExportAndImportRoundTrip() throws {
+    @Test func encryptedBackupExportAndImportRoundTrip() async throws {
         let c1 = try makeContainer()
         let repo1 = ArchiveRepository(context: c1.mainContext)
         try repo1.ensureSeedIndicators()
         try repo1.loadDemoIfNeeded()
 
         let service1 = BackupService(context: c1.mainContext)
-        let fileURL = try service1.exportBackup(password: "secret-pw-123")
+        let fileURL = try await service1.exportBackup(password: "secret-pw-123")
         let archiveData = try Data(contentsOf: fileURL)
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
@@ -99,11 +99,11 @@ struct BackupAndShareTests {
 
         let c2 = try makeContainer()
         let service2 = BackupService(context: c2.mainContext)
-        #expect(throws: BackupError.self) {
-            _ = try service2.importBackup(archiveData: archiveData, password: "wrong-pw")
+        await #expect(throws: BackupError.self) {
+            _ = try await service2.importBackup(archiveData: archiveData, password: "wrong-pw")
         }
 
-        let imported = try service2.importBackup(archiveData: archiveData, password: "secret-pw-123")
+        let imported = try await service2.importBackup(archiveData: archiveData, password: "secret-pw-123")
         #expect(imported >= 4)
         let members = try c2.mainContext.fetch(FetchDescriptor<FamilyMember>())
         let obs = try c2.mainContext.fetch(FetchDescriptor<ObservationRecord>())
@@ -114,12 +114,12 @@ struct BackupAndShareTests {
         #expect(exp.first?.selfPayCents == 17450)
 
         // 再次导入同一备份包应幂等,不重复记录
-        let again = try service2.importBackup(archiveData: archiveData, password: "secret-pw-123")
+        let again = try await service2.importBackup(archiveData: archiveData, password: "secret-pw-123")
         #expect(again == 0)
         #expect(try c2.mainContext.fetch(FetchDescriptor<ObservationRecord>()).count == obs.count)
     }
 
-    @Test func decryptsDesktopPythonEncryptedBackupFixture() throws {
+    @Test func decryptsDesktopPythonEncryptedBackupFixture() async throws {
         // 由电脑端 Python cryptography 按同一规范生成的加密夹具,验证 CryptoKit 跨平台兼容
         let fixtureURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -129,14 +129,14 @@ struct BackupAndShareTests {
 
         let container = try makeContainer()
         let service = BackupService(context: container.mainContext)
-        _ = try service.importBackup(archiveData: data, password: "cross-platform-2026")
+        _ = try await service.importBackup(archiveData: data, password: "cross-platform-2026")
         let members = try container.mainContext.fetch(FetchDescriptor<FamilyMember>())
         let exp = try container.mainContext.fetch(FetchDescriptor<ExpenseRecord>())
         #expect(members.contains { $0.displayName == "电脑端成员" })
         #expect(exp.first?.totalCents == 12345)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP"] != nil, "Optional live desktop backup requires LMA_LIVE_DESKTOP_BACKUP; tracked fixture is tested separately")) func importsLiveDesktopExportedBackupWhenProvided() throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP"] != nil, "Optional live desktop backup requires LMA_LIVE_DESKTOP_BACKUP; tracked fixture is tested separately")) func importsLiveDesktopExportedBackupWhenProvided() async throws {
         let password = ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP_PW"] ?? "portable-audit-pw"
         let path = ProcessInfo.processInfo.environment["LMA_LIVE_DESKTOP_BACKUP"]
             ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -144,10 +144,10 @@ struct BackupAndShareTests {
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
         let container = try makeContainer()
         let service = BackupService(context: container.mainContext)
-        #expect(throws: BackupError.self) {
-            _ = try service.importBackup(archiveData: data, password: "wrong-password")
+        await #expect(throws: BackupError.self) {
+            _ = try await service.importBackup(archiveData: data, password: "wrong-password")
         }
-        _ = try service.importBackup(archiveData: data, password: password)
+        _ = try await service.importBackup(archiveData: data, password: password)
         let members = try container.mainContext.fetch(FetchDescriptor<FamilyMember>())
         let obs = try container.mainContext.fetch(FetchDescriptor<ObservationRecord>())
         let exp = try container.mainContext.fetch(FetchDescriptor<ExpenseRecord>())
@@ -217,7 +217,7 @@ struct BackupAndShareTests {
         #expect(docs[0].member?.id == dad.id)
     }
 
-    @Test func importMergesSameNameMemberAndRemapsSameHashDocument() throws {
+    @Test func importMergesSameNameMemberAndRemapsSameHashDocument() async throws {
         let payload = Data("shared-original-\(UUID().uuidString)".utf8)
         let src = try makeContainer()
         let srcRepo = ArchiveRepository(context: src.mainContext)
@@ -239,10 +239,10 @@ struct BackupAndShareTests {
         let dstDoc = try dstRepo.ingest(data: payload, originalFileName: "copy.pdf", mimeType: "application/pdf", member: dstMember)
         try dst.mainContext.save()
 
-        let url = try BackupService(context: src.mainContext).exportBackup(password: "pw-remap")
+        let url = try await BackupService(context: src.mainContext).exportBackup(password: "pw-remap")
         defer { try? FileManager.default.removeItem(at: url) }
         let archiveData = try Data(contentsOf: url)
-        let imported = try BackupService(context: dst.mainContext).importBackup(archiveData: archiveData, password: "pw-remap")
+        let imported = try await BackupService(context: dst.mainContext).importBackup(archiveData: archiveData, password: "pw-remap")
         #expect(imported == 1)
 
         let members = try dst.mainContext.fetch(FetchDescriptor<FamilyMember>())
@@ -256,11 +256,11 @@ struct BackupAndShareTests {
         #expect(obs[0].member?.id == dstMember.id)
 
         // 再次导入按内容去重不翻倍
-        let again = try BackupService(context: dst.mainContext).importBackup(archiveData: archiveData, password: "pw-remap")
+        let again = try await BackupService(context: dst.mainContext).importBackup(archiveData: archiveData, password: "pw-remap")
         #expect(again == 0)
     }
 
-    @Test func desktopCandidatesWithoutIdDecodeAndRestore() throws {
+    @Test func desktopCandidatesWithoutIdDecodeAndRestore() async throws {
         let json = """
         {"kind":"observation","provider":"rule","name":"肌酐","valueNumeric":68.5,"unit":"umol/L","snippet":"肌酐 68.5"}
         """.data(using: .utf8)!
@@ -292,7 +292,7 @@ struct BackupAndShareTests {
         let zip = try ZipArchive.write(entries: [
             ("manifest.json", manifest), ("data.json", jsonData), ("originals/\(digest).pdf", docPayload),
         ])
-        _ = try BackupService(context: container.mainContext).importBackup(archiveData: zip, password: "")
+        _ = try await BackupService(context: container.mainContext).importBackup(archiveData: zip, password: "")
         let docs = try container.mainContext.fetch(FetchDescriptor<MedicalDocument>())
         let repo = ArchiveRepository(context: container.mainContext)
         #expect(docs.count == 1)
@@ -300,7 +300,7 @@ struct BackupAndShareTests {
         #expect(!repo.isReviewComplete(docs[0]))
     }
 
-    @Test func medicationRecordsSurviveEncryptedBackupRoundTrip() throws {
+    @Test func medicationRecordsSurviveEncryptedBackupRoundTrip() async throws {
         let c1 = try makeContainer()
         let ctx = c1.mainContext
         let m = FamilyMember(displayName: "本人")
@@ -313,11 +313,11 @@ struct BackupAndShareTests {
         ))
         try ctx.save()
 
-        let url = try BackupService(context: ctx).exportBackup(password: "secret-123")
+        let url = try await BackupService(context: ctx).exportBackup(password: "secret-123")
         let data = try Data(contentsOf: url)
 
         let c2 = try makeContainer()
-        let imported = try BackupService(context: c2.mainContext).importBackup(archiveData: data, password: "secret-123")
+        let imported = try await BackupService(context: c2.mainContext).importBackup(archiveData: data, password: "secret-123")
         #expect(imported == 1)
         let meds = try c2.mainContext.fetch(FetchDescriptor<MedicationRecord>())
         #expect(meds.count == 1)
@@ -349,7 +349,7 @@ struct BackupAndShareTests {
         #expect(decoded.format == "lma-portable-v1")
     }
 
-    @Test func importBackupRejectsCrossMemberOrMalformedMedicationAndRollsBack() throws {
+    @Test func importBackupRejectsCrossMemberOrMalformedMedicationAndRollsBack() async throws {
         let container = try makeContainer()
         let ctx = container.mainContext
         let mom = FamilyMember(displayName: "妈妈")
@@ -387,16 +387,16 @@ struct BackupAndShareTests {
          "documentId":null,"drugName":"阿莫西林胶囊","dosage":"0.5g","frequency":null,"durationText":null,
          "startDate":"2026-12-05","isActive":true,"notes":null,"sourceSnippet":null,"sourceType":"rule","isConfirmed":true}
         """
-        #expect(throws: BackupError.self) {
-            _ = try service.importBackup(archiveData: try makeArchive(medicationJSON: crossMed, includeNewMember: true), password: "")
+        await #expect(throws: BackupError.self) {
+            _ = try await service.importBackup(archiveData: try makeArchive(medicationJSON: crossMed, includeNewMember: true), password: "")
         }
         let badDateMed = """
         {"id":"\(UUID().uuidString)","memberId":"\(mom.id.uuidString)","encounterId":null,
          "documentId":null,"drugName":"阿莫西林胶囊","dosage":"0.5g","frequency":null,"durationText":null,
          "startDate":"not-a-date","isActive":true,"notes":null,"sourceSnippet":null,"sourceType":"rule","isConfirmed":true}
         """
-        #expect(throws: BackupError.self) {
-            _ = try service.importBackup(archiveData: try makeArchive(medicationJSON: badDateMed, includeNewMember: true), password: "")
+        await #expect(throws: BackupError.self) {
+            _ = try await service.importBackup(archiveData: try makeArchive(medicationJSON: badDateMed, includeNewMember: true), password: "")
         }
 
         let members = try ctx.fetch(FetchDescriptor<FamilyMember>())

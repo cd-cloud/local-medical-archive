@@ -243,6 +243,11 @@ struct MedicalTextParser: Sendable {
         guard nums.count >= 3 else { return nil }
         let (y, mo, d) = (nums[0], nums[1], nums[2])
         guard (2000...2099).contains(y), (1...12).contains(mo), (1...31).contains(d) else { return nil }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let date = cal.date(from: DateComponents(year: y, month: mo, day: d)) else { return nil }
+        let check = cal.dateComponents([.year, .month, .day], from: date)
+        guard check.year == y, check.month == mo, check.day == d else { return nil }
         return String(format: "%04d-%02d-%02d", y, mo, d)
     }
 
@@ -578,7 +583,11 @@ struct MedicalTextParser: Sendable {
         var seenConds = Set<String>()
         for m in Self.diagnosisRegex.matches(in: trimmed, range: trimmed.fullNSRange) {
             let body = trimmed.substring(nsRange: m.range(at: 1))
-            let cleaned = body.replacingOccurrences(of: #"\d+\s*[\.、]"#, with: ";", options: .regularExpression)
+            // 仅剥离行首或空白/分号后的列表序号（如「1. 高血压」），避免把「甲状腺结节1.2cm」误拆成两段
+            let cleaned = body.replacingOccurrences(
+                of: #"(?m)(?:^|(?<=[\s；;，,、]))\d+\s*[\.、](?!\d)"#,
+                with: ";", options: .regularExpression
+            )
             for part in cleaned.split(whereSeparator: { ";；,，、。\n".contains($0) }) {
                 let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
                 if (2...28).contains(name.count),

@@ -32,23 +32,34 @@ enum NotificationService {
 
     static func identifier(for todoID: UUID) -> String { "todo-\(todoID.uuidString)" }
 
-    /// 在截止日当天上午 09:00 本地提醒
-    static func schedule(for todo: ActionItemRecord) {
+    /// 在截止日当天上午 09:00 本地提醒；若当天 09:00 已过但待办仍为今天，则 1 小时后补提醒，避免静默漏提醒。
+    static func schedule(for todo: ActionItemRecord, now: Date = Date()) {
         let id = identifier(for: todo.id)
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [id])
         guard isEnabled, !todo.isDone, !todo.isCancelled, let due = todo.dueDate else { return }
 
-        var comps = Calendar.current.dateComponents([.year, .month, .day], from: due)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        var comps = cal.dateComponents([.year, .month, .day], from: due)
         comps.hour = 9
         comps.minute = 0
-        guard let fireDate = Calendar.current.date(from: comps), fireDate > Date() else { return }
+        guard let nineAM = cal.date(from: comps) else { return }
+        let fireDate: Date
+        if nineAM > now {
+            fireDate = nineAM
+        } else if cal.isDate(due, inSameDayAs: now) {
+            fireDate = now.addingTimeInterval(3600)
+        } else {
+            return
+        }
 
         let content = UNMutableNotificationContent()
         content.title = "就诊档案 · 今日待办"
         content.body = notificationBody(member: todo.member?.displayName ?? "家人", title: todo.title)
         content.sound = .default
-        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+        let triggerComps = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: triggerComps, repeats: false)
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
     }
 
@@ -60,11 +71,16 @@ enum NotificationService {
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
     }
 
-    /// 同步全部待办提醒(进入前台或修改待办后调用)
-    static func rescheduleAll(context: ModelContext) {
+    /// 同步全部待办提醒(进入前台或修改待办后调用)：关闭开关时清除旧通知；开启时按到期时间排序并截断至 iOS 64 条上限。
+    static func rescheduleAll(context: ModelContext, now: Date = Date()) {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
         guard isEnabled else { return }
         let todos = (try? context.fetch(FetchDescriptor<ActionItemRecord>())) ?? []
-        for todo in todos { schedule(for: todo) }
+        let upcoming = todos.filter { !$0.isDone && !$0.isCancelled && $0.dueDate != nil }
+            .sorted { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
+            .prefix(64)
+        for todo in upcoming { schedule(for: todo, now: now) }
     }
 
     private static var didHintDeniedThisSession = false

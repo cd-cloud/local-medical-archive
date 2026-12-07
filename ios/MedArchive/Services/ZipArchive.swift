@@ -120,10 +120,24 @@ enum ZipArchive {
 
     // MARK: - Read
 
-    static func read(data: Data) throws -> [String: Data] {
-        let maxEntries = 5000
-        let maxTotalBytes = 2 * 1024 * 1024 * 1024
-        guard data.count >= 22, data.count <= maxTotalBytes else { throw ZipArchiveError.invalidArchive }
+    private static let maxEntries = 5000
+    private static let maxArchiveBytes = 1024 * 1024 * 1024
+    private static let maxEntryBytes = 256 * 1024 * 1024
+    private static let maxCompressionRatio = 200
+
+    private struct EntryHeader {
+        let name: String
+        let method: UInt16
+        let crc: UInt32
+        let compSize: Int
+        let rawSize: Int
+        let localOffset: Int
+        let nextOffset: Int
+    }
+
+    /// 仅解析 EOCD 与中央目录（不解压任何条目），校验单文件上限、总大小与压缩比，阻断 ZIP 炸弹预分配 OOM。
+    private static func centralDirectoryHeaders(in data: Data) throws -> [EntryHeader] {
+        guard data.count >= 22, data.count <= maxArchiveBytes else { throw ZipArchiveError.invalidArchive }
         let searchStart = max(0, data.count - 22 - 65535)
         var eocdOffset: Int?
         var idx = data.count - 22
@@ -141,63 +155,88 @@ enum ZipArchive {
             throw ZipArchiveError.invalidArchive
         }
 
-        var result: [String: Data] = [:]
+        var headers: [EntryHeader] = []
+        headers.reserveCapacity(Int(count))
+        var seenNames = Set<String>()
         var totalRaw = 0
         var ptr = Int(centralOffset)
         for _ in 0..<count {
-            guard data.readLE(UInt32.self, at: ptr) == centralHeaderSig,
+            guard ptr >= 0, ptr <= data.count - 46,
+                  data.readLE(UInt32.self, at: ptr) == centralHeaderSig,
                   let method: UInt16 = data.readLE(UInt16.self, at: ptr + 10),
                   let crc: UInt32 = data.readLE(UInt32.self, at: ptr + 16),
-                  let compSize: UInt32 = data.readLE(UInt32.self, at: ptr + 20),
-                  let rawSize: UInt32 = data.readLE(UInt32.self, at: ptr + 24),
+                  let compSize32: UInt32 = data.readLE(UInt32.self, at: ptr + 20),
+                  let rawSize32: UInt32 = data.readLE(UInt32.self, at: ptr + 24),
                   let nameLen: UInt16 = data.readLE(UInt16.self, at: ptr + 28),
                   let extraLen: UInt16 = data.readLE(UInt16.self, at: ptr + 30),
                   let commentLen: UInt16 = data.readLE(UInt16.self, at: ptr + 32),
-                  let localOffset: UInt32 = data.readLE(UInt32.self, at: ptr + 42),
+                  let localOffset32: UInt32 = data.readLE(UInt32.self, at: ptr + 42),
                   method == 0 || method == 8 else {
                 throw ZipArchiveError.invalidArchive
             }
-            if method == 0 && compSize != rawSize {
+            let compSize = Int(compSize32), rawSize = Int(rawSize32)
+            if method == 0 && compSize != rawSize { throw ZipArchiveError.invalidArchive }
+            guard rawSize <= maxEntryBytes,
+                  method == 0 || rawSize <= max(1_048_576, compSize * maxCompressionRatio),
+                  rawSize <= maxArchiveBytes - totalRaw else {
                 throw ZipArchiveError.invalidArchive
             }
-            totalRaw += Int(rawSize)
-            guard totalRaw <= maxTotalBytes else { throw ZipArchiveError.invalidArchive }
+            totalRaw += rawSize
             let nameStart = ptr + 46
             let nameEnd = nameStart + Int(nameLen)
             guard nameEnd <= data.count,
                   let name = String(data: data[nameStart..<nameEnd], encoding: .utf8),
                   !name.isEmpty, !name.hasPrefix("/"), !name.contains(".."), !name.contains("\\"),
-                  result[name] == nil else {
+                  seenNames.insert(name).inserted else {
                 throw ZipArchiveError.invalidArchive
             }
+            headers.append(EntryHeader(
+                name: name, method: method, crc: crc,
+                compSize: compSize, rawSize: rawSize, localOffset: Int(localOffset32),
+                nextOffset: nameEnd + Int(extraLen) + Int(commentLen)
+            ))
+            ptr = nameEnd + Int(extraLen) + Int(commentLen)
+        }
+        return headers
+    }
 
-            let lp = Int(localOffset)
-            guard data.readLE(UInt32.self, at: lp) == localHeaderSig,
+    /// 仅检查中央目录中是否存在加密负载条目，不读取/解压原件，避免仅为判断是否加密而整包解压。
+    static func containsEncryptedPayload(in data: Data) -> Bool {
+        guard let headers = try? centralDirectoryHeaders(in: data) else { return false }
+        return headers.contains { $0.name == "payload.enc" || $0.name == "data.enc" }
+    }
+
+    static func read(data: Data) throws -> [String: Data] {
+        let headers = try centralDirectoryHeaders(in: data)
+        var result: [String: Data] = [:]
+        for entry in headers where !entry.name.hasSuffix("/") {
+            let lp = entry.localOffset
+            guard lp >= 0, lp <= data.count - 30,
+                  data.readLE(UInt32.self, at: lp) == localHeaderSig,
                   let localNameLen: UInt16 = data.readLE(UInt16.self, at: lp + 26),
                   let localExtraLen: UInt16 = data.readLE(UInt16.self, at: lp + 28) else {
                 throw ZipArchiveError.invalidArchive
             }
             let payloadStart = lp + 30 + Int(localNameLen) + Int(localExtraLen)
-            let payloadEnd = payloadStart + Int(compSize)
-            guard payloadEnd <= data.count else { throw ZipArchiveError.invalidArchive }
-            let compressedSlice = Data(data[payloadStart..<payloadEnd])
+            guard payloadStart <= data.count, entry.compSize <= data.count - payloadStart else {
+                throw ZipArchiveError.invalidArchive
+            }
+            let compressedSlice = Data(data[payloadStart..<(payloadStart + entry.compSize)])
             let payload: Data
-            if method == 0 {
+            if entry.method == 0 {
                 payload = compressedSlice
             } else {
-                payload = try inflateRaw(compressedSlice, expectedSize: Int(rawSize))
+                payload = try inflateRaw(compressedSlice, expectedSize: entry.rawSize)
             }
-            guard crc32(of: payload) == crc else { throw ZipArchiveError.corruptedEntry }
-            if !name.hasSuffix("/") {
-                result[name] = payload
-            }
-            ptr = nameEnd + Int(extraLen) + Int(commentLen)
+            guard crc32(of: payload) == entry.crc else { throw ZipArchiveError.corruptedEntry }
+            result[entry.name] = payload
         }
         return result
     }
 
     private static func inflateRaw(_ compressed: Data, expectedSize: Int) throws -> Data {
         if expectedSize == 0 { return Data() }
+        guard expectedSize <= maxEntryBytes else { throw ZipArchiveError.invalidArchive }
         var dst = Data(count: expectedSize)
         let decoded = dst.withUnsafeMutableBytes { dstPtr -> Int in
             compressed.withUnsafeBytes { srcPtr -> Int in

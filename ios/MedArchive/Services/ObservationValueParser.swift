@@ -17,7 +17,11 @@ enum ObservationValueParser {
         guard !trimmed.isEmpty, trimmed.count <= 500 else { return (nil, nil) }
         if let num = Double(trimmed) { return num.isFinite ? (num, nil) : (nil, nil) }
         if let first = trimmed.first, ["<", ">", "≤", "≥"].contains(first) {
-            let rest = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+            var rest = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
+            if rest.first == "=" {
+                rest = rest.dropFirst().trimmingCharacters(in: .whitespaces)
+            }
+            // 比较符后必须跟随有限数值；单独的 "<"、 "<=" 或 "<inf" 均不是合法检验结果（输入过程由输入框草稿态保留）
             guard let num = Double(rest), num.isFinite else { return (nil, nil) }
             return (num, trimmed)
         }

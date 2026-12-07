@@ -17,7 +17,7 @@ struct LaunchLoadingView: View {
 
     @State private var appeared = false
     @State private var tipIndex = 0
-    private let startedAt = Date()
+    @State private var startedAt = Date()
 
     var body: some View {
         GeometryReader { geo in

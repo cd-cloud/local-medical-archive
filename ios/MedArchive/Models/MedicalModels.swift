@@ -7,6 +7,7 @@ final class FamilyMember {
     var displayName: String
     var birthYear: Int?
     var notes: String?
+    var isDemo: Bool = false
     var createdAt: Date
 
     @Relationship(deleteRule: .cascade, inverse: \Encounter.member) var encounters: [Encounter] = []

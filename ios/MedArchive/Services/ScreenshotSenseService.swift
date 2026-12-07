@@ -114,34 +114,127 @@ enum ScreenshotSenseService {
     }
 
     static func loadThumbnail(for asset: PHAsset, size: CGSize = CGSize(width: 300, height: 400)) async -> UIImage? {
-        await withCheckedContinuation { cont in
-            let opts = PHImageRequestOptions()
-            opts.deliveryMode = .opportunistic
-            opts.isNetworkAccessAllowed = false
-            var resumed = false
-            PHImageManager.default().requestImage(
-                for: asset,
-                targetSize: size,
-                contentMode: .aspectFit,
-                options: opts
-            ) { image, info in
-                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
-                if !isDegraded && !resumed {
-                    resumed = true
-                    cont.resume(returning: image)
+        let box = PhotoRequestBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                box.attach(continuation: cont)
+                if Task.isCancelled {
+                    box.cancelAndResumeNil()
+                    return
                 }
+                let opts = PHImageRequestOptions()
+                // 使用单次高质量回调，避免 opportunistic 在 iCloud/错误场景下不回调非降级结果导致永久挂起
+                opts.deliveryMode = .highQualityFormat
+                opts.isNetworkAccessAllowed = false
+                let reqID = PHImageManager.default().requestImage(
+                    for: asset, targetSize: size, contentMode: .aspectFit, options: opts
+                ) { image, _ in
+                    box.resume(with: image)
+                }
+                box.setRequestID(reqID)
             }
+        } onCancel: {
+            box.cancelAndResumeNil()
         }
     }
 
     static func loadFullImageData(for asset: PHAsset) async -> Data? {
-        await withCheckedContinuation { cont in
-            let opts = PHImageRequestOptions()
-            opts.deliveryMode = .highQualityFormat
-            opts.isNetworkAccessAllowed = false
-            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, _ in
-                cont.resume(returning: data)
+        let box = PhotoRequestBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                box.attach(continuation: cont)
+                if Task.isCancelled {
+                    box.cancelAndResumeNil()
+                    return
+                }
+                let opts = PHImageRequestOptions()
+                opts.deliveryMode = .highQualityFormat
+                opts.isNetworkAccessAllowed = false
+                let reqID = PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, _ in
+                    box.resume(with: data)
+                }
+                box.setRequestID(reqID)
             }
+        } onCancel: {
+            box.cancelAndResumeNil()
         }
+    }
+}
+
+/// PhotoKit 请求生命周期保护：加锁保证单次 resume，支持任务取消时立即取消请求并返回 nil，杜绝数据竞争与永久挂起。
+private final class PhotoRequestBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requestID: PHImageRequestID?
+    private var resumed = false
+    private var continuation: CheckedContinuation<UIImage?, Never>?
+    private var dataContinuation: CheckedContinuation<Data?, Never>?
+
+    func attach(continuation: CheckedContinuation<UIImage?, Never>) {
+        lock.lock()
+        if resumed {
+            lock.unlock()
+            continuation.resume(returning: nil)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func attach(continuation: CheckedContinuation<Data?, Never>) {
+        lock.lock()
+        if resumed {
+            lock.unlock()
+            continuation.resume(returning: nil)
+            return
+        }
+        self.dataContinuation = continuation
+        lock.unlock()
+    }
+
+    func setRequestID(_ id: PHImageRequestID) {
+        lock.lock()
+        if resumed {
+            lock.unlock()
+            PHImageManager.default().cancelImageRequest(id)
+            return
+        }
+        requestID = id
+        lock.unlock()
+    }
+
+    func resume(with image: UIImage?) {
+        lock.lock()
+        guard !resumed else { lock.unlock(); return }
+        resumed = true
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(returning: image)
+    }
+
+    func resume(with data: Data?) {
+        lock.lock()
+        guard !resumed else { lock.unlock(); return }
+        resumed = true
+        let cont = dataContinuation
+        dataContinuation = nil
+        lock.unlock()
+        cont?.resume(returning: data)
+    }
+
+    func cancelAndResumeNil() {
+        lock.lock()
+        guard !resumed else { lock.unlock(); return }
+        resumed = true
+        let id = requestID
+        requestID = nil
+        let cont = continuation
+        let dataCont = dataContinuation
+        continuation = nil
+        dataContinuation = nil
+        lock.unlock()
+        if let id { PHImageManager.default().cancelImageRequest(id) }
+        cont?.resume(returning: nil)
+        dataCont?.resume(returning: nil)
     }
 }

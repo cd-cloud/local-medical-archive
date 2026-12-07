@@ -1527,4 +1527,221 @@ struct UXWalkthroughRegressionTests {
         #expect(!outbound.contains("{{OCR_TEXT}}"))
         #expect(!outbound.contains("张伟"))
     }
+
+    @Test func auditRound1ParsingAndRedactionFixes() throws {
+        let le = ObservationValueParser.parse("<=0.5")
+        #expect(le.numeric == 0.5)
+        #expect(le.text == "<=0.5")
+        let ge = ObservationValueParser.parse(">=100")
+        #expect(ge.numeric == 100)
+        #expect(ge.text == ">=100")
+        let lt = ObservationValueParser.parse("<0.01")
+        #expect(lt.numeric == 0.01)
+        let partial = ObservationValueParser.parse("<=")
+        #expect(partial.numeric == nil)
+        #expect(partial.text == nil)
+        #expect(throws: ObservationInputError.self) {
+            _ = try ObservationValueParser.validated("<=", low: "", high: "")
+        }
+        #expect(ObservationValueParser.parse("0.05").numeric == 0.05)
+        let validated = try ObservationValueParser.validated("<=0.5", low: "", high: "1.0")
+        #expect(validated.numeric == 0.5)
+
+        #expect(MoneyParser.toCents("¥ 48.60") == 4860)
+        #expect(MoneyParser.toCents("120.50 元") == 12050)
+        #expect(MoneyParser.toCents("1,280.50 元") == 128050)
+        #expect(MoneyParser.toCents("¥") == nil)
+
+        let parser = MedicalTextParser()
+        let diagCands = parser.parse(text: "门诊诊断：1. 甲状腺结节1.2cm；2. 高血压\n报告日期：2025-02-31")
+        let condNames = diagCands.filter { $0.kind == .conditionLink }.map(\.name)
+        #expect(condNames.contains("甲状腺结节1.2cm"))
+        #expect(condNames.contains("高血压"))
+        #expect(!diagCands.contains { $0.kind == .date && $0.dateString == "2025-02-31" })
+        let leapCands = parser.parse(text: "报告日期：2024-02-29")
+        #expect(leapCands.contains { $0.kind == .date && $0.dateString == "2024-02-29" })
+
+        let noColon = TextRedactor.deidentify("姓名 张三 性别 女 报告日期 2023-03-20")
+        #expect(!noColon.contains("张三"))
+        #expect(noColon.contains("性别 女"))
+        #expect(noColon.contains("2023-03-20"))
+        let adjacent = TextRedactor.deidentify("手机13800138000 身份证号11010119900307777X")
+        #expect(!adjacent.contains("13800138000"))
+        #expect(!adjacent.contains("11010119900307777X"))
+        let withColon = TextRedactor.deidentify("姓名：李四 性别：男 科室：内科")
+        #expect(!withColon.contains("李四"))
+        #expect(withColon.contains("性别：男"))
+    }
+
+    @Test func auditRound2AIEndpointRedactionAndUnitMatching() throws {
+        #expect(AIEndpointPolicy.origin("http://api.moonshot.cn/v1") == nil)
+        #expect(AIEndpointPolicy.origin("http://8.8.8.8:11434/v1") == nil)
+        #expect(AIEndpointPolicy.origin("https://api.moonshot.cn/v1") == "https://api.moonshot.cn:443")
+        #expect(AIEndpointPolicy.origin("http://192.168.1.20:11434/v1") == "http://192.168.1.20:11434")
+        #expect(AIEndpointPolicy.origin("http://localhost:11434/v1") == "http://localhost:11434")
+        #expect(throws: AIConfigError.missingBaseURL) {
+            try AISettingsStore.validate(baseURL: "http://api.openai.com/v1", model: "gpt-4o-mini", apiKey: "sk-test", allowRemote: true)
+        }
+
+        let raw = "姓名：张伟 电话：13800138000\n糖化血红蛋白 7.8 %"
+        let remote = AIService.outboundOCRText(raw, baseURL: "https://api.moonshot.cn/v1")
+        #expect(!remote.contains("张伟"))
+        #expect(!remote.contains("13800138000"))
+        #expect(remote.contains("7.8 %"))
+        let local = AIService.outboundOCRText(raw, baseURL: "http://127.0.0.1:11434/v1")
+        #expect(local == raw)
+
+        let pctProcal = AIService.observationCandidate(
+            .init(name: "PCT", value_numeric: 0.08, unit: "ng/mL", reference_high: 0.5),
+            provider: "test"
+        )
+        #expect(pctProcal?.name == "降钙素原")
+        let pctPlatelet = AIService.observationCandidate(
+            .init(name: "PCT", value_numeric: 0.21, unit: "%", reference_low: 0.1, reference_high: 0.3),
+            provider: "test"
+        )
+        #expect(pctPlatelet?.name == "血小板比积")
+        let tgLipid = AIService.observationCandidate(
+            .init(name: "TG", value_numeric: 1.7, unit: "mmol/L"),
+            provider: "test"
+        )
+        #expect(tgLipid?.name == "甘油三酯")
+    }
+
+    @Test func auditRound3CascadeAndBackupIntegrity() async throws {
+        let (container, repo) = try makeRepo()
+        defer { withExtendedLifetime(container) {} }
+        let ctx = container.mainContext
+        let m = FamilyMember(displayName: "本人")
+        ctx.insert(m)
+        let enc = Encounter(member: m, hospital: "测试医院")
+        ctx.insert(enc)
+        let doc = try repo.ingest(data: Data("cascade-doc-\(UUID().uuidString)".utf8), originalFileName: "a.jpg", mimeType: "image/jpeg", member: m)
+        doc.encounter = enc
+        let tag = ConditionTag(name: "测试疾病")
+        tag.encounterIDs.append(enc.id)
+        tag.documentIDs.append(doc.id)
+        ctx.insert(tag)
+        let manualExp = ExpenseRecord(encounter: enc, totalCents: 5000, document: nil)
+        ctx.insert(manualExp)
+        let manualMed = MedicationRecord(member: m, drugName: "手工药", document: nil, encounter: enc)
+        ctx.insert(manualMed)
+        let ind = try repo.findOrCreateIndicator(name: "肌酐")
+        let manualObs = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 70, document: nil, encounter: enc)
+        ctx.insert(manualObs)
+        let manualTodo = ActionItemRecord(member: m, title: "手工待办", encounter: enc, sourceDocument: nil)
+        ctx.insert(manualTodo)
+        try Persistence.commit(ctx)
+
+        try repo.deleteDocument(doc)
+        #expect(!tag.documentIDs.contains(doc.id))
+
+        try repo.deleteEncounter(enc)
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).isEmpty)
+        #expect(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).isEmpty)
+        #expect(try ctx.fetch(FetchDescriptor<MedicationRecord>()).isEmpty)
+        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).isEmpty)
+        #expect(try ctx.fetch(FetchDescriptor<ActionItemRecord>()).isEmpty)
+        #expect(!tag.encounterIDs.contains(enc.id))
+
+        // 即使用户修改了演示成员备注，也能通过 isDemo 清除演示数据及其费用
+        try repo.loadDemoIfNeeded()
+        let demoMember = try ctx.fetch(FetchDescriptor<FamilyMember>()).first { $0.isDemo }
+        demoMember?.notes = "用户改过的备注"
+        #expect(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).count == 1)
+        try repo.clearDemoData()
+        #expect(try ctx.fetch(FetchDescriptor<FamilyMember>()).allSatisfy { !$0.isDemo && $0.displayName != "妈妈(演示)" })
+        #expect(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).isEmpty)
+
+        // 非 UUID 字符串 ID 的备份包：主外键确定性映射，成员/就诊/指标/观测完整关联
+        let json = """
+        {
+          "format": "lma-portable-v1", "createdAt": "2026-12-01T00:00:00Z", "source": "desktop",
+          "members": [{"id": "member-1", "displayName": "外部成员", "birthYear": 1980, "notes": null, "createdAt": "2026-12-01T00:00:00Z"}],
+          "encounters": [{"id": "enc-1", "memberId": "member-1", "encounterDate": "2026-12-01", "hospital": "外部医院", "department": null, "encounterType": "outpatient", "diagnosisText": null, "summaryText": null, "sourceType": "manual", "createdAt": "2026-12-01T00:00:00Z"}],
+          "documents": [], "conditions": [],
+          "indicators": [{"id": "ind-1", "categoryName": "肾功能", "canonicalName": "外部肌酐", "aliases": [], "commonUnits": ["umol/L"], "loinc": null, "isActive": true}],
+          "observations": [{"id": "obs-1", "memberId": "member-1", "encounterId": "enc-1", "indicatorId": "ind-1", "documentId": null, "observedAt": "2026-12-01T08:00:00Z", "valueNumeric": 66.0, "valueText": null, "unit": "umol/L", "referenceLow": 41, "referenceHigh": 81, "referenceText": null, "hospitalOrLab": null, "sourceSnippet": null, "sourceType": "manual", "isConfirmed": true}],
+          "actionItems": [], "expenses": [], "medications": []
+        }
+        """
+        let manifest = try JSONEncoder().encode(BackupManifest(
+            format: "lma-portable-v1", createdAt: "2026-12-01T00:00:00Z", appVersion: "0.2.21",
+            encrypted: false, kdf: nil, saltHex: nil, documentsCount: 0
+        ))
+        let zip = try ZipArchive.write(entries: [("manifest.json", manifest), ("data.json", Data(json.utf8))])
+        _ = try await BackupService(context: ctx).importBackup(archiveData: zip, password: "")
+        let extMember = try ctx.fetch(FetchDescriptor<FamilyMember>()).first { $0.displayName == "外部成员" }
+        let extEnc = try ctx.fetch(FetchDescriptor<Encounter>()).first { $0.hospital == "外部医院" }
+        let extObs = try ctx.fetch(FetchDescriptor<ObservationRecord>()).first { $0.valueNumeric == 66.0 }
+        #expect(extMember != nil && extEnc != nil && extObs != nil)
+        #expect(extEnc?.member?.id == extMember?.id)
+        #expect(extObs?.member?.id == extMember?.id && extObs?.encounter?.id == extEnc?.id)
+        #expect(extObs?.indicator?.canonicalName == "外部肌酐")
+        #expect(BackupService.deterministicUUID(for: "member-1") != BackupService.deterministicUUID(for: "member-2"))
+    }
+
+    @Test func auditRound4ZipGateAndInboxPoisonPill() async throws {
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() {
+                lock.lock()
+                value += 1
+                lock.unlock()
+            }
+            func current() -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return value
+            }
+        }
+        let gate = OCRResumeGate()
+        let counter = CounterBox()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<20 {
+                group.addTask {
+                    gate.resumeOnce { counter.increment() }
+                }
+            }
+        }
+        #expect(counter.current() == 1)
+
+        let plainZip = try ZipArchive.write(entries: [("data.json", Data("{}".utf8))])
+        let encZip = try ZipArchive.write(entries: [("payload.enc", Data([1, 2, 3]))])
+        #expect(!ZipArchive.containsEncryptedPayload(in: plainZip))
+        #expect(ZipArchive.containsEncryptedPayload(in: encZip))
+        #expect(!BackupService.needsPassword(for: plainZip))
+        #expect(BackupService.needsPassword(for: encZip))
+
+        // 构造恶意 Deflate 条目头：compSize=1KB, rawSize=500MB，必须在预分配内存前拒绝
+        var bomb = Data()
+        func le<T: FixedWidthInteger>(_ v: T) {
+            var x = v.littleEndian
+            bomb.append(Data(bytes: &x, count: MemoryLayout<T>.size))
+        }
+        le(UInt32(0x02014b50)); le(UInt16(20)); le(UInt16(20)); le(UInt16(0x0800)); le(UInt16(0)); le(UInt16(0)); le(UInt16(0x21))
+        le(UInt32(0)); le(UInt32(1024)); le(UInt32(500 * 1024 * 1024))
+        le(UInt16(5)); le(UInt16(0)); le(UInt16(0)); le(UInt16(0)); le(UInt16(0)); le(UInt32(0)); le(UInt32(0))
+        bomb.append(Data("a.bin".utf8))
+        let centralSize = UInt32(bomb.count)
+        le(UInt32(0x06054b50)); le(UInt16(0)); le(UInt16(0)); le(UInt16(1)); le(UInt16(1)); le(centralSize); le(UInt32(0)); le(UInt16(0))
+        #expect(throws: ZipArchiveError.self) { _ = try ZipArchive.read(data: bomb) }
+        #expect(!ZipArchive.containsEncryptedPayload(in: bomb))
+
+        // 投递箱毒丸 .json：首次计入失败并清理，第二次不再重复报错
+        let container = try ModelContainer(for: Schema([FamilyMember.self, Encounter.self, MedicalDocument.self, ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self, ActionItemRecord.self, ExpenseRecord.self, MedicationRecord.self]), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        defer { withExtendedLifetime(container) {} }
+        container.mainContext.insert(FamilyMember(displayName: "本人"))
+        try container.mainContext.save()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("poison-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("{broken".utf8).write(to: dir.appendingPathComponent("\(UUID().uuidString).json"))
+        _ = SharedInboxService.drain(inboxDirectory: dir, into: container.mainContext)
+        #expect(SharedInboxService.lastFailureCount == 1)
+        _ = SharedInboxService.drain(inboxDirectory: dir, into: container.mainContext)
+        #expect(SharedInboxService.lastFailureCount == 0)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+    }
 }

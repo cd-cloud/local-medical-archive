@@ -39,9 +39,12 @@ struct DocumentStore: Sendable {
         let ext = (originalFileName as NSString).pathExtension.lowercased()
         let storedName = ext.isEmpty ? "\(digest).bin" : "\(digest).\(ext)"
         let dest = originalsDirectory.appendingPathComponent(storedName)
-        if !FileManager.default.fileExists(atPath: dest.path) {
-            try data.write(to: dest, options: [.atomic, .completeFileProtection])
+        if FileManager.default.fileExists(atPath: dest.path),
+           let existing = try? Data(contentsOf: dest), sha256(of: existing) == digest {
+            return (storedName, digest)
         }
+        // 文件不存在，或历史遗留的同名异内容文件：原子覆盖并修复，避免绑定到错误原件导致后续导出校验失败
+        try data.write(to: dest, options: [.atomic, .completeFileProtection])
         return (storedName, digest)
     }
 

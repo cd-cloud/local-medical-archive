@@ -52,12 +52,11 @@ enum BackupArchiveCodec {
     }
 
     static func needsPassword(_ archive: Data) -> Bool {
-        guard let files = try? ZipArchive.read(data: archive) else { return false }
-        return files["payload.enc"] != nil || files["data.enc"] != nil
+        ZipArchive.containsEncryptedPayload(in: archive)
     }
 
     static func legacyPrivacyWarning(for archive: Data) -> String? {
-        guard let files = try? ZipArchive.read(data: archive), files["data.enc"] != nil else { return nil }
+        guard let headers = try? ZipArchive.read(data: archive), headers["data.enc"] != nil else { return nil }
         return legacyWarning
     }
 

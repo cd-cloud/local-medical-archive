@@ -125,11 +125,52 @@ struct ArchiveRepository {
     func deleteDocument(_ doc: MedicalDocument) throws {
         let digest = doc.sha256
         let stored = doc.storedFileName
+        let docID = doc.id
+        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+        for tag in tags where tag.documentIDs.contains(docID) {
+            tag.documentIDs.removeAll { $0 == docID }
+        }
         context.delete(doc)
         try Persistence.commit(context)
         if findDocumentBySHA256(digest) == nil {
             store.delete(storedFileName: stored)
         }
+    }
+
+    /// 删除就诊：原始单据移回待整理；单据派生的指标/费用/待办/用药保留并解除就诊关联；
+    /// 无单据来源的手工补录记录随就诊一并删除，避免成为按成员过滤后永久不可见的孤儿数据。
+    func deleteEncounter(_ encounter: Encounter) throws {
+        let encID = encounter.id
+        for doc in encounter.documents { doc.encounter = nil }
+        var notificationIDs = Set<UUID>()
+        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
+        for obs in allObs where obs.encounter?.id == encID {
+            if obs.document != nil { obs.encounter = nil } else { context.delete(obs) }
+        }
+        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        for exp in allExp where exp.encounter?.id == encID {
+            if exp.document != nil { exp.encounter = nil } else { context.delete(exp) }
+        }
+        let allTodos = try context.fetch(FetchDescriptor<ActionItemRecord>())
+        for todo in allTodos where todo.encounter?.id == encID {
+            if todo.sourceDocument != nil {
+                todo.encounter = nil
+            } else {
+                notificationIDs.insert(todo.id)
+                context.delete(todo)
+            }
+        }
+        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in allMeds where med.encounter?.id == encID {
+            if med.document != nil { med.encounter = nil } else { context.delete(med) }
+        }
+        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+        for tag in tags where tag.encounterIDs.contains(encID) {
+            tag.encounterIDs.removeAll { $0 == encID }
+        }
+        context.delete(encounter)
+        try Persistence.commit(context)
+        for id in notificationIDs { NotificationService.cancel(for: id) }
     }
 
     /// 删除家庭成员并级联清理其单据、就诊、指标、待办、费用与本地通知(单一原件库中仍被引用的原件保留)
@@ -714,8 +755,9 @@ struct ArchiveRepository {
 
     func loadDemoIfNeeded() throws {
         let members = try context.fetch(FetchDescriptor<FamilyMember>())
-        guard !members.contains(where: { $0.notes == "虚构演示数据" }) else { return }
+        guard !members.contains(where: { $0.isDemo || $0.notes == "虚构演示数据" }) else { return }
         let m = FamilyMember(displayName: "妈妈(演示)", birthYear: 1958, notes: "虚构演示数据")
+        m.isDemo = true
         context.insert(m)
         let enc = Encounter(
             member: m, encounterDate: Self.parseISODate("2026-11-20"),
@@ -858,13 +900,18 @@ struct ArchiveRepository {
 
     func clearDemoData() throws {
         let members = try context.fetch(FetchDescriptor<FamilyMember>())
-        let demoMembers = members.filter { $0.notes == "虚构演示数据" }
+        let demoMembers = members.filter { $0.isDemo || $0.notes == "虚构演示数据" }
         guard !demoMembers.isEmpty else { return }
         let demoEncIDs = Set(demoMembers.flatMap { $0.encounters.map(\.id) })
         let demoDocs = demoMembers.flatMap { $0.documents }
         let demoDocIDs = Set(demoDocs.map(\.id))
         let store = DocumentStore()
         let originals = demoDocs.map { ($0.sha256, $0.storedFileName) }
+        let allExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        for exp in allExpenses where exp.encounter.map({ demoEncIDs.contains($0.id) }) == true
+            || exp.document.map({ demoDocIDs.contains($0.id) }) == true {
+            context.delete(exp)
+        }
         for doc in demoDocs { context.delete(doc) }
         let notificationIDs = demoMembers.flatMap { $0.actionItems.map(\.id) }
         for m in demoMembers { context.delete(m) }

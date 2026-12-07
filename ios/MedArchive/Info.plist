@@ -48,8 +48,6 @@
 	<string>用于导入您拍摄的就诊单据照片，以及在您切回本 App 时感知刚截取的报告截图（如微信小程序报告）；识别与归档均在本地完成。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于在打开就诊档案时验证您的身份，保护家人病历隐私。</string>
-	<key>NSLocalNetworkUsageDescription</key>
-	<string>仅在您主动使用「电脑互传」功能时，用于与同一家庭网络下的电脑传输加密备份包。</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>kimi</string>
@@ -73,7 +71,6 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>com.cdcloud.localmedicalarchive.backup</string>
-				<string>public.zip-archive</string>
 			</array>
 		</dict>
 	</array>

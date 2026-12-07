@@ -783,12 +783,12 @@ struct CandidateRow: View {
         case .observation:
             SmartSuggestField(placeholder: "指标名称", text: binding(\.name), kind: .indicator, history: suggestionHistory)
             HStack {
-                TextField("数值或定性结果", text: observationValueBinding())
+                ObservationValueTextField(title: "数值或定性结果", numeric: binding(\.valueNumeric), text: binding(\.valueText))
                 TextField("单位", text: binding(\.unit))
             }
             HStack {
-                TextField("参考下限", text: numericBinding(\.referenceLow)).keyboardType(.decimalPad)
-                TextField("参考上限", text: numericBinding(\.referenceHigh)).keyboardType(.decimalPad)
+                ObservationValueTextField(title: "参考下限", numeric: binding(\.referenceLow), text: .constant(nil), keyboard: .decimalPad)
+                ObservationValueTextField(title: "参考上限", numeric: binding(\.referenceHigh), text: .constant(nil), keyboard: .decimalPad)
             }
         case .expense:
             TextField("总费用(元)", text: binding(\.amountYuan)).keyboardType(.decimalPad)
@@ -837,22 +837,50 @@ struct CandidateRow: View {
                 set: { candidate[keyPath: keyPath] = $0.isEmpty ? nil : $0 })
     }
 
-    private func numericBinding(_ keyPath: WritableKeyPath<ParsedCandidate, Double?>) -> Binding<String> {
-        Binding(
-            get: { candidate[keyPath: keyPath]?.cleanNumberString ?? "" },
-            set: { candidate[keyPath: keyPath] = Double($0) }
-        )
+    private func binding<T>(_ keyPath: WritableKeyPath<ParsedCandidate, T?>) -> Binding<T?> {
+        Binding(get: { candidate[keyPath: keyPath] },
+                set: { candidate[keyPath: keyPath] = $0 })
     }
+}
 
-    private func observationValueBinding() -> Binding<String> {
-        Binding(
-            get: { candidate.valueText ?? candidate.valueNumeric?.cleanNumberString ?? "" },
-            set: { raw in
-                let parsed = ObservationValueParser.parse(raw)
-                candidate.valueNumeric = parsed.numeric
-                candidate.valueText = parsed.text
+/// 指标数值与参考范围输入框：聚焦编辑期间保留本地草稿（如 "3."、"0.05"、"<"、"<="），
+/// 不因每次按键立即格式化回写而吞掉小数点或比较符，失焦后再同步规范化文本。
+private struct ObservationValueTextField: View {
+    let title: String
+    @Binding var numeric: Double?
+    @Binding var text: String?
+    var keyboard: UIKeyboardType = .default
+
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    private var upstream: String { text ?? numeric?.cleanNumberString ?? "" }
+
+    var body: some View {
+        TextField(title, text: $draft)
+            .keyboardType(keyboard)
+            .focused($focused)
+            .onAppear { draft = upstream }
+            .onChange(of: upstream) { _, newValue in
+                if !focused { draft = newValue }
             }
-        )
+            .onChange(of: focused) { _, isFocused in
+                if !isFocused { draft = upstream }
+            }
+            .onChange(of: draft) { _, raw in
+                if keyboard == .decimalPad {
+                    let trimmed = raw.trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty {
+                        numeric = nil
+                    } else if let value = Double(trimmed), value.isFinite {
+                        numeric = value
+                    }
+                } else {
+                    let parsed = ObservationValueParser.parse(raw)
+                    numeric = parsed.numeric
+                    text = parsed.text
+                }
+            }
     }
 }
 

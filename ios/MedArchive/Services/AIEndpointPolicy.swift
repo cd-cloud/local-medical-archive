@@ -10,11 +10,18 @@ enum AIEndpointPolicy {
               url.user == nil, url.password == nil, url.fragment == nil else { return nil }
         let port = url.port ?? (scheme == "https" ? 443 : 80)
         guard (1...65535).contains(port) else { return nil }
+        // 远程端点强制 HTTPS，仅本机回环与局域网私有地址允许明文 HTTP（如本地 Ollama）
+        if scheme == "http", !isLocalHost(host) { return nil }
         return "\(scheme)://\(host):\(port)"
     }
 
     static func isLocal(_ raw: String) -> Bool {
-        guard origin(raw) != nil, let host = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() else { return false }
+        guard origin(raw) != nil,
+              let host = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.host?.lowercased() else { return false }
+        return isLocalHost(host)
+    }
+
+    private static func isLocalHost(_ host: String) -> Bool {
         if host == "localhost" || host.hasSuffix(".local") { return true }
         let plainHost = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         var ipv4 = in_addr()

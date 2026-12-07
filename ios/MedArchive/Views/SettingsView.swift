@@ -244,11 +244,15 @@ private struct BackupSettingsView: View {
     @State private var showImportPasswordAlert = false
     @State private var showPlaintextWarning = false
     @State private var isExporting = false
+    @State private var isImporting = false
+
+    private var isBusy: Bool { isExporting || isImporting }
 
     var body: some View {
         Form {
             Section {
                 SecureField("备份密码（建议填写，用于加密保护病历）", text: $backupPassword)
+                    .disabled(isBusy)
                 Button {
                     if backupPassword.isEmpty {
                         showPlaintextWarning = true
@@ -264,16 +268,29 @@ private struct BackupSettingsView: View {
                         }
                     }
                 }
-                .disabled(isExporting)
+                .disabled(isBusy)
                 if isExporting {
                     Text("正在本机加密打包病历与原始单据，请稍候…")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
-                Button("从备份包导入（自动去重合并）") {
+                Button {
                     showImporter = true
+                } label: {
+                    HStack {
+                        Text("从备份包导入（自动去重合并）")
+                        if isImporting {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
+                    }
                 }
-                .disabled(isExporting)
+                .disabled(isBusy)
+                if isImporting {
+                    Text("正在后台解密并校验备份包，请稍候…")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
             } header: {
                 Text("导出与导入")
             } footer: {
@@ -316,14 +333,13 @@ private struct BackupSettingsView: View {
     }
 
     private func performExport() {
-        guard !isExporting else { return }
+        guard !isBusy else { return }
         isExporting = true
         let password = backupPassword
         Task { @MainActor in
-            await Task.yield()
             defer { isExporting = false }
             do {
-                exportURL = try BackupService(context: context).exportBackup(password: password)
+                exportURL = try await BackupService(context: context).exportBackup(password: password)
             } catch {
                 state.toastMessage = error.localizedDescription
             }
@@ -331,14 +347,19 @@ private struct BackupSettingsView: View {
     }
 
     private func performImport(data: Data, password: String) {
-        do {
-            let count = try BackupService(context: context).importBackup(archiveData: data, password: password)
-            if let warning = BackupService.legacyPrivacyWarning(for: data) {
-                PersistenceErrors.shared.message = warning
+        guard !isBusy else { return }
+        isImporting = true
+        Task { @MainActor in
+            defer { isImporting = false }
+            do {
+                let count = try await BackupService(context: context).importBackup(archiveData: data, password: password)
+                if let warning = BackupService.legacyPrivacyWarning(for: data) {
+                    PersistenceErrors.shared.message = warning
+                }
+                state.toastMessage = "备份导入完成，新增 \(count) 条记录"
+            } catch {
+                state.toastMessage = error.localizedDescription
             }
-            state.toastMessage = "备份导入完成，新增 \(count) 条记录"
-        } catch {
-            state.toastMessage = error.localizedDescription
         }
     }
 }
@@ -380,9 +401,10 @@ struct AISettingsSection: View {
                     }
                     if s.provider == "custom" {
                         TextField("API 地址 (Base URL)", text: $s.baseURL)
-                            .onChange(of: s.baseURL) { _, _ in
-                                apiKeyInput = ""
-                                testMessage = "地址已修改；更换服务地址后需重新保存密钥并授权。"
+                            .onChange(of: s.baseURL) { oldValue, newValue in
+                                if AIEndpointPolicy.origin(oldValue) != AIEndpointPolicy.origin(newValue) {
+                                    testMessage = "服务地址已变更；更换服务地址后需重新保存密钥并授权。"
+                                }
                             }
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -400,7 +422,7 @@ struct AISettingsSection: View {
                     .onSubmit { saveEnteredKey() }
 
                     if !AISettingsStore.isLocalEndpoint(s.baseURL) {
-                        Toggle("我同意将单据识别文字发送给该服务（文字将离开本机，不上传原图）", isOn: $s.allowRemote)
+                        Toggle("我同意将脱敏后的单据文字发送给该服务（文字将离开本机，不上传原图）", isOn: $s.allowRemote)
                             .font(.caption)
                     }
 

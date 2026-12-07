@@ -52,29 +52,71 @@ final class ShareViewController: UIViewController {
 
         Task {
             var saved = 0
+            var failed = 0
             var lastError: String?
             for provider in providers {
                 do {
                     if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
-                        let data = try await loadData(from: provider, type: UTType.pdf)
-                        try save(data: data, name: "分享病历.pdf", mime: "application/pdf")
+                        try await saveFileRepresentation(from: provider, type: .pdf, name: "分享病历.pdf", mime: "application/pdf")
                         saved += 1
                     } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                         let data = try await loadImageData(from: provider)
                         try save(data: data, name: "分享照片.jpg", mime: "image/jpeg")
                         saved += 1
+                    } else {
+                        failed += 1
+                        lastError = "仅支持图片或 PDF 文件"
                     }
                 } catch {
+                    failed += 1
                     lastError = error.localizedDescription
                 }
             }
             await MainActor.run {
-                if saved > 0 {
+                if saved > 0 && failed > 0 {
+                    self.hosting?.rootView.status = .partial(saved: saved, failed: failed)
+                } else if saved > 0 {
                     self.hosting?.rootView.status = .saved(saved)
                 } else {
-                    self.hosting?.rootView.status = .failed(lastError ?? "不支持的分享类型")
+                    self.hosting?.rootView.status = .failed(lastError ?? "不支持的分享类型，仅支持图片或 PDF")
                 }
             }
+        }
+    }
+
+    /// 大 PDF 直接从系统提供的临时文件流式拷贝到投递箱，不在扩展 ~120MB 内存限额内整份读入内存。
+    private func saveFileRepresentation(from provider: NSItemProvider, type: UTType, name: String, mime: String) async throws {
+        let dir = try inboxDirectory()
+        let id = UUID().uuidString
+        let binURL = dir.appendingPathComponent("\(id).bin")
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
+                guard let url else {
+                    cont.resume(throwing: error ?? ShareError.readFailed)
+                    return
+                }
+                do {
+                    if FileManager.default.fileExists(atPath: binURL.path) {
+                        try FileManager.default.removeItem(at: binURL)
+                    }
+                    try FileManager.default.copyItem(at: url, to: binURL)
+                    try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: binURL.path)
+                    cont.resume()
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+        do {
+            let meta: [String: String] = [
+                "id": id, "originalFileName": name, "mimeType": mime,
+                "createdAt": ISO8601DateFormatter().string(from: Date()),
+            ]
+            let metaData = try JSONSerialization.data(withJSONObject: meta)
+            try metaData.write(to: dir.appendingPathComponent("\(id).json"), options: [.atomic, .completeFileProtection])
+        } catch {
+            try? FileManager.default.removeItem(at: binURL)
+            throw error
         }
     }
 
@@ -167,7 +209,7 @@ final class ShareViewController: UIViewController {
 
 struct ShareAcceptView: View {
     enum Status: Equatable {
-        case loading, saved(Int), failed(String)
+        case loading, saved(Int), partial(saved: Int, failed: Int), failed(String)
     }
     var status: Status = .loading
     var onClose: () -> Void
@@ -184,29 +226,20 @@ struct ShareAcceptView: View {
                     Text("已存入 \(count) 份单据").font(.title3.weight(.semibold))
                     Text("打开「就诊档案」后将自动在本机识别并进入核对，数据不会上传云端。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
+                case .partial(let saved, let failed):
+                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 52)).foregroundStyle(.orange)
+                    Text("已存入 \(saved) 份，\(failed) 份未导入").font(.title3.weight(.semibold))
+                    Text("仅支持图片和 PDF 文件，不支持的格式未能存入。打开「就诊档案」后可继续识别已存入的单据。")
+                        .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
                 case .failed(let msg):
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 48)).foregroundStyle(.orange)
                     Text(msg).font(.subheadline).multilineTextAlignment(.center)
                 }
                 Spacer()
                 if case .saved = status {
-                    VStack(spacing: 10) {
-                        Button(action: onClose) {
-                            Text("完成")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Color(red: 0.059, green: 0.463, blue: 0.412))
-                        .padding(.horizontal, 28)
-                        Text("点「完成」返回后，打开桌面上的「就诊档案」即可自动识别核对")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                    }
-                    .padding(.bottom, 24)
+                    doneButton
+                } else if case .partial = status {
+                    doneButton
                 }
             }
             .navigationTitle("存入就诊档案")
@@ -215,5 +248,25 @@ struct ShareAcceptView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭", action: onClose) }
             }
         }
+    }
+
+    private var doneButton: some View {
+        VStack(spacing: 10) {
+            Button(action: onClose) {
+                Text("完成")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color(red: 0.059, green: 0.463, blue: 0.412))
+            .padding(.horizontal, 28)
+            Text("点「完成」返回后，打开桌面上的「就诊档案」即可自动识别核对")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+        }
+        .padding(.bottom, 24)
     }
 }

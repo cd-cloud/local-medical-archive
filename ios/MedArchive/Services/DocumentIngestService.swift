@@ -63,14 +63,16 @@ enum DocumentIngestService {
         guard inFlight.insert(doc.id).inserted else { onFinish?(); return }
         let id = doc.id
         func fail(_ message: String) {
+            // 启动前失败（如原件缺失）也必须释放 inFlight，否则本次会话内无法手动重试；任务内 defer 重复 remove 为安全空操作
+            inFlight.remove(id)
+            guard !doc.isDeleted else { onFinish?(); return }
             doc.isReady = false
             doc.ocrEngine = "failed"
             doc.recognitionError = message
             _ = Persistence.save(context)
-            inFlight.remove(id)
             onFinish?()
         }
-        guard let payload = DocumentStore().data(for: doc.storedFileName) else {
+        guard !doc.isDeleted, let payload = DocumentStore().data(for: doc.storedFileName) else {
             fail("无法读取原件。请检查文件是否可用或重新导入原件后重试。")
             return
         }
@@ -82,25 +84,62 @@ enum DocumentIngestService {
             defer { inFlight.remove(id) }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
+                    // 批量导入/恢复时最多并发 2 个 OCR，防止 20 张高清图同时推理导致内存峰值 OOM
+                    await OCRConcurrencyLimiter.shared.acquire()
+                    defer { Task { await OCRConcurrencyLimiter.shared.release() } }
+                    try Task.checkCancellation()
                     let (text, engine) = try await OCRService().recognize(data: payload, mimeType: mime)
+                    try Task.checkCancellation()
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         throw RecognitionFailure.noText
                     }
                     return (text, engine, MedicalTextParser().parse(text: text))
                 }.value
-                // Deletion while recognition runs must never resurrect the document.
-                guard doc.modelContext != nil else { onFinish?(); return }
-                doc.ocrText = result.0
-                doc.ocrEngine = result.1
-                doc.isReady = true
-                doc.recognitionError = nil
-                try ArchiveRepository(context: context).saveCandidates(result.2, on: doc)
+                // 识别期间单据可能已被用户删除：检查 isDeleted 并按 id 重查，绝不把已删单据写回或触发 SwiftData 访问崩溃
+                guard !doc.isDeleted,
+                      let liveDoc = try context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == id })).first else {
+                    onFinish?()
+                    return
+                }
+                liveDoc.ocrText = result.0
+                liveDoc.ocrEngine = result.1
+                liveDoc.isReady = true
+                liveDoc.recognitionError = nil
+                try ArchiveRepository(context: context).saveCandidates(result.2, on: liveDoc)
                 onFinish?()
-                onReady?(doc)
+                onReady?(liveDoc)
+            } catch is CancellationError {
+                onFinish?()
             } catch {
-                guard doc.modelContext != nil else { onFinish?(); return }
+                guard !doc.isDeleted else { onFinish?(); return }
                 fail("识别未完成：\(error.localizedDescription)。可以重试或查看原件后手动补录。")
             }
+        }
+    }
+}
+
+/// 全局 OCR 并发闸门：限制同时运行的 Vision 推理数量，平摊批量导入时的内存峰值。
+private actor OCRConcurrencyLimiter {
+    static let shared = OCRConcurrencyLimiter(limit: 2)
+    private let limit: Int
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    func acquire() async {
+        if active < limit {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            active = max(0, active - 1)
+        } else {
+            waiters.removeFirst().resume()
         }
     }
 }

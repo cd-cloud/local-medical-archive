@@ -8,6 +8,7 @@ enum AIConfigError: Error, LocalizedError, Equatable {
     case remoteNotAuthorized
     case missingAPIKey
     case invalidResponse
+    case redirectBlocked
     case httpError(Int)
     case insufficientBalance
     case rateLimited
@@ -18,11 +19,12 @@ enum AIConfigError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .disabled: "AI 未启用，请先在「设置 → AI 辅助识别」中开启并配置"
-        case .missingBaseURL: "请填写 AI API 地址(Base URL)"
+        case .missingBaseURL: "请填写有效的 AI API 地址（公网/远程服务须使用 HTTPS，仅本机或局域网私有地址可用 HTTP）"
         case .missingModel: "请填写模型名称"
-        case .remoteNotAuthorized: "远程服务需勾选授权：单据 OCR 文本将发送至该服务"
+        case .remoteNotAuthorized: "远程服务需勾选授权：脱敏后的单据文本将发送至该服务"
         case .missingAPIKey: "远程服务需要填写 API Key"
         case .invalidResponse: "AI 返回格式异常，请检查模型是否支持 JSON 输出"
+        case .redirectBlocked: "AI 服务返回了跨域或降级重定向，已拦截以保护 API Key 与病历隐私"
         case .httpError(let code): "AI 服务返回 HTTP \(code)，请检查 API Key、模型名称与额度"
         case .insufficientBalance: "AI 服务账户余额不足（HTTP 402），请前往对应平台充值后重试"
         case .rateLimited: "AI 服务请求过于频繁（HTTP 429），请稍后重试"
@@ -429,7 +431,7 @@ struct AIService: Sendable {
         guard !name.isEmpty, o.value_numeric != nil || !(o.value_text ?? "").isEmpty,
               [o.value_numeric, o.reference_low, o.reference_high].allSatisfy({ $0?.isFinite != false }),
               !(o.reference_low != nil && o.reference_high != nil && o.reference_low! > o.reference_high!) else { return nil }
-        let seed = MedicalTextParser.matchIndicatorSeed(code: nil, name: name)
+        let seed = MedicalTextParser.matchIndicatorSeed(code: nil, name: name, unit: o.unit)
         var unit = o.unit?.trimmingCharacters(in: .whitespaces)
         if (unit == nil || unit?.isEmpty == true), let only = seed?.units.first, seed?.units.count == 1 {
             unit = only
@@ -498,18 +500,25 @@ struct AIService: Sendable {
         return merged
     }
 
+    /// 远程 API 与免 Key 接力一致先做本机脱敏；本机/局域网私有端点（如 Ollama）保留完整上下文
+    nonisolated static func outboundOCRText(_ raw: String, baseURL: String) -> String {
+        AIEndpointPolicy.isLocal(baseURL) ? raw : TextRedactor.deidentify(raw)
+    }
+
     @MainActor
     func extractDocument(ocrText: String) async throws -> AIDocumentExtraction {
+        let safeText = Self.outboundOCRText(ocrText, baseURL: AISettingsStore.shared.baseURL)
         let prompt = Self.sharedPromptPack.document_prompt_template.replacingOccurrences(
-            of: "{{OCR_TEXT}}", with: String(ocrText.prefix(8000))
+            of: "{{OCR_TEXT}}", with: String(safeText.prefix(8000))
         )
         return try await chatJSON(prompt: prompt)
     }
 
     @MainActor
     func organizeEncounter(ocrText: String) async throws -> AIEncounterDraft {
+        let safeText = Self.outboundOCRText(ocrText, baseURL: AISettingsStore.shared.baseURL)
         let prompt = Self.sharedPromptPack.encounter_prompt_template.replacingOccurrences(
-            of: "{{OCR_TEXT}}", with: String(ocrText.prefix(12000))
+            of: "{{OCR_TEXT}}", with: String(safeText.prefix(12000))
         )
         return try await chatJSON(prompt: prompt)
     }
@@ -594,8 +603,9 @@ struct AIService: Sendable {
             system: system, prompt: prompt, model: model, baseURL: baseURL
         ))
 
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await Self.secureSession.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw AIConfigError.invalidResponse }
+        if (300..<400).contains(http.statusCode) { throw AIConfigError.redirectBlocked }
         guard (200..<300).contains(http.statusCode) else {
             throw Self.mapHTTPError(statusCode: http.statusCode, baseURL: baseURL, model: model)
         }
@@ -627,5 +637,36 @@ struct AIService: Sendable {
             s = s.replacingOccurrences(of: #"\s*```$"#, with: "", options: .regularExpression)
         }
         return s
+    }
+
+    /// 医疗请求专用会话：不落盘缓存、不带 Cookie/凭据，且禁止跨源或 HTTPS→HTTP 重定向（防止 API Key 与病历外泄）
+    static let secureSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        return URLSession(configuration: config, delegate: AISessionDelegate(), delegateQueue: nil)
+    }()
+}
+
+private final class AISessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let original = task.originalRequest?.url,
+              let target = request.url,
+              let from = AIEndpointPolicy.origin(original.absoluteString),
+              let to = AIEndpointPolicy.origin(target.absoluteString),
+              from == to,
+              target.scheme?.lowercased() == original.scheme?.lowercased() else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }

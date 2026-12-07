@@ -311,9 +311,7 @@ struct EncounterDetailView: View {
             isPresented: $showDeleteConfirm, titleVisibility: .visible
         ) {
             Button("删除就诊", role: .destructive) {
-                for d in encounter.documents { d.encounter = nil }
-                context.delete(encounter)
-                guard Persistence.save(context) else { return }
+                guard Persistence.perform(context, { try ArchiveRepository(context: context).deleteEncounter(encounter) }) else { return }
                 state.toastMessage = "就诊已删除，单据已回到待整理"
                 dismiss()
             }

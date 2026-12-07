@@ -598,14 +598,16 @@ struct RootTabView: View {
     }
 
     private func importBackupData(_ data: Data, password: String) {
-        do {
-            let count = try BackupService(context: context).importBackup(archiveData: data, password: password)
-            if let warning = BackupService.legacyPrivacyWarning(for: data) {
-                PersistenceErrors.shared.message = warning
+        Task { @MainActor in
+            do {
+                let count = try await BackupService(context: context).importBackup(archiveData: data, password: password)
+                if let warning = BackupService.legacyPrivacyWarning(for: data) {
+                    PersistenceErrors.shared.message = warning
+                }
+                state.toastMessage = "备份导入完成，新增 \(count) 条记录"
+            } catch {
+                state.toastMessage = error.localizedDescription
             }
-            state.toastMessage = "备份导入完成，新增 \(count) 条记录"
-        } catch {
-            state.toastMessage = error.localizedDescription
         }
     }
 

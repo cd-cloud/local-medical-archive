@@ -45,9 +45,19 @@ enum SharedInboxService {
         for metaURL in files where metaURL.pathExtension == "json" {
             guard let metaData = try? Data(contentsOf: metaURL),
                   let item = try? JSONDecoder().decode(SharedInboxItem.self, from: metaData),
-                  UUID(uuidString: item.id) != nil else { lastFailureCount += 1; continue }
+                  UUID(uuidString: item.id) != nil else {
+                // 损坏的 .json 无法通过重试恢复，直接清理避免每次回到前台都触发毒丸报错
+                try? fm.removeItem(at: metaURL)
+                lastFailureCount += 1
+                continue
+            }
             let binURL = dir.appendingPathComponent("\(item.id).bin")
-            guard let payload = try? Data(contentsOf: binURL) else { lastFailureCount += 1; continue }
+            guard let payload = try? Data(contentsOf: binURL) else {
+                // .json 后于 .bin 写入，若有效 .json 缺少对应 .bin 说明原件已丢失，重试无意义，清理孤立元数据
+                try? fm.removeItem(at: metaURL)
+                lastFailureCount += 1
+                continue
+            }
             do {
                 let doc: MedicalDocument
                 if let ingest {
@@ -65,8 +75,18 @@ enum SharedInboxService {
                 lastFailureCount += 1
                 continue
             }
-            try? fm.removeItem(at: binURL)
+            // 先删 .json 再删 .bin：若中途被系统终止，最多留下无元数据的孤儿 .bin，不会误判为待重试失败
             try? fm.removeItem(at: metaURL)
+            try? fm.removeItem(at: binURL)
+        }
+        // 清理超过 24 小时且无对应 .json 的孤儿 .bin（扩展被终止或上次清理中断的残留）
+        let cutoff = Date().addingTimeInterval(-86400)
+        for binURL in files where binURL.pathExtension == "bin" {
+            let metaURL = binURL.deletingPathExtension().appendingPathExtension("json")
+            guard !fm.fileExists(atPath: metaURL.path),
+                  let attrs = try? fm.attributesOfItem(atPath: binURL.path),
+                  let modified = attrs[.modificationDate] as? Date, modified < cutoff else { continue }
+            try? fm.removeItem(at: binURL)
         }
         return imported
     }

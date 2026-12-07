@@ -223,12 +223,16 @@ private struct IndicatorUnitChart: View {
     @State private var selectedDate: Date?
 
     private var uniformReference: (low: Double, high: Double)? {
-        let lows = points.compactMap(\.referenceLow)
-        let highs = points.compactMap(\.referenceHigh)
-        guard lows.count == points.count, highs.count == points.count,
-              let l = lows.first, let h = highs.first, l < h,
-              Set(lows).count == 1, Set(highs).count == 1 else { return nil }
-        return (l, h)
+        // 允许部分历史记录未填参考区间：只要已填写的口径一致即展示参考带；若历史口径变化则取最近一次有效参考区间
+        let withRef = points.filter { $0.referenceLow != nil && $0.referenceHigh != nil }
+        guard let first = withRef.first,
+              let l = first.referenceLow, let h = first.referenceHigh, l < h else { return nil }
+        if withRef.allSatisfy({ $0.referenceLow == l && $0.referenceHigh == h }) {
+            return (l, h)
+        }
+        guard let latest = withRef.max(by: { $0.observedAt < $1.observedAt }),
+              let rl = latest.referenceLow, let rh = latest.referenceHigh, rl < rh else { return nil }
+        return (rl, rh)
     }
 
     private var selectedPoint: ObservationRecord? {
@@ -273,7 +277,7 @@ private struct IndicatorUnitChart: View {
                         y: .value("数值", p.valueNumeric ?? 0)
                     )
                     .foregroundStyle(AppTheme.primary)
-                    .interpolationMethod(.catmullRom)
+                    .interpolationMethod(.linear)
                     PointMark(
                         x: .value("日期", p.observedAt),
                         y: .value("数值", p.valueNumeric ?? 0)
@@ -374,6 +378,7 @@ struct ObservationEditSheet: View {
     @State private var refLow: String
     @State private var refHigh: String
     @State private var showDeleteConfirm = false
+    @State private var previewDoc: MedicalDocument?
 
     init(obs: ObservationRecord, onDone: @escaping () -> Void) {
         self.obs = obs
@@ -391,9 +396,13 @@ struct ObservationEditSheet: View {
                 Section("来源") {
                     LabeledContent("医院 / 检验机构", value: obs.hospitalOrLab ?? "未填写")
                     if let document = obs.document {
-                        NavigationLink {
-                            DocumentReviewSheet(session: ReviewSession(docs: [document], isBatchImport: false))
-                        } label: { Label("查看原始单据：\(document.title)", systemImage: "doc.text") }
+                        Button {
+                            previewDoc = document
+                        } label: {
+                            Label("查看原始单据：\(document.title)", systemImage: "doc.text")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
                     }
                     if let encounter = obs.encounter {
                         NavigationLink { EncounterDetailView(encounter: encounter) } label: {
@@ -441,6 +450,9 @@ struct ObservationEditSheet: View {
                     onDone()
                 }
                 Button("取消", role: .cancel) {}
+            }
+            .sheet(item: $previewDoc) { doc in
+                DocumentReviewSheet(session: ReviewSession(docs: [doc], isBatchImport: false))
             }
         }
     }

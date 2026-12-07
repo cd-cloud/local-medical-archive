@@ -26,7 +26,7 @@ struct BackupService {
 
     // MARK: - 导出
 
-    func exportBackup(password: String) throws -> URL {
+    func exportBackup(password: String) async throws -> URL {
         let now = Self.iso.string(from: Date())
         let members = try context.fetch(FetchDescriptor<FamilyMember>())
         let encounters = try context.fetch(FetchDescriptor<Encounter>())
@@ -121,8 +121,12 @@ struct BackupService {
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.15",
             encrypted: !password.isEmpty, documentsCount: documents.count
         )
-        let zipData = try BackupArchiveCodec.encode(payload: jsonData, originals: originals,
-                                                  password: password, manifest: manifest)
+        let zipData = try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try BackupArchiveCodec.encode(payload: jsonData, originals: originals,
+                                                 password: password, manifest: manifest)
+        }.value
+        try Task.checkCancellation()
         let stamp = CachedDateFormatters.formatBackupStamp(Date())
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent("就诊档案备份-\(stamp).lma-backup")
         try zipData.write(to: dest, options: [.atomic, .completeFileProtection])
@@ -140,17 +144,22 @@ struct BackupService {
     }
 
     @discardableResult
-    func importBackup(archiveData: Data, password: String) throws -> Int {
-        let opened = try BackupArchiveCodec.decode(archiveData, password: password)
-        let files = opened.files
-        let backup = try JSONDecoder().decode(PortableBackup.self, from: opened.payload)
-        guard backup.format == PortableBackup.currentFormat else { throw BackupError.unsupportedFormat }
-        // Validate the complete package before mutating the SwiftData context.
-        for dto in backup.documents {
-            let name = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
-            guard let data = files[name] else { throw BackupError.missingOriginal }
-            if !dto.sha256.isEmpty && store.sha256(of: data) != dto.sha256 { throw BackupError.checksumMismatch }
-        }
+    func importBackup(archiveData: Data, password: String) async throws -> Int {
+        let store = self.store
+        // 密钥派生、AES-GCM 解密、ZIP 解包、JSON 解析与原件哈希校验全部在后台执行，避免大档案卡死主线程
+        let (backup, files) = try await Task.detached(priority: .userInitiated) { () throws -> (PortableBackup, [String: Data]) in
+            try Task.checkCancellation()
+            let opened = try BackupArchiveCodec.decode(archiveData, password: password)
+            let decoded = try JSONDecoder().decode(PortableBackup.self, from: opened.payload)
+            guard decoded.format == PortableBackup.currentFormat else { throw BackupError.unsupportedFormat }
+            for dto in decoded.documents {
+                let name = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
+                guard let data = opened.files[name] else { throw BackupError.missingOriginal }
+                if !dto.sha256.isEmpty && store.sha256(of: data) != dto.sha256 { throw BackupError.checksumMismatch }
+            }
+            return (decoded, opened.files)
+        }.value
+        try Task.checkCancellation()
 
         for dto in backup.observations {
             try ObservationValueParser.validate(numeric: dto.valueNumeric, text: dto.valueText,
@@ -213,7 +222,7 @@ struct BackupService {
             "\($0.member?.id.uuidString ?? "")|\($0.drugName.trimmingCharacters(in: .whitespaces))|\($0.dosage ?? "")|\($0.frequency ?? "")|\($0.startDate?.medicalDateString ?? "")"
         })
 
-        func uuid(_ s: String) -> UUID { UUID(uuidString: s) ?? UUID() }
+        func uuid(_ s: String) -> UUID { Self.deterministicUUID(for: s) }
 
         for dto in backup.indicators {
             let id = uuid(dto.id)
@@ -285,11 +294,8 @@ struct BackupService {
             let fileKey = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
             guard let fileData = files[fileKey] else { throw BackupError.missingOriginal }
             let digest = dto.sha256.isEmpty ? store.sha256(of: fileData) : dto.sha256
-            let stored = (fileKey as NSString).lastPathComponent
-            let dest = store.url(for: stored)
-            if !FileManager.default.fileExists(atPath: dest.path) {
-                try fileData.write(to: dest, options: [.atomic, .completeFileProtection])
-            }
+            // 统一按 SHA-256 命名落盘，避免不同备份中同名 report.jpg 互相覆盖或绑定到错误原件
+            let stored = try store.save(data: fileData, originalFileName: dto.originalFilename ?? fileKey).storedFileName
             let doc = MedicalDocument(
                 member: dto.memberId.flatMap { memberMap[uuid($0)] }, title: dto.title,
                 storedFileName: stored, originalFileName: dto.originalFilename,
@@ -370,6 +376,7 @@ struct BackupService {
             imported += 1
         }
 
+        var importedTodos: [ActionItemRecord] = []
         for dto in backup.actionItems {
             let id = uuid(dto.id)
             guard !todoIDs.contains(id), let member = memberMap[uuid(dto.memberId)] else { continue }
@@ -390,7 +397,7 @@ struct BackupService {
             todo.isDone = dto.status == "done"
             todo.isCancelled = dto.status == "cancelled"
             context.insert(todo)
-            NotificationService.schedule(for: todo)
+            importedTodos.append(todo)
             imported += 1
         }
 
@@ -448,7 +455,22 @@ struct BackupService {
 
         try Persistence.commit(context)
         completed = true
+        // 事务提交成功后再注册本地通知，避免导入回滚留下幽灵提醒
+        for todo in importedTodos { NotificationService.schedule(for: todo) }
         return imported
+    }
+
+    /// 标准 UUID 直接解析；桌面端或旧版非 UUID 字符串 ID 映射为确定性 v5 UUID，保证主外键一致且重复导入幂等。
+    nonisolated static func deterministicUUID(for raw: String) -> UUID {
+        if let parsed = UUID(uuidString: raw) { return parsed }
+        let digest = SHA256.hash(data: Data("com.cdcloud.localmedicalarchive.import:\(raw)".utf8))
+        var bytes = Array(digest.prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x50
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
     }
 
     // Preserved for existing cross-platform fixtures.

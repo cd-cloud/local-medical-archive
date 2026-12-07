@@ -87,7 +87,10 @@ struct MedArchiveApp: App {
                     Button("知道了", role: .cancel) { PersistenceErrors.shared.message = nil }
                 } message: { Text(PersistenceErrors.shared.message ?? "") }
                 .onChange(of: lockService.isLocked) { _, locked in
-                    if !locked { DocumentIngestService.resumePending(context: container.mainContext) }
+                    if !locked {
+                        DocumentIngestService.resumePending(context: container.mainContext)
+                        processSharedInboxIfUnlocked()
+                    }
                 }
                 .onOpenURL { url in
                     appState.pendingBackupURL = url
@@ -97,32 +100,17 @@ struct MedArchiveApp: App {
                         // 无论相机是否打开,只要离开前台即锁定,防止从扫描页切走再回来绕过面容验证
                         lockService.lock()
                     } else if newPhase == .active {
-                        if !lockService.isLocked { DocumentIngestService.resumePending(context: container.mainContext) }
-                        let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
-                            appState.pendingReviewBatchIDs = docs.map(\.id)
-                            appState.selectedTab = .records
-                            appState.autoReviewDocID = docs[0].id
+                        if !lockService.isLocked {
+                            DocumentIngestService.resumePending(context: container.mainContext)
+                            processSharedInboxIfUnlocked()
                         }
-                        if sharedCount > 0 {
-                            appState.lastExternalImportAt = Date()
-                            let name = SharedInboxService.lastTargetMemberName ?? "当前成员"
-                            let dup = SharedInboxService.lastDuplicateCount
-                            let dupHint = dup > 0 ? "（另有 \(dup) 份重复原件已跳过）" : ""
-                            appState.toastMessage = "已接收 \(sharedCount) 份分享单据，正在归入「\(name)」并本机识别\(dupHint)"
-                        } else if SharedInboxService.lastDuplicateCount > 0 {
-                            appState.toastMessage = "分享的 \(SharedInboxService.lastDuplicateCount) 份原件已存在（单一原件库），已跳过重复导入"
-                        }
-                        if SharedInboxService.lastFailureCount > 0 {
-                            PersistenceErrors.shared.message = "有 \(SharedInboxService.lastFailureCount) 份分享文件未能入库，原件仍保留在投递箱。请检查手机空间后返回 App 重试。"
-                        }
-                        NotificationService.rescheduleAll(context: container.mainContext)
                     }
                 }
                 .background(
                     // 独立高层级 UIWindow:锁屏页与后台遮罩覆盖所有已打开的 .sheet,并进入多任务快照
                     PrivacyOverlayHost(
                         isLocked: lockService.isLocked && !isLaunching,
-                        showShield: scenePhase != .active && !appState.isScannerActive,
+                        showShield: scenePhase == .background || (scenePhase == .inactive && !appState.isScannerActive),
                         isSceneActive: scenePhase == .active,
                         lockService: lockService
                     )
@@ -141,5 +129,29 @@ struct MedArchiveApp: App {
                     }
                 }
         }
+    }
+
+    /// 仅在已通过面容/密码解锁后处理微信等分享投递箱与通知重排，避免锁屏状态下提前读取原件并改写导航。
+    @MainActor
+    private func processSharedInboxIfUnlocked() {
+        guard !lockService.isLocked else { return }
+        let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
+            appState.pendingReviewBatchIDs = docs.map(\.id)
+            appState.selectedTab = .records
+            appState.autoReviewDocID = docs[0].id
+        }
+        if sharedCount > 0 {
+            appState.lastExternalImportAt = Date()
+            let name = SharedInboxService.lastTargetMemberName ?? "当前成员"
+            let dup = SharedInboxService.lastDuplicateCount
+            let dupHint = dup > 0 ? "（另有 \(dup) 份重复原件已跳过）" : ""
+            appState.toastMessage = "已接收 \(sharedCount) 份分享单据，正在归入「\(name)」并本机识别\(dupHint)"
+        } else if SharedInboxService.lastDuplicateCount > 0 {
+            appState.toastMessage = "分享的 \(SharedInboxService.lastDuplicateCount) 份原件已存在（单一原件库），已跳过重复导入"
+        }
+        if SharedInboxService.lastFailureCount > 0 {
+            PersistenceErrors.shared.message = "有 \(SharedInboxService.lastFailureCount) 份分享文件未能入库，原件仍保留在投递箱。请检查手机空间后返回 App 重试。"
+        }
+        NotificationService.rescheduleAll(context: container.mainContext)
     }
 }
