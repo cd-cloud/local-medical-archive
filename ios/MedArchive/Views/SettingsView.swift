@@ -130,7 +130,7 @@ struct AISettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Text("无需任何配置：识别不准时，在单据核对页点「让 AI 帮我重读」，会先把常见隐私信息打码，再交给你手机里的 Kimi / 豆包 / ChatGPT 帮看。")
+                Text("无需任何配置：识别不准时，在单据核对页点「AI 帮我重读」，会先把常见隐私信息打码，再交给你手机里的 Kimi / 豆包 / ChatGPT 帮看。")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.ink)
             } header: {
@@ -439,7 +439,7 @@ struct AISettingsSection: View {
                     .foregroundStyle(AppTheme.ink)
             }
         } footer: {
-            Text("不配置 Key 时，点单据核对页的「让 AI 帮我重读」即可用手机里的 AI App 帮看。配置 API 后仅发送识别文字，所有结果仍需你核对确认。")
+            Text("不配置 Key 时，点单据核对页的「AI 帮我重读」即可用手机里的 AI App 帮看。配置 API 后仅发送识别文字，所有结果仍需你核对确认。")
         }
     }
 

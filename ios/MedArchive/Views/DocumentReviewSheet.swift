@@ -187,7 +187,7 @@ struct DocumentReviewSheet: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("本机规则暂未提取到明确字段")
                                         .font(.subheadline.weight(.medium))
-                                    Text("可点下方「让 AI 帮我重读」或「手动补一条」，也可直接确认先存档原件。")
+                                    Text("可点下方「AI 帮我重读」或「手动补一条」，也可直接确认先存档原件。")
                                         .font(.caption)
                                         .foregroundStyle(AppTheme.secondary)
                                 }
@@ -213,7 +213,7 @@ struct DocumentReviewSheet: View {
                                                 case .medication:
                                                     state.toastMessage = "已记入用药记录，可在就诊详情中查看或修改"
                                                 default:
-                                                    state.toastMessage = "已确认保存；识别不准可点下方「让 AI 帮我重读」"
+                                                    state.toastMessage = "已确认保存；识别不准可点下方「AI 帮我重读」"
                                                 }
                                             },
                                             suggestionHistory: suggestionHistory(for: candidates[idx].kind)
@@ -233,54 +233,58 @@ struct DocumentReviewSheet: View {
                             Text(candidates.isEmpty ? "识别结果" : "识别结果（点任意项可修改，点 × 忽略）")
                         }
 
-                        // 3. 轻量辅助区：1 个合并的 AI 入口 + 1 个手动补充菜单
+                        // 3. 轻量辅助行：AI 重读与手动补一条并排收纳，把视觉焦点留给识别结果和底部确认按钮
                         Section {
-                            if !(doc.ocrText ?? "").isEmpty {
-                                Button {
-                                    triggerSmartAI()
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        if aiExtracting {
-                                            ProgressView().controlSize(.small)
-                                        } else {
-                                            Image(systemName: "sparkles")
-                                                .foregroundStyle(AppTheme.primary)
-                                        }
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(aiExtracting ? "AI 正在重读单据…" : "识别不准？让 AI 帮我重读")
+                            HStack(spacing: 10) {
+                                if !(doc.ocrText ?? "").isEmpty {
+                                    Button {
+                                        triggerSmartAI()
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            if aiExtracting {
+                                                ProgressView().controlSize(.small)
+                                            } else {
+                                                Image(systemName: "sparkles")
+                                            }
+                                            Text(aiExtracting ? "AI 重读中…" : "AI 帮我重读")
                                                 .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(AppTheme.ink)
-                                            Text(AISettingsStore.shared.isAPIReady
-                                                 ? "将用你配置的 AI 模型补充提取"
-                                                 : "无需密钥：隐私打码后交给你手机里的 Kimi / 豆包 / ChatGPT 帮看")
-                                                .font(.caption)
-                                                .foregroundStyle(AppTheme.secondary)
                                         }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption2)
-                                            .foregroundStyle(.tertiary)
+                                        .foregroundStyle(AppTheme.ink)
+                                        .frame(maxWidth: .infinity, minHeight: 38)
+                                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
                                     }
+                                    .buttonStyle(.plain)
+                                    .disabled(analyzing || aiExtracting)
+                                    .accessibilityHint(AISettingsStore.shared.isAPIReady ? "用已配置的 AI 模型补充提取" : "无需密钥，隐私打码后交给你手机里的 AI App 帮看")
+                                    .accessibilityIdentifier("ai_reread_button")
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(analyzing || aiExtracting)
-                            }
 
-                            Menu {
-                                Button { addCandidate(of: .observation) } label: { Label("补一条检验指标", systemImage: "waveform.path.ecg") }
-                                Button { addCandidate(of: .medication) } label: { Label("补一条用药 / 药品", systemImage: "pills") }
-                                Button { addCandidate(of: .expense) } label: { Label("补一条费用金额", systemImage: "yensign.circle") }
-                                Button { addCandidate(of: .conditionLink) } label: { Label("补一条诊断 / 疾病", systemImage: "cross.case") }
-                                Button { addCandidate(of: .actionItem) } label: { Label("补一条复查待办", systemImage: "bell") }
-                                Divider()
-                                Button { addCandidate(of: .documentType) } label: { Label("改单据类型", systemImage: "doc.text") }
-                                Button { addCandidate(of: .date) } label: { Label("补单据日期", systemImage: "calendar") }
-                                Button { addCandidate(of: .hospital) } label: { Label("补医院名称", systemImage: "building.2") }
-                            } label: {
-                                Label("漏了项目？手动补一条", systemImage: "plus.circle")
-                                    .font(.subheadline.weight(.medium))
+                                Menu {
+                                    Button { addCandidate(of: .observation) } label: { Label("补一条检验指标", systemImage: "waveform.path.ecg") }
+                                    Button { addCandidate(of: .medication) } label: { Label("补一条用药 / 药品", systemImage: "pills") }
+                                    Button { addCandidate(of: .expense) } label: { Label("补一条费用金额", systemImage: "yensign.circle") }
+                                    Button { addCandidate(of: .conditionLink) } label: { Label("补一条诊断 / 疾病", systemImage: "cross.case") }
+                                    Button { addCandidate(of: .actionItem) } label: { Label("补一条复查待办", systemImage: "bell") }
+                                    Divider()
+                                    Button { addCandidate(of: .documentType) } label: { Label("改单据类型", systemImage: "doc.text") }
+                                    Button { addCandidate(of: .date) } label: { Label("补单据日期", systemImage: "calendar") }
+                                    Button { addCandidate(of: .hospital) } label: { Label("补医院名称", systemImage: "building.2") }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "plus.circle")
+                                        Text("手动补一条")
+                                            .font(.subheadline.weight(.medium))
+                                    }
                                     .foregroundStyle(AppTheme.primary)
+                                    .frame(maxWidth: .infinity, minHeight: 38)
+                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                                }
+                                .accessibilityIdentifier("manual_add_candidate")
                             }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowBackground(Color.clear)
                         }
 
                         if !doc.rejectedIndices.isEmpty {

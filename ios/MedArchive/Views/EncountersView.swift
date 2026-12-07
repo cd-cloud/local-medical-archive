@@ -16,7 +16,6 @@ struct EncounterDetailView: View {
     @Query private var todos: [ActionItemRecord]
     @Query private var medications: [MedicationRecord]
     @Query private var allIndicators: [IndicatorDefinition]
-    @Query private var allEncounters: [Encounter]
     @State private var showEdit = false
     @State private var showDeleteConfirm = false
     @State private var showScanner = false
@@ -43,15 +42,8 @@ struct EncounterDetailView: View {
     private var encConditions: [ConditionTag] {
         conditions.filter { $0.encounterIDs.contains(encounter.id) }
     }
-    private var linkableConditions: [ConditionTag] {
-        conditions.filter { !$0.encounterIDs.contains(encounter.id) && $0.isActive }
-    }
     private var encTodos: [ActionItemRecord] {
         todos.filter { $0.encounter?.id == encounter.id && !$0.isCancelled }
-    }
-    private var mergeableEncounters: [Encounter] {
-        allEncounters.filter { $0.id != encounter.id && $0.member?.id == encounter.member?.id }
-            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
 
     static func abnormalFlag(for obs: ObservationRecord) -> String? {
@@ -299,34 +291,10 @@ struct EncounterDetailView: View {
                         Button { showNewTodo = true } label: {
                             Label("添加复查待办", systemImage: "bell.badge.plus")
                         }
-                        if !linkableConditions.isEmpty {
-                            Menu("关联疾病标签") {
-                                ForEach(linkableConditions) { tag in
-                                    Button(tag.name) {
-                                        tag.encounterIDs.append(encounter.id)
-                                        guard Persistence.save(context) else { return }
-                                    }
-                                }
-                            }
-                        }
                     }
                     Section {
                         Button { showEdit = true } label: {
                             Label("编辑就诊信息", systemImage: "pencil")
-                        }
-                        if !mergeableEncounters.isEmpty {
-                            Menu("合并其他就诊到本次") {
-                                ForEach(mergeableEncounters.prefix(10)) { other in
-                                    Button("\(other.encounterDate?.medicalDateString ?? "未定") \(other.hospital ?? "未知医院")") {
-                                        do {
-                                            try ArchiveRepository(context: context).mergeEncounter(source: other, into: encounter)
-                                            state.toastMessage = "已合并到本次就诊"
-                                        } catch {
-                                            state.toastMessage = error.localizedDescription
-                                        }
-                                    }
-                                }
-                            }
                         }
                         Button(role: .destructive) { showDeleteConfirm = true } label: {
                             Label("删除这次就诊", systemImage: "trash")
@@ -445,6 +413,7 @@ struct EncounterEditSheet: View {
     var existing: Encounter?
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @Query private var observations: [ObservationRecord]
@@ -458,9 +427,21 @@ struct EncounterEditSheet: View {
     @State private var kind: EncounterKind = .outpatient
     @State private var diagnosis = ""
     @State private var summary = ""
+    @State private var mergingSource: Encounter?
+    @State private var showMergeConfirm = false
     @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
     @State private var deptHist: [String: SuggestionHistoryStat] = [:]
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
+
+    private var activeConditions: [ConditionTag] {
+        conditions.filter { $0.isActive }
+    }
+
+    private var mergeableEncounters: [Encounter] {
+        guard let existing else { return [] }
+        return encounters.filter { $0.id != existing.id && $0.member?.id == existing.member?.id }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -479,6 +460,49 @@ struct EncounterEditSheet: View {
                 SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
                 SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(3...6)
+
+                if let existing, !activeConditions.isEmpty || !mergeableEncounters.isEmpty {
+                    Section {
+                        if !activeConditions.isEmpty {
+                            let linkedCount = activeConditions.filter { $0.encounterIDs.contains(existing.id) }.count
+                            Menu {
+                                ForEach(activeConditions) { tag in
+                                    Button {
+                                        toggleCondition(tag, in: existing)
+                                    } label: {
+                                        if tag.encounterIDs.contains(existing.id) {
+                                            Label(tag.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(tag.name)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                LabeledContent("关联疾病标签", value: linkedCount > 0 ? "已关联 \(linkedCount) 项" : "未关联")
+                            }
+                            .accessibilityIdentifier("edit_encounter_conditions")
+                        }
+                        if !mergeableEncounters.isEmpty {
+                            Menu {
+                                ForEach(mergeableEncounters.prefix(10)) { other in
+                                    Button("\(other.encounterDate?.medicalDateString ?? "未定") \(other.hospital ?? "未知医院")") {
+                                        mergingSource = other
+                                        showMergeConfirm = true
+                                    }
+                                }
+                            } label: {
+                                Label("合并其他就诊到本次", systemImage: "arrow.triangle.merge")
+                            }
+                            .accessibilityIdentifier("edit_encounter_merge")
+                        }
+                    } header: {
+                        Text("更多管理")
+                    } footer: {
+                        if !mergeableEncounters.isEmpty {
+                            Text("合并后，所选就诊的单据、指标、用药、费用与待办会并入本次就诊。")
+                        }
+                    }
+                }
             }
             .appListBackground()
             .navigationTitle(existing == nil ? "新建就诊" : "编辑就诊")
@@ -505,20 +529,53 @@ struct EncounterEditSheet: View {
                 deptHist = SmartSuggestionService.departmentHistory(encounters: encounters)
                 condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
             }
+            .confirmationDialog(
+                "确定将「\(mergingSource?.encounterDate?.medicalDateString ?? "未定日期") \(mergingSource?.hospital ?? "")」并入本次就诊吗？",
+                isPresented: $showMergeConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("合并到本次就诊", role: .destructive) {
+                    guard let source = mergingSource, let existing, saveFormFields(into: existing) else { return }
+                    mergingSource = nil
+                    do {
+                        try ArchiveRepository(context: context).mergeEncounter(source: source, into: existing)
+                        saved = true
+                        state.toastMessage = "已保存修改并合并到本次就诊"
+                        onDone()
+                    } catch {
+                        state.toastMessage = error.localizedDescription
+                    }
+                }
+                Button("取消", role: .cancel) { mergingSource = nil }
+            }
         }
     }
 
-    private func saveEncounter() {
-        guard !saved else { return }
-        let enc = existing ?? Encounter(member: member)
-        if existing == nil { context.insert(enc) }
+    private func toggleCondition(_ tag: ConditionTag, in encounter: Encounter) {
+        if tag.encounterIDs.contains(encounter.id) {
+            tag.encounterIDs.removeAll { $0 == encounter.id }
+        } else {
+            tag.encounterIDs.append(encounter.id)
+        }
+        guard Persistence.save(context) else { return }
+    }
+
+    @discardableResult
+    private func saveFormFields(into enc: Encounter) -> Bool {
         enc.encounterDate = hasDate ? date : nil
         enc.hospital = hospital.isEmpty ? nil : hospital
         enc.department = department.isEmpty ? nil : department
         enc.kind = kind
         enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
         enc.summaryText = summary.isEmpty ? nil : summary
-        guard Persistence.save(context) else { return }
+        return Persistence.save(context)
+    }
+
+    private func saveEncounter() {
+        guard !saved else { return }
+        let enc = existing ?? Encounter(member: member)
+        if existing == nil { context.insert(enc) }
+        guard saveFormFields(into: enc) else { return }
         saved = true
         onDone()
     }

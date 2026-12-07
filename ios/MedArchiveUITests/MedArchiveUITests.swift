@@ -346,6 +346,14 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(pendingDoc.waitForExistence(timeout: 3))
         pendingDoc.tap()
 
+        XCTAssertTrue(app.buttons["ai_reread_button"].waitForExistence(timeout: 3), "核对页应保留轻量「AI 帮我重读」入口")
+        let manualAdd = app.buttons["manual_add_candidate"]
+        if !manualAdd.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(manualAdd.waitForExistence(timeout: 3), "核对页应保留轻量「手动补一条」入口")
+        manualAdd.tap()
+        XCTAssertTrue(app.buttons["补一条检验指标"].waitForExistence(timeout: 2), "点手动补一条应能展开补充菜单")
+        app.navigationBars["核对单据"].tap()
+
         let compareBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '原图 / 原文'")).firstMatch
         XCTAssertTrue(compareBtn.waitForExistence(timeout: 3))
         compareBtn.tap()
@@ -363,6 +371,8 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
 
         app.buttons["补充资料"].tap()
+        XCTAssertTrue(app.buttons["记一项指标"].waitForExistence(timeout: 2))
+        XCTAssertFalse(app.buttons["合并其他就诊到本次"].exists, "低频合并操作应从「+」主菜单移入编辑页")
         app.buttons["编辑就诊信息"].tap()
         XCTAssertTrue(app.navigationBars["编辑就诊"].waitForExistence(timeout: 3))
         let dateSwitch = app.switches["已知就诊日期"]
@@ -378,6 +388,14 @@ final class MedArchiveUITests: XCTestCase {
         dateToggleKnob.tap()
         XCTAssertTrue(waitForSwitchValue(dateSwitch, "1"), "再次点击后开关必须重新打开")
         XCTAssertTrue(datePickerButton.waitForExistence(timeout: 4))
+
+        let conditionMenu = app.buttons.matching(NSPredicate(format: "label CONTAINS '关联疾病标签'")).firstMatch
+        if !conditionMenu.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(conditionMenu.waitForExistence(timeout: 3), "编辑就诊信息底部应提供「更多管理 → 关联疾病标签」")
+        conditionMenu.tap()
+        XCTAssertTrue(app.buttons["2型糖尿病"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["高血压"].exists)
+        app.navigationBars["编辑就诊"].tap()
         app.buttons["取消"].tap()
 
         XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
