@@ -409,7 +409,11 @@ struct AISettingsSection: View {
                     .autocorrectionDisabled()
                     .onSubmit { saveEnteredKey() }
 
-                    if !AISettingsStore.isLocalEndpoint(s.baseURL) {
+                    if AISettingsStore.isLocalEndpoint(s.baseURL) {
+                        Text("当前为局域网/本机地址：仅连接您填写的私有模型，首次连接时 iOS 可能询问「本地网络」权限。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    } else {
                         Toggle("我同意将脱敏后的单据文字发送给该服务（文字将离开本机，不上传原图）", isOn: $s.allowRemote)
                             .font(.caption)
                     }

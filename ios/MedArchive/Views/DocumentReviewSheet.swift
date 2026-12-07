@@ -90,6 +90,12 @@ struct DocumentReviewSheet: View {
         }
     }
 
+    private var visibleCandidateIndices: [Int] {
+        candidates.indices.filter {
+            candidates[$0].kind != .actionItem && !currentDoc.rejectedIndices.contains($0)
+        }
+    }
+
     private var hasMoreInBatch: Bool {
         let repo = ArchiveRepository(context: context)
         return session.docs.indices.contains {
@@ -187,7 +193,7 @@ struct DocumentReviewSheet: View {
                     } else {
                         // 2. 识别结果清单：点任意项直接改，点 × 忽略，无需逐条点确认
                         Section {
-                            if candidates.isEmpty {
+                            if visibleCandidateIndices.isEmpty {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text("本机规则暂未提取到明确字段")
                                         .font(.subheadline.weight(.medium))
@@ -197,42 +203,40 @@ struct DocumentReviewSheet: View {
                                 }
                                 .padding(.vertical, 6)
                             } else {
-                                ForEach(candidates.indices, id: \.self) { idx in
-                                    if !doc.rejectedIndices.contains(idx) && candidates[idx].kind != .actionItem {
-                                        CandidateRow(
-                                            candidate: $candidates[idx],
-                                            isConfirmed: doc.confirmedIndices.contains(idx),
-                                            isRejected: false,
-                                            startEditing: newlyAddedIndex == idx,
-                                            onSaveDraft: { _ = saveDrafts() },
-                                            onReject: { setIgnored(idx, true) },
-                                            onTapConfirmed: { kind in
-                                                switch kind {
-                                                case .observation:
-                                                    state.toastMessage = "已记入档案，可在「病历 → 指标」中点按修改"
-                                                case .expense:
-                                                    state.toastMessage = "已记入档案，可在「我的 → 费用与报销」中修改"
-                                                case .medication:
-                                                    state.toastMessage = "已记入用药记录，可在就诊详情中查看或修改"
-                                                default:
-                                                    state.toastMessage = "已确认保存；识别不准可点下方「AI 帮我重读」"
-                                                }
-                                            },
-                                            suggestionHistory: suggestionHistory(for: candidates[idx].kind)
-                                        )
-                                        .id(candidates[idx].id)
-                                        .swipeActions(edge: .trailing) {
-                                            if !doc.confirmedIndices.contains(idx) {
-                                                Button("忽略", role: .destructive) {
-                                                    setIgnored(idx, true)
-                                                }
+                                ForEach(visibleCandidateIndices, id: \.self) { idx in
+                                    CandidateRow(
+                                        candidate: $candidates[idx],
+                                        isConfirmed: doc.confirmedIndices.contains(idx),
+                                        isRejected: false,
+                                        startEditing: newlyAddedIndex == idx,
+                                        onSaveDraft: { _ = saveDrafts() },
+                                        onReject: { setIgnored(idx, true) },
+                                        onTapConfirmed: { kind in
+                                            switch kind {
+                                            case .observation:
+                                                state.toastMessage = "已记入档案，可在「病历 → 指标」中点按修改"
+                                            case .expense:
+                                                state.toastMessage = "已记入档案，可在「我的 → 费用与报销」中修改"
+                                            case .medication:
+                                                state.toastMessage = "已记入用药记录，可在就诊详情中查看或修改"
+                                            default:
+                                                state.toastMessage = "已确认保存；识别不准可点下方「AI 帮我重读」"
+                                            }
+                                        },
+                                        suggestionHistory: suggestionHistory(for: candidates[idx].kind)
+                                    )
+                                    .id(candidates[idx].id)
+                                    .swipeActions(edge: .trailing) {
+                                        if !doc.confirmedIndices.contains(idx) {
+                                            Button("忽略", role: .destructive) {
+                                                setIgnored(idx, true)
                                             }
                                         }
                                     }
                                 }
                             }
                         } header: {
-                            Text(candidates.isEmpty ? "识别结果" : "识别结果（点任意项可修改，点 × 忽略）")
+                            Text(visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（点任意项可修改，点 × 忽略）")
                         }
 
                         // 3. 轻量辅助行：AI 重读与手动补一条并排收纳，把视觉焦点留给识别结果和底部确认按钮
@@ -408,6 +412,12 @@ struct DocumentReviewSheet: View {
             .sheet(isPresented: $showAISettingsSheet) {
                 NavigationStack {
                     AISettingsPage(showsBatchOrganizeLink: false)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("完成") { showAISettingsSheet = false }
+                                    .accessibilityIdentifier("close_ai_settings_sheet")
+                            }
+                        }
                 }
             }
             .sheet(isPresented: $showExternalAI) {

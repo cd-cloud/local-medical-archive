@@ -12,19 +12,20 @@ enum TextRedactor {
     /// 保留日期、医院、科室、指标名、数值、单位、参考区间与费用金额。
     static func deidentify(_ text: String) -> String {
         var s = text
-        // 1. 身份证(18位)
-        s = replaceRegex(#"\b\d{17}[\dXx]\b"#, in: s, template: "[证件号已隐藏]")
-        // 2. 手机号
-        s = replaceRegex(#"\b1[3-9]\d{9}\b"#, in: s, template: "[电话已隐藏]")
+        // 1. 身份证(18位)：使用数字边界而非 \b，兼容中文或英文字母紧邻（如 身份证号1101... / ID1101...）
+        s = replaceRegex(#"(?i)(?<!\d)\d{17}[\dX](?!\d)"#, in: s, template: "[证件号已隐藏]")
+        // 2. 手机号：数字边界，兼容 手机138... / TEL138... 等紧邻写法
+        s = replaceRegex(#"(?<!\d)1[3-9]\d{9}(?!\d)"#, in: s, template: "[电话已隐藏]")
         // Conservatively mask labeled name/address fields, including English and long names.
         // Stop at the next known field label or a line break, rather than truncating to four Han characters.
         s = replaceRegex(
             #"(?im)((?:患者姓名|病人姓名|姓名|患者|patient(?: name)?|name|住址|地址|address)\s*[:：]\s*)[^\r\n]+?(?=\s+(?:患者姓名|病人姓名|姓名|患者|性别|年龄|门诊|住院|电话|身份证|报告|科室|医院|gender|age|sex|id|date)\s*[:：/]|$)"#,
             in: s, template: "$1[请核对已隐藏内容]"
         )
-        // 无冒号「姓名 张三 性别 女 …」只隐藏姓名本身，后续性别/日期/科室等临床信息保留
+        // 无冒号「姓名 张三 性别 女 …」只隐藏姓名本身，后续性别/日期/科室等临床信息保留；
+        // (?m) 保证多行 OCR 中 $ 匹配行尾而非整篇末尾，(?i) 兼容英文标签大小写，{2,12} 兼容少数民族长姓名
         s = replaceRegex(
-            #"((?:患者姓名|病人姓名|姓名)\s+)(?:[\p{Han}·]{2,4}|[A-Za-z][A-Za-z .]{1,39}?)(?=\s*(?:性别|年龄|门诊|住院|电话|身份证|报告|科室|医院|出生|住址|患者|gender|age|sex|id|date)\s*[:：]?|$)"#,
+            #"(?im)((?:患者姓名|病人姓名|姓名|patient(?: name)?|name)\s+)(?:[\p{Han}·]{2,12}|[A-Za-z][A-Za-z .]{1,39}?)(?=\s*(?:性别|年龄|门诊|住院|电话|身份证|报告|科室|医院|出生|住址|患者|标本|gender|age|sex|id|date)\s*[:：]?|$)"#,
             in: s, template: "$1[姓名已隐藏]"
         )
         s = replaceRegex(#"(?i)[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#, in: s, template: "[邮箱已隐藏]")

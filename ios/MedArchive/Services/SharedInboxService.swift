@@ -21,7 +21,10 @@ enum SharedInboxService {
 
     static var lastTargetMemberName: String?
     static var lastDuplicateCount: Int = 0
+    /// 入库失败且原件仍保留在投递箱、可重试的数量
     static var lastFailureCount: Int = 0
+    /// 元数据损坏或原件缺失、已直接清理且无法重试的数量
+    static var lastDiscardedCount: Int = 0
 
     @discardableResult
     static func drain(inboxDirectory: URL?, into context: ModelContext,
@@ -29,6 +32,7 @@ enum SharedInboxService {
         lastTargetMemberName = nil
         lastDuplicateCount = 0
         lastFailureCount = 0
+        lastDiscardedCount = 0
         guard let dir = inboxDirectory else { return [] }
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
@@ -48,14 +52,14 @@ enum SharedInboxService {
                   UUID(uuidString: item.id) != nil else {
                 // 损坏的 .json 无法通过重试恢复，直接清理避免每次回到前台都触发毒丸报错
                 try? fm.removeItem(at: metaURL)
-                lastFailureCount += 1
+                lastDiscardedCount += 1
                 continue
             }
             let binURL = dir.appendingPathComponent("\(item.id).bin")
             guard let payload = try? Data(contentsOf: binURL) else {
                 // .json 后于 .bin 写入，若有效 .json 缺少对应 .bin 说明原件已丢失，重试无意义，清理孤立元数据
                 try? fm.removeItem(at: metaURL)
-                lastFailureCount += 1
+                lastDiscardedCount += 1
                 continue
             }
             do {

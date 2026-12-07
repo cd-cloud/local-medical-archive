@@ -46,6 +46,8 @@
 	<string>用于扫描化验单、门诊病历和发票等就诊单据，照片仅在您的设备本地识别与保存。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于在打开就诊档案时验证您的身份，保护家人病历隐私。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>仅在您主动配置局域网 AI 服务（如家中电脑上的 Ollama）时，用于连接同一 Wi-Fi 下的私有模型地址，不会在局域网内扫描或发现其他设备。</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>kimi</string>

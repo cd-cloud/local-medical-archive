@@ -919,7 +919,7 @@ struct OnboardingSheet: View {
                     .foregroundStyle(AppTheme.secondary)
                 }
 
-                Text("资料默认仅保存在您的手机里；主动使用外部 AI 时，您确认的内容会发送到所选服务。相机、照片与面容 ID 仅在您使用对应功能时才会询问授权。本软件不做诊断或用药建议。")
+                Text("资料默认仅保存在您的手机里；主动使用外部 AI 时，您确认的脱敏内容会发送到所选服务。相机与面容 ID 仅在您使用对应功能时才会询问授权，从相册选图无需授予完整相册权限。本软件不做诊断或用药建议。")
                     .font(.caption2)
                     .foregroundStyle(AppTheme.secondary)
                     .multilineTextAlignment(.center)

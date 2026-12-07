@@ -1,6 +1,24 @@
 import SwiftData
 import SwiftUI
 import UIKit
+import UserNotifications
+
+/// 首个固化版本基线（v0.2.26 起）：后续模型变更请新增 SchemaV2+ 并在 MigrationPlan 中追加迁移阶段。
+enum MedArchiveSchemaV1: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(1, 0, 0) }
+    static var models: [any PersistentModel.Type] {
+        [
+            FamilyMember.self, Encounter.self, MedicalDocument.self,
+            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
+            ExpenseRecord.self, MedicationRecord.self,
+        ]
+    }
+}
+
+enum MedArchiveMigrationPlan: SchemaMigrationPlan {
+    static var schemas: [any VersionedSchema.Type] { [MedArchiveSchemaV1.self] }
+    static var stages: [MigrationStage] { [] }
+}
 
 @main
 struct MedArchiveApp: App {
@@ -20,11 +38,7 @@ struct MedArchiveApp: App {
     }
 
     let container: ModelContainer = {
-        let schema = Schema([
-            FamilyMember.self, Encounter.self, MedicalDocument.self,
-            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ExpenseRecord.self, MedicationRecord.self,
-        ])
+        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
         #if DEBUG
         let inMemory = ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
         #else
@@ -32,7 +46,9 @@ struct MedArchiveApp: App {
         #endif
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory)
         do {
-            let container = try ModelContainer(for: schema, configurations: [config])
+            let container = try ModelContainer(
+                for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [config]
+            )
             if !inMemory {
                 applyDatabaseFileProtection()
             }
@@ -46,7 +62,17 @@ struct MedArchiveApp: App {
             #endif
             return container
         } catch {
-            fatalError("无法初始化本地数据库: \(error)")
+            // 数据库损坏或迁移失败时不再 fatalError 闪退：降级为内存容器并明确告知用户本次修改不会被保存
+            let fallbackSchema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+            let fallback = try! ModelContainer(
+                for: fallbackSchema,
+                configurations: [ModelConfiguration(schema: fallbackSchema, isStoredInMemoryOnly: true)]
+            )
+            let reason = error.localizedDescription
+            Task { @MainActor in
+                PersistenceErrors.shared.message = "本地数据库打开失败，已进入临时模式（本次修改不会被保存）。请重启 App 后重试。\n\(reason)"
+            }
+            return fallback
         }
     }()
 
@@ -62,6 +88,14 @@ struct MedArchiveApp: App {
         }
     }
 
+    /// 旧版（≤ v0.2.22）曾注册 todo-* 待办本地通知；待办功能下线后一次性清空，避免老用户收到无法查看或关闭的幽灵提醒。
+    private static func cleanupLegacyTodoNotificationsIfNeeded() {
+        let key = "lma_legacy_todo_notifications_cleared_v1"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
     var body: some Scene {
         WindowGroup {
             RootTabView()
@@ -70,6 +104,7 @@ struct MedArchiveApp: App {
                 .environment(appState)
                 .tint(AppTheme.primary)
                 .task { @MainActor in
+                    Self.cleanupLegacyTodoNotificationsIfNeeded()
                     Persistence.perform(container.mainContext) { try ArchiveRepository(context: container.mainContext).ensureSeedIndicators() }
                     Self.applyDatabaseFileProtection()
                     if !lockService.isLocked { DocumentIngestService.resumePending(context: container.mainContext) }
@@ -132,7 +167,7 @@ struct MedArchiveApp: App {
         }
     }
 
-    /// 仅在已通过面容/密码解锁后处理微信等分享投递箱与通知重排，避免锁屏状态下提前读取原件并改写导航。
+    /// 仅在已通过面容/密码解锁后处理微信等分享投递箱，避免锁屏状态下提前读取原件并改写导航。
     @MainActor
     private func processSharedInboxIfUnlocked() {
         guard !lockService.isLocked else { return }
@@ -149,8 +184,14 @@ struct MedArchiveApp: App {
         } else if SharedInboxService.lastDuplicateCount > 0 {
             appState.toastMessage = "分享的 \(SharedInboxService.lastDuplicateCount) 份原件已存在（单一原件库），已跳过重复导入"
         }
-        if SharedInboxService.lastFailureCount > 0 {
-            PersistenceErrors.shared.message = "有 \(SharedInboxService.lastFailureCount) 份分享文件未能入库，原件仍保留在投递箱。请检查手机空间后返回 App 重试。"
+        let failed = SharedInboxService.lastFailureCount
+        let discarded = SharedInboxService.lastDiscardedCount
+        if failed > 0 && discarded > 0 {
+            PersistenceErrors.shared.message = "\(failed) 份分享文件未能入库（原件仍保留在投递箱，可重试）；另有 \(discarded) 份损坏或不完整的分享缓存已清理，请从原 App 重新分享。"
+        } else if failed > 0 {
+            PersistenceErrors.shared.message = "有 \(failed) 份分享文件未能入库，原件仍保留在投递箱。请检查手机空间后返回 App 重试。"
+        } else if discarded > 0 {
+            PersistenceErrors.shared.message = "有 \(discarded) 份损坏或不完整的分享缓存已自动清理，请从原 App 重新分享。"
         }
     }
 }

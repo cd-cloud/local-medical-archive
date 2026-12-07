@@ -356,6 +356,14 @@ final class MedArchiveUITests: XCTestCase {
         app.navigationBars["用手机 AI App 帮看"].buttons["关闭"].tap()
         XCTAssertTrue(app.navigationBars["用手机 AI App 帮看"].waitForNonExistence(timeout: 3))
 
+        app.buttons["ai_reread_button"].tap()
+        app.buttons["配置 AI API（推荐，一键自动识别）"].tap()
+        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3))
+        let closeAISettings = app.buttons["close_ai_settings_sheet"]
+        XCTAssertTrue(closeAISettings.waitForExistence(timeout: 2), "核对页弹出的 AI 设置必须提供显式关闭按钮")
+        closeAISettings.tap()
+        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForNonExistence(timeout: 3))
+
         let compareBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '原图 / 原文'")).firstMatch
         XCTAssertTrue(compareBtn.waitForExistence(timeout: 3))
         compareBtn.tap()

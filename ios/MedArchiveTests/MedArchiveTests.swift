@@ -1638,7 +1638,7 @@ struct UXWalkthroughRegressionTests {
         #expect(throws: ZipArchiveError.self) { _ = try ZipArchive.read(data: bomb) }
         #expect(!ZipArchive.containsEncryptedPayload(in: bomb))
 
-        // 投递箱毒丸 .json：首次计入失败并清理，第二次不再重复报错
+        // 投递箱毒丸 .json：首次计入已清理损坏缓存（非可重试失败），第二次不再重复报错
         let container = try ModelContainer(for: Schema([FamilyMember.self, Encounter.self, MedicalDocument.self, ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self, ExpenseRecord.self, MedicationRecord.self]), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         defer { withExtendedLifetime(container) {} }
         container.mainContext.insert(FamilyMember(displayName: "本人"))
@@ -1648,8 +1648,10 @@ struct UXWalkthroughRegressionTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         try Data("{broken".utf8).write(to: dir.appendingPathComponent("\(UUID().uuidString).json"))
         _ = SharedInboxService.drain(inboxDirectory: dir, into: container.mainContext)
-        #expect(SharedInboxService.lastFailureCount == 1)
+        #expect(SharedInboxService.lastDiscardedCount == 1)
+        #expect(SharedInboxService.lastFailureCount == 0)
         _ = SharedInboxService.drain(inboxDirectory: dir, into: container.mainContext)
+        #expect(SharedInboxService.lastDiscardedCount == 0)
         #expect(SharedInboxService.lastFailureCount == 0)
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
     }
@@ -1677,5 +1679,43 @@ struct UXWalkthroughRegressionTests {
         #expect(doc.rejectedIndices == [1], "旧版待办候选应被自动归入已忽略")
         #expect(doc.confirmedIndices == [0, 2])
         #expect(repo.isReviewComplete(doc))
+    }
+
+    @Test func auditRound5MultilineRedactionAndVersionedSchema() throws {
+        let multiline = TextRedactor.deidentify("姓名 张三\n检验项目：血常规")
+        #expect(!multiline.contains("张三"))
+        #expect(multiline.contains("检验项目：血常规"))
+
+        let specimen = TextRedactor.deidentify("姓名 李四\n标本类型：血清")
+        #expect(!specimen.contains("李四"))
+        #expect(specimen.contains("标本类型：血清"))
+
+        let longName = TextRedactor.deidentify("姓名 阿卜杜拉·买买提 性别 男")
+        #expect(!longName.contains("阿卜杜拉"))
+        #expect(longName.contains("性别 男"))
+
+        let english = TextRedactor.deidentify("NAME John Doe\nGENDER Male")
+        #expect(!english.contains("John Doe"))
+        #expect(english.contains("GENDER Male"))
+        let patientEN = TextRedactor.deidentify("patient name Jane Doe\nAge 30")
+        #expect(!patientEN.contains("Jane Doe"))
+        #expect(patientEN.contains("Age 30"))
+
+        let asciiPrefix = TextRedactor.deidentify("TEL13800138000 ID11010119900307777X")
+        #expect(!asciiPrefix.contains("13800138000"))
+        #expect(!asciiPrefix.contains("11010119900307777X"))
+
+        #expect(MedArchiveSchemaV1.models.count == 8)
+        #expect(MedArchiveSchemaV1.versionIdentifier == Schema.Version(1, 0, 0))
+        #expect(MedArchiveMigrationPlan.schemas.count == 1)
+        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+        let container = try ModelContainer(
+            for: schema, migrationPlan: MedArchiveMigrationPlan.self,
+            configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+        )
+        defer { withExtendedLifetime(container) {} }
+        container.mainContext.insert(FamilyMember(displayName: "基线成员"))
+        try container.mainContext.save()
+        #expect(try container.mainContext.fetch(FetchDescriptor<FamilyMember>()).count == 1)
     }
 }
