@@ -17,7 +17,7 @@ from app.db import Base, get_db, make_engine
 from app.deps import get_archive_adapter
 from app.main import app
 from app.models import AuthSession
-from app.shared_rules import load_shared_indicators, load_shared_rules
+from app.shared_rules import load_ai_prompt_pack, load_shared_indicators, load_shared_rules
 
 
 @pytest.fixture()
@@ -54,9 +54,19 @@ def test_shared_rules_and_indicators_match_ios_bundle():
     assert (repo_root / "shared" / "indicators.json").read_text(encoding="utf-8") == (
         repo_root / "ios" / "MedArchive" / "Resources" / "indicators.json"
     ).read_text(encoding="utf-8")
-    assert (repo_root / "shared" / "ai_extraction_prompt.json").read_text(encoding="utf-8") == (
-        repo_root / "ios" / "MedArchive" / "Resources" / "ai_extraction_prompt.json"
-    ).read_text(encoding="utf-8")
+    # AI 提示词按平台拆分：电脑端保留待办提取，iOS 独立版已下线待办功能，不再提取 action_items
+    desktop_prompt = load_ai_prompt_pack()
+    ios_prompt = json.loads(
+        (repo_root / "ios" / "MedArchive" / "Resources" / "ai_extraction_prompt.json").read_text(encoding="utf-8")
+    )
+    for pack in (desktop_prompt, ios_prompt):
+        assert pack["system"]
+        assert "{{OCR_TEXT}}" in pack["document_prompt_template"]
+        assert "{{OCR_TEXT}}" in pack["encounter_prompt_template"]
+    assert '"action_items"' in desktop_prompt["document_prompt_template"]
+    assert '"action_items"' in desktop_prompt["encounter_prompt_template"]
+    assert '"action_items"' not in ios_prompt["document_prompt_template"]
+    assert '"action_items"' not in ios_prompt["encounter_prompt_template"]
     assert len(load_shared_rules()["doc_type_rules"]) >= 9
     assert len(load_shared_indicators()) >= 30
 

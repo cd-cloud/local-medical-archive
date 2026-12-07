@@ -38,8 +38,10 @@ struct SettingsView: View {
                     Label("隐私锁", systemImage: "lock.shield")
                 }
 
-                NavigationLink(value: MoreDestination.backupSettings) {
-                    Label("备份与换机", systemImage: "externaldrive.badge.icloud")
+                if AppConfig.isDesktopBackupInteropEnabled {
+                    NavigationLink(value: MoreDestination.backupSettings) {
+                        Label("备份与换机", systemImage: "externaldrive.badge.icloud")
+                    }
                 }
             }
 
@@ -56,11 +58,11 @@ struct SettingsView: View {
             } header: {
                 Text("示例档案与关于")
             } footer: {
-                Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。所有数据默认仅保存在本机。")
+                Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。所有数据仅保存在当前 iPhone 本机，卸载 App 将同时删除全部档案，请谨慎操作。")
             }
         }
         .appListBackground()
-        .navigationTitle("设置与备份")
+        .navigationTitle("设置")
         .confirmationDialog("确定清除示例档案吗？你自己的家庭成员与记录不受影响。",
                             isPresented: $showClearDemoConfirm, titleVisibility: .visible) {
             Button("清除示例档案", role: .destructive) {

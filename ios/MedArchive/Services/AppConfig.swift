@@ -3,6 +3,8 @@ import Foundation
 /// 主 App 与共享服务统一配置常量与线程安全日期格式化工具。
 enum AppConfig {
     static let appGroupID = "group.com.cdcloud.localmedicalarchive"
+    /// 电脑端互通与 .lma-backup 备份换机：当前版本暂不启用，后续版本开启（底层编解码与单元测试保留）
+    static let isDesktopBackupInteropEnabled = false
 
     static var appVersionDisplay: String {
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"

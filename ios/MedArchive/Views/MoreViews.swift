@@ -81,7 +81,7 @@ struct MoreView: View {
                 .accessibilityIdentifier("open_user_guide")
 
                 NavigationLink(value: MoreDestination.settings) {
-                    Label("设置与备份", systemImage: "gearshape")
+                    Label("设置", systemImage: "gearshape")
                 }
             } footer: {
                 Text("数据仅保存在本机 · 本系统不提供诊断、治疗或用药建议")

@@ -93,6 +93,7 @@ struct MedArchiveApp: App {
                     }
                 }
                 .onOpenURL { url in
+                    guard AppConfig.isDesktopBackupInteropEnabled else { return }
                     appState.pendingBackupURL = url
                 }
                 .onChange(of: scenePhase) { _, newPhase in

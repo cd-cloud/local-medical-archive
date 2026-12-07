@@ -169,19 +169,16 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["手动记一项"].waitForExistence(timeout: 3))
         app.buttons["看病"].tap()
 
-        // 3. 点「我的」进入分层设置并导出备份包
+        // 3. 点「我的」进入分层设置：电脑端互通（备份与换机）暂不启用，隐私锁子页可正常进出
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
-        app.buttons["设置与备份"].tap()
-        XCTAssertTrue(app.navigationBars["设置与备份"].waitForExistence(timeout: 3))
-        app.buttons["备份与换机"].tap()
-        XCTAssertTrue(app.navigationBars["备份与换机"].waitForExistence(timeout: 3))
-
-        let exportButton = app.buttons["导出备份包（AirDrop / 文件 / 电脑）"]
-        XCTAssertTrue(exportButton.waitForExistence(timeout: 3))
-        exportButton.tap()
-        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5)
-                      || app.collectionViews.firstMatch.waitForExistence(timeout: 3))
+        app.buttons["设置"].tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["备份与换机"].exists, "电脑端互通与 .lma-backup 备份换机当前版本暂不启用")
+        app.buttons["隐私锁"].tap()
+        XCTAssertTrue(app.navigationBars["隐私锁"].waitForExistence(timeout: 3))
+        app.buttons["BackButton"].tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
     }
 
     func testAddAndSwitchMemberAcrossTabs() {
@@ -407,8 +404,8 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["BackButton"].tap()
         app.buttons["tab_more"].tap()
         XCTAssertFalse(app.buttons["AI 批量整理旧病历"].exists, "AI 批量整理应从「我的」一级入口收进 AI 设置")
-        app.buttons["设置与备份"].tap()
-        XCTAssertTrue(app.navigationBars["设置与备份"].waitForExistence(timeout: 3))
+        app.buttons["设置"].tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'AI 辅助识别'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3))
         app.buttons["open_ai_batch_organize"].tap()

@@ -165,7 +165,10 @@ struct RootTabView: View {
                             case .settings: SettingsView()
                             case .familyMembers: FamilyMembersSettingsView()
                             case .privacyAlerts: PrivacyAndAlertsSettingsView()
-                            case .backupSettings: BackupSettingsView()
+                            case .backupSettings:
+                                if AppConfig.isDesktopBackupInteropEnabled {
+                                    BackupSettingsView()
+                                }
                             case .externalAIHandoffGuide: ExternalAIHandoffGuideView()
                             }
                         }
@@ -510,7 +513,8 @@ struct RootTabView: View {
     }
 
     private func handleIncomingBackupIfNeeded() {
-        guard let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
+        guard AppConfig.isDesktopBackupInteropEnabled,
+              let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
         state.pendingBackupURL = nil
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }

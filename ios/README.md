@@ -1,7 +1,7 @@
 # 就诊档案 iOS 独立版(MedArchive)
 
 纯本地(On-Device First)原生 iOS 客户端:**不依赖电脑或服务器**,拍照识别、原件存储、
-指标趋势、费用报销与检索全部在 iPhone 本地完成。电脑端互传作为后续可选附加能力。
+指标趋势、费用报销与检索全部在 iPhone 本地完成。电脑端互通与 `.lma-backup` 备份换机当前版本暂不启用（`AppConfig.isDesktopBackupInteropEnabled = false`），作为后续版本可选附加能力上线。
 
 > 本系统仅用于个人医疗资料整理、检索与展示,不提供诊断、治疗或用药建议。
 
@@ -30,11 +30,11 @@ ios/
 │   │                            # ZIP/AES-GCM 备份、App Group 投递箱
 │   ├── Views/                   # 极简三格根容器(病历 | + 录入 | 我的)、待整理、就诊详情、指标趋势、
 │   │                            # 费用/疾病/搜索、AI 批量整理、免 Key AI 接力与设置视图
-│   ├── Info.plist               # 中文权限说明、AI App URL Schemes 与 .lma-backup 自定义文件类型
+│   ├── Info.plist               # 中文权限说明与 AI App URL Schemes
 │   └── PrivacyInfo.xcprivacy    # App Store 隐私清单(零数据收集、零追踪)
 ├── MedArchiveShare/             # iOS 分享扩展(微信/相册/文件直接分享入库)
-├── MedArchiveTests/             # Swift Testing 单元、真实 OCR 与跨平台加密互通测试
-└── MedArchiveUITests/           # XCUITest 模拟器界面走查(首启引导、三格底栏、手动就诊、成员与备份导出)
+├── MedArchiveTests/             # Swift Testing 单元、真实 OCR 与底层备份编解码测试
+└── MedArchiveUITests/           # XCUITest 模拟器界面走查(首启引导、三格底栏、手动就诊、成员与设置)
 ```
 
 ## 构建与测试
@@ -65,7 +65,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - [x] **日常纠错与就诊详情**:就诊详情对异常指标标红显示 ↑/↓ 箭头,右上角「+」只留补拍/导入、补记指标/用药/费用与编辑/删除;
   关联疾病标签与合并其他就诊收进「编辑就诊信息 → 更多管理」(合并前二次确认);指标历史可编辑/删除;家庭成员可编辑或级联删除;费用区分医保支付与商保/二次报销
 - [x] **按需授权与技术细节收起**:已移除截图自动感知与待办通知,不申请完整相册权限与通知权限（选图走系统 PhotosPicker,微信/文件报告走系统分享扩展）;
-  自有 API Key 配置默认折叠在「高级」中,预设服务自动填充地址与模型;「AI 批量整理旧病历」与「免 Key 手机 AI App 帮看（实验）」统一收进「设置与备份 → AI 辅助识别 → 高级 / 实验功能」
+  自有 API Key 配置默认折叠在「高级」中,预设服务自动填充地址与模型;「AI 批量整理旧病历」与「免 Key 手机 AI App 帮看（实验）」统一收进「设置 → AI 辅助识别 → 高级 / 实验功能」
 - [x] **疾病档案与统一搜索**:疾病详情可跳转历次就诊与单据;搜索框固定于顶部标题栏下方,支持医院简称(如「北医三院」)、
   药名、指标、费用与单据全文检索
 - [x] **全局家庭成员切换**:顶栏与各工具栏均可切换/添加就诊人,选择持久化保存,各模块按成员独立过滤
@@ -75,10 +75,9 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   电子票据与处方药费金额 + 处方药品/剂量/频次/疗程提取;超长微信截图自动分片识别
 - [x] **iOS Share Extension(`MedArchiveShare`)**:微信/相册/文件直接「分享 → 存入就诊档案」,高清照片流式降采样、大 PDF 流式拷贝,
   部分格式不支持时明确提示成功/失败数量;打开主 App 解锁后自动识别并弹出校对页（损坏元数据自动清理，不重复报错）
-- [x] **备份与换机**:后台线程执行密钥派生/加密打包/解密校验并显示进度;未设置密码时明确警告明文导出风险,填写密码后使用 AES-GCM 加密;旧版备份兼容导入
-- [x] **`.lma-backup` 加密备份包导出/导入**:零依赖 ZIP 读写器（单文件 256MB / 总体 1GB / 200 倍压缩比上限防 ZIP 炸弹,目录级加密探测）+ 10 万轮 SHA-256 拉伸 +
-  HKDF-SHA256 + AES-256-GCM,支持 AirDrop/文件 App/微信传输,支持「用其他应用打开 → 就诊档案」直接唤起解密导入,
-  非 UUID 外部 ID 按确定性 v5 UUID 映射保证主外键完整,并与更新后的电脑端 v2 密码容器双向互通（继续读取旧 v1，JSON 负载仍为 v1，旧备份中的 actionItems 兼容忽略）
+- [ ] **电脑端互通与备份换机（后续版本上线，当前已关闭）**:底层已实现零依赖 ZIP 读写器（单文件 256MB / 总体 1GB / 200 倍压缩比上限防 ZIP 炸弹）+
+  10 万轮 SHA-256 拉伸 + HKDF-SHA256 + AES-256-GCM 的 `.lma-backup` 编解码与单元测试；当前版本由 `AppConfig.isDesktopBackupInteropEnabled = false`
+  统一关闭「备份与换机」设置入口、`.lma-backup` 文件关联及外部 URL 导入，后续版本开启开关并恢复 `Info.plist` 文件类型声明即可上线
 - [x] **可选 AI 识别与整理**:自填 OpenAI 兼容 API Key(存 Keychain)单张/自动提取与批量整理已归档就诊(写入前可展开逐项核对拟写入明细),
   覆盖类型/日期/医院/诊断/指标/用药/费用;公网端点强制 HTTPS、禁止跨源重定向与磁盘缓存,发送前自动本机脱敏,指标匹配按单位区分同名缩写;
   未配置 API 时核对页优先引导配置 API,免 API Key「AI App 脱敏接力」作为实验功能收在 AI 设置高级区(界面仅展示脱敏后的单据文字供核对，复制/分享时自动拼接提取格式说明)
