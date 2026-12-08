@@ -9,92 +9,76 @@ struct GlobalSearchView: View {
     @Query private var expenses: [ExpenseRecord]
     @Query private var medications: [MedicationRecord]
     @State private var query = ""
+    @State private var searchResult = GlobalSearchResult()
+    @State private var editRefreshToken = 0
     @State private var reviewDoc: MedicalDocument?
     @State private var editingObs: ObservationRecord?
     @State private var editingExp: ExpenseRecord?
     @State private var editingMed: MedicationRecord?
 
-    private var memberEncounters: [Encounter] {
-        encounters.filter { $0.member?.id == member?.id }
-    }
-    private var memberEncIDs: Set<UUID> { Set(memberEncounters.map(\.id)) }
-    private var memberDocIDs: Set<UUID> { Set(documents.filter { $0.member?.id == member?.id }.map(\.id)) }
-    private var hospitalSynonyms: [String] {
-        SmartSuggestionService.shared.canonicalHospitals(matching: query)
-    }
-
-    private func matchesHospital(_ raw: String?) -> Bool {
-        guard let raw, !raw.isEmpty else { return false }
-        return raw.localizedStandardContains(query)
-            || hospitalSynonyms.contains(where: { raw.localizedStandardContains($0) })
+    init(member: FamilyMember?) {
+        self.member = member
+        let mid = member?.id
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid || $0.encounter?.member?.id == mid })
+        _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
+        _expenses = Query(filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid || $0.document?.member?.id == mid })
+        _medications = Query(filter: #Predicate<MedicationRecord> { $0.member?.id == mid && $0.isConfirmed })
     }
 
-    private var matchedEncounters: [Encounter] {
-        guard !query.isEmpty else { return [] }
-        return memberEncounters.filter {
-            matchesHospital($0.hospital)
-                || ($0.department ?? "").localizedStandardContains(query)
-                || ($0.diagnosisText ?? "").localizedStandardContains(query)
-                || ($0.summaryText ?? "").localizedStandardContains(query)
-        }
-    }
-    private var matchedDocs: [MedicalDocument] {
-        guard !query.isEmpty else { return [] }
-        return documents.filter { doc in
-            let belongs = doc.member?.id == member?.id || doc.encounter.map({ memberEncIDs.contains($0.id) }) ?? false
-            guard belongs else { return false }
-            return doc.title.localizedStandardContains(query)
-                || matchesHospital(doc.hospital)
-                || (doc.ocrText ?? "").localizedStandardContains(query)
-        }
-    }
-    private var matchedMedications: [MedicationRecord] {
-        guard !query.isEmpty else { return [] }
-        return medications.filter { med in
-            guard med.member?.id == member?.id, med.isConfirmed else { return false }
-            return med.drugName.localizedStandardContains(query)
-                || (med.dosage ?? "").localizedStandardContains(query)
-                || (med.frequency ?? "").localizedStandardContains(query)
-                || (med.notes ?? "").localizedStandardContains(query)
-        }
-    }
-    private var matchedObservations: [ObservationRecord] {
-        guard !query.isEmpty else { return [] }
-        return observations.filter { obs in
-            guard obs.member?.id == member?.id, obs.isConfirmed else { return false }
-            let name = obs.indicator?.canonicalName ?? ""
-            let aliases = (obs.indicator?.aliases ?? []).joined(separator: " ")
-            return name.localizedStandardContains(query)
-                || aliases.localizedStandardContains(query)
-                || (obs.valueText ?? "").localizedStandardContains(query)
-                || (obs.hospitalOrLab ?? "").localizedStandardContains(query)
-        }
-    }
-    private var matchedExpenses: [ExpenseRecord] {
-        guard !query.isEmpty else { return [] }
-        return expenses.filter { x in
-            let belongs = x.encounter.map({ memberEncIDs.contains($0.id) })
-                ?? x.document.map({ memberDocIDs.contains($0.id) }) ?? false
-            guard belongs else { return false }
-            return (x.notes ?? "").localizedStandardContains(query)
-                || x.status.label.localizedStandardContains(query)
-                || MoneyParser.formatYuan(x.totalCents).localizedStandardContains(query)
-                || (x.encounter?.hospital ?? "").localizedStandardContains(query)
-        }
+    private struct SearchTrigger: Hashable {
+        let query: String
+        let dataSignature: Int
+        let editRefreshToken: Int
     }
 
-    private func snippet(for text: String?, matching q: String) -> String? {
-        guard let text, !text.isEmpty, !q.isEmpty,
-              let range = text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) else { return nil }
-        let start = text.index(range.lowerBound, offsetBy: -18, limitedBy: text.startIndex) ?? text.startIndex
-        let end = text.index(range.upperBound, offsetBy: 36, limitedBy: text.endIndex) ?? text.endIndex
-        let prefix = start > text.startIndex ? "…" : ""
-        let suffix = end < text.endIndex ? "…" : ""
-        let slice = text[start..<end].replacingOccurrences(of: "\n", with: " ")
-        return "\(prefix)\(slice)\(suffix)"
+    private var dataSignature: Int {
+        var hasher = Hasher()
+        hasher.combine(encounters.count)
+        hasher.combine(documents.count)
+        hasher.combine(observations.count)
+        hasher.combine(expenses.count)
+        hasher.combine(medications.count)
+        for doc in documents { hasher.combine(doc.persistentModelID) }
+        return hasher.finalize()
+    }
+
+    private func makeSnapshot() -> GlobalSearchSnapshot {
+        GlobalSearchSnapshot(
+            encounters: encounters.map {
+                .init(id: $0.id, hospital: $0.hospital, department: $0.department,
+                      diagnosisText: $0.diagnosisText, summaryText: $0.summaryText)
+            },
+            documents: documents.map {
+                .init(id: $0.id, title: $0.title, hospital: $0.hospital, ocrText: $0.ocrText)
+            },
+            observations: observations.map {
+                .init(id: $0.id, indicatorName: $0.indicator?.canonicalName ?? "",
+                      aliasText: ($0.indicator?.aliases ?? []).joined(separator: " "),
+                      valueText: $0.valueText, hospitalOrLab: $0.hospitalOrLab)
+            },
+            medications: medications.map {
+                .init(id: $0.id, drugName: $0.drugName, dosage: $0.dosage, frequency: $0.frequency, notes: $0.notes)
+            },
+            expenses: expenses.map {
+                .init(id: $0.id, notes: $0.notes, statusLabel: $0.status.label,
+                      formattedTotal: MoneyParser.formatYuan($0.totalCents), encounterHospital: $0.encounter?.hospital)
+            }
+        )
     }
 
     var body: some View {
+        let encByID = Dictionary(encounters.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let docByID = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let obsByID = Dictionary(observations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let medByID = Dictionary(medications.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let expByID = Dictionary(expenses.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let matchedEncounters = searchResult.encounterIDs.compactMap { encByID[$0] }
+        let matchedDocs = searchResult.documentIDs.compactMap { docByID[$0] }
+        let matchedObs = searchResult.observationIDs.compactMap { obsByID[$0] }
+        let matchedMeds = searchResult.medicationIDs.compactMap { medByID[$0] }
+        let matchedExps = searchResult.expenseIDs.compactMap { expByID[$0] }
+
         List {
             if !matchedEncounters.isEmpty {
                 Section("就诊(\(matchedEncounters.count))") {
@@ -122,7 +106,7 @@ struct GlobalSearchView: View {
                                     Text(doc.documentDate?.medicalDateString ?? "").font(.caption).foregroundStyle(.secondary)
                                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                                 }
-                                if let snip = snippet(for: doc.ocrText, matching: query) {
+                                if let snip = searchResult.documentSnippets[doc.id] {
                                     Text(snip).font(.caption2).foregroundStyle(AppTheme.primary).lineLimit(2)
                                 }
                             }
@@ -130,9 +114,9 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            if !matchedObservations.isEmpty {
-                Section("指标记录(\(matchedObservations.count))") {
-                    ForEach(matchedObservations) { obs in
+            if !matchedObs.isEmpty {
+                Section("指标记录(\(matchedObs.count))") {
+                    ForEach(matchedObs) { obs in
                         Button { editingObs = obs } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -147,9 +131,9 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            if !matchedMedications.isEmpty {
-                Section("用药记录(\(matchedMedications.count))") {
-                    ForEach(matchedMedications) { med in
+            if !matchedMeds.isEmpty {
+                Section("用药记录(\(matchedMeds.count))") {
+                    ForEach(matchedMeds) { med in
                         Button { editingMed = med } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -167,9 +151,9 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            if !matchedExpenses.isEmpty {
-                Section("费用与报销(\(matchedExpenses.count))") {
-                    ForEach(matchedExpenses) { x in
+            if !matchedExps.isEmpty {
+                Section("费用与报销(\(matchedExps.count))") {
+                    ForEach(matchedExps) { x in
                         Button { editingExp = x } label: {
                             HStack {
                                 Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
@@ -181,15 +165,14 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            if query.isEmpty {
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ContentUnavailableView(
                     "搜索本机病历",
                     systemImage: "magnifyingglass",
                     description: Text("可搜医院（如北医三院）、药名、指标和费用")
                 )
                 .listRowBackground(Color.clear)
-            } else if matchedEncounters.isEmpty && matchedDocs.isEmpty
-                && matchedObservations.isEmpty && matchedExpenses.isEmpty && matchedMedications.isEmpty {
+            } else if searchResult.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
         }
@@ -198,10 +181,27 @@ struct GlobalSearchView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "医院、药名、指标、费用")
-        .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
-        .sheet(item: $editingObs) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }
-        .sheet(item: $editingExp) { exp in ExpenseEditSheet(exp: exp) { editingExp = nil } }
-        .sheet(item: $editingMed) { med in
+        .task(id: SearchTrigger(query: query, dataSignature: dataSignature, editRefreshToken: editRefreshToken)) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                searchResult = GlobalSearchResult()
+                return
+            }
+            // 连续输入时 220ms 防抖，取消上一次未触发的搜索
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
+            let snapshot = makeSnapshot()
+            let synonyms = SmartSuggestionService.shared.canonicalHospitals(matching: trimmed)
+            let computed = await Task.detached(priority: .userInitiated) {
+                GlobalSearchEngine.search(snapshot, query: trimmed, hospitalSynonyms: synonyms)
+            }.value
+            guard !Task.isCancelled else { return }
+            searchResult = computed
+        }
+        .sheet(item: $reviewDoc, onDismiss: { editRefreshToken += 1 }) { doc in DocumentReviewSheet(doc: doc) }
+        .sheet(item: $editingObs, onDismiss: { editRefreshToken += 1 }) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }
+        .sheet(item: $editingExp, onDismiss: { editRefreshToken += 1 }) { exp in ExpenseEditSheet(exp: exp) { editingExp = nil } }
+        .sheet(item: $editingMed, onDismiss: { editRefreshToken += 1 }) { med in
             if let m = med.member {
                 MedicationEditSheet(member: m, encounter: med.encounter, existing: med) { editingMed = nil }
             }

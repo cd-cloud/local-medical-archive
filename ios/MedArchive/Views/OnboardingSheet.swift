@@ -1,0 +1,197 @@
+import SwiftData
+import SwiftUI
+
+struct OnboardingSheet: View {
+    var isInitial: Bool = true
+    var onCreated: (FamilyMember) -> Void
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @State private var saved = false
+    @State private var showCreateStep = false
+    @State private var name = ""
+    @State private var birthYear = ""
+    @State private var notes = ""
+    @State private var errorMessage: String?
+
+    private let quickPresets = ["本人", "妈妈", "爸爸", "宝宝"]
+
+    var body: some View {
+        NavigationStack {
+            if isInitial && !showCreateStep {
+                OnboardingIntroPager {
+                    withAnimation { showCreateStep = true }
+                }
+                .background(AppTheme.bg)
+                .navigationTitle("欢迎使用就诊档案")
+                .navigationBarTitleDisplayMode(.inline)
+                .interactiveDismissDisabled(true)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("跳过") { withAnimation { showCreateStep = true } }
+                            .foregroundStyle(AppTheme.secondary)
+                            .accessibilityIdentifier("onboarding_skip")
+                    }
+                }
+            } else if isInitial {
+                initialWelcomeBody
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("上一步") { withAnimation { showCreateStep = false } }
+                                .foregroundStyle(AppTheme.secondary)
+                        }
+                    }
+            } else {
+                addMemberFormBody
+            }
+        }
+    }
+
+    /// 首次打开 3 秒极简建档页：点一下预设称呼或填名字 → 点青绿主按钮立刻开始
+    private var initialWelcomeBody: some View {
+        ScrollView {
+            VStack(spacing: 22) {
+                ZStack {
+                    Circle()
+                        .fill(AppTheme.primarySoft)
+                        .frame(width: 78, height: 78)
+                    Image(systemName: "heart.text.square.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(AppTheme.primary)
+                }
+                .padding(.top, 28)
+
+                VStack(spacing: 8) {
+                    Text("给谁建一份健康档案？")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(AppTheme.ink)
+                    Text("拍照存化验单、自动记指标与费用，全部仅存本机")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField("姓名或称呼（如：本人 / 妈妈）", text: $name)
+                        .font(.body)
+                        .padding(14)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.6)))
+
+                    HStack(spacing: 8) {
+                        ForEach(quickPresets, id: \.self) { preset in
+                            let selected = name == preset
+                            Button {
+                                name = preset
+                            } label: {
+                                Text(preset)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(selected ? .white : AppTheme.primary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(selected ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+
+                    if let errorMessage {
+                        Text(errorMessage).font(.caption).foregroundStyle(.red)
+                    }
+                }
+
+                VStack(spacing: 12) {
+                    Button {
+                        create()
+                    } label: {
+                        Text("创建并开始使用")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 15)
+                            .background(
+                                name.trimmingCharacters(in: .whitespaces).isEmpty
+                                    ? AppTheme.primary.opacity(0.35)
+                                    : AppTheme.primary,
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            )
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Button("先看看演示效果") {
+                        guard Persistence.perform(context, { try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
+                        onDone()
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                }
+
+                Text("资料默认仅保存在您的手机里；主动使用外部 AI 时，您确认的脱敏内容会发送到所选服务。相机与面容 ID 仅在您使用对应功能时才会询问授权，从相册选图无需授予完整相册权限。本软件不做诊断或用药建议。")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 8)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 28)
+        }
+        .background(AppTheme.bg)
+        .navigationTitle("欢迎使用就诊档案")
+        .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(true)
+    }
+
+    private var addMemberFormBody: some View {
+        Form {
+            Section {
+                Text("为家人建立独立档案，添加后将自动切换到该成员。")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+            Section("家庭成员") {
+                TextField("姓名或称呼（如：本人 / 妈妈）", text: $name)
+                TextField("出生年份（可选，如：1958）", text: $birthYear).keyboardType(.numberPad)
+                TextField("备注（过敏史、血型等，可选）", text: $notes)
+                if let errorMessage {
+                    Text(errorMessage).font(.caption).foregroundStyle(.red)
+                }
+            }
+            Section {
+                Button("保存成员") { create() }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .appListBackground()
+        .navigationTitle("添加家庭成员")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消", action: onDone)
+            }
+        }
+    }
+
+    private func create() {
+        guard !saved else { return }
+        let trimmedYear = birthYear.trimmingCharacters(in: .whitespaces)
+        let currentYear = Calendar.current.component(.year, from: Date())
+        var year: Int?
+        if !trimmedYear.isEmpty {
+            guard let parsed = Int(trimmedYear), (1900...currentYear).contains(parsed) else {
+                errorMessage = "请输入有效的出生年份（1900–\(currentYear)），或留空"
+                return
+            }
+            year = parsed
+        }
+        let trimmedNotes = notes.trimmingCharacters(in: .whitespaces)
+        let member = FamilyMember(
+            displayName: name.trimmingCharacters(in: .whitespaces),
+            birthYear: year,
+            notes: trimmedNotes.isEmpty ? nil : trimmedNotes
+        )
+        context.insert(member)
+        guard Persistence.save(context) else { return }
+        saved = true
+        onCreated(member)
+    }
+}

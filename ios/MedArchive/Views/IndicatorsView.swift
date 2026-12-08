@@ -8,33 +8,50 @@ struct IndicatorsView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query(sort: \IndicatorDefinition.canonicalName) private var indicators: [IndicatorDefinition]
-    @Query(sort: \ObservationRecord.observedAt) private var allObservations: [ObservationRecord]
+    @Query private var allObservations: [ObservationRecord]
     @State private var showEntry = false
     @State private var editingObs: ObservationRecord?
 
-    private var memberObservations: [ObservationRecord] {
-        allObservations.filter { $0.member?.id == member?.id && $0.isConfirmed }
+    init(member: FamilyMember?, initialIndicatorID: UUID? = nil) {
+        self.member = member
+        self.initialIndicatorID = initialIndicatorID
+        let mid = member?.id
+        _allObservations = Query(
+            filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed },
+            sort: \ObservationRecord.observedAt
+        )
+    }
+
+    private var memberObservations: [ObservationRecord] { allObservations }
+
+    /// 单遍按指标分组（已按检测日期升序），避免默认指标与下拉计数按 O(指标数² × 记录数) 反复过滤
+    private var observationsByIndicator: [UUID: [ObservationRecord]] {
+        var map: [UUID: [ObservationRecord]] = [:]
+        for obs in allObservations {
+            if let iid = obs.indicator?.id { map[iid, default: []].append(obs) }
+        }
+        return map
     }
     private var memberIndicators: [IndicatorDefinition] {
-        let usedIDs = Set(memberObservations.compactMap(\.indicator?.id))
-        return indicators.filter { usedIDs.contains($0.id) && $0.isActive }
+        let byID = observationsByIndicator
+        return indicators.filter { byID[$0.id] != nil && $0.isActive }
     }
     private var selected: IndicatorDefinition? {
         memberIndicators.first(where: { $0.id == state.selectedIndicatorID }) ?? defaultIndicator
     }
     /// 默认选中已确认记录最多(并列时取最近有记录)的指标,避免落在只有单个点的指标上看不出趋势
     private var defaultIndicator: IndicatorDefinition? {
-        memberIndicators.max { a, b in
-            let ra = memberObservations.filter { $0.indicator?.id == a.id }
-            let rb = memberObservations.filter { $0.indicator?.id == b.id }
+        let byID = observationsByIndicator
+        return memberIndicators.max { a, b in
+            let ra = byID[a.id] ?? []
+            let rb = byID[b.id] ?? []
             if ra.count != rb.count { return ra.count < rb.count }
-            return (ra.map(\.observedAt).max() ?? .distantPast) < (rb.map(\.observedAt).max() ?? .distantPast)
+            return (ra.last?.observedAt ?? .distantPast) < (rb.last?.observedAt ?? .distantPast)
         }
     }
     private var selectedRecords: [ObservationRecord] {
         guard let ind = selected else { return [] }
-        return memberObservations.filter { $0.indicator?.id == ind.id }
-            .sorted { $0.observedAt < $1.observedAt }
+        return observationsByIndicator[ind.id] ?? []
     }
     /// 数值记录按单位分组,绝不静默合并不同量纲
     private var unitGroups: [(unit: String, points: [ObservationRecord])] {
@@ -48,13 +65,14 @@ struct IndicatorsView: View {
 
     var body: some View {
         @Bindable var state = state
+        let byIndicator = observationsByIndicator
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
                     if !memberIndicators.isEmpty {
                         Picker("选择指标", selection: $state.selectedIndicatorID) {
                             ForEach(memberIndicators) { ind in
-                                let cnt = memberObservations.filter { $0.indicator?.id == ind.id }.count
+                                let cnt = byIndicator[ind.id]?.count ?? 0
                                 Text("\(ind.canonicalName) (\(cnt))").tag(UUID?.some(ind.id))
                             }
                         }

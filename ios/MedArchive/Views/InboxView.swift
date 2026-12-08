@@ -18,12 +18,22 @@ struct InboxView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
-    @Query(sort: \MedicalDocument.createdAt, order: .reverse) private var allDocs: [MedicalDocument]
-    @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
+    @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil }, sort: \MedicalDocument.createdAt, order: .reverse)
+    private var allDocs: [MedicalDocument]
+    @Query private var allEncounters: [Encounter]
 
     @State private var organizeDocs: OrganizeRequest?
     @State private var reviewSession: ReviewSession?
     @State private var batchChoice: BatchChoiceRequest?
+
+    init(member: FamilyMember?) {
+        self.member = member
+        let mid = member?.id
+        _allEncounters = Query(
+            filter: #Predicate<Encounter> { $0.member?.id == mid },
+            sort: \Encounter.encounterDate, order: .reverse
+        )
+    }
 
     struct GroupKey: Hashable {
         let date: String
@@ -31,11 +41,9 @@ struct InboxView: View {
     }
 
     private var inboxDocs: [MedicalDocument] {
-        allDocs.filter { $0.encounter == nil && $0.member?.id == member?.id }
+        allDocs.filter { $0.member?.id == member?.id }
     }
-    private var memberEncounters: [Encounter] {
-        allEncounters.filter { $0.member?.id == member?.id }
-    }
+    private var memberEncounters: [Encounter] { allEncounters }
     private var groupedInbox: [(key: GroupKey, docs: [MedicalDocument])] {
         let grouped = Dictionary(grouping: inboxDocs) { doc in
             GroupKey(date: doc.documentDate?.medicalDateString ?? "未定日期",
@@ -254,11 +262,25 @@ struct BatchOrganizeChoiceSheet: View {
     let onLeaveInInbox: () -> Void
 
     @Environment(\.modelContext) private var context
-    @Query(sort: \Encounter.encounterDate, order: .reverse) private var allEncounters: [Encounter]
+    @Query private var allEncounters: [Encounter]
 
-    private var memberEncounters: [Encounter] {
-        allEncounters.filter { $0.member?.id == member.id }
+    init(member: FamilyMember, docs: [MedicalDocument],
+         onQuickCreateNew: @escaping () -> Void, onEditBeforeCreate: @escaping () -> Void,
+         onMergeInto: @escaping (Encounter) -> Void, onLeaveInInbox: @escaping () -> Void) {
+        self.member = member
+        self.docs = docs
+        self.onQuickCreateNew = onQuickCreateNew
+        self.onEditBeforeCreate = onEditBeforeCreate
+        self.onMergeInto = onMergeInto
+        self.onLeaveInInbox = onLeaveInInbox
+        let mid = member.id
+        _allEncounters = Query(
+            filter: #Predicate<Encounter> { $0.member?.id == mid },
+            sort: \Encounter.encounterDate, order: .reverse
+        )
     }
+
+    private var memberEncounters: [Encounter] { allEncounters }
 
     private var batchSummary: ArchiveRepository.BatchSummary {
         ArchiveRepository(context: context).summarizeBatch(docs)
@@ -435,8 +457,7 @@ struct OrganizeSheet: View {
     private let distinctHospitals: [String]
 
     private var memberEncounters: [Encounter] {
-        allEncounters.filter { $0.member?.id == member.id }
-            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+        allEncounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
 
     init(member: FamilyMember, docs: [MedicalDocument], isAutoPresented: Bool = false,
@@ -446,6 +467,10 @@ struct OrganizeSheet: View {
         self.isAutoPresented = isAutoPresented
         self.onDone = onDone
         self.onCancel = onCancel
+        let mid = member.id
+        _allEncounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _allDocuments = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
+        _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid })
         let summary = ArchiveRepository.summarizeBatch(docs) { doc in
             guard let data = doc.candidatesData else { return [] }
             return (try? JSONDecoder().decode([ParsedCandidate].self, from: data)) ?? []

@@ -10,12 +10,15 @@ struct ConditionsView: View {
     @State private var newName = ""
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
 
-    private var memberEncounterIDs: Set<UUID> {
-        Set(encounters.filter { $0.member?.id == member?.id }.map(\.id))
+    init(member: FamilyMember?) {
+        self.member = member
+        let mid = member?.id
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
     }
-    private var memberDocumentIDs: Set<UUID> {
-        Set(documents.filter { $0.member?.id == member?.id }.map(\.id))
-    }
+
+    private var memberEncounterIDs: Set<UUID> { Set(encounters.map(\.id)) }
+    private var memberDocumentIDs: Set<UUID> { Set(documents.map(\.id)) }
 
     var body: some View {
         List {
@@ -79,15 +82,21 @@ struct ConditionDetailView: View {
     @Query private var documents: [MedicalDocument]
     @State private var reviewDoc: MedicalDocument?
 
+    init(tag: ConditionTag, member: FamilyMember?) {
+        self.tag = tag
+        self.member = member
+        let mid = member?.id
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
+    }
+
     private var linkedEncounters: [Encounter] {
-        encounters.filter { enc in
-            tag.encounterIDs.contains(enc.id) && (member == nil || enc.member?.id == member?.id)
-        }.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+        encounters.filter { tag.encounterIDs.contains($0.id) }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
     private var linkedDocs: [MedicalDocument] {
-        documents.filter { doc in
-            tag.documentIDs.contains(doc.id) && (member == nil || doc.member?.id == member?.id)
-        }.sorted { $0.createdAt > $1.createdAt }
+        documents.filter { tag.documentIDs.contains($0.id) }
+            .sorted { $0.createdAt > $1.createdAt }
     }
 
     var body: some View {

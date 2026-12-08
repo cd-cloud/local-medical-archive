@@ -11,20 +11,23 @@ struct ExpensesView: View {
     @State private var showNew = false
     @State private var editingExpense: ExpenseRecord?
 
+    init(member: FamilyMember?) {
+        self.member = member
+        let mid = member?.id
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
+        _allExpenses = Query(
+            filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid || $0.document?.member?.id == mid },
+            sort: \ExpenseRecord.expenseDate, order: .reverse
+        )
+    }
+
     private var memberEncounters: [Encounter] {
-        encounters.filter { $0.member?.id == member?.id }
-            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+        encounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
-    private var memberDocIDs: Set<UUID> { Set(documents.filter { $0.member?.id == member?.id }.map(\.id)) }
-    /// 包含归属当前成员就诊的费用,也包含尚未归入就诊但发票归属当前成员的费用
-    private var items: [ExpenseRecord] {
-        let encIDs = Set(memberEncounters.map(\.id))
-        return allExpenses.filter { exp in
-            if let enc = exp.encounter { return encIDs.contains(enc.id) }
-            if let doc = exp.document { return memberDocIDs.contains(doc.id) }
-            return false
-        }
-    }
+    private var memberDocIDs: Set<UUID> { Set(documents.map(\.id)) }
+    /// 包含归属当前成员就诊的费用,也包含尚未归入就诊但发票归属当前成员的费用（已在 SQLite 层按成员过滤）
+    private var items: [ExpenseRecord] { allExpenses }
     private var confirmedItems: [ExpenseRecord] { items.filter(\.isConfirmed) }
     private var sumTotal: Decimal { MoneyParser.sumCents(confirmedItems.map(\.totalCents)) }
     private var sumSelf: Decimal { MoneyParser.sumCents(confirmedItems.map(\.selfPayCents)) }

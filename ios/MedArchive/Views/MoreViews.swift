@@ -6,22 +6,23 @@ struct MoreView: View {
     let member: FamilyMember?
     @Environment(AppState.self) private var state
     @Query private var expenses: [ExpenseRecord]
-    @Query private var documents: [MedicalDocument]
-    @Query private var encounters: [Encounter]
     @State private var showGuide = false
     @State private var showReplayIntro = false
     @State private var pendingReplayIntro = false
 
+    init(member: FamilyMember?) {
+        self.member = member
+        let mid = member?.id
+        _expenses = Query(filter: #Predicate<ExpenseRecord> {
+            $0.isConfirmed && ($0.encounter?.member?.id == mid || $0.document?.member?.id == mid)
+        })
+    }
+
     private var yearExpenseCents: Decimal {
         let year = Calendar.current.component(.year, from: Date())
-        let encIDs = Set(encounters.filter { $0.member?.id == member?.id }.map(\.id))
-        let docIDs = Set(documents.filter { $0.member?.id == member?.id }.map(\.id))
         let included = expenses.filter { exp in
-            guard exp.isConfirmed, let d = exp.expenseDate else { return false }
-            let belongs = exp.encounter.map({ encIDs.contains($0.id) })
-                ?? exp.document.map({ docIDs.contains($0.id) })
-                ?? false
-            return belongs && Calendar.current.component(.year, from: d) == year
+            guard let d = exp.expenseDate else { return false }
+            return Calendar.current.component(.year, from: d) == year
         }
         return MoneyParser.sumCents(included.map(\.totalCents))
     }

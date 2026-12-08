@@ -24,12 +24,12 @@
 ios/
 ├── MedArchive.xcodeproj/        # 可直接用 Xcode 16+ 打开(同步目录,无需额外生成工具)
 ├── MedArchive/
-│   ├── MedArchiveApp.swift      # 入口、SwiftData 容器、Face ID 锁屏门、分享入库
+│   ├── MedArchiveApp.swift      # 入口、VersionedSchema 容器、Face ID 锁屏门、分享入库
 │   ├── Models/                  # SwiftData 模型与候选/金额值类型
-│   ├── Services/                # 原件加密存储、业务仓库、OCR、解析器、应用锁、
-│   │                            # ZIP/AES-GCM 备份、App Group 投递箱
-│   ├── Views/                   # 极简三格根容器(病历 | + 录入 | 我的)、待整理、就诊详情、指标趋势、
-│   │                            # 费用/疾病/搜索、AI 批量整理、免 Key AI 接力与设置视图
+│   ├── Services/                # AppState、业务仓库(核心 + Organize/Candidates/DemoData 扩展)、
+│   │                            # OCR、解析器、GlobalSearchEngine、应用锁、ZIP/AES-GCM 备份、投递箱
+│   ├── Views/                   # 极简三格根容器(病历 | + 录入 | 我的) + CaptureAndReviewCoordinator、
+│   │                            # 待整理、就诊详情、指标趋势、核对页/候选行/原件对照、费用/疾病/搜索与设置
 │   ├── Info.plist               # 中文权限说明与 AI App URL Schemes
 │   └── PrivacyInfo.xcprivacy    # App Store 隐私清单(零数据收集、零追踪)
 ├── MedArchiveShare/             # iOS 分享扩展(微信/相册/文件直接分享入库)
@@ -88,7 +88,11 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - [x] **v0.2.27 细节加固**:删除单据级联清理未归档指标/费用/用药;各编辑弹窗校验失败改为表单内红字提示并将 Toast 挂载到弹窗上层;
   原件读盘移入 OCR 并发闸门之后,PDF 按 cropBox 渲染并适配非零原点与 `/Rotate` 宽高交换,90° 横拍双向旋转按可解析度择优;冷启动即处理分享投递箱,多任务切换器扫描页快照盖遮罩;
   校对与解析支持 `<=` / `>=` 并拒绝 `≤=` / `< =` 畸形输入;备份导入修复空 sha256 判重并在回滚时清理孤儿原件
-- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，83 项 Swift Testing 单元测试与 12 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.28 架构拆解与查询性能**:拆分 `RootTabView`(独立 `AppState` / `MinimalBottomBar` / `QuickCaptureSheet` / `MemberSwitcher` / `OnboardingSheet` / `CaptureAndReviewCoordinator`)、
+  `DocumentReviewSheet`(独立 `ReviewCandidateRow` / `DocumentComparePreview`)与 `ArchiveRepository`(`+Organize` / `+Candidates` / `+DemoData`);
+  各列表与详情页 `@Query` 全面下推 `#Predicate`（按成员、就诊、`isConfirmed`、`encounter == nil` 在 SQLite 层过滤），首页/指标/AI 批量整理改为单遍聚合;
+  全局搜索改为 220ms 防抖 + 值类型快照后台线程匹配（`GlobalSearchEngine`）
+- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，85 项 Swift Testing 单元测试与 12 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

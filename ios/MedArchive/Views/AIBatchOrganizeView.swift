@@ -36,10 +36,17 @@ struct AIBatchOrganizeView: View {
     @State private var cancelRequested = false
     @State private var externalRequest: ExternalEncounterRequest?
 
+    init(member: FamilyMember?) {
+        self.member = member
+        let mid = member?.id
+        _allEncounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _allObservations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
+        _allExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid && $0.isConfirmed })
+        _allMedications = Query(filter: #Predicate<MedicationRecord> { $0.member?.id == mid && $0.isConfirmed })
+    }
+
     private var scopedEncounters: [Encounter] {
-        allEncounters
-            .filter { $0.member?.id == member?.id }
-            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+        allEncounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
 
     private var visibleEncounters: [Encounter] {
@@ -49,11 +56,16 @@ struct AIBatchOrganizeView: View {
     private func needsOrganizing(_ enc: Encounter) -> Bool {
         let hasText = enc.documents.contains { !($0.ocrText ?? "").isEmpty }
         guard hasText else { return false }
-        let hasObs = allObservations.contains { $0.encounter?.id == enc.id && $0.isConfirmed }
-        let hasExp = allExpenses.contains { $0.encounter?.id == enc.id && $0.isConfirmed }
-        let hasMed = allMedications.contains { $0.encounter?.id == enc.id && $0.isConfirmed }
         let missingSummary = (enc.summaryText ?? "").isEmpty || (enc.diagnosisText ?? "").isEmpty
-        return missingSummary || (!hasObs && !hasExp && !hasMed)
+        return missingSummary || !encounterIDsWithConfirmedData.contains(enc.id)
+    }
+
+    private var encounterIDsWithConfirmedData: Set<UUID> {
+        var ids = Set<UUID>()
+        for obs in allObservations { if let eid = obs.encounter?.id { ids.insert(eid) } }
+        for exp in allExpenses { if let eid = exp.encounter?.id { ids.insert(eid) } }
+        for med in allMedications { if let eid = med.encounter?.id { ids.insert(eid) } }
+        return ids
     }
 
     private func combinedText(for enc: Encounter) -> String {

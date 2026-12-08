@@ -26,15 +26,17 @@ struct EncounterDetailView: View {
     @State private var reviewSession: ReviewSession?
     @State private var pendingReviewDocs: [MedicalDocument] = []
 
-    private var encObs: [ObservationRecord] {
-        observations.filter { $0.encounter?.id == encounter.id && $0.isConfirmed }
+    init(encounter: Encounter) {
+        self.encounter = encounter
+        let eid = encounter.id
+        _observations = Query(filter: #Predicate<ObservationRecord> { $0.encounter?.id == eid && $0.isConfirmed })
+        _expenses = Query(filter: #Predicate<ExpenseRecord> { $0.encounter?.id == eid && $0.isConfirmed })
+        _medications = Query(filter: #Predicate<MedicationRecord> { $0.encounter?.id == eid && $0.isConfirmed })
     }
-    private var encExpenses: [ExpenseRecord] {
-        expenses.filter { $0.encounter?.id == encounter.id && $0.isConfirmed }
-    }
-    private var encMeds: [MedicationRecord] {
-        medications.filter { $0.encounter?.id == encounter.id && $0.isConfirmed }
-    }
+
+    private var encObs: [ObservationRecord] { observations }
+    private var encExpenses: [ExpenseRecord] { expenses }
+    private var encMeds: [MedicationRecord] { medications }
     private var encConditions: [ConditionTag] {
         conditions.filter { $0.encounterIDs.contains(encounter.id) }
     }
@@ -371,13 +373,23 @@ struct EncounterEditSheet: View {
     @State private var deptHist: [String: SuggestionHistoryStat] = [:]
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
 
+    init(member: FamilyMember, existing: Encounter? = nil, onDone: @escaping () -> Void) {
+        self.member = member
+        self.existing = existing
+        self.onDone = onDone
+        let mid = member.id
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
+        _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
+    }
+
     private var activeConditions: [ConditionTag] {
         conditions.filter { $0.isActive }
     }
 
     private var mergeableEncounters: [Encounter] {
         guard let existing else { return [] }
-        return encounters.filter { $0.id != existing.id && $0.member?.id == existing.member?.id }
+        return encounters.filter { $0.id != existing.id }
             .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
 

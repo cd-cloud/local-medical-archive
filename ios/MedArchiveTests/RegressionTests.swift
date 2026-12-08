@@ -351,6 +351,65 @@ struct RegressionTests {
         #expect(BackupService.legacyPrivacyWarning(for: Data("not a zip".utf8)) == nil)
     }
 
+    @Test func swiftDataRelationshipPredicatesPushDownToStore() throws {
+        let container = try container()
+        let context = container.mainContext
+        let m1 = FamilyMember(displayName: "成员一")
+        let m2 = FamilyMember(displayName: "成员二")
+        let e1 = Encounter(member: m1, encounterDate: Date())
+        let e2 = Encounter(member: m2, encounterDate: Date())
+        let ind = IndicatorDefinition(categoryName: "血糖", canonicalName: "空腹血糖")
+        context.insert(m1); context.insert(m2); context.insert(e1); context.insert(e2); context.insert(ind)
+        let d1 = MedicalDocument(member: m1, title: "d1", storedFileName: "d1", originalFileName: "d1", mimeType: "image/jpeg", sha256: "p1")
+        let d2 = MedicalDocument(member: m2, title: "d2", storedFileName: "d2", originalFileName: "d2", mimeType: "image/jpeg", sha256: "p2")
+        context.insert(d1); context.insert(d2)
+        context.insert(ObservationRecord(member: m1, indicator: ind, observedAt: Date(), valueNumeric: 5.0, encounter: e1, isConfirmed: true))
+        context.insert(ObservationRecord(member: m2, indicator: ind, observedAt: Date(), valueNumeric: 6.0, encounter: e2, isConfirmed: false))
+        context.insert(ExpenseRecord(encounter: e1, totalCents: 100, isConfirmed: true))
+        context.insert(MedicationRecord(member: m1, drugName: "药A", encounter: e1, isConfirmed: true))
+        try context.save()
+
+        let mid1 = m1.id
+        let eid1 = e1.id
+        let byMember = try context.fetch(FetchDescriptor<Encounter>(predicate: #Predicate { $0.member?.id == mid1 }))
+        #expect(byMember.map(\.id) == [e1.id], "member?.id 谓词下推")
+
+        let byEnc = try context.fetch(FetchDescriptor<ObservationRecord>(predicate: #Predicate { $0.encounter?.id == eid1 && $0.isConfirmed }))
+        #expect(byEnc.count == 1 && byEnc[0].valueNumeric == 5.0, "encounter?.id + isConfirmed 谓词下推")
+
+        let confirmedMeds = try context.fetch(FetchDescriptor<MedicationRecord>(predicate: #Predicate { $0.member?.id == mid1 && $0.isConfirmed }))
+        #expect(confirmedMeds.count == 1, "member?.id + isConfirmed 谓词下推")
+
+        let unfiled = try context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.encounter == nil }))
+        #expect(unfiled.count == 2, "encounter == nil 谓词下推")
+
+        let memberExp = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate {
+            $0.encounter?.member?.id == mid1 || $0.document?.member?.id == mid1
+        }))
+        #expect(memberExp.count == 1, "跨级成员归属谓词下推")
+    }
+
+    @Test func globalSearchEngineMatchesAcrossEntityTypesWithSnippets() {
+        let encID = UUID(), docID = UUID(), obsID = UUID(), medID = UUID(), expID = UUID()
+        let snapshot = GlobalSearchSnapshot(
+            encounters: [.init(id: encID, hospital: "北京大学第三医院", department: "内分泌科", diagnosisText: "2型糖尿病", summaryText: nil)],
+            documents: [.init(id: docID, title: "化验单", hospital: "北医三院", ocrText: "姓名:演示\n糖化血红蛋白 7.8 %\n参考范围 4.0-6.0")],
+            observations: [.init(id: obsID, indicatorName: "糖化血红蛋白", aliasText: "HbA1c", valueText: nil, hospitalOrLab: nil)],
+            medications: [.init(id: medID, drugName: "盐酸二甲双胍缓释片", dosage: "0.5g", frequency: "每日2次", notes: nil)],
+            expenses: [.init(id: expID, notes: "门诊抽血", statusLabel: "未报销", formattedTotal: "¥486.50", encounterHospital: nil)]
+        )
+        #expect(GlobalSearchEngine.search(snapshot, query: "   ", hospitalSynonyms: []).isEmpty)
+        let r1 = GlobalSearchEngine.search(snapshot, query: "北医三院", hospitalSynonyms: ["北京大学第三医院"])
+        #expect(r1.encounterIDs == [encID] && r1.documentIDs == [docID])
+        let r2 = GlobalSearchEngine.search(snapshot, query: "糖化血红蛋白", hospitalSynonyms: [])
+        #expect(r2.documentIDs == [docID] && r2.observationIDs == [obsID])
+        #expect(r2.documentSnippets[docID]?.contains("7.8") == true)
+        #expect(GlobalSearchEngine.search(snapshot, query: "HbA1c", hospitalSynonyms: []).observationIDs == [obsID])
+        #expect(GlobalSearchEngine.search(snapshot, query: "二甲双胍", hospitalSynonyms: []).medicationIDs == [medID])
+        #expect(GlobalSearchEngine.search(snapshot, query: "486.50", hospitalSynonyms: []).expenseIDs == [expID])
+        #expect(GlobalSearchEngine.search(snapshot, query: "不存在的关键词", hospitalSynonyms: []).isEmpty)
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

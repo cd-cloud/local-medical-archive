@@ -1,0 +1,77 @@
+import Foundation
+
+enum MoreDestination: Hashable {
+    case conditions, expenses, aiOrganize, aiSettings, settings
+    case familyMembers, privacyAlerts, backupSettings, externalAIHandoffGuide
+}
+
+enum RecordsDestination: Hashable {
+    case inbox, search, encounter(UUID)
+}
+
+enum RecordsSubTab: String, Hashable {
+    case encounters, indicators
+}
+
+enum AppTab: String, Hashable {
+    case records, more
+}
+
+@MainActor
+@Observable
+final class AppState {
+    private static let memberKey = "lma_selected_member_id"
+
+    var selectedMemberID: UUID? {
+        didSet {
+            if let id = selectedMemberID {
+                UserDefaults.standard.set(id.uuidString, forKey: Self.memberKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.memberKey)
+            }
+        }
+    }
+    var selectedTab: AppTab = .records
+    var recordsSubTab: RecordsSubTab = .encounters
+    var selectedIndicatorID: UUID?
+    var recordsPath: [RecordsDestination] = []
+    var morePath: [MoreDestination] = []
+    var toastMessage: String?
+    var showAddMember = false
+    /// 全局「+」录入弹层开关（任意页面点击底部中间 + 弹出）
+    var showCaptureSheet = false
+    var autoReviewDocID: UUID?
+    var pendingReviewBatchIDs: [UUID] = []
+    var pendingBackupURL: URL?
+    /// 文档扫描相机打开期间标记,供隐私遮罩判断是否为首次相机权限弹窗
+    var isScannerActive = false
+
+    func navigateToInbox() {
+        selectedTab = .records
+        recordsPath = [.inbox]
+    }
+
+    init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.memberKey) {
+            selectedMemberID = UUID(uuidString: raw)
+        }
+        #if DEBUG
+        if let idx = ProcessInfo.processInfo.arguments.firstIndex(of: "-InitialTab"),
+           let raw = ProcessInfo.processInfo.arguments[safe: idx + 1],
+           let tab = AppTab(rawValue: raw) {
+            selectedTab = tab
+        }
+        #endif
+    }
+
+    func selectMember(from members: [FamilyMember]) {
+        if let id = selectedMemberID, members.contains(where: { $0.id == id }) { return }
+        selectedMemberID = members.first?.id
+    }
+}
+
+extension Array {
+    subscript(safe index: Index) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}

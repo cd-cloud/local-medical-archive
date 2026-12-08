@@ -11,15 +11,23 @@ struct HomeView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Query private var documents: [MedicalDocument]
+    @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil })
+    private var inboxDocs: [MedicalDocument]
     @Query private var encounters: [Encounter]
     @Query private var observations: [ObservationRecord]
 
     @State private var showManualEncounter = false
 
+    init(member: FamilyMember?, onAddMember: (() -> Void)? = nil) {
+        self.member = member
+        self.onAddMember = onAddMember
+        let mid = member?.id
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
+    }
+
     private var memberEncounters: [Encounter] {
-        encounters.filter { $0.member?.id == member?.id }
-            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+        encounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
 
     private var groupedByYear: [(year: String, items: [Encounter])] {
@@ -31,16 +39,21 @@ struct HomeView: View {
     }
 
     private var inboxCount: Int {
-        documents.filter { $0.encounter == nil && ($0.member?.id == member?.id) }.count
+        inboxDocs.reduce(0) { $1.member?.id == member?.id ? $0 + 1 : $0 }
     }
 
-    private func abnormalCount(for enc: Encounter) -> Int {
-        observations.filter { obs in
-            guard obs.encounter?.id == enc.id, obs.isConfirmed, let v = obs.valueNumeric else { return false }
-            if let hi = obs.referenceHigh, v > hi { return true }
-            if let lo = obs.referenceLow, v < lo { return true }
-            return false
-        }.count
+    /// 单遍统计各就诊异常指标数，避免卡片列表按 O(就诊数 × 指标记录数) 反复过滤
+    private var abnormalCountsByEncounter: [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for obs in observations {
+            guard let encID = obs.encounter?.id, let v = obs.valueNumeric else { continue }
+            if let hi = obs.referenceHigh, v > hi {
+                counts[encID, default: 0] += 1
+            } else if let lo = obs.referenceLow, v < lo {
+                counts[encID, default: 0] += 1
+            }
+        }
+        return counts
     }
 
     var body: some View {
@@ -300,7 +313,7 @@ struct HomeView: View {
     }
 
     private func encounterCard(_ enc: Encounter) -> some View {
-        let abnormal = abnormalCount(for: enc)
+        let abnormal = abnormalCountsByEncounter[enc.id] ?? 0
         return VStack(alignment: .leading, spacing: 8) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
