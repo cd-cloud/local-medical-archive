@@ -92,7 +92,11 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   `DocumentReviewSheet`(独立 `ReviewCandidateRow` / `DocumentComparePreview`)与 `ArchiveRepository`(`+Organize` / `+Candidates` / `+DemoData`);
   各列表与详情页 `@Query` 全面下推 `#Predicate`（按成员、就诊、`isConfirmed`、`encounter == nil` 在 SQLite 层过滤），首页/指标/AI 批量整理改为单遍聚合;
   全局搜索改为 220ms 防抖 + 值类型快照后台线程匹配（`GlobalSearchEngine`）
-- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，85 项 Swift Testing 单元测试与 12 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.29 边界加固**:底栏「+」恢复选择器打开中防重入;无选中成员时使用哨兵 UUID 避免 `nil == nil` 误命中,跨级双跳 `||` 拆为两条单链查询合并以兼容 iOS 17;
+  搜索防抖期显示加载态不再闪「无结果」,返回详情自动刷新,指标/费用医院支持简称同义词;首页/AI 批量整理聚合真正移出循环;
+  分享扩展兜底绘制固定 `scale = 1` 且先查文件大小再读盘;脱敏仅匹配水平空白不跨行吞指标;OCR 取消窗口兜底恢复 continuation;内存降级模式禁止清空分享投递箱;
+  指标录入/编辑与新建费用改为弹窗内行内校验;原件图片后台解码缓存保持缩放倍数
+- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，89 项 Swift Testing 单元测试与 12 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

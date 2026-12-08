@@ -469,6 +469,9 @@ struct OCRService: Sendable {
                         if requestBox.isCancelled { throw CancellationError() }
                         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
                         try handler.perform([request])
+                        // 若取消发生在检查之后、perform 执行期间，Vision 可能跳过回调且不抛错；
+                        // perform 返回后兜底恢复一次 continuation（正常回调已恢复时为安全空操作）
+                        gate.resumeOnce { continuation.resume(throwing: CancellationError()) }
                     } catch {
                         gate.resumeOnce { continuation.resume(throwing: error) }
                     }

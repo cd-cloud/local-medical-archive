@@ -6,18 +6,22 @@ struct ExpensesView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query private var encounters: [Encounter]
-    @Query private var documents: [MedicalDocument]
-    @Query(sort: \ExpenseRecord.expenseDate, order: .reverse) private var allExpenses: [ExpenseRecord]
+    @Query private var encounterExpenses: [ExpenseRecord]
+    @Query private var documentExpenses: [ExpenseRecord]
     @State private var showNew = false
     @State private var editingExpense: ExpenseRecord?
 
     init(member: FamilyMember?) {
         self.member = member
-        let mid = member?.id
+        let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
-        _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
-        _allExpenses = Query(
-            filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid || $0.document?.member?.id == mid },
+        // 拆成两条单链查询按 id 合并，规避 iOS 17 CoreData 对双跳可选关系 OR 生成 INNER JOIN 漏查单边为空的记录
+        _encounterExpenses = Query(
+            filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid },
+            sort: \ExpenseRecord.expenseDate, order: .reverse
+        )
+        _documentExpenses = Query(
+            filter: #Predicate<ExpenseRecord> { $0.document?.member?.id == mid },
             sort: \ExpenseRecord.expenseDate, order: .reverse
         )
     }
@@ -25,9 +29,13 @@ struct ExpensesView: View {
     private var memberEncounters: [Encounter] {
         encounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
-    private var memberDocIDs: Set<UUID> { Set(documents.map(\.id)) }
-    /// 包含归属当前成员就诊的费用,也包含尚未归入就诊但发票归属当前成员的费用（已在 SQLite 层按成员过滤）
-    private var items: [ExpenseRecord] { allExpenses }
+    /// 包含归属当前成员就诊的费用,也包含尚未归入就诊但发票归属当前成员的费用
+    private var items: [ExpenseRecord] {
+        var seen = Set<UUID>()
+        return (encounterExpenses + documentExpenses)
+            .filter { seen.insert($0.id).inserted }
+            .sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
+    }
     private var confirmedItems: [ExpenseRecord] { items.filter(\.isConfirmed) }
     private var sumTotal: Decimal { MoneyParser.sumCents(confirmedItems.map(\.totalCents)) }
     private var sumSelf: Decimal { MoneyParser.sumCents(confirmedItems.map(\.selfPayCents)) }
@@ -124,6 +132,7 @@ struct NewExpenseSheet: View {
     @State private var insurance = ""
     @State private var reimbursed = ""
     @State private var reimbStatus: ReimbursementStatus = .notSubmitted
+    @State private var validationError: String?
 
     var body: some View {
         @Bindable var state = state
@@ -150,11 +159,27 @@ struct NewExpenseSheet: View {
                         Picker("报销状态", selection: $reimbStatus) {
                             ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
                         }
+                        if let validationError {
+                            Text(validationError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .accessibilityIdentifier("new_expense_validation_error")
+                        }
                     }
                     Section {
                         Button {
                             guard let enc = encounters.first(where: { $0.id == encounterID }),
-                                  let cents = MoneyParser.toCents(total) else { return }
+                                  let cents = MoneyParser.toCents(total) else {
+                                validationError = "总费用格式不正确"
+                                return
+                            }
+                            for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance), ("商保/二次报销", reimbursed)] {
+                                if !raw.trimmingCharacters(in: .whitespaces).isEmpty, MoneyParser.toCents(raw) == nil {
+                                    validationError = "\(label)金额格式不正确"
+                                    return
+                                }
+                            }
+                            validationError = nil
                             context.insert(ExpenseRecord(
                                 encounter: enc, expenseDate: enc.encounterDate,
                                 totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),

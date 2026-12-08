@@ -21,7 +21,7 @@ struct HomeView: View {
     init(member: FamilyMember?, onAddMember: (() -> Void)? = nil) {
         self.member = member
         self.onAddMember = onAddMember
-        let mid = member?.id
+        let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
     }
@@ -184,7 +184,8 @@ struct HomeView: View {
 
     // MARK: - 看病主时间线（空态极致聚焦；有数据时只显必要动态提醒）
     private var encountersFeed: some View {
-        ScrollView {
+        let abnormalCounts = abnormalCountsByEncounter
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if memberEncounters.isEmpty && inboxCount == 0 {
                     freshEmptyHero
@@ -250,7 +251,7 @@ struct HomeView: View {
 
                                 ForEach(group.items) { enc in
                                     NavigationLink(value: RecordsDestination.encounter(enc.id)) {
-                                        encounterCard(enc)
+                                        encounterCard(enc, abnormalCount: abnormalCounts[enc.id] ?? 0)
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -312,9 +313,8 @@ struct HomeView: View {
         .padding(.vertical, 20)
     }
 
-    private func encounterCard(_ enc: Encounter) -> some View {
-        let abnormal = abnormalCountsByEncounter[enc.id] ?? 0
-        return VStack(alignment: .leading, spacing: 8) {
+    private func encounterCard(_ enc: Encounter, abnormalCount abnormal: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {

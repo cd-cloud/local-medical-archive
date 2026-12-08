@@ -15,7 +15,7 @@ struct IndicatorsView: View {
     init(member: FamilyMember?, initialIndicatorID: UUID? = nil) {
         self.member = member
         self.initialIndicatorID = initialIndicatorID
-        let mid = member?.id
+        let mid: UUID = (member?.id).orUnmatchable
         _allObservations = Query(
             filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed },
             sort: \ObservationRecord.observedAt
@@ -345,6 +345,7 @@ struct ObservationEntrySheet: View {
     @State private var unit = ""
     @State private var refLow = ""
     @State private var refHigh = ""
+    @State private var validationError: String?
 
     var body: some View {
         NavigationStack {
@@ -358,11 +359,24 @@ struct ObservationEntrySheet: View {
                 TextField("单位", text: $unit)
                 TextField("参考下限", text: $refLow).keyboardType(.decimalPad)
                 TextField("参考上限", text: $refHigh).keyboardType(.decimalPad)
+                if let validationError {
+                    Text(validationError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .accessibilityIdentifier("obs_entry_validation_error")
+                }
                 Button("保存") {
                     guard !saved else { return }
                     guard let ind = indicators.first(where: { $0.id == indicatorID }) else { return }
+                    let parsed: (numeric: Double?, text: String?, low: Double?, high: Double?)
+                    do {
+                        parsed = try ObservationValueParser.validated(value, low: refLow, high: refHigh)
+                    } catch {
+                        validationError = error.localizedDescription
+                        return
+                    }
+                    validationError = nil
                     guard Persistence.perform(context, {
-                        let parsed = try ObservationValueParser.validated(value, low: refLow, high: refHigh)
                         context.insert(ObservationRecord(
                             member: member, indicator: ind, observedAt: date,
                             valueNumeric: parsed.numeric, valueText: parsed.text,
@@ -395,6 +409,7 @@ struct ObservationEditSheet: View {
     @State private var unit: String
     @State private var refLow: String
     @State private var refHigh: String
+    @State private var validationError: String?
     @State private var showDeleteConfirm = false
     @State private var previewDoc: MedicalDocument?
 
@@ -438,11 +453,24 @@ struct ObservationEditSheet: View {
                     TextField("单位", text: $unit)
                     TextField("参考下限", text: $refLow).keyboardType(.decimalPad)
                     TextField("参考上限", text: $refHigh).keyboardType(.decimalPad)
+                    if let validationError {
+                        Text(validationError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("obs_edit_validation_error")
+                    }
                 }
                 Section {
                     Button("保存修改") {
+                        let parsed: (numeric: Double?, text: String?, low: Double?, high: Double?)
+                        do {
+                            parsed = try ObservationValueParser.validated(value, low: refLow, high: refHigh)
+                        } catch {
+                            validationError = error.localizedDescription
+                            return
+                        }
+                        validationError = nil
                         guard Persistence.perform(context, {
-                            let parsed = try ObservationValueParser.validated(value, low: refLow, high: refHigh)
                             obs.valueNumeric = parsed.numeric
                             obs.valueText = parsed.text
                             obs.observedAt = date

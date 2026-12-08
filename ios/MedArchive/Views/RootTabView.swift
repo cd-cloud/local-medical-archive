@@ -4,9 +4,7 @@ import SwiftUI
 /// 极简三格根容器：底部只有「病历 | + 录入 | 我的」。
 /// 录入/核对/归档/引导弹窗由 `CaptureAndReviewModifier` 统一承载；角标仅订阅未归档单据。
 struct RootTabView: View {
-    @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
-    @Environment(AppLockService.self) private var lockService
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil })
     private var inboxDocs: [MedicalDocument]
@@ -66,6 +64,8 @@ struct RootTabView: View {
                     onTapRecordsAgain: { state.recordsPath = [] },
                     onTapMoreAgain: { state.morePath = [] },
                     onTapPlus: {
+                        // 系统相册/扫描/文件选择器打开期间不重入录入面板，防止 SwiftUI 丢弃选择结果
+                        guard !state.isCapturePickerActive else { return }
                         if currentMember == nil {
                             state.showAddMember = true
                         } else {

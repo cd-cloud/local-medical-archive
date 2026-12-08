@@ -5,23 +5,28 @@ import SwiftUI
 struct MoreView: View {
     let member: FamilyMember?
     @Environment(AppState.self) private var state
-    @Query private var expenses: [ExpenseRecord]
+    @Query private var encounterExpenses: [ExpenseRecord]
+    @Query private var documentExpenses: [ExpenseRecord]
     @State private var showGuide = false
     @State private var showReplayIntro = false
     @State private var pendingReplayIntro = false
 
     init(member: FamilyMember?) {
         self.member = member
-        let mid = member?.id
-        _expenses = Query(filter: #Predicate<ExpenseRecord> {
-            $0.isConfirmed && ($0.encounter?.member?.id == mid || $0.document?.member?.id == mid)
+        let mid: UUID = (member?.id).orUnmatchable
+        _encounterExpenses = Query(filter: #Predicate<ExpenseRecord> {
+            $0.isConfirmed && $0.encounter?.member?.id == mid
+        })
+        _documentExpenses = Query(filter: #Predicate<ExpenseRecord> {
+            $0.isConfirmed && $0.document?.member?.id == mid
         })
     }
 
     private var yearExpenseCents: Decimal {
         let year = Calendar.current.component(.year, from: Date())
-        let included = expenses.filter { exp in
-            guard let d = exp.expenseDate else { return false }
+        var seen = Set<UUID>()
+        let included = (encounterExpenses + documentExpenses).filter { exp in
+            guard seen.insert(exp.id).inserted, let d = exp.expenseDate else { return false }
             return Calendar.current.component(.year, from: d) == year
         }
         return MoneyParser.sumCents(included.map(\.totalCents))

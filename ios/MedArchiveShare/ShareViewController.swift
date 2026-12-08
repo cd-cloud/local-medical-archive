@@ -151,7 +151,10 @@ final class ShareViewController: UIViewController {
         let maxDim = max(img.size.width, img.size.height)
         let scale = maxDim > 3200 ? 3200 / maxDim : 1
         let target = CGSize(width: img.size.width * scale, height: img.size.height * scale)
-        let resized = UIGraphicsImageRenderer(size: target).image { _ in
+        // 必须固定 scale = 1：默认 3x 屏会按 9600x7200 分配约 276MB 位图，直接撑爆分享扩展内存上限
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let resized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
             img.draw(in: CGRect(origin: .zero, size: target))
         }
         guard let data = resized.jpegData(compressionQuality: 0.88) else { throw ShareError.readFailed }
@@ -167,11 +170,16 @@ final class ShareViewController: UIViewController {
                 }
                 if let jpeg = Self.downsampledJPEG(from: url, maxPixelSize: 3200) {
                     cont.resume(returning: jpeg)
-                } else if let raw = try? Data(contentsOf: url), raw.count <= 25 * 1024 * 1024 {
-                    cont.resume(returning: raw)
-                } else {
-                    cont.resume(throwing: ShareError.readFailed)
+                    return
                 }
+                // 先查文件大小再决定是否读入内存，避免超限文件先整份读进扩展进程
+                let fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
+                guard let fileSize, fileSize <= 25 * 1024 * 1024,
+                      let raw = try? Data(contentsOf: url) else {
+                    cont.resume(throwing: ShareError.readFailed)
+                    return
+                }
+                cont.resume(returning: raw)
             }
         }
     }

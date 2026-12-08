@@ -4,12 +4,16 @@ import SwiftUI
 struct GlobalSearchView: View {
     let member: FamilyMember?
     @Query private var encounters: [Encounter]
-    @Query private var documents: [MedicalDocument]
+    @Query private var memberDocuments: [MedicalDocument]
+    @Query private var encounterDocuments: [MedicalDocument]
     @Query private var observations: [ObservationRecord]
-    @Query private var expenses: [ExpenseRecord]
+    @Query private var encounterExpenses: [ExpenseRecord]
+    @Query private var documentExpenses: [ExpenseRecord]
     @Query private var medications: [MedicationRecord]
     @State private var query = ""
     @State private var searchResult = GlobalSearchResult()
+    @State private var isSearching = false
+    @State private var completedQuery = ""
     @State private var editRefreshToken = 0
     @State private var reviewDoc: MedicalDocument?
     @State private var editingObs: ObservationRecord?
@@ -18,12 +22,24 @@ struct GlobalSearchView: View {
 
     init(member: FamilyMember?) {
         self.member = member
-        let mid = member?.id
+        let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
-        _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid || $0.encounter?.member?.id == mid })
+        _memberDocuments = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
+        _encounterDocuments = Query(filter: #Predicate<MedicalDocument> { $0.encounter?.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
-        _expenses = Query(filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid || $0.document?.member?.id == mid })
+        _encounterExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid })
+        _documentExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.document?.member?.id == mid })
         _medications = Query(filter: #Predicate<MedicationRecord> { $0.member?.id == mid && $0.isConfirmed })
+    }
+
+    private var documents: [MedicalDocument] {
+        var seen = Set<UUID>()
+        return (memberDocuments + encounterDocuments).filter { seen.insert($0.id).inserted }
+    }
+
+    private var expenses: [ExpenseRecord] {
+        var seen = Set<UUID>()
+        return (encounterExpenses + documentExpenses).filter { seen.insert($0.id).inserted }
     }
 
     private struct SearchTrigger: Hashable {
@@ -32,14 +48,27 @@ struct GlobalSearchView: View {
         let editRefreshToken: Int
     }
 
+    /// 轻量变更指纹：仅哈希 ID 与文本长度（O(N) 整数），后台 OCR 完成或增删记录时自动重搜；
+    /// 同长度文本编辑由返回本页（onAppear）与弹窗关闭（onDismiss）触发刷新，避免敲字时哈希整份 OCR 原文。
     private var dataSignature: Int {
         var hasher = Hasher()
         hasher.combine(encounters.count)
-        hasher.combine(documents.count)
         hasher.combine(observations.count)
-        hasher.combine(expenses.count)
         hasher.combine(medications.count)
-        for doc in documents { hasher.combine(doc.persistentModelID) }
+        for enc in encounters {
+            hasher.combine(enc.persistentModelID)
+            hasher.combine(enc.diagnosisText?.count ?? 0)
+            hasher.combine(enc.summaryText?.count ?? 0)
+        }
+        for doc in documents {
+            hasher.combine(doc.persistentModelID)
+            hasher.combine(doc.title.count)
+            hasher.combine(doc.ocrText?.count ?? 0)
+        }
+        for exp in expenses {
+            hasher.combine(exp.persistentModelID)
+            hasher.combine(exp.totalCents)
+        }
         return hasher.finalize()
     }
 
@@ -165,13 +194,21 @@ struct GlobalSearchView: View {
                     }
                 }
             }
-            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedQuery.isEmpty {
                 ContentUnavailableView(
                     "搜索本机病历",
                     systemImage: "magnifyingglass",
                     description: Text("可搜医院（如北医三院）、药名、指标和费用")
                 )
                 .listRowBackground(Color.clear)
+            } else if isSearching || completedQuery != trimmedQuery {
+                if searchResult.isEmpty {
+                    ProgressView("正在搜索…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 28)
+                        .listRowBackground(Color.clear)
+                }
             } else if searchResult.isEmpty {
                 ContentUnavailableView.search(text: query)
             }
@@ -185,8 +222,11 @@ struct GlobalSearchView: View {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 searchResult = GlobalSearchResult()
+                completedQuery = ""
+                isSearching = false
                 return
             }
+            isSearching = true
             // 连续输入时 220ms 防抖，取消上一次未触发的搜索
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled else { return }
@@ -197,6 +237,12 @@ struct GlobalSearchView: View {
             }.value
             guard !Task.isCancelled else { return }
             searchResult = computed
+            completedQuery = trimmed
+            isSearching = false
+        }
+        .onAppear {
+            // 从 NavigationLink 推进的就诊详情编辑返回时刷新搜索结果
+            editRefreshToken += 1
         }
         .sheet(item: $reviewDoc, onDismiss: { editRefreshToken += 1 }) { doc in DocumentReviewSheet(doc: doc) }
         .sheet(item: $editingObs, onDismiss: { editRefreshToken += 1 }) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }

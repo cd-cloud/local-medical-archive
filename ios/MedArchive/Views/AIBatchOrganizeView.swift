@@ -38,7 +38,7 @@ struct AIBatchOrganizeView: View {
 
     init(member: FamilyMember?) {
         self.member = member
-        let mid = member?.id
+        let mid: UUID = (member?.id).orUnmatchable
         _allEncounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _allObservations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
         _allExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid && $0.isConfirmed })
@@ -50,14 +50,15 @@ struct AIBatchOrganizeView: View {
     }
 
     private var visibleEncounters: [Encounter] {
-        scopedEncounters.filter { !onlyIncomplete || needsOrganizing($0) }
+        let organizedIDs = encounterIDsWithConfirmedData
+        return scopedEncounters.filter { !onlyIncomplete || needsOrganizing($0, organizedIDs: organizedIDs) }
     }
 
-    private func needsOrganizing(_ enc: Encounter) -> Bool {
+    private func needsOrganizing(_ enc: Encounter, organizedIDs: Set<UUID>) -> Bool {
         let hasText = enc.documents.contains { !($0.ocrText ?? "").isEmpty }
         guard hasText else { return false }
         let missingSummary = (enc.summaryText ?? "").isEmpty || (enc.diagnosisText ?? "").isEmpty
-        return missingSummary || !encounterIDsWithConfirmedData.contains(enc.id)
+        return missingSummary || !organizedIDs.contains(enc.id)
     }
 
     private var encounterIDsWithConfirmedData: Set<UUID> {
@@ -79,6 +80,7 @@ struct AIBatchOrganizeView: View {
     }
 
     var body: some View {
+        let organizedIDs = encounterIDsWithConfirmedData
         List {
             Section {
                 Toggle("只看还没整理完整的看病记录", isOn: $onlyIncomplete)
@@ -152,12 +154,13 @@ struct AIBatchOrganizeView: View {
                                 .buttonStyle(.plain)
                             }
 
+                            let incomplete = needsOrganizing(enc, organizedIDs: organizedIDs)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
                                     .font(.subheadline.weight(.medium))
-                                Text("\(enc.documents.count) 份单据 · \(needsOrganizing(enc) ? "待补全" : "较完整")")
+                                Text("\(enc.documents.count) 份单据 · \(incomplete ? "待补全" : "较完整")")
                                     .font(.caption)
-                                    .foregroundStyle(needsOrganizing(enc) ? .orange : .secondary)
+                                    .foregroundStyle(incomplete ? .orange : .secondary)
                             }
                             Spacer()
                         }
@@ -194,6 +197,8 @@ struct AIBatchOrganizeView: View {
         }
         .onChange(of: member?.id) { _, _ in
             selectedIDs = []
+            reviewItems = []
+            errorMessage = nil
             cancelRequested = true
         }
         .sheet(item: $externalRequest) { req in

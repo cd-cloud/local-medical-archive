@@ -45,6 +45,8 @@ final class AppState {
     var pendingBackupURL: URL?
     /// 文档扫描相机打开期间标记,供隐私遮罩判断是否为首次相机权限弹窗
     var isScannerActive = false
+    /// 系统相册/扫描/文件选择器任一打开期间为 true，防止底栏「+」重入冲突丢失选择结果
+    var isCapturePickerActive = false
 
     func navigateToInbox() {
         selectedTab = .records
@@ -74,4 +76,9 @@ extension Array {
     subscript(safe index: Index) -> Element? {
         indices.contains(index) ? self[index] : nil
     }
+}
+
+extension Optional where Wrapped == UUID {
+    /// 无选中成员时返回不可能命中的随机哨兵 UUID，避免 `#Predicate` 中 `nil == nil` 反向匹配到无归属记录
+    var orUnmatchable: UUID { self ?? UUID() }
 }

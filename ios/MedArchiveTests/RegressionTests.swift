@@ -410,6 +410,90 @@ struct RegressionTests {
         #expect(GlobalSearchEngine.search(snapshot, query: "不存在的关键词", hospitalSynonyms: []).isEmpty)
     }
 
+    @Test func globalSearchEngineUsesHospitalSynonymsForObservationsAndExpenses() {
+        let obsID = UUID(), expID = UUID()
+        let snapshot = GlobalSearchSnapshot(
+            observations: [.init(id: obsID, indicatorName: "肌酐", aliasText: "", valueText: nil, hospitalOrLab: "北京大学第三医院")],
+            expenses: [.init(id: expID, notes: nil, statusLabel: "未报销", formattedTotal: "¥50.00", encounterHospital: "北京大学第三医院")]
+        )
+        let r = GlobalSearchEngine.search(snapshot, query: "北医三院", hospitalSynonyms: ["北京大学第三医院"])
+        #expect(r.observationIDs == [obsID] && r.expenseIDs == [expID])
+    }
+
+    @Test func nilMemberSentinelAndSplitExpenseQueriesNeverLeakOrphanRows() throws {
+        let container = try container()
+        let context = container.mainContext
+        let m1 = FamilyMember(displayName: "成员一")
+        let m2 = FamilyMember(displayName: "成员二")
+        let e1 = Encounter(member: m1, encounterDate: Date())
+        let e2 = Encounter(member: m2, encounterDate: Date())
+        context.insert(m1); context.insert(m2); context.insert(e1); context.insert(e2)
+        let d1 = MedicalDocument(member: m1, title: "发票", storedFileName: "inv1", originalFileName: "inv1", mimeType: "image/jpeg", sha256: "inv1")
+        context.insert(d1)
+        let encExp = ExpenseRecord(encounter: e1, totalCents: 100)
+        let docExp = ExpenseRecord(encounter: nil, totalCents: 200, document: d1)
+        let orphanExp = ExpenseRecord(encounter: nil, totalCents: 300)
+        let otherExp = ExpenseRecord(encounter: e2, totalCents: 400)
+        context.insert(encExp); context.insert(docExp); context.insert(orphanExp); context.insert(otherExp)
+        try context.save()
+
+        // 1. member == nil 时哨兵 UUID 不会命中任何无归属（nil == nil）记录
+        let nilMid: UUID? = nil
+        let sentinel = nilMid.orUnmatchable
+        let nilEnc = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.encounter?.member?.id == sentinel }))
+        let nilDoc = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.document?.member?.id == sentinel }))
+        #expect(nilEnc.isEmpty && nilDoc.isEmpty, "无成员时不得通过 nil == nil 命中孤儿记录")
+
+        // 2. 两条单链查询分别覆盖 encounter != nil / document == nil 与 encounter == nil / document != nil
+        let mid = m1.id
+        let byEnc = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.encounter?.member?.id == mid }))
+        let byDoc = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.document?.member?.id == mid }))
+        var seen = Set<UUID>()
+        let merged = (byEnc + byDoc).filter { seen.insert($0.id).inserted }
+        #expect(Set(merged.map(\.id)) == Set([encExp.id, docExp.id]), "应只合并出当前成员的就诊费用与单据费用")
+    }
+
+    @Test func redactorHandlesTrailingSpacesAndEmptyLabelLines() {
+        let trailing = TextRedactor.deidentify("姓名 张三 \n白细胞 5.6")
+        #expect(!trailing.contains("张三") && trailing.contains("白细胞 5.6"))
+
+        let emptyLabel = TextRedactor.deidentify("姓名：\n空腹血糖 7.8")
+        #expect(emptyLabel.contains("空腹血糖 7.8"), "空姓名标签不得吞掉下一行指标: \(emptyLabel)")
+
+        let colonTrailing = TextRedactor.deidentify("姓名：李四 \n报告日期：2026-12-01")
+        #expect(!colonTrailing.contains("李四") && colonTrailing.contains("报告日期：2026-12-01"))
+
+        let english = TextRedactor.deidentify("Name: Alice Smith \nWBC 6.8")
+        #expect(!english.contains("Alice Smith") && english.contains("WBC 6.8"))
+    }
+
+    @Test func cancelledOCRTaskAlwaysResumesWithoutHanging() async throws {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 2200)).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 1600, height: 2200))
+            for row in 0..<30 {
+                ("白细胞计数 WBC \(row + 1).82 10^9/L 参考范围 3.5-9.5" as NSString).draw(
+                    at: CGPoint(x: 40, y: 40 + row * 68),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 30), .foregroundColor: UIColor.black]
+                )
+            }
+        }
+        let png = try #require(img.pngData())
+        let gate = OCRResumeGate()
+        let finishedInTime = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            let task = Task {
+                _ = try? await OCRService().recognize(data: png, mimeType: "image/png")
+                gate.resumeOnce { cont.resume(returning: true) }
+            }
+            task.cancel()
+            Task.detached {
+                try? await Task.sleep(for: .seconds(5))
+                gate.resumeOnce { cont.resume(returning: false) }
+            }
+        }
+        #expect(finishedInTime, "OCR 任务取消后 5 秒内未完成，疑似 continuation 挂起")
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

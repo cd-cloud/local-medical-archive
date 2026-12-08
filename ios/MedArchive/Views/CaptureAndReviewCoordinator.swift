@@ -129,6 +129,9 @@ struct CaptureAndReviewModifier: ViewModifier {
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pdf, .jpeg, .png], allowsMultipleSelection: true) { result in
                 handleImportedFiles(result)
             }
+            .onChange(of: showPhotoPicker || showScanner || showFileImporter) { _, active in
+                state.isCapturePickerActive = active
+            }
             .sheet(item: $reviewSession) { session in
                 DocumentReviewSheet(
                     session: session,

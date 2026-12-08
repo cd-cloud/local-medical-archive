@@ -12,7 +12,7 @@ struct ConditionsView: View {
 
     init(member: FamilyMember?) {
         self.member = member
-        let mid = member?.id
+        let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
     }
@@ -59,6 +59,7 @@ struct ConditionsView: View {
         }
         .onAppear { refreshCondHistory() }
         .onChange(of: conditions.count) { _, _ in refreshCondHistory() }
+        .onChange(of: member?.id) { _, _ in refreshCondHistory() }
     }
 
     private func refreshCondHistory() {
@@ -85,7 +86,7 @@ struct ConditionDetailView: View {
     init(tag: ConditionTag, member: FamilyMember?) {
         self.tag = tag
         self.member = member
-        let mid = member?.id
+        let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
     }

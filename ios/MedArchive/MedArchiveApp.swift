@@ -27,7 +27,16 @@ struct MedArchiveApp: App {
     @State private var appState = AppState()
     @State private var isLaunching = true
     @State private var isSeedReady = false
+    @State private var isInMemoryFallback: Bool
     @Environment(\.scenePhase) private var scenePhase
+
+    let container: ModelContainer
+
+    init() {
+        let (container, isFallback) = Self.makeContainer()
+        self.container = container
+        _isInMemoryFallback = State(initialValue: isFallback)
+    }
 
     private var launchMinimumDuration: TimeInterval {
         #if DEBUG
@@ -38,7 +47,7 @@ struct MedArchiveApp: App {
         return 1.0
     }
 
-    let container: ModelContainer = {
+    private static func makeContainer() -> (ModelContainer, isFallback: Bool) {
         let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
         #if DEBUG
         let inMemory = ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
@@ -61,7 +70,7 @@ struct MedArchiveApp: App {
                 }
             }
             #endif
-            return container
+            return (container, false)
         } catch {
             // 数据库损坏或迁移失败时不再 fatalError 闪退：降级为内存容器并明确告知用户本次修改不会被保存
             let fallbackSchema = Schema(versionedSchema: MedArchiveSchemaV1.self)
@@ -73,9 +82,9 @@ struct MedArchiveApp: App {
             Task { @MainActor in
                 PersistenceErrors.shared.message = "本地数据库打开失败，已进入临时模式（本次修改不会被保存）。请重启 App 后重试。\n\(reason)"
             }
-            return fallback
+            return (fallback, true)
         }
-    }()
+    }
 
     /// 为 SwiftData 结构化数据库主文件与 WAL/SHM 启用锁屏即加密(NSFileProtectionComplete),与原件保护级别一致。
     private static func applyDatabaseFileProtection() {
@@ -183,10 +192,11 @@ struct MedArchiveApp: App {
         return false
     }
 
-    /// 仅在已通过面容/密码解锁后处理微信等分享投递箱，避免锁屏状态下提前读取原件并改写导航。
+    /// 仅在已通过面容/密码解锁且数据库未降级为内存模式时处理微信等分享投递箱：
+    /// 内存模式下重启即丢数据，绝不能读取并删除投递箱里的真实原件。
     @MainActor
     private func processSharedInboxIfUnlocked() {
-        guard !lockService.isLocked else { return }
+        guard !lockService.isLocked, !isInMemoryFallback else { return }
         let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
             appState.pendingReviewBatchIDs = docs.map(\.id)
             appState.selectedTab = .records

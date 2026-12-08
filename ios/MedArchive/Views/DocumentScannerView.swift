@@ -159,15 +159,21 @@ struct DocumentPreview: View {
     let data: Data?
     let mimeType: String
 
+    @State private var decodedImage: UIImage?
+    @State private var didDecode = false
+
     var body: some View {
         Group {
             if let data {
                 if mimeType == "application/pdf" {
                     PDFKitView(data: data)
-                } else if let img = UIImage(data: data) {
-                    ZoomableImageView(image: img)
-                } else {
+                } else if let decodedImage {
+                    // 缓存解码后的 UIImage 实例，避免 SwiftUI 重绘时新建 UIImage 导致缩放倍数被重置
+                    ZoomableImageView(image: decodedImage)
+                } else if didDecode {
                     ContentUnavailableView("暂不支持预览此格式", systemImage: "doc.questionmark")
+                } else {
+                    ProgressView("正在加载图片…")
                 }
             } else {
                 ContentUnavailableView("原件读取失败", systemImage: "exclamationmark.triangle")
@@ -176,5 +182,16 @@ struct DocumentPreview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.gray.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        .task(id: data) {
+            decodedImage = nil
+            didDecode = false
+            guard let data, mimeType != "application/pdf" else { return }
+            let img = await Task.detached(priority: .userInitiated) {
+                UIImage(data: data)
+            }.value
+            guard !Task.isCancelled else { return }
+            decodedImage = img
+            didDecode = true
+        }
     }
 }

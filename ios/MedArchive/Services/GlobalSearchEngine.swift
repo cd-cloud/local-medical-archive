@@ -78,14 +78,12 @@ enum GlobalSearchEngine {
                 || ($0.summaryText ?? "").localizedStandardContains(q)
         }.map(\.id)
 
-        var docIDs = Set<UUID>()
         for doc in snapshot.documents {
             let hit = doc.title.localizedStandardContains(q)
                 || matchesHospital(doc.hospital)
                 || (doc.ocrText ?? "").localizedStandardContains(q)
             if hit {
                 result.documentIDs.append(doc.id)
-                docIDs.insert(doc.id)
                 if let snip = snippet(for: doc.ocrText, matching: q) {
                     result.documentSnippets[doc.id] = snip
                 }
@@ -96,7 +94,7 @@ enum GlobalSearchEngine {
             $0.indicatorName.localizedStandardContains(q)
                 || $0.aliasText.localizedStandardContains(q)
                 || ($0.valueText ?? "").localizedStandardContains(q)
-                || ($0.hospitalOrLab ?? "").localizedStandardContains(q)
+                || matchesHospital($0.hospitalOrLab)
         }.map(\.id)
 
         result.medicationIDs = snapshot.medications.filter {
@@ -110,7 +108,7 @@ enum GlobalSearchEngine {
             ($0.notes ?? "").localizedStandardContains(q)
                 || $0.statusLabel.localizedStandardContains(q)
                 || $0.formattedTotal.localizedStandardContains(q)
-                || ($0.encounterHospital ?? "").localizedStandardContains(q)
+                || matchesHospital($0.encounterHospital)
         }.map(\.id)
 
         return result

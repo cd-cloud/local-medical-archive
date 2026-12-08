@@ -28,7 +28,7 @@ struct InboxView: View {
 
     init(member: FamilyMember?) {
         self.member = member
-        let mid = member?.id
+        let mid: UUID = (member?.id).orUnmatchable
         _allEncounters = Query(
             filter: #Predicate<Encounter> { $0.member?.id == mid },
             sort: \Encounter.encounterDate, order: .reverse
@@ -484,6 +484,7 @@ struct OrganizeSheet: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         NavigationStack {
             Form {
                 if distinctDates.count > 1 || distinctHospitals.count > 1 {
@@ -530,6 +531,7 @@ struct OrganizeSheet: View {
                     Button(isAutoPresented ? "稍后" : "取消", action: onCancel)
                 }
             }
+            .toast($state.toastMessage)
             .onAppear {
                 hospitalHist = SmartSuggestionService.hospitalHistory(encounters: allEncounters, documents: allDocuments, observations: observations)
                 deptHist = SmartSuggestionService.departmentHistory(encounters: allEncounters)

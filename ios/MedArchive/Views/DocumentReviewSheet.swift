@@ -63,7 +63,7 @@ struct DocumentReviewSheet: View {
         self.session = session
         self.onBatchFinished = onBatchFinished
         self.onSingleFinished = onSingleFinished
-        let mid = session.docs.first?.member?.id
+        let mid: UUID = (session.docs.first?.member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
