@@ -4,6 +4,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VisionKit
 
+struct DocumentViewerRequest: Identifiable {
+    let id = UUID()
+    let docs: [MedicalDocument]
+    let initialIndex: Int
+}
+
 struct EncounterDetailView: View {
     @Bindable var encounter: Encounter
     @Environment(\.modelContext) private var context
@@ -23,6 +29,9 @@ struct EncounterDetailView: View {
     @State private var showAddMed = false
     @State private var showAddExp = false
     @State private var editingMed: MedicationRecord?
+    @State private var editingExp: ExpenseRecord?
+    @State private var viewerRequest: DocumentViewerRequest?
+    @State private var docToEdit: MedicalDocument?
     @State private var reviewSession: ReviewSession?
     @State private var pendingReviewDocs: [MedicalDocument] = []
 
@@ -66,7 +75,7 @@ struct EncounterDetailView: View {
                     Text(sum).font(.subheadline)
                 }
                 if (encounter.diagnosisText?.isEmpty != false) && (encounter.summaryText?.isEmpty != false) && encConditions.isEmpty {
-                    Text("暂无摘要，点右上角「+」可编辑诊断，或补记指标、用药、费用和单据")
+                    Text("暂无摘要，点右上角「···」编辑诊断，或点「+」补记指标、用药、费用和单据")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
@@ -152,7 +161,7 @@ struct EncounterDetailView: View {
             }
 
             if !encExpenses.isEmpty {
-                Section("费用汇总(\(encExpenses.count) 笔)") {
+                Section("费用汇总(\(encExpenses.count) 笔)· 点击可编辑") {
                     let total = MoneyParser.sumCents(encExpenses.map(\.totalCents))
                     let selfPay = MoneyParser.sumCents(encExpenses.map(\.selfPayCents))
                     let insurance = MoneyParser.sumCents(encExpenses.map(\.insurancePaidCents))
@@ -175,6 +184,26 @@ struct EncounterDetailView: View {
                             Text(MoneyParser.formatYuan(reimbursed)).font(.headline).foregroundStyle(.green)
                         }
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if encExpenses.count == 1 { editingExp = encExpenses[0] }
+                    }
+                    if encExpenses.count > 1 {
+                        ForEach(encExpenses) { exp in
+                            Button { editingExp = exp } label: {
+                                HStack {
+                                    Text(exp.expenseDate?.medicalDateString ?? "未定日期")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    BadgeView(text: exp.status.label)
+                                    Spacer()
+                                    Text(MoneyParser.formatYuan(exp.totalCents))
+                                        .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
+                                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.gray)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
             }
 
@@ -184,21 +213,24 @@ struct EncounterDetailView: View {
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
-                ForEach(encounter.documents) { doc in
-                    Button { reviewSession = ReviewSession(docs: [doc], isBatchImport: false) } label: {
+                let sortedDocs = encounter.documents.sorted { $0.createdAt < $1.createdAt }
+                ForEach(Array(sortedDocs.enumerated()), id: \.element.id) { idx, doc in
+                    Button {
+                        viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
+                    } label: {
                         HStack {
-                            VStack(alignment: .leading) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(doc.title).font(.subheadline).foregroundStyle(AppTheme.ink)
-                                Text(doc.kind?.label ?? "未分类").font(.caption).foregroundStyle(.secondary)
+                                Text("\(doc.kind?.label ?? "未分类") · 点击查看原图").font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
                         }
                     }
                     .swipeActions(edge: .trailing) {
-                        Button("移回待整理") {
+                        Button("从这次看病移出") {
                             guard Persistence.perform(context, { try ArchiveRepository(context: context).detachDocumentFromEncounter(doc) }) else { return }
-                            state.toastMessage = "单据及关联记录已移回待整理"
+                            state.toastMessage = "已从这次看病移出，可在待整理中重新归档"
                         }
                         .tint(.orange)
                     }
@@ -214,38 +246,42 @@ struct EncounterDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Section("补充资料") {
-                        Button {
-                            if VNDocumentCameraViewController.isSupported { showScanner = true }
-                            else { showFileImporter = true }
-                        } label: {
-                            Label("补拍单据", systemImage: "doc.viewfinder")
-                        }
-                        Button { showFileImporter = true } label: {
-                            Label("导入图片 / PDF", systemImage: "doc.badge.plus")
-                        }
-                        Button { showAddObs = true } label: {
-                            Label("记一项指标", systemImage: "waveform.path.ecg")
-                        }
-                        Button { showAddMed = true } label: {
-                            Label("记一种用药", systemImage: "pills")
-                        }
-                        Button { showAddExp = true } label: {
-                            Label("记一笔费用", systemImage: "yensign.circle")
-                        }
+                    Button {
+                        if VNDocumentCameraViewController.isSupported { showScanner = true }
+                        else { showFileImporter = true }
+                    } label: {
+                        Label("补拍单据", systemImage: "doc.viewfinder")
                     }
-                    Section {
-                        Button { showEdit = true } label: {
-                            Label("编辑就诊信息", systemImage: "pencil")
-                        }
-                        Button(role: .destructive) { showDeleteConfirm = true } label: {
-                            Label("删除这次就诊", systemImage: "trash")
-                        }
+                    Button { showFileImporter = true } label: {
+                        Label("导入图片 / PDF", systemImage: "doc.badge.plus")
+                    }
+                    Button { showAddObs = true } label: {
+                        Label("记一项指标", systemImage: "waveform.path.ecg")
+                    }
+                    Button { showAddMed = true } label: {
+                        Label("记一种用药", systemImage: "pills")
+                    }
+                    Button { showAddExp = true } label: {
+                        Label("记一笔费用", systemImage: "yensign.circle")
                     }
                 } label: {
                     Image(systemName: "plus")
                 }
                 .accessibilityLabel("补充资料")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { showEdit = true } label: {
+                        Label("编辑就诊信息", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) { showDeleteConfirm = true } label: {
+                        Label("删除这次就诊", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("就诊管理")
+                .accessibilityIdentifier("encounter_manage_menu")
             }
         }
         .confirmationDialog(
@@ -278,13 +314,27 @@ struct EncounterDetailView: View {
                     state.isScannerActive = false
                     return
                 }
-                var batch: [MedicalDocument] = []
-                for (idx, data) in pages.enumerated() {
-                    importDirect(data: data, name: "补拍单据-\(idx + 1).jpg", mime: "image/jpeg") { batch.append($0) }
-                }
-                pendingReviewDocs = batch
                 showScanner = false
                 state.isScannerActive = false
+                let isMultiPage = pages.count > 1
+                Task { @MainActor in
+                    let assembled = await Task.detached(priority: .userInitiated) {
+                        ScannedPDFAssembler.makePDF(fromJPEGPages: pages)
+                    }.value
+                    guard let data = assembled else {
+                        state.toastMessage = "扫描件合并失败，请重新拍摄"
+                        return
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        importDirect(
+                            data: data,
+                            name: isMultiPage ? "补拍单据-\(pages.count)页.pdf" : "补拍单据-1.jpg",
+                            mime: isMultiPage ? "application/pdf" : "image/jpeg"
+                        ) { doc in
+                            reviewSession = ReviewSession(docs: [doc], isBatchImport: false)
+                        }
+                    }
+                }
             }, onCancel: {
                 showScanner = false
                 state.isScannerActive = false
@@ -333,6 +383,17 @@ struct EncounterDetailView: View {
             if let m = encounter.member {
                 MedicationEditSheet(member: m, encounter: encounter, existing: med) { editingMed = nil }
             }
+        }
+        .sheet(item: $editingExp) { exp in
+            ExpenseEditSheet(exp: exp) { editingExp = nil }
+        }
+        .sheet(item: $viewerRequest) { req in
+            DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
+                docToEdit = target
+            }
+        }
+        .sheet(item: $docToEdit) { doc in
+            DocumentReviewSheet(doc: doc)
         }
     }
 

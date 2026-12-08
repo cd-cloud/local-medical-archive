@@ -7,13 +7,8 @@ struct OrganizeRequest: Identifiable {
     var autoPresented: Bool = false
 }
 
-struct BatchChoiceRequest: Identifiable {
-    let id = UUID()
-    let docs: [MedicalDocument]
-}
-
 /// 待整理单据列表（从病历页顶部提醒条进入）：
-/// 去掉多余步骤条与 3 按钮排，每张单据只给一个明确动作——未核对显示「去核对」，已核对显示「归入就诊」。
+/// 未核对显示「去核对」，核对确认时即可一步选择放入哪次看病；已核对未归档显示「放到看病记录」。
 struct InboxView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
@@ -24,7 +19,6 @@ struct InboxView: View {
 
     @State private var organizeDocs: OrganizeRequest?
     @State private var reviewSession: ReviewSession?
-    @State private var batchChoice: BatchChoiceRequest?
 
     init(member: FamilyMember?) {
         self.member = member
@@ -76,7 +70,7 @@ struct InboxView: View {
                                 let reviewedInGroup = group.docs.filter { repo.isReviewComplete($0) }
                                 if reviewedInGroup.count > 1 {
                                     Button("一起归档(\(reviewedInGroup.count))") {
-                                        batchChoice = BatchChoiceRequest(docs: reviewedInGroup)
+                                        organizeDocs = OrganizeRequest(docs: reviewedInGroup, autoPresented: true)
                                     }
                                     .font(.caption.weight(.medium))
                                 }
@@ -96,7 +90,6 @@ struct InboxView: View {
         .onChange(of: member?.id) { _, _ in
             reviewSession = nil
             organizeDocs = nil
-            batchChoice = nil
         }
         .sheet(item: $reviewSession) { session in
             DocumentReviewSheet(
@@ -104,37 +97,10 @@ struct InboxView: View {
                 onBatchFinished: { unfiled in
                     guard !unfiled.isEmpty else { return }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        batchChoice = BatchChoiceRequest(docs: unfiled)
+                        organizeDocs = OrganizeRequest(docs: unfiled, autoPresented: true)
                     }
                 }
             )
-        }
-        .sheet(item: $batchChoice) { req in
-            if let member {
-                BatchOrganizeChoiceSheet(
-                    member: member,
-                    docs: req.docs,
-                    onQuickCreateNew: {
-                        batchChoice = nil
-                        quickCreateEncounter(for: req.docs)
-                    },
-                    onEditBeforeCreate: {
-                        batchChoice = nil
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            organizeDocs = OrganizeRequest(docs: req.docs, autoPresented: true)
-                        }
-                    },
-                    onMergeInto: { enc in
-                        batchChoice = nil
-                        assignAll(req.docs, to: enc)
-                    },
-                    onLeaveInInbox: {
-                        batchChoice = nil
-                        state.toastMessage = "已暂存，可随时回来归档"
-                    }
-                )
-                .presentationDetents([.medium, .large])
-            }
         }
         .sheet(item: $organizeDocs) { req in
             if let member {
@@ -156,7 +122,8 @@ struct InboxView: View {
     private func inboxCard(_ doc: MedicalDocument, reviewed: Bool) -> some View {
         HStack(spacing: 10) {
             Button {
-                reviewSession = ReviewSession(docs: [doc], isBatchImport: false)
+                // 未核对单据无论点卡片还是点「去核对」，确认后都进入内嵌归档流程；已核对单据仅复查
+                reviewSession = ReviewSession(docs: [doc], isBatchImport: !reviewed)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(doc.title)
@@ -174,7 +141,7 @@ struct InboxView: View {
 
             if !reviewed {
                 Button("去核对") {
-                    // 单张核对确认后直接弹出「归入哪次看病」，与批量核对一致，避免用户回到列表不知如何归档
+                    // 核对页内已内嵌「保存到」归档行，确认后直接放入看病记录，无需二次弹窗
                     reviewSession = ReviewSession(docs: [doc], isBatchImport: true)
                 }
                 .buttonStyle(.borderedProminent)
@@ -189,13 +156,13 @@ struct InboxView: View {
                     if !memberEncounters.isEmpty {
                         Divider()
                         ForEach(memberEncounters.prefix(8)) { enc in
-                            Button("归入 \(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")") {
+                            Button("放入 \(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")") {
                                 assign(doc, to: enc.id)
                             }
                         }
                     }
                 } label: {
-                    Text("归入就诊")
+                    Text("放到看病记录")
                         .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -218,217 +185,6 @@ struct InboxView: View {
         }
     }
 
-    private func quickCreateEncounter(for docs: [MedicalDocument]) {
-        guard let member else { return }
-        let summary = ArchiveRepository(context: context).summarizeBatch(docs)
-        do {
-            _ = try ArchiveRepository(context: context).organize(
-                documents: docs, member: member,
-                draft: OrganizeDraft(date: summary.date ?? Date(), hospital: summary.hospital ?? "", diagnosis: summary.diagnosis)
-            )
-            state.toastMessage = "已记为一次看病并归入时间线"
-            state.selectedTab = .records
-            state.recordsSubTab = .encounters
-            state.recordsPath = []
-        } catch {
-            state.toastMessage = error.localizedDescription
-        }
-    }
-
-    private func assignAll(_ docs: [MedicalDocument], to encounter: Encounter) {
-        guard let member else { return }
-        do {
-            _ = try ArchiveRepository(context: context).organize(
-                documents: docs, member: member, draft: OrganizeDraft(encounterID: encounter.id)
-            )
-            state.toastMessage = "已将 \(docs.count) 张单据并入 \(encounter.encounterDate?.medicalDateString ?? "该次") 看病记录"
-            state.selectedTab = .records
-            state.recordsSubTab = .encounters
-            state.recordsPath = []
-        } catch {
-            state.toastMessage = error.localizedDescription
-        }
-    }
-}
-
-/// 第 2 步一步直达归档卡：「这 N 张单据属于哪次看病？」
-/// 已有识别出的日期或医院时，主按钮直接一键创建并归档（不再连弹第二个表单）；
-/// 需要手动微调日期/医院/科室时点下方轻按钮进入编辑表单。
-struct BatchOrganizeChoiceSheet: View {
-    let member: FamilyMember
-    let docs: [MedicalDocument]
-    let onQuickCreateNew: () -> Void
-    let onEditBeforeCreate: () -> Void
-    let onMergeInto: (Encounter) -> Void
-    let onLeaveInInbox: () -> Void
-
-    @Environment(\.modelContext) private var context
-    @Query private var allEncounters: [Encounter]
-
-    init(member: FamilyMember, docs: [MedicalDocument],
-         onQuickCreateNew: @escaping () -> Void, onEditBeforeCreate: @escaping () -> Void,
-         onMergeInto: @escaping (Encounter) -> Void, onLeaveInInbox: @escaping () -> Void) {
-        self.member = member
-        self.docs = docs
-        self.onQuickCreateNew = onQuickCreateNew
-        self.onEditBeforeCreate = onEditBeforeCreate
-        self.onMergeInto = onMergeInto
-        self.onLeaveInInbox = onLeaveInInbox
-        let mid = member.id
-        _allEncounters = Query(
-            filter: #Predicate<Encounter> { $0.member?.id == mid },
-            sort: \Encounter.encounterDate, order: .reverse
-        )
-    }
-
-    private var memberEncounters: [Encounter] { allEncounters }
-
-    private var batchSummary: ArchiveRepository.BatchSummary {
-        ArchiveRepository(context: context).summarizeBatch(docs)
-    }
-
-    private var hasDetectedSummary: Bool {
-        docs.contains { $0.documentDate != nil || !($0.hospital ?? "").isEmpty }
-    }
-
-    private var suggestedSubtitle: String {
-        let d = batchSummary.date?.medicalDateString
-        let parts = [d, batchSummary.hospital, batchSummary.diagnosis].compactMap { (s: String?) -> String? in
-            guard let s, !s.isEmpty else { return nil }
-            return s
-        }
-        return parts.isEmpty ? "补充日期与医院后保存" : parts.joined(separator: " · ")
-    }
-
-    private var conflictMessage: String? {
-        let s = batchSummary
-        var lines: [String] = []
-        if s.distinctDates.count > 1 {
-            lines.append("包含不同日期的单据（\(s.distinctDates.joined(separator: "、"))）")
-        }
-        if s.distinctHospitals.count > 1 {
-            let shown = s.distinctHospitals.prefix(2).joined(separator: " / ")
-            lines.append("包含不同医院的单据（\(shown)\(s.distinctHospitals.count > 2 ? " 等" : "")）")
-        }
-        guard !lines.isEmpty else { return nil }
-        return lines.joined(separator: "\n") + "\n如非同一次看病，可先点下方「先放一边」，再到待整理中逐张归档。"
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 14) {
-                VStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 38))
-                        .foregroundStyle(AppTheme.primary)
-                    Text("这 \(docs.count) 张单据属于哪次看病？")
-                        .font(.headline)
-                    Text("\(member.displayName) 的本机档案")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                }
-                .padding(.top, 10)
-
-                if let conflictMessage {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                        Text(conflictMessage)
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                    .accessibilityIdentifier("batch_conflict_warning")
-                }
-
-                VStack(spacing: 8) {
-                    Button {
-                        if hasDetectedSummary {
-                            onQuickCreateNew()
-                        } else {
-                            onEditBeforeCreate()
-                        }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(hasDetectedSummary ? "记为一次新看病（一键归档）" : "记为一次新看病")
-                                    .font(.headline)
-                                Text(suggestedSubtitle)
-                                    .font(.caption)
-                                    .opacity(0.9)
-                            }
-                            Spacer()
-                            Image(systemName: hasDetectedSummary ? "checkmark.circle.fill" : "chevron.right")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(16)
-                        .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    if hasDetectedSummary {
-                        Button("修改日期 / 医院后再归档", action: onEditBeforeCreate)
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.primary)
-                    }
-                }
-
-                if !memberEncounters.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("或直接并入已有看病记录")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.secondary)
-                            .padding(.leading, 4)
-
-                        VStack(spacing: 0) {
-                            ForEach(Array(memberEncounters.prefix(3).enumerated()), id: \.element.id) { idx, enc in
-                                Button {
-                                    onMergeInto(enc)
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(AppTheme.ink)
-                                            if let diag = enc.diagnosisText, !diag.isEmpty {
-                                                Text(diag).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
-                                            }
-                                        }
-                                        Spacer()
-                                        Text("并入")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(AppTheme.primary)
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 11)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                if idx < min(memberEncounters.count, 3) - 1 {
-                                    Divider().padding(.leading, 14)
-                                }
-                            }
-                        }
-                        .appCardBackground(cornerRadius: 14)
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                Button("先放一边，以后再整理", action: onLeaveInInbox)
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
-                    .padding(.bottom, 8)
-            }
-            .padding(.horizontal, 20)
-            .background(AppTheme.bg)
-            .navigationBarTitleDisplayMode(.inline)
-        }
-    }
 }
 
 struct OrganizeSheet: View {

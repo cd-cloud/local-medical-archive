@@ -336,7 +336,8 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(pendingDoc.waitForExistence(timeout: 3))
         pendingDoc.tap()
 
-        XCTAssertTrue(app.buttons["ai_reread_button"].waitForExistence(timeout: 3), "核对页应保留轻量「AI 帮我重读」入口")
+        XCTAssertFalse(app.buttons["ai_reread_button"].exists, "未配置 AI 时核对页不展示 AI 重读按钮，避免向普通用户暴露极客配置")
+        XCTAssertTrue(app.buttons["inline_archive_target"].waitForExistence(timeout: 3), "核对页底部应内嵌「保存到」归档选择")
         let manualAdd = app.buttons["manual_add_candidate"]
         if !manualAdd.isHittable { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(manualAdd.waitForExistence(timeout: 3), "核对页应保留轻量「手动补一条」入口")
@@ -344,27 +345,15 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["补一条检验指标"].waitForExistence(timeout: 2), "点手动补一条应能展开补充菜单")
         app.navigationBars["核对单据"].tap()
 
-        if !app.buttons["ai_reread_button"].isHittable { app.collectionViews.firstMatch.swipeDown() }
-        app.buttons["ai_reread_button"].tap()
-        XCTAssertTrue(app.buttons["配置 AI API（推荐，一键自动识别）"].waitForExistence(timeout: 2),
-                      "未配置 API 时优先引导配置 API")
-        let externalOption = app.buttons["免 Key 手机 AI App 帮看（实验，需手动复制粘贴）"]
-        XCTAssertTrue(externalOption.exists, "免 Key 手机 AI 接力降级为次选实验入口")
-        externalOption.tap()
-        XCTAssertTrue(app.navigationBars["用手机 AI App 帮看"].waitForExistence(timeout: 3),
-                      "选择实验入口应能打开免 Key 接力页")
-        app.navigationBars["用手机 AI App 帮看"].buttons["关闭"].tap()
-        XCTAssertTrue(app.navigationBars["用手机 AI App 帮看"].waitForNonExistence(timeout: 3))
+        if !app.buttons["toggle_normal_observations"].isHittable { app.collectionViews.firstMatch.swipeDown() }
+        let normalToggle = app.buttons["toggle_normal_observations"]
+        if normalToggle.waitForExistence(timeout: 2) {
+            normalToggle.tap()
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '肌酐'")).firstMatch.waitForExistence(timeout: 2),
+                          "正常指标默认折叠，展开后可查看")
+        }
 
-        app.buttons["ai_reread_button"].tap()
-        app.buttons["配置 AI API（推荐，一键自动识别）"].tap()
-        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3))
-        let closeAISettings = app.buttons["close_ai_settings_sheet"]
-        XCTAssertTrue(closeAISettings.waitForExistence(timeout: 2), "核对页弹出的 AI 设置必须提供显式关闭按钮")
-        closeAISettings.tap()
-        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForNonExistence(timeout: 3))
-
-        let compareBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '原图 / 原文'")).firstMatch
+        let compareBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '全屏 / 原文'")).firstMatch
         XCTAssertTrue(compareBtn.waitForExistence(timeout: 3))
         compareBtn.tap()
         XCTAssertTrue(app.navigationBars["原件与识别对照"].waitForExistence(timeout: 3))
@@ -382,7 +371,12 @@ final class MedArchiveUITests: XCTestCase {
 
         app.buttons["补充资料"].tap()
         XCTAssertTrue(app.buttons["记一项指标"].waitForExistence(timeout: 2))
-        XCTAssertFalse(app.buttons["合并其他就诊到本次"].exists, "低频合并操作应从「+」主菜单移入编辑页")
+        XCTAssertFalse(app.buttons["编辑就诊信息"].exists, "编辑/删除应从「+」补充菜单拆出到「···」")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        XCTAssertTrue(app.buttons["就诊管理"].waitForExistence(timeout: 3))
+        sleep(1)
+        app.buttons["就诊管理"].tap()
+        XCTAssertFalse(app.buttons["合并其他就诊到本次"].exists, "低频合并操作应从主菜单移入编辑页")
         app.buttons["编辑就诊信息"].tap()
         XCTAssertTrue(app.navigationBars["编辑就诊"].waitForExistence(timeout: 3))
         let dateSwitch = app.switches["已知就诊日期"]

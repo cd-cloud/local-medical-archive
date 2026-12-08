@@ -49,7 +49,6 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var showPhotoPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var reviewSession: ReviewSession?
-    @State private var batchChoice: BatchChoiceRequest?
     @State private var organizeDocs: OrganizeRequest?
 
     func body(content: Content) -> some View {
@@ -138,37 +137,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                     onBatchFinished: { unfiled in
                         guard !unfiled.isEmpty else { return }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            batchChoice = BatchChoiceRequest(docs: unfiled)
+                            organizeDocs = OrganizeRequest(docs: unfiled, autoPresented: true)
                         }
                     }
                 )
-            }
-            .sheet(item: $batchChoice) { req in
-                if let member = currentMember {
-                    BatchOrganizeChoiceSheet(
-                        member: member,
-                        docs: req.docs,
-                        onQuickCreateNew: {
-                            batchChoice = nil
-                            quickCreateEncounter(for: req.docs)
-                        },
-                        onEditBeforeCreate: {
-                            batchChoice = nil
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                organizeDocs = OrganizeRequest(docs: req.docs, autoPresented: true)
-                            }
-                        },
-                        onMergeInto: { enc in
-                            batchChoice = nil
-                            assignAll(req.docs, to: enc)
-                        },
-                        onLeaveInInbox: {
-                            batchChoice = nil
-                            state.toastMessage = "已暂存到待整理，可随时继续归档"
-                        }
-                    )
-                    .presentationDetents([.medium, .large])
-                }
             }
             .sheet(item: $organizeDocs) { req in
                 if let member = currentMember {
@@ -239,20 +211,35 @@ struct CaptureAndReviewModifier: ViewModifier {
             state.isScannerActive = false
             return
         }
-        var batch: [MedicalDocument] = []
-        for (idx, data) in pages.enumerated() {
+        showScanner = false
+        state.isScannerActive = false
+        let isMultiPage = pages.count > 1
+        if isMultiPage {
+            state.toastMessage = "正在将 \(pages.count) 页扫描件合并为一份单据…"
+        }
+        Task { @MainActor in
+            let assembled = await Task.detached(priority: .userInitiated) {
+                ScannedPDFAssembler.makePDF(fromJPEGPages: pages)
+            }.value
+            guard let data = assembled else {
+                state.toastMessage = "扫描件合并失败，请重新拍摄"
+                return
+            }
             DocumentIngestService.importAndRecognize(
-                data: data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg",
+                data: data,
+                name: isMultiPage ? "扫描单据-\(pages.count)页.pdf" : "扫描单据-1.jpg",
+                mime: isMultiPage ? "application/pdf" : "image/jpeg",
                 member: member, context: context,
-                onIngested: { batch.append($0) },
+                onIngested: { doc in
+                    // 等扫描器 sheet 关闭动画结束后再拉起核对页，避免双 sheet 动画撞车
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        openBatchReview([doc])
+                    }
+                },
                 onReady: { _ in },
                 onError: { state.toastMessage = $0 }
             )
         }
-        // 等扫描器 sheet 真正关闭(onDismiss)后再拉起核对页，彻底避免双 sheet 动画撞车
-        pendingReviewDocs = batch
-        showScanner = false
-        state.isScannerActive = false
     }
 
     private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
@@ -326,38 +313,6 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             openBatchReview(docs)
-        }
-    }
-
-    private func quickCreateEncounter(for docs: [MedicalDocument]) {
-        guard let member = currentMember else { return }
-        let summary = ArchiveRepository(context: context).summarizeBatch(docs)
-        do {
-            _ = try ArchiveRepository(context: context).organize(
-                documents: docs, member: member,
-                draft: OrganizeDraft(date: summary.date ?? Date(), hospital: summary.hospital ?? "", diagnosis: summary.diagnosis)
-            )
-            state.toastMessage = "已记为一次看病并归入时间线"
-            state.selectedTab = .records
-            state.recordsSubTab = .encounters
-            state.recordsPath = []
-        } catch {
-            state.toastMessage = error.localizedDescription
-        }
-    }
-
-    private func assignAll(_ docs: [MedicalDocument], to encounter: Encounter) {
-        guard let member = currentMember else { return }
-        do {
-            _ = try ArchiveRepository(context: context).organize(
-                documents: docs, member: member, draft: OrganizeDraft(encounterID: encounter.id)
-            )
-            state.toastMessage = "已并入 \(encounter.encounterDate?.medicalDateString ?? "该次") 看病记录"
-            state.selectedTab = .records
-            state.recordsSubTab = .encounters
-            state.recordsPath = []
-        } catch {
-            state.toastMessage = error.localizedDescription
         }
     }
 

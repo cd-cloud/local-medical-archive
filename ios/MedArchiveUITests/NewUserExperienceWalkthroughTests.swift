@@ -80,13 +80,17 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         shot(app, "13-核对页-展开编辑指标")
         app.buttons["收起"].tap()
 
-        // 确认保存 → 归档选择弹窗
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '没问题，确认保存'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["这 1 张单据属于哪次看病？"].waitForExistence(timeout: 4))
-        shot(app, "14-核对完成-归档选择")
+        // 展开正常指标折叠区
+        let normalToggle = app.buttons["toggle_normal_observations"]
+        if normalToggle.waitForExistence(timeout: 2) {
+            normalToggle.tap()
+            shot(app, "13b-核对页-展开正常指标")
+        }
 
-        // 一键归档为新看病（自动回到病历时间线）
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '记为一次新看病'")).firstMatch.tap()
+        // 核对页内嵌「保存到」归档行：一步确认并记为一次看病，不再二次弹窗
+        XCTAssertTrue(app.buttons["inline_archive_target"].waitForExistence(timeout: 3))
+        shot(app, "14-核对页-内嵌归档去向")
+        app.buttons["confirm_review_button"].tap()
         XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 4))
         shot(app, "15-归档后的首页")
 
@@ -122,6 +126,16 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 5))
         shot(app, "20-我的")
+
+        // 在服药清单（含脱离就诊直接添加）
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '在服药清单'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["在服药清单"].waitForExistence(timeout: 5))
+        shot(app, "20b-在服药清单")
+        app.buttons["add_medication_button"].tap()
+        XCTAssertTrue(app.navigationBars["记一种用药"].waitForExistence(timeout: 5))
+        shot(app, "20c-直接添加长期用药")
+        app.buttons["取消"].tap()
+        app.navigationBars.buttons["我的"].tap()
 
         // 疾病档案 + 疾病详情
         app.buttons["疾病档案"].tap()

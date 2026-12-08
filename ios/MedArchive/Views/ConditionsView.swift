@@ -54,6 +54,14 @@ struct ConditionsView: View {
         }
         .appListBackground()
         .navigationTitle("疾病档案")
+        .safeAreaInset(edge: .bottom) {
+            Text("把多次看病归到同一个疾病下，方便连续观察慢病变化；单次看病的诊断可在就诊详情中直接编辑。")
+                .font(.caption2)
+                .foregroundStyle(AppTheme.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
         }

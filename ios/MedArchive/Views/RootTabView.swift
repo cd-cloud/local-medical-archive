@@ -40,6 +40,7 @@ struct RootTabView: View {
                             switch dest {
                             case .conditions: ConditionsView(member: currentMember)
                             case .expenses: ExpensesView(member: currentMember)
+                            case .medications: MedicationsView(member: currentMember)
                             case .aiOrganize: AIBatchOrganizeView(member: currentMember)
                             case .aiSettings: AISettingsPage()
                             case .settings: SettingsView()

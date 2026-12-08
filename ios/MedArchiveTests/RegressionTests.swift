@@ -500,6 +500,48 @@ struct RegressionTests {
         #expect(finishedInTime, "OCR 任务取消后 5 秒内未完成，疑似 continuation 挂起")
     }
 
+    @Test func scannedMultiPageImagesMergeIntoSingleSearchablePDF() async throws {
+        let lines = ["空腹血糖 5.42 mmol/L", "糖化血红蛋白 6.1 %", "肌酐 70.5 umol/L"]
+        let pages: [Data] = try lines.map { line in
+            let img = UIGraphicsImageRenderer(size: CGSize(width: 800, height: 400)).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 800, height: 400))
+                (line as NSString).draw(
+                    at: CGPoint(x: 40, y: 160),
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 40), .foregroundColor: UIColor.black]
+                )
+            }
+            return try #require(img.jpegData(compressionQuality: 0.9))
+        }
+        let single = try #require(ScannedPDFAssembler.makePDF(fromJPEGPages: [pages[0]]))
+        #expect(single == pages[0], "单页扫描保持原图，不套 PDF 容器")
+        let pdfData = try #require(ScannedPDFAssembler.makePDF(fromJPEGPages: pages))
+        let pdf = try #require(PDFDocument(data: pdfData))
+        #expect(pdf.pageCount == 3, "3 页连拍应合并为 1 份 3 页 PDF")
+
+        let (text, engine) = try await OCRService().recognize(data: pdfData, mimeType: "application/pdf")
+        #expect(engine == "apple_vision")
+        for expected in ["5.42", "6.1", "70.5"] {
+            #expect(text.contains(expected), "合并后的多页 PDF 应能逐页识别出 \(expected)，实际: \(text)")
+        }
+    }
+
+    @Test func standaloneMedicationWithoutEncounterAppearsInActiveMedicationQuery() throws {
+        let container = try container()
+        let context = container.mainContext
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+        context.insert(MedicationRecord(member: member, drugName: "维生素D滴剂", dosage: "400IU", frequency: "每日1次", encounter: nil))
+        context.insert(MedicationRecord(member: member, drugName: "已停用的药", isActive: false, encounter: nil))
+        try context.save()
+
+        let mid = member.id
+        let active = try context.fetch(FetchDescriptor<MedicationRecord>(predicate: #Predicate {
+            $0.isConfirmed && $0.isActive && $0.member?.id == mid
+        }))
+        #expect(active.count == 1 && active[0].drugName == "维生素D滴剂" && active[0].encounter == nil)
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

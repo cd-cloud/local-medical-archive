@@ -63,23 +63,36 @@ struct IndicatorsView: View {
         selectedRecords.filter { $0.valueNumeric == nil && !($0.valueText ?? "").isEmpty }
     }
 
+    @State private var showChartDetail = false
+
+    /// 最新一次结果异常的指标（数值超参考范围，或文字结果含阳性/异常）
+    private var abnormalIndicators: [IndicatorDefinition] {
+        let byID = observationsByIndicator
+        return memberIndicators.filter { ind in
+            guard let latest = byID[ind.id]?.last else { return false }
+            if abnormalStatus(latest) != .normal { return true }
+            if let t = latest.valueText, t.contains("阳性") || t.contains("异常") { return true }
+            return false
+        }
+    }
+
     var body: some View {
         @Bindable var state = state
         let byIndicator = observationsByIndicator
+        let useOverview = memberIndicators.count > 3 && !showChartDetail && initialIndicatorID == nil
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    if !memberIndicators.isEmpty {
-                        Picker("选择指标", selection: $state.selectedIndicatorID) {
-                            ForEach(memberIndicators) { ind in
-                                let cnt = byIndicator[ind.id]?.count ?? 0
-                                Text("\(ind.canonicalName) (\(cnt))").tag(UUID?.some(ind.id))
-                            }
+                    if !useOverview && memberIndicators.count > 3 {
+                        Button {
+                            withAnimation { showChartDetail = false }
+                        } label: {
+                            Label("全部指标 (\(memberIndicators.count))", systemImage: "chevron.left")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(AppTheme.primary)
                         }
-                        .pickerStyle(.menu)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .appCardBackground(cornerRadius: 12)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("back_to_indicator_list")
                     }
                     Spacer()
                     Button {
@@ -95,82 +108,111 @@ struct IndicatorsView: View {
                     .buttonStyle(.plain)
                 }
 
-                if let ind = selected {
-                    SectionCard(title: "\(ind.canonicalName) 趋势") {
-                        if unitGroups.count > 1 {
-                            Label("不同单位的结果已分开展示，未做自动换算。", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                        }
-
-                        if unitGroups.isEmpty && textRecords.isEmpty {
-                            Text("暂无已确认的检测记录").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 20)
-                        }
-
-                        ForEach(unitGroups, id: \.unit) { group in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text("单位：\(group.unit)（\(group.points.count) 条）")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(AppTheme.secondary)
-                                    Spacer()
-                                    if let delta = deltaText(for: group.points, unit: group.unit) {
-                                        BadgeView(text: delta.text, tint: delta.tint)
+                if useOverview {
+                    indicatorOverview(byIndicator: byIndicator)
+                } else {
+                    if memberIndicators.count > 1 && memberIndicators.count <= 3 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(memberIndicators) { ind in
+                                    let active = selected?.id == ind.id
+                                    Button {
+                                        state.selectedIndicatorID = ind.id
+                                    } label: {
+                                        Text(ind.canonicalName)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(active ? .white : AppTheme.primary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(active ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
                                     }
-                                }
-                                if group.points.count == 1 {
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "chart.line.uptrend.xyaxis")
-                                            .foregroundStyle(AppTheme.primary)
-                                        Text("已记录 1 次结果，下次复查录入后即可看到变化趋势")
-                                            .font(.caption)
-                                            .foregroundStyle(AppTheme.secondary)
-                                    }
-                                    .padding(.vertical, 10)
-                                    .padding(.horizontal, 12)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(AppTheme.primarySoft.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-                                } else {
-                                    IndicatorUnitChart(unit: group.unit, points: group.points)
-                                }
-                                ForEach(group.points.reversed()) { p in
-                                    observationRow(p)
+                                    .buttonStyle(.plain)
                                 }
                             }
-                            .padding(.vertical, 4)
-                        }
-
-                        if !textRecords.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("定性 / 文本结果（\(textRecords.count) 条，不绘制折线）")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.secondary)
-                                ForEach(textRecords.reversed()) { p in
-                                    observationRow(p)
-                                }
-                            }
-                            .padding(.top, 6)
                         }
                     }
-                } else {
-                    EmptyStateView(
-                        icon: "chart.line.uptrend.xyaxis",
-                        title: "还没有指标趋势",
-                        hint: "拍一张化验单确认后会自动绘制变化曲线，也可点上方「+ 手动记一项」补充。"
-                    )
+
+                    if let ind = selected {
+                        SectionCard(title: "\(ind.canonicalName) 趋势") {
+                            if unitGroups.count > 1 {
+                                Label("不同单位的结果已分开展示，未做自动换算。", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+
+                            if unitGroups.isEmpty && textRecords.isEmpty {
+                                Text("暂无已确认的检测记录").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 20)
+                            }
+
+                            ForEach(unitGroups, id: \.unit) { group in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Text("单位：\(group.unit)（\(group.points.count) 条）")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(AppTheme.secondary)
+                                        Spacer()
+                                        if let delta = deltaText(for: group.points, unit: group.unit) {
+                                            BadgeView(text: delta.text, tint: delta.tint)
+                                        }
+                                    }
+                                    if group.points.count == 1 {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "chart.line.uptrend.xyaxis")
+                                                .foregroundStyle(AppTheme.primary)
+                                            Text("已记录 1 次结果，下次复查录入后即可看到变化趋势")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.secondary)
+                                        }
+                                        .padding(.vertical, 10)
+                                        .padding(.horizontal, 12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(AppTheme.primarySoft.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                                    } else {
+                                        IndicatorUnitChart(unit: group.unit, points: group.points)
+                                    }
+                                    ForEach(group.points.reversed()) { p in
+                                        observationRow(p)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                            }
+
+                            if !textRecords.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("文字结果（\(textRecords.count) 条）")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.secondary)
+                                    ForEach(textRecords.reversed()) { p in
+                                        observationRow(p)
+                                    }
+                                }
+                                .padding(.top, 6)
+                            }
+                        }
+                    } else {
+                        EmptyStateView(
+                            icon: "chart.line.uptrend.xyaxis",
+                            title: "还没有指标趋势",
+                            hint: "拍一张化验单确认后会自动绘制变化曲线，也可点上方「+ 手动记一项」补充。"
+                        )
+                    }
                 }
             }
             .padding(16)
         }
         .background(AppTheme.bg)
         .onAppear {
-            if let initialIndicatorID { state.selectedIndicatorID = initialIndicatorID }
+            if let initialIndicatorID {
+                state.selectedIndicatorID = initialIndicatorID
+                showChartDetail = true
+            }
             if state.selectedIndicatorID == nil || !memberIndicators.contains(where: { $0.id == state.selectedIndicatorID }) {
                 state.selectedIndicatorID = defaultIndicator?.id
             }
         }
         .onChange(of: member?.id) { _, _ in
             state.selectedIndicatorID = defaultIndicator?.id
+            showChartDetail = false
         }
         .sheet(isPresented: $showEntry) {
             if let member {
@@ -182,6 +224,78 @@ struct IndicatorsView: View {
         .sheet(item: $editingObs) { obs in
             ObservationEditSheet(obs: obs) { editingObs = nil }
         }
+    }
+
+    /// 指标总览：异常指标置顶 + 全部指标最新值列表，点哪一项进哪一项的趋势详情
+    @ViewBuilder
+    private func indicatorOverview(byIndicator: [UUID: [ObservationRecord]]) -> some View {
+        let abnormal = abnormalIndicators
+        if !abnormal.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("需要关注（\(abnormal.count) 项异常）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                VStack(spacing: 0) {
+                    ForEach(Array(abnormal.enumerated()), id: \.element.id) { idx, ind in
+                        indicatorOverviewRow(ind, records: byIndicator[ind.id] ?? [])
+                        if idx < abnormal.count - 1 { Divider().padding(.leading, 4) }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+                .appCardBackground(cornerRadius: 14)
+            }
+        }
+
+        VStack(alignment: .leading, spacing: 8) {
+            Text("全部指标（\(memberIndicators.count) 项）")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.secondary)
+            VStack(spacing: 0) {
+                ForEach(Array(memberIndicators.enumerated()), id: \.element.id) { idx, ind in
+                    indicatorOverviewRow(ind, records: byIndicator[ind.id] ?? [])
+                    if idx < memberIndicators.count - 1 { Divider().padding(.leading, 4) }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+            .appCardBackground(cornerRadius: 14)
+        }
+    }
+
+    private func indicatorOverviewRow(_ ind: IndicatorDefinition, records: [ObservationRecord]) -> some View {
+        let latest = records.last
+        let status = latest.map { abnormalStatus($0) } ?? .normal
+        let isTextAbnormal = latest?.valueText.map { $0.contains("阳性") || $0.contains("异常") } ?? false
+        let abnormal = status != .normal || isTextAbnormal
+        return Button {
+            state.selectedIndicatorID = ind.id
+            withAnimation { showChartDetail = true }
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(ind.canonicalName)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(abnormal ? .red : AppTheme.ink)
+                    Text("\(ind.categoryName) · \(records.count) 次记录\(latest.map { " · 最近 \($0.observedAt.medicalDateString)" } ?? "")")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+                Spacer(minLength: 4)
+                if let latest {
+                    Text("\(latest.valueText ?? latest.valueNumeric?.cleanNumberString ?? "") \(latest.unit ?? "")\(status == .high ? " ↑" : status == .low ? " ↓" : "")")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(abnormal ? .red : AppTheme.ink)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func observationRow(_ p: ObservationRecord) -> some View {

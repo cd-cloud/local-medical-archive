@@ -52,10 +52,18 @@ struct DocumentReviewSheet: View {
     @State private var newlyAddedIndex: Int?
     @State private var aiExtracting = false
     @State private var autoAIAttempted = Set<UUID>()
-    @State private var showExternalAI = false
-    @State private var showAIChoice = false
-    @State private var showAISettingsSheet = false
     @State private var previewTab: PreviewTab?
+    @State private var showInlineOriginal = false
+    @State private var inlineOriginalData: Data?
+    @State private var showNormalObs = false
+    @State private var archiveChoice: ArchiveTarget = .newEncounter
+    @State private var showCustomOrganize = false
+
+    enum ArchiveTarget: Hashable {
+        case newEncounter
+        case existingEncounter(UUID)
+        case leaveInInbox
+    }
 
     init(session: ReviewSession,
          onBatchFinished: (([MedicalDocument]) -> Void)? = nil,
@@ -100,6 +108,61 @@ struct DocumentReviewSheet: View {
         }
     }
 
+    private func isAbnormal(_ cand: ParsedCandidate) -> Bool {
+        guard cand.kind == .observation else { return false }
+        if cand.flag == "↑" || cand.flag == "↓" { return true }
+        if let v = cand.valueNumeric {
+            if let hi = cand.referenceHigh, v > hi { return true }
+            if let lo = cand.referenceLow, v < lo { return true }
+        }
+        if let t = cand.valueText, t.contains("阳性") || t.contains("异常") { return true }
+        return false
+    }
+
+    /// 关键信息（类型/日期/医院/费用）、异常指标、用药与诊断优先展示，减少逐行扫视负担
+    private var prioritizedIndices: [Int] {
+        let keyKinds: [CandidateKind] = [.documentType, .date, .hospital, .expense]
+        var out: [Int] = []
+        for kind in keyKinds {
+            out.append(contentsOf: visibleCandidateIndices.filter { candidates[$0].kind == kind })
+        }
+        out.append(contentsOf: visibleCandidateIndices.filter { !keyKinds.contains(candidates[$0].kind) && isAbnormal(candidates[$0]) })
+        out.append(contentsOf: visibleCandidateIndices.filter { !keyKinds.contains(candidates[$0].kind) && candidates[$0].kind != .observation })
+        return out
+    }
+
+    private var normalObservationIndices: [Int] {
+        visibleCandidateIndices.filter { candidates[$0].kind == .observation && !isAbnormal(candidates[$0]) }
+    }
+
+    private var memberEncounters: [Encounter] {
+        encounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+    }
+
+    private var unfiledSessionDocs: [MedicalDocument] {
+        session.docs.filter { !deletedIDs.contains($0.id) && $0.encounter == nil }
+    }
+
+    private var currentBatchSummary: ArchiveRepository.BatchSummary {
+        ArchiveRepository(context: context).summarizeBatch(unfiledSessionDocs)
+    }
+
+    private var archiveTargetTitle: String {
+        let summary = currentBatchSummary
+        switch archiveChoice {
+        case .newEncounter:
+            let dateStr = (summary.date ?? unfiledSessionDocs.compactMap(\.documentDate).first)?.medicalDateString
+            let hospital = summary.hospital ?? unfiledSessionDocs.compactMap(\.hospital).first
+            let parts = [dateStr, hospital].compactMap { $0 }
+            return parts.isEmpty ? "新建一次看病" : "新建看病 · \(parts.joined(separator: " · "))"
+        case .existingEncounter(let id):
+            guard let enc = memberEncounters.first(where: { $0.id == id }) else { return "选择已有看病记录" }
+            return "并入：\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")"
+        case .leaveInInbox:
+            return "留在待整理（稍后归档）"
+        }
+    }
+
     private var hasMoreInBatch: Bool {
         let repo = ArchiveRepository(context: context)
         return session.docs.indices.contains {
@@ -119,11 +182,19 @@ struct DocumentReviewSheet: View {
         if aiExtracting { return "AI 正在重读…" }
         if !pendingIndices.isEmpty {
             if hasMoreInBatch {
-                return "没问题，确认本张（还剩 \(remainingBatchCount) 张）"
+                return "确认本张（还剩 \(remainingBatchCount) 张）"
             }
-            return "没问题，确认保存"
+            if session.isBatchImport {
+                switch archiveChoice {
+                case .newEncounter: return "确认并记为一次看病"
+                case .existingEncounter: return "确认并并入看病记录"
+                case .leaveInInbox: return "确认保存（留在待整理）"
+                }
+            }
+            return "确认保存"
         }
-        return hasMoreInBatch ? "前往下一张 →" : "完成核对 ✓"
+        if hasMoreInBatch { return "前往下一张 →" }
+        return session.isBatchImport ? "完成核对并归档" : "完成核对 ✓"
     }
 
     var body: some View {
@@ -144,33 +215,57 @@ struct DocumentReviewSheet: View {
                 }
 
                 List {
-                    // 1. 紧凑单行原件条：不占半屏，点击放大对照原件与识别原文
+                    // 1. 原件条：点击在当前页内展开原图对照，也可全屏查看/看原文
                     Section {
-                        Button {
-                            previewTab = .image
-                        } label: {
-                            HStack(spacing: 12) {
-                                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                                    .frame(width: 44, height: 56)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.line.opacity(0.4)))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(doc.title)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(AppTheme.ink)
-                                        .lineLimit(1)
-                                    Text(doc.kind?.label ?? "点击查看清晰原件")
-                                        .font(.caption)
-                                        .foregroundStyle(AppTheme.secondary)
+                        HStack(spacing: 12) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.22)) { showInlineOriginal.toggle() }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                                        .frame(width: 44, height: 56)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.line.opacity(0.4)))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(doc.title)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(AppTheme.ink)
+                                            .lineLimit(1)
+                                        Text(showInlineOriginal ? "点击收起原图" : "\(doc.kind?.label ?? "单据") · 点击展开原图")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                    }
                                 }
-                                Spacer()
-                                Label("原图 / 原文", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer(minLength: 4)
+                            Button {
+                                previewTab = .image
+                            } label: {
+                                Label("全屏 / 原文", systemImage: "arrow.up.left.and.arrow.down.right")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(AppTheme.primary)
                             }
-                            .padding(.vertical, 2)
+                            .buttonStyle(.plain)
+                            Image(systemName: showInlineOriginal ? "chevron.up" : "chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(AppTheme.secondary)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.vertical, 2)
+
+                        if showInlineOriginal {
+                            if let inlineOriginalData {
+                                DocumentPreview(data: inlineOriginalData, mimeType: doc.mimeType)
+                                    .frame(height: 300)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .padding(.top, 6)
+                            } else {
+                                ProgressView("正在加载原图…")
+                                    .frame(maxWidth: .infinity, minHeight: 120)
+                            }
+                        }
                     }
 
                     if let error = doc.recognitionError {
@@ -196,60 +291,62 @@ struct DocumentReviewSheet: View {
                             .padding(.vertical, 12)
                         }
                     } else {
-                        // 2. 识别结果清单：点任意项直接改，点 × 忽略，无需逐条点确认
+                        // 2. 识别结果清单：关键信息与异常置顶，正常指标默认折叠
                         Section {
                             if visibleCandidateIndices.isEmpty {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text("本机规则暂未提取到明确字段")
+                                    Text("这张图暂未自动读出数据")
                                         .font(.subheadline.weight(.medium))
-                                    Text("可点下方「AI 帮我重读」或「手动补一条」，也可直接确认先存档原件。")
+                                    Text("可直接保存原图留档，或点下方「手动补一条」补记指标、用药与费用。")
                                         .font(.caption)
                                         .foregroundStyle(AppTheme.secondary)
                                 }
                                 .padding(.vertical, 6)
                             } else {
-                                ForEach(visibleCandidateIndices, id: \.self) { idx in
-                                    CandidateRow(
-                                        candidate: $candidates[idx],
-                                        isConfirmed: doc.confirmedIndices.contains(idx),
-                                        isRejected: false,
-                                        startEditing: newlyAddedIndex == idx,
-                                        onSaveDraft: { _ = saveDrafts() },
-                                        onReject: { setIgnored(idx, true) },
-                                        onTapConfirmed: { kind in
-                                            switch kind {
-                                            case .observation:
-                                                state.toastMessage = "已记入档案，可在「病历 → 指标」中点按修改"
-                                            case .expense:
-                                                state.toastMessage = "已记入档案，可在「我的 → 费用与报销」中修改"
-                                            case .medication:
-                                                state.toastMessage = "已记入用药记录，可在就诊详情中查看或修改"
-                                            default:
-                                                state.toastMessage = "已确认保存；识别不准可点下方「AI 帮我重读」"
-                                            }
-                                        },
-                                        suggestionHistory: suggestionHistory(for: candidates[idx].kind)
-                                    )
-                                    .id(candidates[idx].id)
-                                    .swipeActions(edge: .trailing) {
-                                        if !doc.confirmedIndices.contains(idx) {
-                                            Button("忽略", role: .destructive) {
-                                                setIgnored(idx, true)
-                                            }
+                                ForEach(prioritizedIndices, id: \.self) { idx in
+                                    candidateRow(for: idx, doc: doc)
+                                }
+                                if !normalObservationIndices.isEmpty {
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) { showNormalObs.toggle() }
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(.green)
+                                                .font(.subheadline)
+                                            Text(showNormalObs ? "收起 \(normalObservationIndices.count) 项正常指标" : "另有 \(normalObservationIndices.count) 项正常指标")
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(AppTheme.ink)
+                                            Spacer()
+                                            Text(showNormalObs ? "收起" : "展开查看")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.primary)
+                                            Image(systemName: showNormalObs ? "chevron.up" : "chevron.down")
+                                                .font(.caption2)
+                                                .foregroundStyle(AppTheme.secondary)
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("toggle_normal_observations")
+
+                                    if showNormalObs {
+                                        ForEach(normalObservationIndices, id: \.self) { idx in
+                                            candidateRow(for: idx, doc: doc)
                                         }
                                     }
                                 }
                             }
                         } header: {
-                            Text(visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（点任意项可修改，点 × 忽略）")
+                            Text(visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（异常与关键信息已置顶，点任意项可修改）")
                         }
 
-                        // 3. 轻量辅助行：AI 重读与手动补一条并排收纳，把视觉焦点留给识别结果和底部确认按钮
+                        // 3. 轻量辅助行：仅在已配置 AI 时展示「AI 帮我重读」，避免向普通用户暴露极客配置
                         Section {
                             HStack(spacing: 10) {
-                                if !(doc.ocrText ?? "").isEmpty {
+                                if AISettingsStore.shared.isAPIReady && !(doc.ocrText ?? "").isEmpty {
                                     Button {
-                                        triggerSmartAI()
+                                        runAIExtraction()
                                     } label: {
                                         HStack(spacing: 6) {
                                             if aiExtracting {
@@ -267,7 +364,7 @@ struct DocumentReviewSheet: View {
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(analyzing || aiExtracting)
-                                    .accessibilityHint(AISettingsStore.shared.isAPIReady ? "用已配置的 AI 模型补充提取" : "未配置 API，可选择配置 API 或使用免 Key 手机 AI 帮看")
+                                    .accessibilityHint("用已配置的 AI 模型补充提取")
                                     .accessibilityIdentifier("ai_reread_button")
                                 }
 
@@ -342,6 +439,9 @@ struct DocumentReviewSheet: View {
                     VStack(spacing: 0) {
                         Divider().opacity(0.6)
                         VStack(spacing: 8) {
+                            if session.isBatchImport {
+                                inlineArchiveBar
+                            }
                             if let confirmError {
                                 Text(confirmError)
                                     .font(.caption)
@@ -364,6 +464,7 @@ struct DocumentReviewSheet: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(analyzing || aiExtracting)
+                            .accessibilityIdentifier("confirm_review_button")
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -410,37 +511,30 @@ struct DocumentReviewSheet: View {
             .sheet(item: $previewTab) { tab in
                 DocumentComparePreview(doc: doc, initialTab: tab)
             }
-            .confirmationDialog("AI 辅助识别", isPresented: $showAIChoice, titleVisibility: .visible) {
-                Button("配置 AI API（推荐，一键自动识别）") { showAISettingsSheet = true }
-                Button("免 Key 手机 AI App 帮看（实验，需手动复制粘贴）") { showExternalAI = true }
-                Button("取消", role: .cancel) {}
-            }
-            .sheet(isPresented: $showAISettingsSheet) {
-                NavigationStack {
-                    AISettingsPage(showsBatchOrganizeLink: false)
-                        .toolbar {
-                            ToolbarItem(placement: .topBarTrailing) {
-                                Button("完成") { showAISettingsSheet = false }
-                                    .accessibilityIdentifier("close_ai_settings_sheet")
-                            }
-                        }
+            .sheet(isPresented: $showCustomOrganize) {
+                if let member = unfiledSessionDocs.first?.member ?? currentDoc.member {
+                    OrganizeSheet(
+                        member: member, docs: unfiledSessionDocs,
+                        isAutoPresented: true,
+                        onDone: {
+                            showCustomOrganize = false
+                            state.selectedTab = .records
+                            state.recordsSubTab = .encounters
+                            state.recordsPath = []
+                            dismiss()
+                        },
+                        onCancel: { showCustomOrganize = false }
+                    )
                 }
             }
-            .sheet(isPresented: $showExternalAI) {
-                ExternalAIAssistSheet(
-                    reviewText: ExternalAIBridgeService.reviewableDocumentText(ocrText: currentDoc.ocrText ?? ""),
-                    buildOutboundText: ExternalAIBridgeService.wrapDocumentPrompt(reviewedText:),
-                    onImportJSON: { raw in
-                        guard saveDrafts() else { throw CocoaError(.fileWriteUnknown) }
-                        let aiCands = try ExternalAIBridgeService.parseDocumentReply(raw)
-                        let merged = AIService.mergeCandidates(rule: candidates, ai: aiCands)
-                        try ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
-                        candidates = merged
-                        newlyAddedIndex = nil
-                        return aiCands.count
-                    },
-                    onDone: { showExternalAI = false }
-                )
+            .task(id: doc.id) {
+                let stored = doc.storedFileName
+                inlineOriginalData = nil
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    DocumentStore().data(for: stored)
+                }.value
+                guard !Task.isCancelled else { return }
+                inlineOriginalData = loaded
             }
             .onAppear {
                 loadCandidatesForCurrent()
@@ -465,11 +559,93 @@ struct DocumentReviewSheet: View {
         }
     }
 
-    private func triggerSmartAI() {
-        if AISettingsStore.shared.isAPIReady {
-            runAIExtraction()
-        } else {
-            showAIChoice = true
+    @ViewBuilder
+    private func candidateRow(for idx: Int, doc: MedicalDocument) -> some View {
+        CandidateRow(
+            candidate: $candidates[idx],
+            isConfirmed: doc.confirmedIndices.contains(idx),
+            isRejected: false,
+            startEditing: newlyAddedIndex == idx,
+            onSaveDraft: { _ = saveDrafts() },
+            onReject: { setIgnored(idx, true) },
+            onTapConfirmed: { kind in
+                switch kind {
+                case .observation:
+                    state.toastMessage = "已记入档案，可在「病历 → 指标」中点按修改"
+                case .expense:
+                    state.toastMessage = "已记入档案，可在「我的 → 费用与报销」中修改"
+                case .medication:
+                    state.toastMessage = "已记入用药记录，可在「在服药清单」或就诊详情中查看"
+                default:
+                    state.toastMessage = "已确认保存"
+                }
+            },
+            suggestionHistory: suggestionHistory(for: candidates[idx].kind)
+        )
+        .id(candidates[idx].id)
+        .swipeActions(edge: .trailing) {
+            if !doc.confirmedIndices.contains(idx) {
+                Button("忽略", role: .destructive) {
+                    setIgnored(idx, true)
+                }
+            }
+        }
+    }
+
+    /// 内嵌「保存到」归档行：核对与归档一步完成，默认按单据日期/医院新建看病，也可并入已有记录或留在待整理
+    private var inlineArchiveBar: some View {
+        let summary = currentBatchSummary
+        return VStack(spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: "tray.and.arrow.down.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.primary)
+                Text("保存到")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                Menu {
+                    Button { archiveChoice = .newEncounter } label: {
+                        Label("新建一次看病", systemImage: archiveChoice == .newEncounter ? "checkmark" : "plus.circle")
+                    }
+                    if !memberEncounters.isEmpty {
+                        Divider()
+                        ForEach(memberEncounters.prefix(5)) { enc in
+                            Button { archiveChoice = .existingEncounter(enc.id) } label: {
+                                Label(
+                                    "\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")",
+                                    systemImage: archiveChoice == .existingEncounter(enc.id) ? "checkmark" : "calendar"
+                                )
+                            }
+                        }
+                    }
+                    Divider()
+                    Button { showCustomOrganize = true } label: {
+                        Label("修改日期 / 医院后归档…", systemImage: "pencil")
+                    }
+                    Button { archiveChoice = .leaveInInbox } label: {
+                        Label("先放一边，留在待整理", systemImage: archiveChoice == .leaveInInbox ? "checkmark" : "tray")
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(archiveTargetTitle)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.primary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("inline_archive_target")
+                Spacer(minLength: 0)
+            }
+            if summary.hasConflict {
+                Text("本批单据日期或医院不一致，如非同一次看病，建议先放一边后分批归档")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -618,7 +794,7 @@ struct DocumentReviewSheet: View {
         }
     }
 
-    /// 当前张核对完成:同批还有下一张则原位切换(不退出弹窗),全部完成才关闭并交由用户决定如何归档本批单据
+    /// 当前张核对完成：同批还有下一张则原位切换；最后一张按内嵌「保存到」选择一步完成归档，不再二次弹窗
     private func handleCurrentDocCompleted() {
         let repo = ArchiveRepository(context: context)
         if let nextIdx = session.docs.indices.first(where: {
@@ -629,13 +805,45 @@ struct DocumentReviewSheet: View {
             state.toastMessage = "第 \(finishedNo) 张已保存，请核对第 \(nextIdx + 1) / \(session.docs.count) 张"
             return
         }
-        dismiss()
-        if session.isBatchImport {
-            let unfiled = session.docs.filter { !deletedIDs.contains($0.id) && $0.encounter == nil }
-            onBatchFinished?(unfiled)
-        } else {
-            state.toastMessage = "单据已保存"
-            onSingleFinished?()
+        let unfiled = unfiledSessionDocs
+        guard session.isBatchImport, !unfiled.isEmpty else {
+            dismiss()
+            if !session.isBatchImport {
+                state.toastMessage = "单据已保存"
+                onSingleFinished?()
+            }
+            return
+        }
+        guard let member = unfiled.first?.member ?? currentDoc.member else {
+            dismiss()
+            return
+        }
+        let summary = repo.summarizeBatch(unfiled)
+        switch archiveChoice {
+        case .newEncounter:
+            let draft = OrganizeDraft(
+                date: summary.date ?? unfiled.compactMap(\.documentDate).first ?? Date(),
+                hospital: summary.hospital ?? unfiled.compactMap(\.hospital).first,
+                diagnosis: summary.diagnosis
+            )
+            if Persistence.perform(context, { _ = try repo.organize(documents: unfiled, member: member, draft: draft) }) {
+                state.toastMessage = "已确认并记为一次看病"
+                state.selectedTab = .records
+                state.recordsSubTab = .encounters
+                state.recordsPath = []
+                dismiss()
+            }
+        case .existingEncounter(let encID):
+            if Persistence.perform(context, { _ = try repo.organize(documents: unfiled, member: member, draft: OrganizeDraft(encounterID: encID)) }) {
+                state.toastMessage = "已确认并并入看病记录"
+                state.selectedTab = .records
+                state.recordsSubTab = .encounters
+                state.recordsPath = []
+                dismiss()
+            }
+        case .leaveInInbox:
+            state.toastMessage = "已保存，留在待整理可随时归档"
+            dismiss()
         }
     }
 }

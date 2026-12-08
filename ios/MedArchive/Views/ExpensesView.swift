@@ -74,7 +74,7 @@ struct ExpensesView: View {
                                     HStack(spacing: 4) {
                                         Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
                                         if x.encounter == nil {
-                                            BadgeView(text: "待归入就诊", tint: .orange)
+                                            BadgeView(text: "待放入看病记录", tint: .orange)
                                         }
                                     }
                                     BadgeView(text: x.status.label, tint: x.status == .reimbursed ? .green : AppTheme.primary)
