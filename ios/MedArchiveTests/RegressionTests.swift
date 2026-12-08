@@ -465,6 +465,12 @@ struct RegressionTests {
 
         let english = TextRedactor.deidentify("Name: Alice Smith \nWBC 6.8")
         #expect(!english.contains("Alice Smith") && english.contains("WBC 6.8"))
+
+        let fullWidthSpace = TextRedactor.deidentify("姓名：张三　性别：女")
+        #expect(!fullWidthSpace.contains("张三") && fullWidthSpace.contains("性别：女"))
+
+        let crlf = TextRedactor.deidentify("姓名 张三 \r\n白细胞 5.6")
+        #expect(!crlf.contains("张三") && crlf.contains("白细胞 5.6"))
     }
 
     @Test func cancelledOCRTaskAlwaysResumesWithoutHanging() async throws {

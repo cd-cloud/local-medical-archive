@@ -450,7 +450,11 @@ struct DocumentReviewSheet: View {
             .onChange(of: currentIndex) { _, _ in
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 loadCandidatesForCurrent()
+                refreshSuggestionHistory()
                 maybeAutoRunAI()
+            }
+            .onChange(of: observations.count) { _, _ in
+                refreshSuggestionHistory()
             }
             .onChange(of: doc.isReady) { _, ready in
                 if ready {

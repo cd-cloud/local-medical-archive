@@ -60,6 +60,7 @@ struct ConditionsView: View {
         .onAppear { refreshCondHistory() }
         .onChange(of: conditions.count) { _, _ in refreshCondHistory() }
         .onChange(of: member?.id) { _, _ in refreshCondHistory() }
+        .onChange(of: encounters.map(\.id)) { _, _ in refreshCondHistory() }
     }
 
     private func refreshCondHistory() {
