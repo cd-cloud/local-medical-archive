@@ -174,7 +174,8 @@ struct InboxView: View {
 
             if !reviewed {
                 Button("去核对") {
-                    reviewSession = ReviewSession(docs: [doc], isBatchImport: false)
+                    // 单张核对确认后直接弹出「归入哪次看病」，与批量核对一致，避免用户回到列表不知如何归档
+                    reviewSession = ReviewSession(docs: [doc], isBatchImport: true)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)

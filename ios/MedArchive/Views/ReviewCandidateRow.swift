@@ -126,35 +126,87 @@ struct CandidateRow: View {
                 displayedComponents: .date
             )
         case .observation:
-            SmartSuggestField(placeholder: "指标名称", text: binding(\.name), kind: .indicator, history: suggestionHistory)
-            HStack {
-                ObservationValueTextField(title: "数值或定性结果", numeric: binding(\.valueNumeric), text: binding(\.valueText))
-                TextField("单位", text: binding(\.unit))
+            labeledField("指标名称") {
+                SmartSuggestField(placeholder: "如 空腹血糖 / HbA1c", text: binding(\.name), kind: .indicator, history: suggestionHistory)
+                    .appInputField()
             }
-            HStack {
-                ObservationValueTextField(title: "参考下限", numeric: binding(\.referenceLow), text: .constant(nil), keyboard: .decimalPad)
-                ObservationValueTextField(title: "参考上限", numeric: binding(\.referenceHigh), text: .constant(nil), keyboard: .decimalPad)
+            HStack(alignment: .top, spacing: 8) {
+                labeledField("检测结果") {
+                    ObservationValueTextField(title: "数值或 <0.01 / 阴性", numeric: binding(\.valueNumeric), text: binding(\.valueText))
+                }
+                labeledField("单位") {
+                    TextField("如 mmol/L", text: binding(\.unit))
+                        .appInputField()
+                }
+            }
+            HStack(alignment: .top, spacing: 8) {
+                labeledField("参考下限（可选）") {
+                    ObservationValueTextField(title: "最低参考值", numeric: binding(\.referenceLow), text: .constant(nil), keyboard: .decimalPad)
+                }
+                labeledField("参考上限（可选）") {
+                    ObservationValueTextField(title: "最高参考值", numeric: binding(\.referenceHigh), text: .constant(nil), keyboard: .decimalPad)
+                }
             }
         case .expense:
-            TextField("总费用(元)", text: binding(\.amountYuan)).keyboardType(.decimalPad)
-            HStack {
-                TextField("自付(元)", text: binding(\.selfPayYuan)).keyboardType(.decimalPad)
-                TextField("医保(元)", text: binding(\.insurancePaidYuan)).keyboardType(.decimalPad)
+            labeledField("总费用（元）") {
+                TextField("0.00", text: binding(\.amountYuan))
+                    .keyboardType(.decimalPad)
+                    .appInputField()
+            }
+            HStack(alignment: .top, spacing: 8) {
+                labeledField("个人自付（元，可选）") {
+                    TextField("0.00", text: binding(\.selfPayYuan))
+                        .keyboardType(.decimalPad)
+                        .appInputField()
+                }
+                labeledField("医保支付（元，可选）") {
+                    TextField("0.00", text: binding(\.insurancePaidYuan))
+                        .keyboardType(.decimalPad)
+                        .appInputField()
+                }
             }
         case .hospital:
-            SmartSuggestField(placeholder: "医院", text: binding(\.hospital), kind: .hospital, history: suggestionHistory)
+            labeledField("医院") {
+                SmartSuggestField(placeholder: "如 北京大学第三医院", text: binding(\.hospital), kind: .hospital, history: suggestionHistory)
+                    .appInputField()
+            }
         case .conditionLink:
-            SmartSuggestField(placeholder: "疾病名称", text: binding(\.name), kind: .condition, history: suggestionHistory)
+            labeledField("疾病名称") {
+                SmartSuggestField(placeholder: "如 2型糖尿病", text: binding(\.name), kind: .condition, history: suggestionHistory)
+                    .appInputField()
+            }
         case .actionItem:
             EmptyView()
         case .medication:
-            TextField("药品名称（如 盐酸二甲双胍缓释片）", text: binding(\.name))
-            HStack {
-                TextField("每次剂量（如 0.5g）", text: binding(\.dosage))
-                TextField("频次与用法（如 每日2次 口服）", text: binding(\.frequency))
+            labeledField("药品名称") {
+                TextField("如 盐酸二甲双胍缓释片", text: binding(\.name))
+                    .appInputField()
             }
-            TextField("疗程（可选，如 7天）", text: binding(\.durationText))
+            HStack(alignment: .top, spacing: 8) {
+                labeledField("每次剂量") {
+                    TextField("如 0.5g / 1片", text: binding(\.dosage))
+                        .appInputField()
+                }
+                labeledField("频次与用法") {
+                    TextField("如 每日2次 口服", text: binding(\.frequency))
+                        .appInputField()
+                }
+            }
+            labeledField("疗程（可选）") {
+                TextField("如 7天 / 长期", text: binding(\.durationText))
+                    .appInputField()
+            }
         }
+    }
+
+    private func labeledField<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func binding(_ keyPath: WritableKeyPath<ParsedCandidate, String?>) -> Binding<String> {
@@ -193,9 +245,11 @@ private struct ObservationValueTextField: View {
             TextField(title, text: $draft)
                 .keyboardType(keyboard)
                 .focused($focused)
+                .appInputField()
+                .accessibilityLabel(title)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color.red.opacity(isInvalidDecimal ? 0.7 : 0), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.red.opacity(isInvalidDecimal ? 0.8 : 0), lineWidth: 1)
                 )
                 .onAppear { draft = upstream }
                 .onChange(of: upstream) { _, newValue in

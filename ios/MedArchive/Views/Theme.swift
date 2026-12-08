@@ -145,4 +145,12 @@ extension View {
         background(AppTheme.surface, in: RoundedRectangle(cornerRadius: cornerRadius))
             .overlay(RoundedRectangle(cornerRadius: cornerRadius).stroke(AppTheme.line.opacity(0.4)))
     }
+
+    /// 列表行内展开编辑时的轻量输入框底：让无边框的 List TextField 也有清晰的可编辑边界
+    func appInputField() -> some View {
+        padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.line.opacity(0.45)))
+    }
 }

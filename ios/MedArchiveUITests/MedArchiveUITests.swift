@@ -53,7 +53,7 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["创建并开始使用"].tap()
 
         // 新用户进入后应直接看到极简空态聚焦引导与单一主按钮，而非一堆 0 仪表盘
-        XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["拍第一张单据或传报告"].waitForExistence(timeout: 3))
         let manual = app.buttons["empty_manual_visit"]
         XCTAssertTrue(manual.exists)
         manual.tap()
@@ -74,7 +74,7 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["创建并开始使用"].tap()
 
         // 1. 空态首页只保留主按钮与手动记一次看病,不叠加悬浮气泡按钮
-        XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["拍第一张单据或传报告"].waitForExistence(timeout: 3))
         sleep(1)
         XCTAssertFalse(app.buttons["去添加"].exists, "首页不应再自动弹出悬浮引导气泡")
 
@@ -203,7 +203,7 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["保存成员"].tap()
 
         // 新成员尚无记录，应展示极简空态聚焦引导
-        XCTAssertTrue(app.buttons["拍第一张单据 / 传报告"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["拍第一张单据或传报告"].waitForExistence(timeout: 5))
 
         // 切到「我的」确认成员同步生效且数据隔离
         app.buttons["tab_more"].tap()

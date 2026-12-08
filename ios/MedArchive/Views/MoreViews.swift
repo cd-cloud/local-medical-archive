@@ -48,12 +48,12 @@ struct MoreView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(member.displayName) 的档案")
                                 .font(.headline)
+                                .lineLimit(1)
                             Text("资料默认保存在本机")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondary)
                         }
                         Spacer()
-                        MemberSwitcher(current: member)
                     }
                     .padding(.vertical, 4)
                 }
@@ -95,6 +95,9 @@ struct MoreView: View {
         }
         .appListBackground()
         .navigationTitle("我的")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+        }
         .sheet(isPresented: $showGuide, onDismiss: {
             // 等指南页完全关闭后再弹出重播引导,避免同帧连续 present 被 UIKit 丢弃
             if pendingReplayIntro {

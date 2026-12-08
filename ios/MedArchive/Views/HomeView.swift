@@ -300,6 +300,7 @@ struct HomeView: View {
                     .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("拍第一张单据或传报告")
             .padding(.horizontal, 12)
             .padding(.top, 8)
 
