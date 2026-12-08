@@ -503,6 +503,7 @@ struct MemberEditSheet: View {
     @State private var name: String
     @State private var birthYear: String
     @State private var notes: String
+    @State private var validationError: String?
     @State private var showDeleteConfirm = false
 
     private var recordCount: Int {
@@ -518,12 +519,19 @@ struct MemberEditSheet: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         NavigationStack {
             Form {
                 Section("成员信息") {
                     TextField("姓名/称呼", text: $name)
                     TextField("出生年份(可选)", text: $birthYear).keyboardType(.numberPad)
                     TextField("备注(过敏史、血型等)", text: $notes, axis: .vertical).lineLimit(2...4)
+                    if let validationError {
+                        Text(validationError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("member_validation_error")
+                    }
                 }
                 Section {
                     Button("保存修改") {
@@ -533,13 +541,14 @@ struct MemberEditSheet: View {
                         let yRaw = birthYear.trimmingCharacters(in: .whitespaces)
                         if !yRaw.isEmpty {
                             guard let y = Int(yRaw), (1900...currentYear).contains(y) else {
-                                state.toastMessage = "请输入有效的出生年份（1900–\(currentYear)）"
+                                validationError = "请输入有效的出生年份（1900–\(currentYear)）"
                                 return
                             }
                             member.birthYear = y
                         } else {
                             member.birthYear = nil
                         }
+                        validationError = nil
                         member.displayName = trimmedName
                         member.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes
                         guard Persistence.save(context) else { return }
@@ -555,6 +564,7 @@ struct MemberEditSheet: View {
             .appListBackground()
             .navigationTitle("编辑家庭成员")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .toast($state.toastMessage)
             .confirmationDialog(
                 recordCount > 0
                     ? "「\(member.displayName)」名下有 \(recordCount) 条档案/单据记录，删除成员将一并删除这些本地记录，确定继续吗？"

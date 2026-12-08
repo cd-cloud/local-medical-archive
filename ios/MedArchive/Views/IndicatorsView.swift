@@ -391,6 +391,7 @@ struct ObservationEditSheet: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         NavigationStack {
             Form {
                 Section("来源") {
@@ -442,6 +443,7 @@ struct ObservationEditSheet: View {
             .appListBackground()
             .navigationTitle("指标记录与来源")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .toast($state.toastMessage)
             .confirmationDialog("确定删除这条指标记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     context.delete(obs)

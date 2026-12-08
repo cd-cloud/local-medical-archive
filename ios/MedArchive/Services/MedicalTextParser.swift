@@ -88,10 +88,10 @@ struct MedicalTextParser: Sendable {
     // 同时不吞掉紧贴在中文后的裸检测值(如 平均红细胞血红蛋白浓度295)
     private static let nameCore = #"(?:糖类抗原\d{2,3}(?:-\d)?|(?:25|β2|α|γ|C|D)[\-\p{Han}A-Za-z()（）]{1,18}|[\p{Han}αβγ](?:[\p{Han}A-Za-zαβγ/\-()（）]|\d{1,2}(?=[\p{Han}])|(?<=[A-Za-zβα\-])\d{1,2}){0,20})"#
     private static let labHeadRegex = rx(
-        #"^(?:\d{1,3}\s+)?(?:([A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+\*?\s*("# + nameCore + #")|\*?\s*("# + nameCore + #"))(?:\s+([A-Za-z][A-Za-z0-9\-#%/()]{0,11}))?\s*[:：]?\s*([<>≤≥])?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
+        #"^(?:\d{1,3}\s+)?(?:([A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+\*?\s*("# + nameCore + #")|\*?\s*("# + nameCore + #"))(?:\s+([A-Za-z][A-Za-z0-9\-#%/()]{0,11}))?\s*[:：]?\s*((?:<=|>=|<|>|≤|≥))?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
     )
     private static let enLabHeadRegex = rx(
-        #"^(?:\d{1,3}\s+)?([A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+([<>≤≥])?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
+        #"^(?:\d{1,3}\s+)?([A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+((?:<=|>=|<|>|≤|≥))?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
     )
     private static let refInRestRegex = rx(#"([-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:[.,]\d+)?)"#)
     private static let oneSidedRefRegex = rx(#"(<=|>=|<|>|≤|≥)\s*([-+]?\d+(?:[.,]\d+)?)"#)
@@ -155,9 +155,17 @@ struct MedicalTextParser: Sendable {
     private static let eachDoseRegex = rx(#"每次\s*([^\s，,；;]+)"#)
     private static let durationRegex = rx(#"(?:共|连用|服用|疗程)\s*(\d+\s*(?:天|日|周|个月|月))"#)
 
+    /// 永不匹配的兜底正则（`$` 后再要求行首 `^`），用于跨端正则语法差异时安全降级而非启动即崩
+    private static let neverMatchRegex: NSRegularExpression = {
+        (try? NSRegularExpression(pattern: #"$^"#)) ?? NSRegularExpression()
+    }()
+
     private static func rx(_ pattern: String, caseInsensitive: Bool = false) -> NSRegularExpression {
-        // swiftlint:disable:next force_try
-        try! NSRegularExpression(pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : [])
+        if let compiled = try? NSRegularExpression(pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : []) {
+            return compiled
+        }
+        assertionFailure("MedicalTextParser 正则无法编译: \(pattern)")
+        return neverMatchRegex
     }
 
     private static func cleanYuan(_ raw: String) -> String {

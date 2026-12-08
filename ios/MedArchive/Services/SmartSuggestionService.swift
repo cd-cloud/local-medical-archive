@@ -249,7 +249,7 @@ struct SmartSuggestionService: Sendable {
 
             for (idx, alias) in aliases.enumerated() {
                 let aliasLower = alias.lowercased()
-                let aliasPy = (entry != nil && entry!.aliasPinyin.indices.contains(idx)) ? entry!.aliasPinyin[idx] : nil
+                let aliasPy = entry.flatMap { $0.aliasPinyin.indices.contains(idx) ? $0.aliasPinyin[idx] : nil }
                 var aliasScore = 0
                 if aliasLower == q {
                     aliasScore = 960

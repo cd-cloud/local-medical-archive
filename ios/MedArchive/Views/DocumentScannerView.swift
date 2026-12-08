@@ -69,16 +69,25 @@ struct DocumentScannerView: UIViewControllerRepresentable {
 struct PDFKitView: UIViewRepresentable {
     let data: Data
 
+    final class Coordinator {
+        var loadedData: Data?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
         view.autoScales = true
         view.document = PDFDocument(data: data)
+        context.coordinator.loadedData = data
         return view
     }
 
     func updateUIView(_ uiView: PDFView, context: Context) {
-        if uiView.document?.dataRepresentation() != data {
+        // 直接比较原始 Data，避免每次 SwiftUI 刷新都在主线程调 dataRepresentation() 重序列化整份 PDF
+        if context.coordinator.loadedData != data {
             uiView.document = PDFDocument(data: data)
+            context.coordinator.loadedData = data
         }
     }
 }

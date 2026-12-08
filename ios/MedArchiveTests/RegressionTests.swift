@@ -1,6 +1,8 @@
 import Foundation
+import PDFKit
 import SwiftData
 import Testing
+import UIKit
 @testable import MedArchive
 
 @MainActor
@@ -137,4 +139,246 @@ struct RegressionTests {
         #expect(!safe.contains("Alice Zhang") && !safe.contains("阿依古丽") && !safe.contains("虚构路88号"))
         #expect(safe.contains("7.2 mmol/L"))
     }
+
+    @Test func deleteDocumentRemovesUnarchivedRecordsAndDetachesArchivedOnes() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "虚构测试成员")
+        let enc = Encounter(member: member, encounterDate: Date(), hospital: "测试医院")
+        let ind = IndicatorDefinition(categoryName: "血糖", canonicalName: "空腹血糖")
+        context.insert(member)
+        context.insert(enc)
+        context.insert(ind)
+        let doc = try repo.ingest(data: Data("doc-\(UUID())".utf8), originalFileName: "a.jpg", mimeType: "image/jpeg", member: member)
+
+        let looseObs = ObservationRecord(member: member, indicator: ind, observedAt: Date(), valueNumeric: 5.5, document: doc)
+        let looseExp = ExpenseRecord(encounter: nil, totalCents: 1000, document: doc)
+        let looseMed = MedicationRecord(member: member, drugName: "二甲双胍", document: doc)
+        let keptObs = ObservationRecord(member: member, indicator: ind, observedAt: Date(), valueNumeric: 6.1, document: doc, encounter: enc)
+        let keptExp = ExpenseRecord(encounter: enc, totalCents: 2000, document: doc)
+        let keptMed = MedicationRecord(member: member, drugName: "阿司匹林", document: doc, encounter: enc)
+        let tag = ConditionTag(name: "糖尿病")
+        tag.documentIDs = [doc.id]
+        context.insert(looseObs)
+        context.insert(keptObs)
+        context.insert(looseExp)
+        context.insert(keptExp)
+        context.insert(looseMed)
+        context.insert(keptMed)
+        context.insert(tag)
+        try context.save()
+
+        try repo.deleteDocument(doc)
+
+        #expect(try context.fetch(FetchDescriptor<ObservationRecord>()).map(\.id) == [keptObs.id])
+        #expect(try context.fetch(FetchDescriptor<ExpenseRecord>()).map(\.id) == [keptExp.id])
+        #expect(try context.fetch(FetchDescriptor<MedicationRecord>()).map(\.id) == [keptMed.id])
+        #expect(keptObs.document == nil && keptExp.document == nil && keptMed.document == nil)
+        #expect(keptObs.encounter?.id == enc.id && keptExp.encounter?.id == enc.id && keptMed.encounter?.id == enc.id)
+        #expect(try context.fetch(FetchDescriptor<ConditionTag>()).first?.documentIDs.isEmpty == true)
+        #expect(try context.fetch(FetchDescriptor<MedicalDocument>()).isEmpty)
+    }
+
+    @Test func observationComparatorValidationRejectsMalformedForms() {
+        for (raw, expected) in [("<0.01", 0.01), ("<=0.05", 0.05), ("<= 0.05", 0.05), (">=100", 100.0), (">= 100", 100.0), ("≤0.5", 0.5)] {
+            let parsed = ObservationValueParser.parse(raw)
+            #expect(parsed.numeric == expected && parsed.text == raw, "应接受合法比较符: \(raw)")
+        }
+        #expect(ObservationValueParser.parse("阴性").text == "阴性")
+        for bad in ["≤=5", "≥=5", "< = 5", "> = 5", "<<5", "<>", "<", "<=", "<inf", "=5", "5<10"] {
+            let parsed = ObservationValueParser.parse(bad)
+            #expect(parsed.numeric == nil && parsed.text == nil, "应拒绝畸形比较符: \(bad)")
+        }
+    }
+
+    @Test func parserExtractsDoubleCharacterComparatorsAndSharedRulesCompile() throws {
+        let text = """
+        检验报告单
+        降钙素原 PCT <=0.05 ng/mL <0.5
+        C反应蛋白 CRP >=10.0 mg/L 0-8
+        """
+        let cands = MedicalTextParser().parse(text: text)
+        let pct = try #require(cands.first { $0.kind == .observation && $0.name == "降钙素原" })
+        #expect(pct.valueNumeric == 0.05 && pct.valueText == "<=0.05" && pct.unit == "ng/mL" && pct.referenceHigh == 0.5)
+        let crp = try #require(cands.first { $0.kind == .observation && $0.name == "C反应蛋白" })
+        #expect(crp.valueNumeric == 10.0 && crp.valueText == ">=10.0" && crp.unit == "mg/L" && crp.flag == "↑")
+
+        if let url = Bundle.main.url(forResource: "rules", withExtension: "json")
+            ?? Bundle(for: RegressionBundleToken.self).url(forResource: "rules", withExtension: "json") {
+            let obj = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+            for item in obj["doc_type_rules"] as? [[String: String]] ?? [] {
+                #expect((try? NSRegularExpression(pattern: item["pattern"] ?? "")) != nil)
+            }
+            for item in obj["ocr_unit_fixes"] as? [[String: String]] ?? [] {
+                #expect((try? NSRegularExpression(pattern: item["pattern"] ?? "")) != nil)
+            }
+        }
+    }
+
+    @Test func reconstructLinesHandlesBothClockwiseAndCounterclockwise90DegreeRotations() {
+        // 逆时针 90°（页顶朝左）：首行 minX 小，行首 midY 小
+        let ccw = [
+            OCRTextBlock(text: "空腹血糖", minX: 0.20, midY: 0.20, height: 0.14, width: 0.02),
+            OCRTextBlock(text: "5.42", minX: 0.20, midY: 0.50, height: 0.08, width: 0.02),
+            OCRTextBlock(text: "mmol/L", minX: 0.20, midY: 0.72, height: 0.12, width: 0.02),
+            OCRTextBlock(text: "血红蛋白", minX: 0.35, midY: 0.20, height: 0.14, width: 0.02),
+            OCRTextBlock(text: "128", minX: 0.35, midY: 0.50, height: 0.07, width: 0.02),
+        ]
+        // 顺时针 90°（页顶朝右）：首行 minX 大，行首 midY 大
+        let cw = [
+            OCRTextBlock(text: "空腹血糖", minX: 0.80, midY: 0.80, height: 0.14, width: 0.02),
+            OCRTextBlock(text: "5.42", minX: 0.80, midY: 0.50, height: 0.08, width: 0.02),
+            OCRTextBlock(text: "mmol/L", minX: 0.80, midY: 0.28, height: 0.12, width: 0.02),
+            OCRTextBlock(text: "血红蛋白", minX: 0.65, midY: 0.80, height: 0.14, width: 0.02),
+            OCRTextBlock(text: "128", minX: 0.65, midY: 0.50, height: 0.07, width: 0.02),
+        ]
+        #expect(OCRService.appearsRotated90Degrees(ccw) && OCRService.appearsRotated90Degrees(cw))
+        for blocks in [ccw, cw] {
+            let lines = OCRService.reconstructLines(from: blocks).components(separatedBy: .newlines)
+            #expect(lines == ["空腹血糖 5.42 mmol/L", "血红蛋白 128"])
+        }
+    }
+
+    @Test func pdfRenderHonorsNonZeroCropBoxOriginAndRotation() async throws {
+        // 构造 300x300 真实矢量 PDF：cropBox=(50,50,200,100)（PDF y-up 坐标）涂红，左下角涂绿
+        let pdfData = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 300)).pdfData { ctx in
+            ctx.beginPage()
+            UIColor.blue.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 300))
+            UIColor.red.setFill()
+            ctx.fill(CGRect(x: 50, y: 150, width: 200, height: 100))
+            UIColor.green.setFill()
+            ctx.fill(CGRect(x: 50, y: 230, width: 20, height: 20))
+        }
+        let pdf = try #require(PDFDocument(data: pdfData))
+        let page = try #require(pdf.page(at: 0))
+        page.setBounds(CGRect(x: 50, y: 50, width: 200, height: 100), for: .cropBox)
+
+        let rendered = try #require(OCRService().render(page: page))
+        #expect(rendered.width == 500 && rendered.height == 250)
+        let topLeft = pixelRGBA(rendered, x: 5, y: 5)
+        let bottomLeft = pixelRGBA(rendered, x: 25, y: 225)
+        let center = pixelRGBA(rendered, x: 250, y: 125)
+        #expect(topLeft.r > 200 && topLeft.g < 60 && topLeft.b < 60, "cropBox 左上角应为红色，实际 \(topLeft)")
+        #expect(bottomLeft.g > 150 && bottomLeft.r < 80, "cropBox 左下角应为绿色，实际 \(bottomLeft)")
+        #expect(center.r > 200 && center.g < 60 && center.b < 60, "cropBox 中心应为红色，实际 \(center)")
+
+        // 真实场景：竖版 PDF 页面（300x600）+ /Rotate 90 存放横版化验单，渲染后应为 1500x750 横向正向文字
+        let rotData = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 600)).pdfData { ctx in
+            ctx.beginPage()
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 600))
+            ctx.cgContext.saveGState()
+            ctx.cgContext.translateBy(x: 80, y: 520)
+            ctx.cgContext.rotate(by: -.pi / 2)
+            ("WBC 6.82 10^9/L" as NSString).draw(
+                at: .zero,
+                withAttributes: [.font: UIFont.systemFont(ofSize: 44), .foregroundColor: UIColor.black]
+            )
+            ctx.cgContext.restoreGState()
+        }
+        let rotDoc = try #require(PDFDocument(data: rotData))
+        let rotPage = try #require(rotDoc.page(at: 0))
+        rotPage.rotation = 90
+        let rotated = try #require(OCRService().render(page: rotPage))
+        #expect(rotated.width == 1500 && rotated.height == 750, "90° 旋转页应输出 1500x750，实际 \(rotated.width)x\(rotated.height)")
+        let text = try await OCRService().recognize(data: try #require(UIImage(cgImage: rotated).pngData()), mimeType: "image/png").text
+        #expect(text.contains("6.82"), "旋转页应识别出完整指标数值，实际: \(text)")
+    }
+
+    @Test func backupImportWithEmptySHA256DeduplicatesByActualDigest() async throws {
+        let container = try container()
+        let context = container.mainContext
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+        let payload = Data("empty-sha-doc-\(UUID())".utf8)
+        let repo = ArchiveRepository(context: context)
+        _ = try repo.ingest(data: payload, originalFileName: "lab.pdf", mimeType: "application/pdf", member: member)
+
+        let digest = DocumentStore().sha256(of: payload)
+        let dto = PortableBackup.DocumentDTO(
+            id: UUID().uuidString, memberId: member.id.uuidString, encounterId: nil, title: "同内容单据",
+            documentType: "lab_report", documentDate: nil, hospital: nil,
+            archiveFile: "originals/\(digest).pdf", originalFilename: "copy.pdf", mimeType: "application/pdf",
+            sha256: "", ocrText: nil, ocrEngine: "none", isReady: false,
+            candidates: nil, confirmedIndices: [], rejectedIndices: [], createdAt: "2026-12-01T00:00:00Z"
+        )
+        let zip = try makeArchive(documents: [dto], files: ["originals/\(digest).pdf": payload])
+        _ = try await BackupService(context: context).importBackup(archiveData: zip, password: "")
+        #expect(try context.fetch(FetchDescriptor<MedicalDocument>()).count == 1)
+    }
+
+    @Test func backupImportRollbackRemovesNewlyWrittenOrphanFiles() async throws {
+        let container = try container()
+        let context = container.mainContext
+        let memberA = FamilyMember(displayName: "成员A")
+        let memberB = FamilyMember(displayName: "成员B")
+        let encB = Encounter(member: memberB, encounterDate: Date(), hospital: "B的医院")
+        context.insert(memberA)
+        context.insert(memberB)
+        context.insert(encB)
+        try context.save()
+
+        let payload = Data("rollback-doc-\(UUID())".utf8)
+        let digest = DocumentStore().sha256(of: payload)
+        let docDTO = PortableBackup.DocumentDTO(
+            id: UUID().uuidString, memberId: memberA.id.uuidString, encounterId: nil, title: "待回滚单据",
+            documentType: "lab_report", documentDate: nil, hospital: nil,
+            archiveFile: "originals/\(digest).pdf", originalFilename: "new.pdf", mimeType: "application/pdf",
+            sha256: digest, ocrText: nil, ocrEngine: "none", isReady: false,
+            candidates: nil, confirmedIndices: [], rejectedIndices: [], createdAt: "2026-12-01T00:00:00Z"
+        )
+        // 用药关联到成员B的就诊，在单据写盘之后触发跨成员校验失败
+        let medDTO = PortableBackup.MedicationDTO(
+            id: UUID().uuidString, memberId: memberA.id.uuidString, encounterId: encB.id.uuidString, documentId: docDTO.id,
+            drugName: "测试药", dosage: nil, frequency: nil, durationText: nil, startDate: nil,
+            isActive: true, notes: nil, sourceSnippet: nil, sourceType: "manual", isConfirmed: true
+        )
+        let zip = try makeArchive(documents: [docDTO], medications: [medDTO], files: ["originals/\(digest).pdf": payload])
+        await #expect(throws: BackupError.self) {
+            _ = try await BackupService(context: context).importBackup(archiveData: zip, password: "")
+        }
+        #expect(try context.fetch(FetchDescriptor<MedicalDocument>()).isEmpty)
+        #expect(DocumentStore().data(for: "\(digest).pdf") == nil, "回滚后不应残留已落盘的孤儿原件")
+    }
+
+    @Test func legacyPrivacyWarningUsesCentralDirectoryWithoutFullExtraction() throws {
+        let legacyZip = try ZipArchive.write(entries: [("data.enc", Data("encrypted".utf8))])
+        #expect(BackupService.legacyPrivacyWarning(for: legacyZip) != nil)
+        let plainZip = try ZipArchive.write(entries: [("data.json", Data("{}".utf8))])
+        #expect(BackupService.legacyPrivacyWarning(for: plainZip) == nil)
+        #expect(BackupService.legacyPrivacyWarning(for: Data("not a zip".utf8)) == nil)
+    }
+
+    private func makeArchive(
+        documents: [PortableBackup.DocumentDTO],
+        medications: [PortableBackup.MedicationDTO] = [],
+        files: [String: Data]
+    ) throws -> Data {
+        let backup = PortableBackup(
+            createdAt: "2026-12-01T00:00:00Z", source: "desktop", members: [], encounters: [],
+            documents: documents, conditions: [], indicators: [], observations: [], expenses: [], medications: medications
+        )
+        let manifest = try JSONEncoder().encode(BackupManifest(
+            format: "lma-portable-v1", createdAt: "2026-12-01T00:00:00Z", appVersion: "0.2.27",
+            encrypted: false, kdf: nil, saltHex: nil, documentsCount: documents.count
+        ))
+        var entries: [(String, Data)] = [
+            ("manifest.json", manifest), ("data.json", try JSONEncoder().encode(backup)),
+        ]
+        for (k, v) in files { entries.append((k, v)) }
+        return try ZipArchive.write(entries: entries)
+    }
+
+    /// 按左上角原点像素坐标取色（CGImage.cropping 直接使用图像像素坐标，无 CTM 翻转歧义）
+    private func pixelRGBA(_ image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        guard let crop = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
+              let data = crop.dataProvider?.data as Data?, data.count >= 4 else {
+            return (0, 0, 0, 0)
+        }
+        return (data[0], data[1], data[2], data[3])
+    }
 }
+
+private final class RegressionBundleToken {}

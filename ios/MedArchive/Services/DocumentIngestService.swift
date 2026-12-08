@@ -72,7 +72,8 @@ enum DocumentIngestService {
             _ = Persistence.save(context)
             onFinish?()
         }
-        guard !doc.isDeleted, let payload = DocumentStore().data(for: doc.storedFileName) else {
+        let storedFileName = doc.storedFileName
+        guard !doc.isDeleted, FileManager.default.fileExists(atPath: DocumentStore().url(for: storedFileName).path) else {
             fail("无法读取原件。请检查文件是否可用或重新导入原件后重试。")
             return
         }
@@ -88,6 +89,10 @@ enum DocumentIngestService {
                     await OCRConcurrencyLimiter.shared.acquire()
                     defer { Task { await OCRConcurrencyLimiter.shared.release() } }
                     try Task.checkCancellation()
+                    // 原件读盘也放在闸门之后，避免批量恢复时所有排队任务先把文件同时读入内存
+                    guard let payload = DocumentStore().data(for: storedFileName) else {
+                        throw RecognitionFailure.originalMissing
+                    }
                     let (text, engine) = try await OCRService().recognize(data: payload, mimeType: mime)
                     try Task.checkCancellation()
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -145,6 +150,11 @@ private actor OCRConcurrencyLimiter {
 }
 
 private enum RecognitionFailure: Error, LocalizedError {
-    case noText
-    var errorDescription: String? { "未识别到文字，请使用清晰的报告照片或包含文字的 PDF" }
+    case noText, originalMissing
+    var errorDescription: String? {
+        switch self {
+        case .noText: "未识别到文字，请使用清晰的报告照片或包含文字的 PDF"
+        case .originalMissing: "无法读取原件。请检查文件是否可用或重新导入原件后重试。"
+        }
+    }
 }

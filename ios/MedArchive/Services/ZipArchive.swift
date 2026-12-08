@@ -204,6 +204,12 @@ enum ZipArchive {
         return headers.contains { $0.name == "payload.enc" || $0.name == "data.enc" }
     }
 
+    /// 仅读取中央目录判断指定条目是否存在，不解压任何条目内容。
+    static func containsEntry(named name: String, in data: Data) -> Bool {
+        guard let headers = try? centralDirectoryHeaders(in: data) else { return false }
+        return headers.contains { $0.name == name }
+    }
+
     static func read(data: Data) throws -> [String: Data] {
         let headers = try centralDirectoryHeaders(in: data)
         var result: [String: Data] = [:]

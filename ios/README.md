@@ -85,7 +85,10 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - [x] **数据级联与隐私加固**:删除就诊/单据/清除演示数据同步清理费用与疾病标签关联;锁屏状态下不处理分享投递箱;扫描页退后台同样覆盖隐私遮罩;
   OCR 全局最多 2 路并发、支持取消与单次回调保护;指标趋势采用直线折线避免样条过冲;脱敏支持多行无冒号姓名、少数民族长姓名与字母紧邻证件号/手机号;
   已固化为 `MedArchiveSchemaV1` + `SchemaMigrationPlan` 基线（数据库打开失败降级为内存模式并提示,不再启动闪退），并在升级后一次性清理旧版 `todo-*` 本地通知
-- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，Swift Testing 75/75 实际通过（0 跳过）；11 项 XCUITest 全部通过；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.27 细节加固**:删除单据级联清理未归档指标/费用/用药;各编辑弹窗校验失败改为表单内红字提示并将 Toast 挂载到弹窗上层;
+  原件读盘移入 OCR 并发闸门之后,PDF 按 cropBox 渲染并适配非零原点与 `/Rotate` 宽高交换,90° 横拍双向旋转按可解析度择优;冷启动即处理分享投递箱,多任务切换器扫描页快照盖遮罩;
+  校对与解析支持 `<=` / `>=` 并拒绝 `≤=` / `< =` 畸形输入;备份导入修复空 sha256 判重并在回滚时清理孤儿原件
+- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，83 项 Swift Testing 单元测试与 12 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

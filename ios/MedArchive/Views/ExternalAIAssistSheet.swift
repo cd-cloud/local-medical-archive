@@ -27,6 +27,7 @@ struct ExternalAIAssistSheet: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -131,6 +132,7 @@ struct ExternalAIAssistSheet: View {
                 installed = ExternalAIBridgeService.installedApps()
             }
             .onChange(of: editablePrompt) { _, _ in reviewed = false; copied = false }
+            .toast($state.toastMessage)
             .sheet(isPresented: $showShare) {
                 ShareSheet(items: [buildOutboundText(editablePrompt)])
             }

@@ -56,8 +56,7 @@ enum BackupArchiveCodec {
     }
 
     static func legacyPrivacyWarning(for archive: Data) -> String? {
-        guard let headers = try? ZipArchive.read(data: archive), headers["data.enc"] != nil else { return nil }
-        return legacyWarning
+        ZipArchive.containsEntry(named: "data.enc", in: archive) ? legacyWarning : nil
     }
 
     static func decode(_ archive: Data, password: String) throws -> Opened {

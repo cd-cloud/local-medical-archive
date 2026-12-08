@@ -122,6 +122,8 @@ struct ArchiveRepository {
         return doc
     }
 
+    /// 删除单据：未归档（未关联就诊）的指标/费用/用药一并删除，避免失去单据来源后成为按成员过滤的孤儿记录；
+    /// 已归档到就诊的记录保留，仅解除与已删单据的关联。
     func deleteDocument(_ doc: MedicalDocument) throws {
         let digest = doc.sha256
         let stored = doc.storedFileName
@@ -129,6 +131,18 @@ struct ArchiveRepository {
         let tags = try context.fetch(FetchDescriptor<ConditionTag>())
         for tag in tags where tag.documentIDs.contains(docID) {
             tag.documentIDs.removeAll { $0 == docID }
+        }
+        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
+        for obs in allObs where obs.document?.id == docID {
+            if obs.encounter == nil { context.delete(obs) } else { obs.document = nil }
+        }
+        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        for exp in allExp where exp.document?.id == docID {
+            if exp.encounter == nil { context.delete(exp) } else { exp.document = nil }
+        }
+        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in allMeds where med.document?.id == docID {
+            if med.encounter == nil { context.delete(med) } else { med.document = nil }
         }
         context.delete(doc)
         try Persistence.commit(context)

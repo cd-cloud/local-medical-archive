@@ -123,6 +123,7 @@ struct NewExpenseSheet: View {
     @State private var reimbStatus: ReimbursementStatus = .notSubmitted
 
     var body: some View {
+        @Bindable var state = state
         NavigationStack {
             Form {
                 if encounters.isEmpty {
@@ -173,6 +174,7 @@ struct NewExpenseSheet: View {
             .appListBackground()
             .navigationTitle("录入费用")
             .navigationBarTitleDisplayMode(.inline)
+            .toast($state.toastMessage)
             .onAppear {
                 if encounterID == nil { encounterID = encounters.first?.id }
             }
@@ -195,6 +197,7 @@ struct ExpenseEditSheet: View {
     @State private var reimbursed: String
     @State private var status: ReimbursementStatus
     @State private var notes: String
+    @State private var validationError: String?
     @State private var showDeleteConfirm = false
 
     init(exp: ExpenseRecord, onDone: @escaping () -> Void) {
@@ -210,6 +213,7 @@ struct ExpenseEditSheet: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         NavigationStack {
             Form {
                 Section("金额（元）") {
@@ -222,13 +226,26 @@ struct ExpenseEditSheet: View {
                         ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
                     }
                     TextField("备注（可选）", text: $notes)
+                    if let validationError {
+                        Text(validationError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("expense_validation_error")
+                    }
                 }
                 Section {
                     Button("保存修改") {
                         guard let cents = MoneyParser.toCents(total) else {
-                            state.toastMessage = "总费用格式不正确"
+                            validationError = "总费用格式不正确"
                             return
                         }
+                        for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance), ("商保/二次报销到账", reimbursed)] {
+                            if !raw.trimmingCharacters(in: .whitespaces).isEmpty, MoneyParser.toCents(raw) == nil {
+                                validationError = "\(label)金额格式不正确"
+                                return
+                            }
+                        }
+                        validationError = nil
                         exp.expenseDate = date
                         exp.totalCents = cents
                         exp.selfPayCents = MoneyParser.toCents(selfPay)
@@ -246,6 +263,7 @@ struct ExpenseEditSheet: View {
             .appListBackground()
             .navigationTitle("编辑费用记录")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .toast($state.toastMessage)
             .confirmationDialog("确定删除这条费用记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     context.delete(exp)

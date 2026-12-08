@@ -5,7 +5,7 @@ import ImageIO
 import PDFKit
 import UIKit
 import UniformTypeIdentifiers
-import Vision
+@preconcurrency import Vision
 
 /// 一个文字识别块(归一化坐标,左下角原点,与 Vision 坐标一致)
 struct OCRTextBlock: Sendable, Equatable {
@@ -168,22 +168,68 @@ struct OCRService: Sendable {
     /// 先做 90° 横竖拍自适应与去倾斜校正,再按垂直中心聚类成行、按水平坐标从左到右拼接,保留斜拍多列表格的行结构。
     static func reconstructLines(from rawBlocks: [OCRTextBlock]) -> String {
         guard !rawBlocks.isEmpty else { return "" }
-        let blocks: [OCRTextBlock]
         if appearsRotated90Degrees(rawBlocks) {
-            // 将竖排旋转块映射到标准横向阅读坐标系
-            blocks = rawBlocks.map { b in
-                OCRTextBlock(
+            // 横拍可能是顺时针或逆时针 90°：分别映射到横向阅读坐标系，按医疗字段可解析度与版式启发式择优
+            let ccwBlocks = reoriented90Blocks(rawBlocks, clockwise: false)
+            let cwBlocks = reoriented90Blocks(rawBlocks, clockwise: true)
+            let ccwText = assembleLines(from: ccwBlocks)
+            let cwText = assembleLines(from: cwBlocks)
+            return rotatedReconstructionScore(cwText) > rotatedReconstructionScore(ccwText) ? cwText : ccwText
+        }
+        return assembleLines(from: rawBlocks)
+    }
+
+    /// 将整体旋转 90° 的文字块映射回标准横向阅读坐标系（Vision 坐标原点在左下角，midY 越大越靠上）。
+    private static func reoriented90Blocks(_ rawBlocks: [OCRTextBlock], clockwise: Bool) -> [OCRTextBlock] {
+        rawBlocks.map { b in
+            if clockwise {
+                // 页面顶部朝右：行首在上方（midY 大），首行在右侧（minX 大）
+                return OCRTextBlock(
                     text: b.text,
-                    minX: b.midY,
-                    midY: 1.0 - b.minX,
+                    minX: 1.0 - b.midY,
+                    midY: b.minX,
                     height: b.width,
                     width: b.height
                 )
             }
-        } else {
-            blocks = rawBlocks
+            // 页面顶部朝左：行首在下方（midY 小），首行在左侧（minX 小）
+            return OCRTextBlock(
+                text: b.text,
+                minX: b.midY,
+                midY: 1.0 - b.minX,
+                height: b.width,
+                width: b.height
+            )
         }
+    }
 
+    private static let unitPrefixRegex = rx(#"^(?:mmol/L|μmol/L|umol/L|mg/L|g/L|10\^?(?:9|12)/L|ng/mL|pg/mL|mIU/L|uIU/mL|IU/mL|U/L|mmHg|fL|pg|%)(?:\s|$)"#, caseInsensitive: true)
+    private static let rangePrefixRegex = rx(#"^\d+(?:\.\d+)?\s*[-~～—]\s*\d+(?:\s|$)"#)
+    private static let headerPrefixRegex = rx(#"^(?:医院|报告|检验|处方|诊断|姓名|科室|费用|票据)"#)
+
+    /// 评估 90° 旋转候选文本：优先看能否解析出指标/就诊字段，其次惩罚以单位或参考区间开头的倒序行、奖励顶部标题行。
+    private static func rotatedReconstructionScore(_ text: String) -> Double {
+        let candidates = MedicalTextParser().parse(text: text)
+        var score = Double(candidates.filter { $0.kind == .observation }.count) * 10.0
+            + Double(candidates.filter { $0.kind == .conditionLink || $0.kind == .medication || $0.kind == .expense }.count) * 3.0
+        let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        for (idx, line) in lines.enumerated() {
+            let range = NSRange(location: 0, length: (line as NSString).length)
+            if unitPrefixRegex.firstMatch(in: line, range: range) != nil { score -= 4.0 }
+            if rangePrefixRegex.firstMatch(in: line, range: range) != nil { score -= 3.0 }
+            if headerPrefixRegex.firstMatch(in: line, range: range) != nil {
+                score += idx < max(1, lines.count / 3) ? 2.0 : 0.5
+            }
+        }
+        return score
+    }
+
+    private static func rx(_ pattern: String, caseInsensitive: Bool = false) -> NSRegularExpression {
+        (try? NSRegularExpression(pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : []))
+            ?? NSRegularExpression()
+    }
+
+    private static func assembleLines(from blocks: [OCRTextBlock]) -> String {
         let slope = estimateSkewSlope(of: blocks)
         let deskewed = blocks.map { (block: $0, adjY: $0.midY - slope * $0.minX) }
         let sorted = deskewed.sorted {
@@ -261,23 +307,31 @@ struct OCRService: Sendable {
         return cg
     }
 
-    private func render(page: PDFPage) -> CGImage? {
-        let bounds = page.bounds(for: .mediaBox)
-        let maxDim = max(bounds.width, bounds.height)
+    /// 渲染 PDF 页面用于 Vision 识别：
+    /// - 使用可见区域 cropBox（PDFKit draw 内部已将 cropBox 原点归零，无需重复平移）；
+    /// - bounds(for:) 返回未旋转尺寸，/Rotate 为 90°/270° 时须交换宽高，避免旋转页被裁切。
+    func render(page: PDFPage) -> CGImage? {
+        let box = page.bounds(for: .cropBox)
+        guard box.width > 0, box.height > 0 else { return nil }
+        let quarterTurns = ((page.rotation % 360) + 360) % 360
+        let swapsAxes = quarterTurns == 90 || quarterTurns == 270
+        let pageSize = swapsAxes ? CGSize(width: box.height, height: box.width) : box.size
+        let maxDim = max(pageSize.width, pageSize.height)
         // 控制超大尺寸 PDF 渲染分辨率,避免长报告内存飙升
         let scale: CGFloat = maxDim > 0 ? min(2.5, 2600.0 / maxDim) : 2.0
-        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let size = CGSize(width: pageSize.width * scale, height: pageSize.height * scale)
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
+        format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let img = renderer.image { ctx in
             UIColor.white.setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
             ctx.cgContext.saveGState()
             ctx.cgContext.scaleBy(x: scale, y: scale)
-            ctx.cgContext.translateBy(x: 0, y: bounds.height)
+            ctx.cgContext.translateBy(x: 0, y: pageSize.height)
             ctx.cgContext.scaleBy(x: 1, y: -1)
-            page.draw(with: .mediaBox, to: ctx.cgContext)
+            page.draw(with: .cropBox, to: ctx.cgContext)
             ctx.cgContext.restoreGState()
         }
         return img.cgImage
@@ -408,11 +462,12 @@ struct OCRService: Sendable {
                     request.revision = VNRecognizeTextRequestRevision3
                 }
                 requestBox.attach(request)
-                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                // 同步 Vision 推理放到专用队列，避免占用 Swift 并发协同线程池；取消时中断推理
+                // 同步 Vision 推理放到专用队列，避免占用 Swift 并发协同线程池；handler 在队列内创建，取消时中断推理
                 Self.visionQueue.async {
                     do {
-                        try Task.checkCancellation()
+                        // GCD 队列无 Swift Task 上下文，必须读取加锁的 requestBox 取消标志
+                        if requestBox.isCancelled { throw CancellationError() }
+                        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
                         try handler.perform([request])
                     } catch {
                         gate.resumeOnce { continuation.resume(throwing: error) }
@@ -434,6 +489,12 @@ private final class VisionRequestBox: @unchecked Sendable {
     private let lock = NSLock()
     private var request: VNRecognizeTextRequest?
     private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
 
     func attach(_ request: VNRecognizeTextRequest) {
         lock.lock()

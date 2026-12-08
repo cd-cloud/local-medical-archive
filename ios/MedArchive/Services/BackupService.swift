@@ -173,7 +173,18 @@ struct BackupService {
             }
         }
         var completed = false
-        defer { if !completed { context.rollback() } }
+        var newlyStoredFileNames = Set<String>()
+        defer {
+            if !completed {
+                context.rollback()
+                // 回滚数据库的同时清理本次新落盘且已无引用的原件，避免导入失败残留孤儿文件
+                let referenced = (try? context.fetch(FetchDescriptor<MedicalDocument>())) ?? []
+                let stillUsed = Set(referenced.map(\.storedFileName))
+                for name in newlyStoredFileNames where !stillUsed.contains(name) {
+                    store.delete(storedFileName: name)
+                }
+            }
+        }
         // 预取现有数据建立去重索引
         let existingMembers = try context.fetch(FetchDescriptor<FamilyMember>())
         let existingEncounters = try context.fetch(FetchDescriptor<Encounter>())
@@ -267,25 +278,33 @@ struct BackupService {
         for dto in backup.documents {
             let id = uuid(dto.id)
             if docMap[id] != nil { continue }
+            func linkExisting(_ existing: MedicalDocument) {
+                if existing.encounter == nil, let eid = dto.encounterId {
+                    existing.encounter = encMap[uuid(eid)]
+                }
+                if existing.member == nil, let mid = dto.memberId {
+                    existing.member = memberMap[uuid(mid)]
+                }
+                docMap[id] = existing
+            }
             // 单一原件库:若本地已有同哈希单据,映射到已有记录并补全归属,不重复存原件
-            if let sameHash = docByHash[dto.sha256] {
-                if sameHash.encounter == nil, let eid = dto.encounterId {
-                    sameHash.encounter = encMap[uuid(eid)]
-                }
-                if sameHash.member == nil, let mid = dto.memberId {
-                    sameHash.member = memberMap[uuid(mid)]
-                }
-                docMap[id] = sameHash
+            if !dto.sha256.isEmpty, let sameHash = docByHash[dto.sha256] {
+                linkExisting(sameHash)
                 continue
             }
             let fileKey = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
             guard let fileData = files[fileKey] else { throw BackupError.missingOriginal }
             let digest = dto.sha256.isEmpty ? store.sha256(of: fileData) : dto.sha256
+            // 旧备份可能未填写 sha256：先算出实际摘要再查重，避免空哈希绕过单一原件库
+            if let sameHash = docByHash[digest] {
+                linkExisting(sameHash)
+                continue
+            }
             // 统一按 SHA-256 命名落盘，扩展名优先取实际归档文件 archiveFile（避免 HEIC 原图转 JPEG 后被错误存成 .heic）
             let archiveExt = (fileKey as NSString).pathExtension
-            let fallbackName = dto.originalFilename ?? fileKey
-            let nameForStorage = archiveExt.isEmpty ? fallbackName : "original.\(archiveExt)"
+            let nameForStorage = archiveExt.isEmpty ? dto.originalFilename : "original.\(archiveExt)"
             let stored = try store.save(data: fileData, originalFileName: nameForStorage).storedFileName
+            newlyStoredFileNames.insert(stored)
             let doc = MedicalDocument(
                 member: dto.memberId.flatMap { memberMap[uuid($0)] }, title: dto.title,
                 storedFileName: stored, originalFileName: dto.originalFilename,

@@ -382,6 +382,7 @@ struct EncounterEditSheet: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         NavigationStack {
             Form {
                 // 新建默认今天不增加开关负担;编辑已有就诊时可双向补填或清空为未定日期
@@ -453,6 +454,7 @@ struct EncounterEditSheet: View {
                         .accessibilityIdentifier("save_encounter_nav")
                 }
             }
+            .toast($state.toastMessage)
             .onAppear {
                 if let existing {
                     hasDate = existing.encounterDate != nil
@@ -549,6 +551,7 @@ struct MedicationEditSheet: View {
     }
 
     var body: some View {
+        @Bindable var state = state
         NavigationStack {
             Form {
                 Section("药品与用法") {
@@ -585,6 +588,7 @@ struct MedicationEditSheet: View {
                         .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
+            .toast($state.toastMessage)
         }
     }
 

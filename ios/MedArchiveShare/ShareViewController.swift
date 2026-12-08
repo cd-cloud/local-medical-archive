@@ -132,26 +132,15 @@ final class ShareViewController: UIViewController {
         try metaData.write(to: dir.appendingPathComponent("\(id).json"), options: [.atomic, .completeFileProtection])
     }
 
-    private func loadData(from provider: NSItemProvider, type: UTType) async throws -> Data {
-        try await withCheckedThrowingContinuation { cont in
-            provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
-                if let url, let data = try? Data(contentsOf: url) {
-                    cont.resume(returning: data)
-                } else {
-                    cont.resume(throwing: error ?? ShareError.readFailed)
-                }
-            }
-        }
-    }
-
     private func loadImageData(from provider: NSItemProvider) async throws -> Data {
-        // 优先直接读取压缩文件流并用 ImageIO 缩略图降采样,避免在扩展进程内全尺寸解码 24MP/48MP 照片触发内存上限
+        // 优先用系统临时文件 URL + ImageIO 流式降采样,避免在扩展 ~120MB 内存限额内整份读入并解码 24MP/48MP 原图
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            let raw = try await loadData(from: provider, type: UTType.image)
-            if let jpeg = Self.downsampledJPEG(from: raw, maxPixelSize: 3200) {
-                return jpeg
+            let typeID = provider.registeredTypeIdentifiers.first {
+                UTType($0)?.conforms(to: .image) == true
+            } ?? UTType.image.identifier
+            if let data = try? await loadDownsampledImageFile(from: provider, typeIdentifier: typeID) {
+                return data
             }
-            return raw
         }
         let img: UIImage = try await withCheckedThrowingContinuation { cont in
             provider.loadObject(ofClass: UIImage.self) { object, error in
@@ -169,8 +158,39 @@ final class ShareViewController: UIViewController {
         return data
     }
 
-    static func downsampledJPEG(from data: Data, maxPixelSize: Int) -> Data? {
-        guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    private func loadDownsampledImageFile(from provider: NSItemProvider, typeIdentifier: String) async throws -> Data {
+        try await withCheckedThrowingContinuation { cont in
+            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
+                guard let url else {
+                    cont.resume(throwing: error ?? ShareError.readFailed)
+                    return
+                }
+                if let jpeg = Self.downsampledJPEG(from: url, maxPixelSize: 3200) {
+                    cont.resume(returning: jpeg)
+                } else if let raw = try? Data(contentsOf: url), raw.count <= 25 * 1024 * 1024 {
+                    cont.resume(returning: raw)
+                } else {
+                    cont.resume(throwing: ShareError.readFailed)
+                }
+            }
+        }
+    }
+
+    nonisolated static func downsampledJPEG(from url: URL, maxPixelSize: Int) -> Data? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        return downsampledJPEG(source: src, maxPixelSize: maxPixelSize)
+    }
+
+    nonisolated static func downsampledJPEG(from data: Data, maxPixelSize: Int) -> Data? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            return nil
+        }
+        return downsampledJPEG(source: src, maxPixelSize: maxPixelSize)
+    }
+
+    private nonisolated static func downsampledJPEG(source src: CGImageSource, maxPixelSize: Int) -> Data? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

@@ -425,4 +425,53 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["BackButton"].tap()
         XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3), "从免 Key 说明返回应回到 AI 辅助识别页")
     }
+
+    func testSheetInlineValidationErrorsStayVisible() {
+        let app = launchApp(extraArgs: ["-DemoMode"])
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
+
+        // 1. 编辑家庭成员：非法出生年份应在弹窗内红字提示，弹窗不关闭
+        app.buttons["设置"].tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '家庭成员管理'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["家庭成员"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '妈妈(演示)'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["编辑家庭成员"].waitForExistence(timeout: 3))
+        let yearField = app.textFields["出生年份(可选)"]
+        XCTAssertTrue(yearField.waitForExistence(timeout: 3))
+        replaceText("1899", in: yearField, app: app)
+        app.navigationBars["编辑家庭成员"].tap()
+        app.buttons["保存修改"].tap()
+        XCTAssertTrue(app.staticTexts["member_validation_error"].waitForExistence(timeout: 3), "出生年份非法应在弹窗内直接提示")
+        XCTAssertTrue(app.navigationBars["编辑家庭成员"].exists, "校验失败时弹窗不应关闭")
+        app.buttons["取消"].tap()
+
+        // 2. 编辑费用：超出上限的金额应在弹窗内红字提示，弹窗不关闭
+        XCTAssertTrue(app.navigationBars["家庭成员"].waitForExistence(timeout: 3))
+        app.navigationBars.buttons["设置"].tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
+        app.navigationBars.buttons["我的"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '486.50'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["编辑费用记录"].waitForExistence(timeout: 3))
+        let totalField = app.textFields["总费用"]
+        XCTAssertTrue(totalField.waitForExistence(timeout: 3))
+        replaceText("99999999999", in: totalField, app: app)
+        app.navigationBars["编辑费用记录"].tap()
+        app.buttons["保存修改"].tap()
+        XCTAssertTrue(app.staticTexts["expense_validation_error"].waitForExistence(timeout: 3), "金额非法应在弹窗内直接提示")
+        XCTAssertTrue(app.navigationBars["编辑费用记录"].exists, "金额校验失败时弹窗不应关闭")
+    }
+
+    private func replaceText(_ text: String, in field: XCUIElement, app: XCUIApplication) {
+        field.tap()
+        if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true { field.tap() }
+        field.doubleTap()
+        let selectAll = app.menuItems.matching(NSPredicate(format: "label IN {'Select All', '全选'}")).firstMatch
+        if selectAll.waitForExistence(timeout: 1.0) { selectAll.tap() }
+        field.typeText(text)
+    }
 }

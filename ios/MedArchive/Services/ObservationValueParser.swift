@@ -17,13 +17,25 @@ enum ObservationValueParser {
         guard !trimmed.isEmpty, trimmed.count <= 500 else { return (nil, nil) }
         if let num = Double(trimmed) { return num.isFinite ? (num, nil) : (nil, nil) }
         if let first = trimmed.first, ["<", ">", "≤", "≥"].contains(first) {
-            var rest = trimmed.dropFirst().trimmingCharacters(in: .whitespaces)
-            if rest.first == "=" {
-                rest = rest.dropFirst().trimmingCharacters(in: .whitespaces)
+            let afterFirst = trimmed.dropFirst()
+            // 仅 ASCII < / > 允许紧挨一个 =（如 <=0.05、>= 100）；不允许 < = 夹空格，也不允许 ≤= / ≥=
+            let numberPart: String
+            if (first == "<" || first == ">"), afterFirst.first == "=" {
+                numberPart = afterFirst.dropFirst().trimmingCharacters(in: .whitespaces)
+            } else {
+                numberPart = afterFirst.trimmingCharacters(in: .whitespaces)
             }
-            // 比较符后必须跟随有限数值；单独的 "<"、 "<=" 或 "<inf" 均不是合法检验结果（输入过程由输入框草稿态保留）
-            guard let num = Double(rest), num.isFinite else { return (nil, nil) }
+            // 比较符后必须跟随有限数值；单独的 "<"、"<="、">= 5" 中夹带多余比较符或 "<inf" 均不合法
+            guard !numberPart.isEmpty, numberPart.first != "=",
+                  !numberPart.contains(where: { "<>≤≥".contains($0) }),
+                  let num = Double(numberPart), num.isFinite else {
+                return (nil, nil)
+            }
             return (num, trimmed)
+        }
+        // 比较符只能出现在结果开头；以 "=" 开头或在文本中间夹杂比较符均判为格式错误
+        if trimmed.first == "=" || trimmed.contains(where: { "<>≤≥".contains($0) }) {
+            return (nil, nil)
         }
         return (nil, trimmed)
     }

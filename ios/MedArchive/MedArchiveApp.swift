@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftData
 import SwiftUI
 import UIKit
@@ -107,7 +108,10 @@ struct MedArchiveApp: App {
                     Self.cleanupLegacyTodoNotificationsIfNeeded()
                     Persistence.perform(container.mainContext) { try ArchiveRepository(context: container.mainContext).ensureSeedIndicators() }
                     Self.applyDatabaseFileProtection()
-                    if !lockService.isLocked { DocumentIngestService.resumePending(context: container.mainContext) }
+                    if !lockService.isLocked {
+                        DocumentIngestService.resumePending(context: container.mainContext)
+                        processSharedInboxIfUnlocked()
+                    }
                     #if DEBUG
                     if let jsonArg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-UITestAIPasteJSON=") }) {
                         UIPasteboard.general.string = String(jsonArg.dropFirst("-UITestAIPasteJSON=".count))
@@ -146,7 +150,7 @@ struct MedArchiveApp: App {
                     // 独立高层级 UIWindow:锁屏页与后台遮罩覆盖所有已打开的 .sheet,并进入多任务快照
                     PrivacyOverlayHost(
                         isLocked: lockService.isLocked && !isLaunching,
-                        showShield: scenePhase == .background || (scenePhase == .inactive && !appState.isScannerActive),
+                        showShield: shouldShowPrivacyShield,
                         isSceneActive: scenePhase == .active,
                         lockService: lockService
                     )
@@ -165,6 +169,18 @@ struct MedArchiveApp: App {
                     }
                 }
         }
+    }
+
+    /// 扫描页仅在系统相机权限弹窗（.notDetermined 触发的 .inactive）期间豁免遮罩；
+    /// 权限已决定后，上滑进入多任务切换器（.inactive）或退后台（.background）一律盖遮罩，防止快照泄露单据。
+    private var shouldShowPrivacyShield: Bool {
+        if scenePhase == .background { return true }
+        if scenePhase == .inactive {
+            let awaitingCameraPermission = appState.isScannerActive
+                && AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined
+            return !awaitingCameraPermission
+        }
+        return false
     }
 
     /// 仅在已通过面容/密码解锁后处理微信等分享投递箱，避免锁屏状态下提前读取原件并改写导航。

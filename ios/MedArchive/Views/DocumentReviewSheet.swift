@@ -124,6 +124,7 @@ struct DocumentReviewSheet: View {
 
     var body: some View {
         @Bindable var doc = currentDoc
+        @Bindable var state = state
         NavigationStack {
             VStack(spacing: 0) {
                 if session.docs.count > 1 {
@@ -391,6 +392,7 @@ struct DocumentReviewSheet: View {
                     .accessibilityLabel("更多操作")
                 }
             }
+            .toast($state.toastMessage)
             .confirmationDialog("确定删除单据「\(doc.title)」吗？本地原件与未归档识别记录将被移除。",
                                 isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除单据", role: .destructive) {
@@ -917,6 +919,8 @@ private struct DocumentComparePreview: View {
     let initialTab: PreviewTab
     @Environment(\.dismiss) private var dismiss
     @State private var tab: PreviewTab
+    @State private var originalData: Data?
+    @State private var didLoadOriginal = false
 
     init(doc: MedicalDocument, initialTab: PreviewTab) {
         self.doc = doc
@@ -937,8 +941,20 @@ private struct DocumentComparePreview: View {
                     .padding(.vertical, 10)
                 }
                 if tab == .image || (doc.ocrText ?? "").isEmpty {
-                    DocumentPreview(data: DocumentStore().data(for: doc.storedFileName), mimeType: doc.mimeType)
-                        .padding(12)
+                    Group {
+                        if let originalData {
+                            DocumentPreview(data: originalData, mimeType: doc.mimeType)
+                        } else if didLoadOriginal {
+                            ContentUnavailableView(
+                                "无法读取原件", systemImage: "doc.questionmark",
+                                description: Text("本地原件可能已被移除或损坏，可重新导入原件")
+                            )
+                        } else {
+                            ProgressView("正在加载原件…")
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                    .padding(12)
                 } else {
                     ScrollView {
                         Text(doc.ocrText ?? "")
@@ -956,6 +972,15 @@ private struct DocumentComparePreview: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .task(id: doc.id) {
+                let stored = doc.storedFileName
+                let loaded = await Task.detached(priority: .userInitiated) {
+                    DocumentStore().data(for: stored)
+                }.value
+                guard !Task.isCancelled else { return }
+                originalData = loaded
+                didLoadOriginal = true
             }
         }
     }
