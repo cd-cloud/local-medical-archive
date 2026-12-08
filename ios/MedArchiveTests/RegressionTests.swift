@@ -542,6 +542,21 @@ struct RegressionTests {
         #expect(active.count == 1 && active[0].drugName == "维生素D滴剂" && active[0].encounter == nil)
     }
 
+    @Test func observationAbnormalityExcludesNormalNegationsAcrossAllCallers() {
+        for normalText in ["未见明显异常", "无异常", "未见异常", "正常", "阴性", "未检出", "双肾未见明显异常"] {
+            #expect(!ObservationAbnormality.isAbnormalText(normalText), "正常描述不应判为异常: \(normalText)")
+            let cand = ParsedCandidate(kind: .observation, provider: "rules", name: "超声提示", valueText: normalText)
+            #expect(!ObservationAbnormality.isAbnormal(cand))
+        }
+        for abnormalText in ["阳性", "尿蛋白异常", "偏高", "未见明显异常，但局部阳性"] {
+            #expect(ObservationAbnormality.isAbnormalText(abnormalText), "异常描述应被识别: \(abnormalText)")
+        }
+        #expect(ObservationAbnormality.flag(valueNumeric: 8.7, valueText: nil, referenceLow: 3.9, referenceHigh: 6.1) == "↑")
+        #expect(ObservationAbnormality.flag(valueNumeric: 2.1, valueText: nil, referenceLow: 3.9, referenceHigh: 6.1) == "↓")
+        #expect(ObservationAbnormality.flag(valueNumeric: 5.0, valueText: nil, referenceLow: 3.9, referenceHigh: 6.1) == nil)
+        #expect(ObservationAbnormality.flag(valueNumeric: nil, valueText: "未见明显异常", referenceLow: nil, referenceHigh: nil) == nil)
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

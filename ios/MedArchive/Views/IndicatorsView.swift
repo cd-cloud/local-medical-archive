@@ -65,14 +65,12 @@ struct IndicatorsView: View {
 
     @State private var showChartDetail = false
 
-    /// 最新一次结果异常的指标（数值超参考范围，或文字结果含阳性/异常）
+    /// 最新一次结果异常的指标（数值超参考范围，或文字结果提示异常且已排除「未见明显异常/正常/阴性」）
     private var abnormalIndicators: [IndicatorDefinition] {
         let byID = observationsByIndicator
         return memberIndicators.filter { ind in
             guard let latest = byID[ind.id]?.last else { return false }
-            if abnormalStatus(latest) != .normal { return true }
-            if let t = latest.valueText, t.contains("阳性") || t.contains("异常") { return true }
-            return false
+            return ObservationAbnormality.isAbnormal(latest)
         }
     }
 
@@ -266,8 +264,7 @@ struct IndicatorsView: View {
     private func indicatorOverviewRow(_ ind: IndicatorDefinition, records: [ObservationRecord]) -> some View {
         let latest = records.last
         let status = latest.map { abnormalStatus($0) } ?? .normal
-        let isTextAbnormal = latest?.valueText.map { $0.contains("阳性") || $0.contains("异常") } ?? false
-        let abnormal = status != .normal || isTextAbnormal
+        let abnormal = status != .normal
         return Button {
             state.selectedIndicatorID = ind.id
             withAnimation { showChartDetail = true }
@@ -283,10 +280,10 @@ struct IndicatorsView: View {
                 }
                 Spacer(minLength: 4)
                 if let latest {
-                    Text("\(latest.valueText ?? latest.valueNumeric?.cleanNumberString ?? "") \(latest.unit ?? "")\(status == .high ? " ↑" : status == .low ? " ↓" : "")")
+                    Text("\(latest.valueText ?? latest.valueNumeric?.cleanNumberString ?? "") \(latest.unit ?? "")\(status.suffix)")
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
-                        .foregroundStyle(abnormal ? .red : AppTheme.ink)
+                        .foregroundStyle(status.tint)
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption)
@@ -306,9 +303,9 @@ struct IndicatorsView: View {
             HStack {
                 Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
                 Spacer()
-                Text("\(p.valueText ?? p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")\(status == .high ? " ↑" : status == .low ? " ↓" : "")")
+                Text("\(p.valueText ?? p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")\(status.suffix)")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(status == .high ? .red : status == .low ? .orange : AppTheme.ink)
+                    .foregroundStyle(status.tint)
                 Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.primary)
             }
@@ -319,13 +316,37 @@ struct IndicatorsView: View {
         .accessibilityHint("查看原始单据、对应就诊和编辑记录")
     }
 
-    private enum AbnormalState { case normal, high, low }
+    private enum AbnormalState {
+        case normal, high, low, text
+
+        var suffix: String {
+            switch self {
+            case .normal: ""
+            case .high: " ↑"
+            case .low: " ↓"
+            case .text: " !"
+            }
+        }
+
+        var tint: Color {
+            switch self {
+            case .normal: AppTheme.ink
+            case .high, .text: .red
+            case .low: .orange
+            }
+        }
+    }
 
     private func abnormalStatus(_ p: ObservationRecord) -> AbnormalState {
-        guard let v = p.valueNumeric else { return .normal }
-        if let high = p.referenceHigh, v > high { return .high }
-        if let low = p.referenceLow, v < low { return .low }
-        return .normal
+        switch ObservationAbnormality.flag(
+            valueNumeric: p.valueNumeric, valueText: p.valueText,
+            referenceLow: p.referenceLow, referenceHigh: p.referenceHigh
+        ) {
+        case "↑": .high
+        case "↓": .low
+        case "!": .text
+        default: .normal
+        }
     }
 
     private func deltaText(for pts: [ObservationRecord], unit: String) -> (text: String, tint: Color)? {

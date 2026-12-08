@@ -109,30 +109,32 @@ struct DocumentReviewSheet: View {
     }
 
     private func isAbnormal(_ cand: ParsedCandidate) -> Bool {
-        guard cand.kind == .observation else { return false }
-        if cand.flag == "↑" || cand.flag == "↓" { return true }
-        if let v = cand.valueNumeric {
-            if let hi = cand.referenceHigh, v > hi { return true }
-            if let lo = cand.referenceLow, v < lo { return true }
-        }
-        if let t = cand.valueText, t.contains("阳性") || t.contains("异常") { return true }
-        return false
+        ObservationAbnormality.isAbnormal(cand)
     }
 
-    /// 关键信息（类型/日期/医院/费用）、异常指标、用药与诊断优先展示，减少逐行扫视负担
+    /// 手动补录或刚新增的条目必须固定在显眼位置展开，绝不吞进「正常指标」折叠区
+    private func shouldPin(_ idx: Int) -> Bool {
+        idx == newlyAddedIndex || candidates[idx].provider == "manual_add"
+    }
+
+    /// 关键信息（类型/日期/医院/费用）、手动新增、异常指标、用药与诊断优先展示，减少逐行扫视负担
     private var prioritizedIndices: [Int] {
         let keyKinds: [CandidateKind] = [.documentType, .date, .hospital, .expense]
         var out: [Int] = []
         for kind in keyKinds {
             out.append(contentsOf: visibleCandidateIndices.filter { candidates[$0].kind == kind })
         }
-        out.append(contentsOf: visibleCandidateIndices.filter { !keyKinds.contains(candidates[$0].kind) && isAbnormal(candidates[$0]) })
+        out.append(contentsOf: visibleCandidateIndices.filter {
+            !keyKinds.contains(candidates[$0].kind) && (shouldPin($0) || isAbnormal(candidates[$0]))
+        })
         out.append(contentsOf: visibleCandidateIndices.filter { !keyKinds.contains(candidates[$0].kind) && candidates[$0].kind != .observation })
         return out
     }
 
     private var normalObservationIndices: [Int] {
-        visibleCandidateIndices.filter { candidates[$0].kind == .observation && !isAbnormal(candidates[$0]) }
+        visibleCandidateIndices.filter {
+            candidates[$0].kind == .observation && !shouldPin($0) && !isAbnormal(candidates[$0])
+        }
     }
 
     private var memberEncounters: [Encounter] {
@@ -147,12 +149,29 @@ struct DocumentReviewSheet: View {
         ArchiveRepository(context: context).summarizeBatch(unfiledSessionDocs)
     }
 
+    /// 候选确认前 doc.documentDate / doc.hospital 尚未写入，回退读取未忽略的日期/医院候选用于预览
+    private var currentCandidateDate: Date? {
+        if let d = currentDoc.documentDate { return d }
+        return candidates.indices
+            .first(where: { !currentDoc.rejectedIndices.contains($0) && candidates[$0].kind == .date })
+            .flatMap { candidates[$0].dateString }
+            .flatMap(ArchiveRepository.parseISODate)
+    }
+
+    private var currentCandidateHospital: String? {
+        if let h = currentDoc.hospital, !h.isEmpty { return h }
+        return candidates.indices
+            .first(where: { !currentDoc.rejectedIndices.contains($0) && candidates[$0].kind == .hospital })
+            .flatMap { candidates[$0].hospital?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+    }
+
     private var archiveTargetTitle: String {
         let summary = currentBatchSummary
         switch archiveChoice {
         case .newEncounter:
-            let dateStr = (summary.date ?? unfiledSessionDocs.compactMap(\.documentDate).first)?.medicalDateString
-            let hospital = summary.hospital ?? unfiledSessionDocs.compactMap(\.hospital).first
+            let dateStr = (summary.date ?? currentCandidateDate)?.medicalDateString
+            let hospital = summary.hospital ?? currentCandidateHospital
             let parts = [dateStr, hospital].compactMap { $0 }
             return parts.isEmpty ? "新建一次看病" : "新建看病 · \(parts.joined(separator: " · "))"
         case .existingEncounter(let id):
@@ -619,7 +638,7 @@ struct DocumentReviewSheet: View {
                         }
                     }
                     Divider()
-                    Button { showCustomOrganize = true } label: {
+                    Button { openCustomOrganize() } label: {
                         Label("修改日期 / 医院后归档…", systemImage: "pencil")
                     }
                     Button { archiveChoice = .leaveInInbox } label: {
@@ -647,6 +666,29 @@ struct DocumentReviewSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    /// 修改日期/医院后归档：先把当前页未确认候选写入正式档案（校验失败则留在核对页提示），绝不跳过确认直接归档
+    private func openCustomOrganize() {
+        let repo = ArchiveRepository(context: context)
+        if !pendingIndices.isEmpty {
+            guard saveDrafts() else { return }
+            var overrides: [Int: ParsedCandidate] = [:]
+            for idx in candidates.indices { overrides[idx] = candidates[idx] }
+            let errors = repo.confirmAll(on: currentDoc, overrides: overrides)
+            if !errors.isEmpty {
+                confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 忽略")"
+                return
+            }
+            confirmError = nil
+            newlyAddedIndex = nil
+        }
+        let otherUnreviewed = unfiledSessionDocs.filter { $0.id != currentDoc.id && !repo.isReviewComplete($0) }
+        guard otherUnreviewed.isEmpty else {
+            confirmError = "本批还有 \(otherUnreviewed.count) 张未核对单据，请先逐张确认后再修改日期/医院归档"
+            return
+        }
+        showCustomOrganize = true
     }
 
     private func addCandidate(of kind: CandidateKind) {

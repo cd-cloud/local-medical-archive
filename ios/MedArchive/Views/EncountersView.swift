@@ -51,18 +51,10 @@ struct EncounterDetailView: View {
     }
 
     static func abnormalFlag(for obs: ObservationRecord) -> String? {
-        if let v = obs.valueNumeric {
-            if let high = obs.referenceHigh, v > high { return "↑" }
-            if let low = obs.referenceLow, v < low { return "↓" }
-            return nil
-        }
-        if let t = obs.valueText?.trimmingCharacters(in: .whitespaces), !t.isEmpty {
-            if t.range(of: #"未见异常|无异常|未见明显异常|无明显异常|正常|阴性"#, options: .regularExpression) != nil {
-                return nil
-            }
-            if t.contains("阳性") || t.contains("异常") || t.contains("偏高") || t.contains("偏低") { return "!" }
-        }
-        return nil
+        ObservationAbnormality.flag(
+            valueNumeric: obs.valueNumeric, valueText: obs.valueText,
+            referenceLow: obs.referenceLow, referenceHigh: obs.referenceHigh
+        )
     }
 
     var body: some View {

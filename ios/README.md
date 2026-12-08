@@ -106,7 +106,10 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - 核对页关键信息与异常指标置顶、正常指标默认折叠，原图支持页内展开对照;未配置 AI 时隐藏「AI 帮我重读」;
   - 指标页超过 3 项时默认展示「异常置顶 + 全部最新值列表」，点进看趋势;新增「我的 → 在服药清单」支持处方汇总与脱离就诊添加长期用药;
   - VisionKit 多页连拍自动在后台合并为单份多页 PDF（`ScannedPDFAssembler`），一次核对一次归档;全面替换「说人话」文案
-- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，91 项 Swift Testing 单元测试与 16 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.33 回归修复**:「保存到 → 修改日期/医院后归档…」先确认当前页候选并校验同批单据均已核对，杜绝跳过确认导致指标/用药/费用未入库;
+  底部归档栏在确认前回退读取候选中的日期与医院;手动补一条指标固定在显眼位置展开;统一 `ObservationAbnormality` 异常口径（排除「未见明显异常/无异常/正常/阴性」）;
+  原件分享面板关闭后清理临时明文副本;多页合并 PDF 逐页 `autoreleasepool` 解码绘制降低峰值内存
+- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，92 项 Swift Testing 单元测试与 17 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

@@ -73,14 +73,18 @@ struct DocumentViewerSheet: View {
                     }
                 }
             }
-            .sheet(item: $shareURL) { url in
+            .sheet(item: $shareURL, onDismiss: {
+                cleanupShareTempFile()
+            }) { url in
                 ShareSheet(items: [url])
             }
         }
     }
 
-    /// 复制到临时目录并恢复可读原文件名，避免把 `<sha256>.jpg` 直接发给医生或微信好友
+    /// 复制到独立临时子目录并恢复可读原文件名，避免把 `<sha256>.jpg` 直接发给医生或微信好友；
+    /// 分享面板关闭后立即删除临时明文副本，不在 tmp/ 残留病历文件。
     private func prepareShare(for doc: MedicalDocument) {
+        cleanupShareTempFile()
         let stored = doc.storedFileName
         let ext = (stored as NSString).pathExtension
         let base = (doc.originalFileName as NSString).deletingPathExtension.isEmpty
@@ -88,21 +92,34 @@ struct DocumentViewerSheet: View {
             : (doc.originalFileName as NSString).deletingPathExtension
         let safeBase = base.replacingOccurrences(of: "/", with: "_")
         let fileName = ext.isEmpty ? safeBase : "\(safeBase).\(ext)"
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Share-\(UUID().uuidString)", isDirectory: true)
         Task { @MainActor in
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
-            let copied = await Task.detached(priority: .userInitiated) { () -> Bool in
-                guard let data = DocumentStore().data(for: stored) else { return false }
-                try? FileManager.default.removeItem(at: tmp)
+            let copied = await Task.detached(priority: .userInitiated) { () -> URL? in
+                guard let data = DocumentStore().data(for: stored) else { return nil }
+                let dest = dir.appendingPathComponent(fileName)
                 do {
-                    try data.write(to: tmp, options: [.atomic, .completeFileProtection])
-                    return true
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
+                        .protectionKey: FileProtectionType.complete
+                    ])
+                    try data.write(to: dest, options: [.atomic, .completeFileProtection])
+                    return dest
                 } catch {
-                    return false
+                    try? FileManager.default.removeItem(at: dir)
+                    return nil
                 }
             }.value
-            if copied {
-                shareURL = tmp
+            if let copied {
+                shareURL = copied
             }
+        }
+    }
+
+    private func cleanupShareTempFile() {
+        guard let url = shareURL else { return }
+        let dir = url.deletingLastPathComponent()
+        shareURL = nil
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: dir)
         }
     }
 }

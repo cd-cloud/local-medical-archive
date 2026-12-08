@@ -460,6 +460,34 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["编辑费用记录"].exists, "金额校验失败时弹窗不应关闭")
     }
 
+    func testReviewInlineArchiveAndManualAddRegressions() throws {
+        let app = launchApp(extraArgs: ["-DemoMode"])
+        XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '待整理'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
+
+        // 1. 候选尚未确认时，底部「保存到」应回退读取候选里的日期与医院
+        let target = app.buttons["inline_archive_target"]
+        XCTAssertTrue(target.waitForExistence(timeout: 3))
+        XCTAssertTrue(target.label.contains("2026-12-01") && target.label.contains("虚构市协和第一医院"),
+                      "确认前底部栏应预览已识别的日期与医院，实际: \(target.label)")
+
+        // 2. 手动补一条检验指标：新增输入框必须立即展开可见，不能被吞进正常指标折叠区
+        app.buttons["manual_add_candidate"].tap()
+        app.buttons["补一条检验指标"].tap()
+        XCTAssertTrue(app.textFields["如 空腹血糖 / HbA1c"].waitForExistence(timeout: 3),
+                      "手动补一条指标后应立即展开输入框")
+        // 忽略这条空白手动项，避免影响后续确认
+        _ = app.buttons.matching(NSPredicate(format: "label == '忽略此项'")).allElementsBoundByIndex.last?.tap()
+
+        // 3. 点「保存到 → 修改日期 / 医院后归档…」必须先确认当前候选，再弹出归档表单
+        target.tap()
+        app.buttons["修改日期 / 医院后归档…"].tap()
+        XCTAssertTrue(app.navigationBars["记为一次看病"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["保存并归档（1 份单据）"].exists)
+    }
+
     private func replaceText(_ text: String, in field: XCUIElement, app: XCUIApplication) {
         field.tap()
         if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true { field.tap() }
