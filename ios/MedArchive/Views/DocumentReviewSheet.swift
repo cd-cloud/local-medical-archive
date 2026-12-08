@@ -117,7 +117,8 @@ struct DocumentReviewSheet: View {
         idx == newlyAddedIndex || candidates[idx].provider == "manual_add"
     }
 
-    /// 关键信息（类型/日期/医院/费用）、手动新增、异常指标、用药与诊断优先展示，减少逐行扫视负担
+    /// 关键信息（类型/日期/医院/费用）、手动新增、异常指标、用药与诊断优先展示。
+    /// 各段条件严格互斥：指标类（手动新增/异常）与非指标类（用药/诊断）分开收集，避免同一 idx 重复进入 ForEach。
     private var prioritizedIndices: [Int] {
         let keyKinds: [CandidateKind] = [.documentType, .date, .hospital, .expense]
         var out: [Int] = []
@@ -125,9 +126,13 @@ struct DocumentReviewSheet: View {
             out.append(contentsOf: visibleCandidateIndices.filter { candidates[$0].kind == kind })
         }
         out.append(contentsOf: visibleCandidateIndices.filter {
-            !keyKinds.contains(candidates[$0].kind) && (shouldPin($0) || isAbnormal(candidates[$0]))
+            candidates[$0].kind == .observation && (shouldPin($0) || isAbnormal(candidates[$0]))
         })
-        out.append(contentsOf: visibleCandidateIndices.filter { !keyKinds.contains(candidates[$0].kind) && candidates[$0].kind != .observation })
+        let nonObservations = visibleCandidateIndices.filter {
+            !keyKinds.contains(candidates[$0].kind) && candidates[$0].kind != .observation
+        }
+        out.append(contentsOf: nonObservations.filter { shouldPin($0) })
+        out.append(contentsOf: nonObservations.filter { !shouldPin($0) })
         return out
     }
 

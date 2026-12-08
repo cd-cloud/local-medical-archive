@@ -557,6 +557,21 @@ struct RegressionTests {
         #expect(ObservationAbnormality.flag(valueNumeric: nil, valueText: "未见明显异常", referenceLow: nil, referenceHigh: nil) == nil)
     }
 
+    @Test func shareTempFileStoreCleansUpDirectoryIndependentlyOfSheetItem() throws {
+        let payload = Data("plain-medical-copy-\(UUID())".utf8)
+        let written = try ShareTempFileStore.write(data: payload, fileName: "2026-12-01-化验单.pdf")
+        #expect(FileManager.default.fileExists(atPath: written.fileURL.path))
+        #expect(try Data(contentsOf: written.fileURL) == payload)
+
+        // 模拟 SwiftUI .sheet(item:onDismiss:) 先将 item 置 nil 再回调 onDismiss 的顺序：
+        // 清理必须依据独立保存的 directory 执行，而不是依赖已清空的 item
+        var sheetItem: URL? = written.fileURL
+        sheetItem = nil
+        #expect(sheetItem == nil)
+        ShareTempFileStore.remove(directory: written.directory)
+        #expect(!FileManager.default.fileExists(atPath: written.directory.path))
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

@@ -11,6 +11,7 @@ struct DocumentViewerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var index: Int
     @State private var shareURL: URL?
+    @State private var shareTempDir: URL?
 
     init(docs: [MedicalDocument], initialIndex: Int = 0, onEdit: ((MedicalDocument) -> Void)? = nil) {
         self.docs = docs
@@ -73,10 +74,14 @@ struct DocumentViewerSheet: View {
                     }
                 }
             }
+            // SwiftUI 在触发 onDismiss 前会先将 shareURL 置为 nil，因此必须按独立的 shareTempDir 清理
             .sheet(item: $shareURL, onDismiss: {
                 cleanupShareTempFile()
             }) { url in
                 ShareSheet(items: [url])
+            }
+            .onDisappear {
+                cleanupShareTempFile()
             }
         }
     }
@@ -92,35 +97,47 @@ struct DocumentViewerSheet: View {
             : (doc.originalFileName as NSString).deletingPathExtension
         let safeBase = base.replacingOccurrences(of: "/", with: "_")
         let fileName = ext.isEmpty ? safeBase : "\(safeBase).\(ext)"
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Share-\(UUID().uuidString)", isDirectory: true)
         Task { @MainActor in
-            let copied = await Task.detached(priority: .userInitiated) { () -> URL? in
+            let copied = await Task.detached(priority: .userInitiated) { () -> (fileURL: URL, directory: URL)? in
                 guard let data = DocumentStore().data(for: stored) else { return nil }
-                let dest = dir.appendingPathComponent(fileName)
-                do {
-                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
-                        .protectionKey: FileProtectionType.complete
-                    ])
-                    try data.write(to: dest, options: [.atomic, .completeFileProtection])
-                    return dest
-                } catch {
-                    try? FileManager.default.removeItem(at: dir)
-                    return nil
-                }
+                return try? ShareTempFileStore.write(data: data, fileName: fileName)
             }.value
             if let copied {
-                shareURL = copied
+                shareTempDir = copied.directory
+                shareURL = copied.fileURL
             }
         }
     }
 
     private func cleanupShareTempFile() {
-        guard let url = shareURL else { return }
-        let dir = url.deletingLastPathComponent()
-        shareURL = nil
+        guard let dir = shareTempDir else { return }
+        shareTempDir = nil
         Task.detached(priority: .utility) {
-            try? FileManager.default.removeItem(at: dir)
+            ShareTempFileStore.remove(directory: dir)
         }
+    }
+}
+
+/// 分享原件的临时明文副本读写与清理：目录路径独立跟踪，不依赖会被 SwiftUI 提前清空的 sheet item
+nonisolated enum ShareTempFileStore {
+    static func write(data: Data, fileName: String) throws -> (fileURL: URL, directory: URL) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Share-\(UUID().uuidString)", isDirectory: true)
+        let dest = dir.appendingPathComponent(fileName)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
+                .protectionKey: FileProtectionType.complete
+            ])
+            try data.write(to: dest, options: [.atomic, .completeFileProtection])
+            return (dest, dir)
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            throw error
+        }
+    }
+
+    static func remove(directory: URL?) {
+        guard let directory else { return }
+        try? FileManager.default.removeItem(at: directory)
     }
 }
 

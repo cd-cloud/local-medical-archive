@@ -481,6 +481,21 @@ final class MedArchiveUITests: XCTestCase {
         // 忽略这条空白手动项，避免影响后续确认
         _ = app.buttons.matching(NSPredicate(format: "label == '忽略此项'")).allElementsBoundByIndex.last?.tap()
 
+        // 2b. 手动补「用药 / 诊断」：nonObservations 与置顶段互斥，新增编辑行只能出现 1 次
+        app.buttons["manual_add_candidate"].tap()
+        app.buttons["补一条用药 / 药品"].tap()
+        let medField = app.textFields.matching(NSPredicate(format: "placeholderValue == '如 盐酸二甲双胍缓释片'"))
+        XCTAssertTrue(medField.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertEqual(medField.count, 1, "手动补用药不应因分段交集渲染出重复行")
+        _ = app.buttons.matching(NSPredicate(format: "label == '忽略此项'")).allElementsBoundByIndex.last?.tap()
+
+        app.buttons["manual_add_candidate"].tap()
+        app.buttons["补一条诊断 / 疾病"].tap()
+        let condField = app.textFields.matching(NSPredicate(format: "placeholderValue == '如 2型糖尿病'"))
+        XCTAssertTrue(condField.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertEqual(condField.count, 1, "手动补诊断不应因分段交集渲染出重复行")
+        _ = app.buttons.matching(NSPredicate(format: "label == '忽略此项'")).allElementsBoundByIndex.last?.tap()
+
         // 3. 点「保存到 → 修改日期 / 医院后归档…」必须先确认当前候选，再弹出归档表单
         target.tap()
         app.buttons["修改日期 / 医院后归档…"].tap()
