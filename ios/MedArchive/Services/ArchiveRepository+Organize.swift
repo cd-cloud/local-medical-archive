@@ -106,24 +106,41 @@ extension ArchiveRepository {
         }
 
         let docIDs = Set(documents.map(\.id))
-        for doc in documents {
-            doc.encounter = target
-            if doc.documentDate == nil { doc.documentDate = target.encounterDate }
-            if doc.hospital == nil { doc.hospital = target.hospital }
-        }
         let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
-        for obs in observations where obs.document.map({ docIDs.contains($0.id) }) ?? false {
-            obs.encounter = target
-            obs.member = member
-        }
         let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
-        for exp in expenses where exp.document.map({ docIDs.contains($0.id) }) ?? false {
-            exp.encounter = target
-        }
         let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
-        for med in meds where med.document.map({ docIDs.contains($0.id) }) ?? false {
-            med.encounter = target
-            med.member = member
+        // 新建看病且本批单据日期/医院无冲突时，以归档表单中用户确认的日期/医院为准（可纠正 OCR 误读）；
+        // 并入已有看病时保留单据自己的日期/医院，仅回填空缺。
+        let isNewEncounter = draft.encounterID == nil
+        let overrideDocDate = isNewEncounter && !summary.hasConflict && draft.date != nil
+        let overrideDocHospital = isNewEncounter && !summary.hasConflict && draft.hospital != nil
+
+        for doc in documents {
+            let previousDate = doc.documentDate
+            let previousHospital = doc.hospital
+            let previousEffectiveDate = previousDate ?? doc.createdAt
+
+            doc.encounter = target
+            if doc.documentDate == nil || overrideDocDate {
+                doc.documentDate = target.encounterDate
+            }
+            if doc.hospital?.isEmpty != false || overrideDocHospital {
+                doc.hospital = target.hospital
+            }
+
+            syncDocumentRecordsMetadata(
+                docID: doc.id,
+                previousDate: previousDate,
+                previousEffectiveDate: previousEffectiveDate,
+                previousHospital: previousHospital,
+                newDate: doc.documentDate,
+                newHospital: doc.hospital,
+                member: member,
+                encounter: target,
+                observations: observations,
+                expenses: expenses,
+                meds: meds
+            )
         }
         let tags = try context.fetch(FetchDescriptor<ConditionTag>())
         for tag in tags where tag.documentIDs.contains(where: { docIDs.contains($0) }) {
@@ -131,5 +148,112 @@ extension ArchiveRepository {
         }
         try Persistence.commit(context)
         return target
+    }
+
+    /// 编辑就诊日期/医院后，同步回填仍为空或与旧就诊信息一致的单据及其识别记录；
+    /// 单据或指标若已单独填写了不同日期则保留，不强行覆盖。
+    func propagateEncounterMetadata(_ encounter: Encounter, previousDate: Date?, previousHospital: String?) throws {
+        let docs = encounter.documents
+        let encID = encounter.id
+        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
+        let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        let prevDay = previousDate?.medicalDateString
+        let cleanedPrevHospital = previousHospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+
+        for doc in docs {
+            let docPrevDate = doc.documentDate
+            let docPrevHospital = doc.hospital
+            let dateFollowsEncounter = docPrevDate == nil
+                || (prevDay != nil && docPrevDate?.medicalDateString == prevDay)
+            let hospitalFollowsEncounter = docPrevHospital?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+                || docPrevHospital == cleanedPrevHospital
+
+            if dateFollowsEncounter { doc.documentDate = encounter.encounterDate }
+            if hospitalFollowsEncounter { doc.hospital = encounter.hospital }
+
+            syncDocumentRecordsMetadata(
+                docID: doc.id,
+                previousDate: docPrevDate,
+                previousEffectiveDate: docPrevDate ?? previousDate ?? doc.createdAt,
+                previousHospital: docPrevHospital,
+                newDate: dateFollowsEncounter ? encounter.encounterDate : docPrevDate,
+                newHospital: hospitalFollowsEncounter ? encounter.hospital : docPrevHospital,
+                member: nil,
+                encounter: nil,
+                observations: observations,
+                expenses: expenses,
+                meds: meds
+            )
+        }
+
+        // 脱离单据直接记在本次就诊下的指标/费用/用药，若日期仍沿用旧就诊日期则一并联动
+        for obs in observations where obs.document == nil && obs.encounter?.id == encID {
+            if let newDate = encounter.encounterDate, obs.observedAt.medicalDateString == prevDay {
+                obs.observedAt = newDate
+            }
+            if let h = encounter.hospital, obs.hospitalOrLab == nil || obs.hospitalOrLab == cleanedPrevHospital {
+                obs.hospitalOrLab = h
+            }
+        }
+        for exp in expenses where exp.document == nil && exp.encounter?.id == encID {
+            if let newDate = encounter.encounterDate,
+               exp.expenseDate == nil || exp.expenseDate?.medicalDateString == prevDay {
+                exp.expenseDate = newDate
+            }
+        }
+        for med in meds where med.document == nil && med.encounter?.id == encID {
+            if let newDate = encounter.encounterDate,
+               med.startDate == nil || med.startDate?.medicalDateString == prevDay {
+                med.startDate = newDate
+            }
+        }
+    }
+
+    /// 候选确认时指标/费用/用药的日期与医院继承自单据；归档或改期时只同步仍与单据原值一致的记录
+    private func syncDocumentRecordsMetadata(
+        docID: UUID,
+        previousDate: Date?,
+        previousEffectiveDate: Date,
+        previousHospital: String?,
+        newDate: Date?,
+        newHospital: String?,
+        member: FamilyMember?,
+        encounter: Encounter?,
+        observations: [ObservationRecord],
+        expenses: [ExpenseRecord],
+        meds: [MedicationRecord]
+    ) {
+        let prevObsDay = previousEffectiveDate.medicalDateString
+        let prevDocDay = previousDate?.medicalDateString
+        let cleanedPrevHospital = previousHospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+
+        for obs in observations where obs.document?.id == docID {
+            if let encounter { obs.encounter = encounter }
+            if let member { obs.member = member }
+            if let newDate, obs.observedAt.medicalDateString == prevObsDay {
+                obs.observedAt = newDate
+            }
+            if let newHospital, obs.hospitalOrLab == nil || obs.hospitalOrLab == cleanedPrevHospital {
+                obs.hospitalOrLab = newHospital
+            }
+        }
+        for exp in expenses where exp.document?.id == docID {
+            if let encounter { exp.encounter = encounter }
+            let inheritedDate = exp.expenseDate == nil
+                || (prevDocDay != nil && exp.expenseDate?.medicalDateString == prevDocDay)
+            if let newDate, inheritedDate {
+                exp.expenseDate = newDate
+            }
+        }
+        for med in meds where med.document?.id == docID {
+            if let encounter { med.encounter = encounter }
+            if let member { med.member = member }
+            let inheritedDate = med.startDate == nil
+                || (prevDocDay != nil && med.startDate?.medicalDateString == prevDocDay)
+            if let newDate, inheritedDate {
+                med.startDate = newDate
+            }
+        }
     }
 }

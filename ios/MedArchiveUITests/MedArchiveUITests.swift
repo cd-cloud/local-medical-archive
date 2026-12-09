@@ -503,6 +503,70 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["保存并归档（1 份单据）"].exists)
     }
 
+    func testIndicatorDeepLinkReturnsToOverviewAndViewerOpensEditor() {
+        let app = launchApp(extraArgs: ["-DemoMode"])
+
+        // 1. 通过「指标 → 手动记一项」补第 4 项指标，使该成员进入总览列表模式（> 3 项）
+        app.buttons["指标"].tap()
+        let addObs = app.buttons["手动记一项"]
+        XCTAssertTrue(addObs.waitForExistence(timeout: 4))
+        addObs.tap()
+        XCTAssertTrue(app.navigationBars["录入指标"].waitForExistence(timeout: 3))
+        let picker = app.buttons.matching(NSPredicate(format: "label CONTAINS '请选择'")).firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 2))
+        picker.tap()
+        let cPeptideOption = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'C肽'")).firstMatch
+        if !cPeptideOption.waitForExistence(timeout: 3) {
+            let attachment = XCTAttachment(string: app.debugDescription)
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        XCTAssertTrue(cPeptideOption.waitForExistence(timeout: 2))
+        cPeptideOption.tap()
+        let valueField = app.textFields["数值或文本结果（如 7.2 / <0.01 / 阴性）"]
+        XCTAssertTrue(valueField.waitForExistence(timeout: 2))
+        typeTextReliably("5.2", into: valueField)
+        app.navigationBars["录入指标"].tap()
+        app.buttons["保存"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["录入指标"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["全部指标（4 项）"].waitForExistence(timeout: 3))
+
+        // 2. 从就诊详情点某项指标进入趋势页后，「‹ 全部指标」应能真正返回总览列表
+        app.buttons["看病"].tap()
+        let archivedCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch
+        XCTAssertTrue(archivedCard.waitForExistence(timeout: 4))
+        archivedCard.tap()
+        XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '肌酐'")).firstMatch.tap()
+        let backToList = app.buttons["back_to_indicator_list"]
+        XCTAssertTrue(backToList.waitForExistence(timeout: 3))
+        backToList.tap()
+        XCTAssertTrue(app.staticTexts["全部指标（4 项）"].waitForExistence(timeout: 3),
+                      "从就诊详情进入指标页后，点「‹ 全部指标」必须能切回总览列表")
+
+        // 3. 就诊详情点原始单据直接打开查看器，再点右上角铅笔经 onDismiss 接力打开核对编辑页
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
+        let docRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '点击查看原图'")).firstMatch
+        XCTAssertTrue(docRow.waitForExistence(timeout: 3))
+        docRow.tap()
+        let shareBtn = app.buttons["share_original_doc"]
+        XCTAssertTrue(shareBtn.waitForExistence(timeout: 3), "归档单据点开应直接进入原件查看器")
+        app.buttons["edit_from_viewer"].tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 4),
+                      "查看器关闭后应稳定接力打开核对编辑页")
+
+        // 4. 在核对页删除当前这张单据并关闭弹窗，onDisappear 兜底保存不得访问已删除对象
+        app.buttons["更多操作"].tap()
+        XCTAssertTrue(app.buttons["删除这张单据"].waitForExistence(timeout: 2))
+        app.buttons["删除这张单据"].tap()
+        let confirmDelete = app.buttons["删除单据"]
+        XCTAssertTrue(confirmDelete.waitForExistence(timeout: 2))
+        confirmDelete.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+    }
+
     private func replaceText(_ text: String, in field: XCUIElement, app: XCUIApplication) {
         field.tap()
         if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true { field.tap() }

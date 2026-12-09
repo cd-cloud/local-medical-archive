@@ -4,7 +4,7 @@ import SwiftUI
 
 struct IndicatorsView: View {
     let member: FamilyMember?
-    var initialIndicatorID: UUID? = nil
+    @State private var initialIndicatorID: UUID?
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query(sort: \IndicatorDefinition.canonicalName) private var indicators: [IndicatorDefinition]
@@ -14,7 +14,7 @@ struct IndicatorsView: View {
 
     init(member: FamilyMember?, initialIndicatorID: UUID? = nil) {
         self.member = member
-        self.initialIndicatorID = initialIndicatorID
+        _initialIndicatorID = State(initialValue: initialIndicatorID)
         let mid: UUID = (member?.id).orUnmatchable
         _allObservations = Query(
             filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed },
@@ -83,6 +83,7 @@ struct IndicatorsView: View {
                 HStack(spacing: 10) {
                     if !useOverview && memberIndicators.count > 3 {
                         Button {
+                            initialIndicatorID = nil
                             withAnimation { showChartDetail = false }
                         } label: {
                             Label("全部指标 (\(memberIndicators.count))", systemImage: "chevron.left")
@@ -209,6 +210,7 @@ struct IndicatorsView: View {
             }
         }
         .onChange(of: member?.id) { _, _ in
+            initialIndicatorID = nil
             state.selectedIndicatorID = defaultIndicator?.id
             showChartDetail = false
         }

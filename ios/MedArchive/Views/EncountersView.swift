@@ -31,6 +31,7 @@ struct EncounterDetailView: View {
     @State private var editingMed: MedicationRecord?
     @State private var editingExp: ExpenseRecord?
     @State private var viewerRequest: DocumentViewerRequest?
+    @State private var pendingViewerEditDoc: MedicalDocument?
     @State private var docToEdit: MedicalDocument?
     @State private var reviewSession: ReviewSession?
     @State private var pendingReviewDocs: [MedicalDocument] = []
@@ -379,9 +380,14 @@ struct EncounterDetailView: View {
         .sheet(item: $editingExp) { exp in
             ExpenseEditSheet(exp: exp) { editingExp = nil }
         }
-        .sheet(item: $viewerRequest) { req in
-            DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
+        .sheet(item: $viewerRequest, onDismiss: {
+            if let target = pendingViewerEditDoc {
+                pendingViewerEditDoc = nil
                 docToEdit = target
+            }
+        }) { req in
+            DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
+                pendingViewerEditDoc = target
             }
         }
         .sheet(item: $docToEdit) { doc in
@@ -567,12 +573,20 @@ struct EncounterEditSheet: View {
 
     @discardableResult
     private func saveFormFields(into enc: Encounter) -> Bool {
+        let previousDate = existing?.encounterDate
+        let previousHospital = existing?.hospital
         enc.encounterDate = hasDate ? date : nil
         enc.hospital = hospital.isEmpty ? nil : hospital
         enc.department = department.isEmpty ? nil : department
         enc.kind = kind
         enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
         enc.summaryText = summary.isEmpty ? nil : summary
+        if existing != nil,
+           previousDate?.medicalDateString != enc.encounterDate?.medicalDateString || previousHospital != enc.hospital {
+            try? ArchiveRepository(context: context).propagateEncounterMetadata(
+                enc, previousDate: previousDate, previousHospital: previousHospital
+            )
+        }
         return Persistence.save(context)
     }
 

@@ -92,15 +92,7 @@ struct InboxView: View {
             organizeDocs = nil
         }
         .sheet(item: $reviewSession) { session in
-            DocumentReviewSheet(
-                session: session,
-                onBatchFinished: { unfiled in
-                    guard !unfiled.isEmpty else { return }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        organizeDocs = OrganizeRequest(docs: unfiled, autoPresented: true)
-                    }
-                }
-            )
+            DocumentReviewSheet(session: session)
         }
         .sheet(item: $organizeDocs) { req in
             if let member {

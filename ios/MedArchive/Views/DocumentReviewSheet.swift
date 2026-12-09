@@ -13,7 +13,6 @@ struct ReviewSession: Identifiable {
 /// 「重扫 / 看原文 / 删除」收进右上角 `···`，底部仅留 1 个悬浮主按钮「没问题，确认保存」。
 struct DocumentReviewSheet: View {
     let session: ReviewSession
-    var onBatchFinished: (([MedicalDocument]) -> Void)? = nil
     var onSingleFinished: (() -> Void)? = nil
 
     @Environment(\.modelContext) private var context
@@ -44,6 +43,7 @@ struct DocumentReviewSheet: View {
 
     @State private var currentIndex: Int
     @State private var deletedIDs = Set<UUID>()
+    @State private var closingAfterDeletingCurrent = false
     @State private var analyzing = false
     @State private var candidates: [ParsedCandidate] = []
     @State private var showIgnored = false
@@ -66,10 +66,8 @@ struct DocumentReviewSheet: View {
     }
 
     init(session: ReviewSession,
-         onBatchFinished: (([MedicalDocument]) -> Void)? = nil,
          onSingleFinished: (() -> Void)? = nil) {
         self.session = session
-        self.onBatchFinished = onBatchFinished
         self.onSingleFinished = onSingleFinished
         let mid: UUID = (session.docs.first?.member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
@@ -580,6 +578,9 @@ struct DocumentReviewSheet: View {
                     maybeAutoRunAI()
                 }
             }
+            .onDisappear {
+                saveDraftsOnDisappear()
+            }
         }
     }
 
@@ -736,6 +737,7 @@ struct DocumentReviewSheet: View {
         confirmError = nil
         newlyAddedIndex = nil
         showIgnored = false
+        showNormalObs = false
     }
 
     private func saveDrafts() -> Bool {
@@ -743,6 +745,14 @@ struct DocumentReviewSheet: View {
         return Persistence.perform(context) {
             try ArchiveRepository(context: context).saveCandidateDrafts(candidates, on: currentDoc)
         }
+    }
+
+    /// 手势下拉关闭弹窗时也保存未收起的编辑草稿；若当前张刚被删除并正在关闭则直接跳过，避免访问已删除对象
+    private func saveDraftsOnDisappear() {
+        guard !closingAfterDeletingCurrent, session.docs.indices.contains(currentIndex) else { return }
+        let doc = session.docs[currentIndex]
+        guard !deletedIDs.contains(doc.id), doc.modelContext != nil else { return }
+        _ = saveDrafts()
     }
 
     private func setIgnored(_ idx: Int, _ ignored: Bool) {
@@ -828,16 +838,13 @@ struct DocumentReviewSheet: View {
             state.toastMessage = "已删除，继续核对第 \(nextIdx + 1) / \(session.docs.count) 张"
             return
         }
-        dismiss()
-        if session.isBatchImport {
-            let remaining = session.docs.filter { !deletedIDs.contains($0.id) && $0.encounter == nil }
-            if remaining.isEmpty {
-                state.toastMessage = "单据已删除"
-            } else {
-                onBatchFinished?(remaining)
-            }
+        closingAfterDeletingCurrent = true
+        let remaining = unfiledSessionDocs
+        if session.isBatchImport && !remaining.isEmpty {
+            finishBatchArchive(unfiled: remaining, deletedLastDoc: true)
         } else {
             state.toastMessage = "单据已删除"
+            dismiss()
         }
     }
 
@@ -861,11 +868,17 @@ struct DocumentReviewSheet: View {
             }
             return
         }
-        guard let member = unfiled.first?.member ?? currentDoc.member else {
+        finishBatchArchive(unfiled: unfiled, deletedLastDoc: false)
+    }
+
+    private func finishBatchArchive(unfiled: [MedicalDocument], deletedLastDoc: Bool) {
+        let repo = ArchiveRepository(context: context)
+        guard let member = unfiled.first?.member else {
             dismiss()
             return
         }
         let summary = repo.summarizeBatch(unfiled)
+        let prefix = deletedLastDoc ? "单据已删除，其余已核对单据" : "已确认并"
         switch archiveChoice {
         case .newEncounter:
             let draft = OrganizeDraft(
@@ -874,7 +887,7 @@ struct DocumentReviewSheet: View {
                 diagnosis: summary.diagnosis
             )
             if Persistence.perform(context, { _ = try repo.organize(documents: unfiled, member: member, draft: draft) }) {
-                state.toastMessage = "已确认并记为一次看病"
+                state.toastMessage = "\(prefix)记为一次看病"
                 state.selectedTab = .records
                 state.recordsSubTab = .encounters
                 state.recordsPath = []
@@ -882,14 +895,14 @@ struct DocumentReviewSheet: View {
             }
         case .existingEncounter(let encID):
             if Persistence.perform(context, { _ = try repo.organize(documents: unfiled, member: member, draft: OrganizeDraft(encounterID: encID)) }) {
-                state.toastMessage = "已确认并并入看病记录"
+                state.toastMessage = "\(prefix)并入看病记录"
                 state.selectedTab = .records
                 state.recordsSubTab = .encounters
                 state.recordsPath = []
                 dismiss()
             }
         case .leaveInInbox:
-            state.toastMessage = "已保存，留在待整理可随时归档"
+            state.toastMessage = deletedLastDoc ? "单据已删除，其余已核对单据留在待整理" : "已保存，留在待整理可随时归档"
             dismiss()
         }
     }

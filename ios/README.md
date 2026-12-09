@@ -111,6 +111,12 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   原件分享面板关闭后清理临时明文副本;多页合并 PDF 逐页 `autoreleasepool` 解码绘制降低峰值内存
 - [x] **v0.2.34 回归修复**:修复手动补「用药 / 诊断」时 `prioritizedIndices` 分段交集导致 `ForEach` ID 重复渲染两行的问题（各段严格互斥）;
   分享临时目录改由独立的 `shareTempDir` 跟踪（`ShareTempFileStore`），修复 SwiftUI 先清空 `sheet item` 再回调 `onDismiss` 导致临时明文副本未删除的问题，并在查看器 `onDisappear` 兜底清理
+- [x] **v0.2.35 全链路复查加固**:
+  - 归档表单修改日期/医院或事后编辑就诊日期/医院时，同步更新继承自单据/就诊的单据、指标、费用与用药日期及检验机构（保留单据独立填写的不同日期；并入已有看病时不覆盖单据原日期）;
+  - 修复从就诊详情点某项指标进入指标页后「‹ 全部指标」无法返回总览列表的问题;
+  - 核对页手势下滑关闭时在 `onDisappear` 兜底保存未收起的编辑草稿，切换下一张时重置正常指标折叠状态;
+  - 原件查看器分享复制任务可取消，关闭查看器时中断并清理临时明文副本；查看器跳转编辑页改用 `onDismiss` 接力替代固定延时;
+  - 移除删光单据时偶发弹出旧归档表单的 `onBatchFinished` 遗留链路与死状态
 - 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，93 项 Swift Testing 单元测试与 17 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 

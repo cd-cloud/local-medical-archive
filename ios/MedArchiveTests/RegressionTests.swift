@@ -572,6 +572,138 @@ struct RegressionTests {
         #expect(!FileManager.default.fileExists(atPath: written.directory.path))
     }
 
+    @Test func organizeWithCustomDateSyncsConfirmedRecordsAndDocument() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "测试成员")
+        context.insert(member)
+        let doc = MedicalDocument(member: member, title: "化验单", storedFileName: "a.pdf",
+                                  originalFileName: "a.pdf", mimeType: "application/pdf", sha256: UUID().uuidString)
+        doc.isReady = true
+        doc.createdAt = try #require(ArchiveRepository.parseISODate("2026-12-09"))
+        context.insert(doc)
+
+        let candidates = [
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.5, unit: "mmol/L"),
+            ParsedCandidate(kind: .expense, provider: "rules", amountYuan: "120.50"),
+            ParsedCandidate(kind: .medication, provider: "rules", name: "二甲双胍")
+        ]
+        try repo.saveCandidates(candidates, on: doc)
+        #expect(repo.confirmAll(on: doc).isEmpty)
+
+        let obsBefore = try #require(context.fetch(FetchDescriptor<ObservationRecord>()).first)
+        let expBefore = try #require(context.fetch(FetchDescriptor<ExpenseRecord>()).first)
+        let medBefore = try #require(context.fetch(FetchDescriptor<MedicationRecord>()).first)
+        #expect(obsBefore.observedAt.medicalDateString == "2026-12-09", "确认时单据无日期，先回退到导入日期")
+        #expect(expBefore.expenseDate == nil && medBefore.startDate == nil)
+
+        // 用户在「修改日期 / 医院后归档」表单中补上真实检查日期与医院
+        let enc = try repo.organize(documents: [doc], member: member, draft: OrganizeDraft(
+            date: ArchiveRepository.parseISODate("2026-11-20"), hospital: "北医三院"
+        ))
+        #expect(doc.documentDate?.medicalDateString == "2026-11-20")
+        #expect(doc.hospital == "北医三院")
+        #expect(obsBefore.encounter?.id == enc.id)
+        #expect(obsBefore.observedAt.medicalDateString == "2026-11-20")
+        #expect(obsBefore.hospitalOrLab == "北医三院")
+        #expect(expBefore.expenseDate?.medicalDateString == "2026-11-20")
+        #expect(medBefore.startDate?.medicalDateString == "2026-11-20")
+    }
+
+    @Test func organizeCorrectsMisreadOCRDateButPreservesOwnDateWhenMergingIntoExisting() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "测试成员")
+        context.insert(member)
+
+        // 场景 1：OCR 把 12-08 误读成 11-08，用户确认候选后在归档表单改正日期
+        let docA = MedicalDocument(member: member, title: "报告A", storedFileName: "a.jpg",
+                                   originalFileName: "a.jpg", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        docA.isReady = true
+        context.insert(docA)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-11-08"),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "血红蛋白", valueNumeric: 135, unit: "g/L")
+        ], on: docA)
+        #expect(repo.confirmAll(on: docA).isEmpty)
+        let obsA = try #require(context.fetch(FetchDescriptor<ObservationRecord>()).first)
+        #expect(obsA.observedAt.medicalDateString == "2026-11-08")
+
+        let enc = try repo.organize(documents: [docA], member: member, draft: OrganizeDraft(
+            date: ArchiveRepository.parseISODate("2026-12-08"), hospital: "协和医院"
+        ))
+        #expect(docA.documentDate?.medicalDateString == "2026-12-08")
+        #expect(obsA.observedAt.medicalDateString == "2026-12-08")
+        #expect(obsA.hospitalOrLab == "协和医院")
+
+        // 场景 2：把一张自己有独立日期的单据并入已有看病，保留单据与指标原日期
+        let docB = MedicalDocument(member: member, title: "报告B", storedFileName: "b.jpg",
+                                   originalFileName: "b.jpg", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        docB.isReady = true
+        context.insert(docB)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-10-01"),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "血小板", valueNumeric: 210, unit: "10^9/L")
+        ], on: docB)
+        #expect(repo.confirmAll(on: docB).isEmpty)
+        let obsB = try #require(context.fetch(FetchDescriptor<ObservationRecord>()).first { $0.id != obsA.id })
+        _ = try repo.organize(documents: [docB], member: member, draft: OrganizeDraft(encounterID: enc.id))
+        #expect(docB.documentDate?.medicalDateString == "2026-10-01")
+        #expect(obsB.observedAt.medicalDateString == "2026-10-01")
+    }
+
+    @Test func propagateEncounterMetadataUpdatesInheritedDatesOnly() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "测试成员")
+        context.insert(member)
+        let oldDate = try #require(ArchiveRepository.parseISODate("2026-12-01"))
+        let independentDate = try #require(ArchiveRepository.parseISODate("2026-11-15"))
+        let enc = Encounter(member: member, encounterDate: oldDate, hospital: "北医三院")
+        context.insert(enc)
+
+        let indicator = IndicatorDefinition(categoryName: "血液", canonicalName: "白细胞")
+        context.insert(indicator)
+        let docFollow = MedicalDocument(member: member, title: "同天化验", storedFileName: "f.pdf",
+                                        originalFileName: "f.pdf", mimeType: "application/pdf", sha256: UUID().uuidString)
+        docFollow.encounter = enc
+        docFollow.documentDate = oldDate
+        docFollow.hospital = "北医三院"
+        context.insert(docFollow)
+        let docIndep = MedicalDocument(member: member, title: "早前化验", storedFileName: "i.pdf",
+                                       originalFileName: "i.pdf", mimeType: "application/pdf", sha256: UUID().uuidString)
+        docIndep.encounter = enc
+        docIndep.documentDate = independentDate
+        context.insert(docIndep)
+
+        let obsFollow = ObservationRecord(member: member, indicator: indicator, observedAt: oldDate,
+                                          valueNumeric: 6.0, hospitalOrLab: "北医三院", document: docFollow, encounter: enc)
+        let obsIndep = ObservationRecord(member: member, indicator: indicator, observedAt: independentDate,
+                                         valueNumeric: 5.5, document: docIndep, encounter: enc)
+        let obsManual = ObservationRecord(member: member, indicator: indicator, observedAt: oldDate,
+                                          valueNumeric: 5.8, hospitalOrLab: "北医三院", encounter: enc)
+        context.insert(obsFollow)
+        context.insert(obsIndep)
+        context.insert(obsManual)
+        try context.save()
+
+        enc.encounterDate = ArchiveRepository.parseISODate("2026-12-05")
+        enc.hospital = "协和医院"
+        try repo.propagateEncounterMetadata(enc, previousDate: oldDate, previousHospital: "北医三院")
+
+        #expect(docFollow.documentDate?.medicalDateString == "2026-12-05")
+        #expect(docFollow.hospital == "协和医院")
+        #expect(obsFollow.observedAt.medicalDateString == "2026-12-05")
+        #expect(obsFollow.hospitalOrLab == "协和医院")
+        #expect(obsManual.observedAt.medicalDateString == "2026-12-05")
+        #expect(obsManual.hospitalOrLab == "协和医院")
+        #expect(docIndep.documentDate?.medicalDateString == "2026-11-15")
+        #expect(obsIndep.observedAt.medicalDateString == "2026-11-15")
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

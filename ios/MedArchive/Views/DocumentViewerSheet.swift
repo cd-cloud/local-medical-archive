@@ -12,6 +12,7 @@ struct DocumentViewerSheet: View {
     @State private var index: Int
     @State private var shareURL: URL?
     @State private var shareTempDir: URL?
+    @State private var shareTask: Task<Void, Never>?
 
     init(docs: [MedicalDocument], initialIndex: Int = 0, onEdit: ((MedicalDocument) -> Void)? = nil) {
         self.docs = docs
@@ -60,11 +61,8 @@ struct DocumentViewerSheet: View {
 
                         if let onEdit {
                             Button {
-                                let target = doc
+                                onEdit(doc)
                                 dismiss()
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                    onEdit(target)
-                                }
                             } label: {
                                 Image(systemName: "pencil")
                             }
@@ -81,14 +79,17 @@ struct DocumentViewerSheet: View {
                 ShareSheet(items: [url])
             }
             .onDisappear {
+                shareTask?.cancel()
+                shareTask = nil
                 cleanupShareTempFile()
             }
         }
     }
 
     /// 复制到独立临时子目录并恢复可读原文件名，避免把 `<sha256>.jpg` 直接发给医生或微信好友；
-    /// 分享面板关闭后立即删除临时明文副本，不在 tmp/ 残留病历文件。
+    /// 分享面板关闭后立即删除临时明文副本；若复制期间查看器已关闭则直接丢弃并清理，不弹过期面板。
     private func prepareShare(for doc: MedicalDocument) {
+        shareTask?.cancel()
         cleanupShareTempFile()
         let stored = doc.storedFileName
         let ext = (stored as NSString).pathExtension
@@ -97,11 +98,20 @@ struct DocumentViewerSheet: View {
             : (doc.originalFileName as NSString).deletingPathExtension
         let safeBase = base.replacingOccurrences(of: "/", with: "_")
         let fileName = ext.isEmpty ? safeBase : "\(safeBase).\(ext)"
-        Task { @MainActor in
+        shareTask = Task { @MainActor in
             let copied = await Task.detached(priority: .userInitiated) { () -> (fileURL: URL, directory: URL)? in
                 guard let data = DocumentStore().data(for: stored) else { return nil }
+                guard !Task.isCancelled else { return nil }
                 return try? ShareTempFileStore.write(data: data, fileName: fileName)
             }.value
+            guard !Task.isCancelled else {
+                if let copied {
+                    Task.detached(priority: .utility) {
+                        ShareTempFileStore.remove(directory: copied.directory)
+                    }
+                }
+                return
+            }
             if let copied {
                 shareTempDir = copied.directory
                 shareURL = copied.fileURL

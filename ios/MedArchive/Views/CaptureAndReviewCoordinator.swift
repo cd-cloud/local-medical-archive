@@ -42,14 +42,12 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var showImportPasswordAlert = false
 
     @State private var pendingCaptureAction: PendingCaptureAction?
-    @State private var pendingReviewDocs: [MedicalDocument] = []
     @State private var showManualEncounter = false
     @State private var showScanner = false
     @State private var showFileImporter = false
     @State private var showPhotoPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var reviewSession: ReviewSession?
-    @State private var organizeDocs: OrganizeRequest?
 
     func body(content: Content) -> some View {
         @Bindable var state = state
@@ -106,11 +104,6 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .sheet(isPresented: $showScanner, onDismiss: {
                 state.isScannerActive = false
-                if !pendingReviewDocs.isEmpty {
-                    let docs = pendingReviewDocs
-                    pendingReviewDocs = []
-                    openBatchReview(docs)
-                }
             }) {
                 DocumentScannerView(onFinish: { pages in
                     handleScannedPages(pages)
@@ -132,30 +125,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                 state.isCapturePickerActive = active
             }
             .sheet(item: $reviewSession) { session in
-                DocumentReviewSheet(
-                    session: session,
-                    onBatchFinished: { unfiled in
-                        guard !unfiled.isEmpty else { return }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            organizeDocs = OrganizeRequest(docs: unfiled, autoPresented: true)
-                        }
-                    }
-                )
-            }
-            .sheet(item: $organizeDocs) { req in
-                if let member = currentMember {
-                    OrganizeSheet(
-                        member: member, docs: req.docs,
-                        isAutoPresented: req.autoPresented,
-                        onDone: {
-                            organizeDocs = nil
-                            state.selectedTab = .records
-                            state.recordsSubTab = .encounters
-                            state.recordsPath = []
-                        },
-                        onCancel: { organizeDocs = nil }
-                    )
-                }
+                DocumentReviewSheet(session: session)
             }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingSheet(isInitial: true, onCreated: { m in
