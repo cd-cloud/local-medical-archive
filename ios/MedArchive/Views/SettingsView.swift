@@ -38,9 +38,9 @@ struct SettingsView: View {
                     Label("隐私锁", systemImage: "lock.shield")
                 }
 
-                if AppConfig.isDesktopBackupInteropEnabled {
+                if AppConfig.isLocalBackupEnabled || AppConfig.isDesktopBackupInteropEnabled {
                     NavigationLink(value: MoreDestination.backupSettings) {
-                        Label("备份与换机", systemImage: "externaldrive.badge.icloud")
+                        Label("备份与恢复", systemImage: "externaldrive.badge.icloud")
                     }
                 }
             }
@@ -71,7 +71,7 @@ struct SettingsView: View {
             } header: {
                 Text("示例档案与关于")
             } footer: {
-                Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。所有数据仅保存在当前 iPhone 本机，卸载 App 将同时删除全部档案，请谨慎操作。")
+                Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。数据保存在当前 iPhone 本机，卸载 App 会删除本机档案，建议定期通过「备份与恢复」导出加密备份包。")
             }
         }
         .appListBackground()
@@ -256,10 +256,12 @@ struct BackupSettingsView: View {
     private var isBusy: Bool { isExporting || isImporting }
 
     var body: some View {
+        @Bindable var state = state
         Form {
             Section {
-                SecureField("备份密码（建议填写，用于加密保护病历）", text: $backupPassword)
+                SecureField("备份密码（用于加密保护病历，请务必牢记）", text: $backupPassword)
                     .disabled(isBusy)
+                    .accessibilityIdentifier("backup_password_field")
                 Button {
                     if backupPassword.isEmpty {
                         showPlaintextWarning = true
@@ -268,7 +270,7 @@ struct BackupSettingsView: View {
                     }
                 } label: {
                     HStack {
-                        Text("导出备份包（AirDrop / 文件 / 电脑）")
+                        Text("导出加密备份包")
                         if isExporting {
                             Spacer()
                             ProgressView().controlSize(.small)
@@ -276,6 +278,7 @@ struct BackupSettingsView: View {
                     }
                 }
                 .disabled(isBusy)
+                .accessibilityIdentifier("export_backup_button")
                 if isExporting {
                     Text("正在本机加密打包病历与原始单据，请稍候…")
                         .font(.caption)
@@ -285,7 +288,7 @@ struct BackupSettingsView: View {
                     showImporter = true
                 } label: {
                     HStack {
-                        Text("从备份包导入（自动去重合并）")
+                        Text("从备份包恢复")
                         if isImporting {
                             Spacer()
                             ProgressView().controlSize(.small)
@@ -293,30 +296,38 @@ struct BackupSettingsView: View {
                     }
                 }
                 .disabled(isBusy)
+                .accessibilityIdentifier("import_backup_button")
                 if isImporting {
                     Text("正在后台解密并校验备份包，请稍候…")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
             } header: {
-                Text("导出与导入")
+                Text("本机备份与换机恢复")
             } footer: {
-                Text("备份包包含全部档案数据与原始单据，可通过 AirDrop 发送到电脑，或保存到「文件」App 换机迁移。填写密码后备份包会加密保护；不填密码任何人都能打开查看。")
+                Text("备份包包含全部家庭成员的档案数据与原始单据，在本机用密码加密（AES-256）。导出后选「存储到文件」即可保存到 iCloud 云盘或手机本地；换新手机后安装本 App，点这里选择备份包（或在「文件」中直接点开备份包）即可恢复。恢复会自动去重合并，不会覆盖现有记录。遗失密码将无法解密，请妥善保管。")
             }
         }
         .appListBackground()
-        .navigationTitle("备份与换机")
+        .navigationTitle("备份与恢复")
         .navigationBarTitleDisplayMode(.inline)
+        .toast($state.toastMessage)
         .alert("备份包将不加密", isPresented: $showPlaintextWarning) {
             Button("去设置密码", role: .cancel) {}
             Button("仍要明文导出", role: .destructive, action: performExport)
         } message: {
             Text("当前未设置备份密码，导出的文件可被直接解压查看全部病历原件与隐私信息。建议先填写备份密码再导出。")
         }
-        .sheet(item: $exportURL) { url in
+        .sheet(item: $exportURL, onDismiss: {
+            if let url = exportURL {
+                Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }
+            }
+        }) { url in
             ShareSheet(items: [url])
         }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.zip, .data]) { result in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [
+            UTType(exportedAs: "com.cdcloud.localmedicalarchive.backup"), .zip, .data
+        ]) { result in
             guard case .success(let url) = result else { return }
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }

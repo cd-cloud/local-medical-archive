@@ -869,6 +869,123 @@ struct RegressionTests {
         }
     }
 
+    @Test func updateDocumentMetadataFixesSingleDocumentAndInheritedRecords() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+        let doc = MedicalDocument(member: member, title: "化验单", storedFileName: "m.pdf",
+                                  originalFileName: "m.pdf", mimeType: "application/pdf", sha256: UUID().uuidString)
+        doc.isReady = true
+        context.insert(doc)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-11-08"),
+            ParsedCandidate(kind: .hospital, provider: "rules", hospital: "误读医院"),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.8, unit: "mmol/L"),
+            ParsedCandidate(kind: .expense, provider: "rules", amountYuan: "50.00")
+        ], on: doc)
+        #expect(repo.confirmAll(on: doc).isEmpty)
+        let obs = try #require(context.fetch(FetchDescriptor<ObservationRecord>()).first)
+        let exp = try #require(context.fetch(FetchDescriptor<ExpenseRecord>()).first)
+        #expect(obs.observedAt.medicalDateString == "2026-11-08" && obs.hospitalOrLab == "误读医院")
+
+        let corrected = try #require(ArchiveRepository.parseISODate("2026-12-08"))
+        try repo.updateDocumentMetadata(doc, date: corrected, hospital: "协和医院", kind: .labReport)
+
+        #expect(doc.documentDate?.medicalDateString == "2026-12-08")
+        #expect(doc.hospital == "协和医院")
+        #expect(obs.observedAt.medicalDateString == "2026-12-08" && obs.hospitalOrLab == "协和医院")
+        #expect(exp.expenseDate?.medicalDateString == "2026-12-08")
+        let cands = repo.candidates(of: doc)
+        #expect(cands.contains { $0.kind == .date && $0.dateString == "2026-12-08" })
+        #expect(cands.contains { $0.kind == .hospital && $0.hospital == "协和医院" })
+    }
+
+    @Test func mergeIndicatorAndAliasesUnifyCurvesWithoutResurrectingSeeds() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+
+        let canonical = try repo.findOrCreateIndicator(name: "糖化血红蛋白")
+        let hospitalVariant = try repo.findOrCreateIndicator(name: "某院糖化血红蛋白测定")
+        #expect(canonical.id != hospitalVariant.id, "特殊医院叫法未命中词典时会新建指标")
+
+        let d1 = try #require(ArchiveRepository.parseISODate("2025-06-01"))
+        let d2 = try #require(ArchiveRepository.parseISODate("2026-06-01"))
+        context.insert(ObservationRecord(member: member, indicator: canonical, observedAt: d1, valueNumeric: 6.2, unit: "%"))
+        context.insert(ObservationRecord(member: member, indicator: hospitalVariant, observedAt: d2, valueNumeric: 6.8, unit: "%"))
+        try context.save()
+
+        let moved = try repo.mergeIndicator(hospitalVariant, into: canonical)
+        #expect(moved == 1)
+        #expect(canonical.aliases.contains("某院糖化血红蛋白测定"))
+        // 今后再识别到该医院叫法，直接归入同一指标
+        let resolved = try repo.findOrCreateIndicator(name: "某院糖化血红蛋白测定")
+        #expect(resolved.id == canonical.id)
+
+        // 给「空腹血糖」添加别名并合并自建指标；已合并进别名的种子指标不会在下次启动时复活
+        let customGlu = try repo.findOrCreateIndicator(name: "血糖(某体检中心)")
+        let glu = try repo.findOrCreateIndicator(name: "空腹血糖")
+        let mergedByAlias = try repo.addIndicatorAlias("血糖(某体检中心)", to: glu)
+        #expect(mergedByAlias == 0)
+        #expect(try repo.findOrCreateIndicator(name: "血糖(某体检中心)").id == glu.id)
+
+        let myGlu = IndicatorDefinition(categoryName: "自定义", canonicalName: "我的血糖")
+        context.insert(myGlu)
+        try repo.mergeIndicator(glu, into: myGlu)
+        try repo.ensureSeedIndicators()
+        let all = try context.fetch(FetchDescriptor<IndicatorDefinition>())
+        #expect(!all.contains { $0.canonicalName == "空腹血糖" }, "已被合并为别名的种子指标不应复活")
+        #expect(try repo.findOrCreateIndicator(name: "空腹血糖").id == myGlu.id)
+        _ = customGlu
+    }
+
+    @Test func checkupComparisonHighlightsAbnormalChangesAndTextConclusions() throws {
+        let gluID = UUID(), wbcID = UUID(), altID = UUID(), thyroidID = UUID(), onlyPrevID = UUID()
+        let d2025 = try #require(ArchiveRepository.parseISODate("2025-05-10"))
+        let d2026 = try #require(ArchiveRepository.parseISODate("2026-05-12"))
+        func item(_ id: UUID, _ name: String, num: Double? = nil, text: String? = nil, unit: String? = nil,
+                  low: Double? = nil, high: Double? = nil, date: Date) -> CheckupSideSnapshot.Item {
+            .init(indicatorID: id, indicatorName: name, valueNumeric: num, valueText: text, unit: unit,
+                  referenceLow: low, referenceHigh: high, observedAt: date)
+        }
+
+        let prev = CheckupSideSnapshot(
+            encounterID: UUID(), date: d2025, hospital: "体检中心",
+            diagnosisText: nil, summaryText: "甲状腺结节 3mm，建议年度随访。",
+            items: [
+                item(gluID, "空腹血糖", num: 5.4, unit: "mmol/L", low: 3.9, high: 6.1, date: d2025),
+                item(wbcID, "白细胞计数", num: 5.5, unit: "10^9/L", low: 3.5, high: 9.5, date: d2025),
+                item(altID, "丙氨酸氨基转移酶", num: 55, unit: "U/L", low: 0, high: 40, date: d2025),
+                item(thyroidID, "甲状腺超声", text: "右叶结节 3mm", date: d2025),
+                item(onlyPrevID, "幽门螺杆菌", text: "阴性", date: d2025)
+            ]
+        )
+        let curr = CheckupSideSnapshot(
+            encounterID: UUID(), date: d2026, hospital: "体检中心",
+            diagnosisText: nil, summaryText: "甲状腺结节 5mm，建议半年复查。",
+            items: [
+                item(gluID, "空腹血糖", num: 7.2, unit: "mmol/L", low: 3.9, high: 6.1, date: d2026),
+                item(wbcID, "白细胞计数", num: 5.6, unit: "10^9/L", low: 3.5, high: 9.5, date: d2026),
+                item(altID, "丙氨酸氨基转移酶", num: 25, unit: "U/L", low: 0, high: 40, date: d2026),
+                item(thyroidID, "甲状腺超声", text: "右叶结节 5mm", date: d2026)
+            ]
+        )
+
+        let result = CheckupComparisonEngine.compare(previous: prev, current: curr)
+        #expect(result.stable.count == 1 && result.stable[0].name == "白细胞计数")
+        #expect(result.onlyPrevious.count == 1 && result.onlyPrevious[0].name == "幽门螺杆菌")
+        #expect(result.highlighted.count == 3)
+        #expect(result.highlighted.first?.name == "空腹血糖", "新出现异常的指标应排在最前")
+        #expect(result.highlighted.contains { $0.name == "甲状腺超声" && $0.deltaDescription == "结论有变化" })
+        #expect(result.highlighted.contains { $0.name == "丙氨酸氨基转移酶" && $0.changeKind == .resolvedAbnormal })
+        #expect(result.previousSummary?.contains("3mm") == true && result.currentSummary?.contains("5mm") == true)
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

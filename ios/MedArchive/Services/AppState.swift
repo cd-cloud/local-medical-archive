@@ -1,7 +1,7 @@
 import Foundation
 
 enum MoreDestination: Hashable {
-    case conditions, expenses, medications, aiOrganize, aiSettings, settings
+    case conditions, expenses, medications, checkupComparison, aiOrganize, aiSettings, settings
     case familyMembers, privacyAlerts, backupSettings, externalAIHandoffGuide
 }
 

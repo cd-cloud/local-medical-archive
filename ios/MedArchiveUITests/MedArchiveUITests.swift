@@ -169,12 +169,22 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["手动记一项"].waitForExistence(timeout: 3))
         app.buttons["看病"].tap()
 
-        // 3. 点「我的」进入分层设置：电脑端互通（备份与换机）暂不启用，隐私锁子页可正常进出
+        // 2b. 「我的 → 体检对比」入口可正常打开
+        app.buttons["tab_more"].tap()
+        app.buttons["体检对比"].tap()
+        XCTAssertTrue(app.navigationBars["体检对比"].waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["tab_records"].tap()
+
+        // 3. 点「我的」进入分层设置：本机加密「备份与恢复」与隐私锁子页可正常进出
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
         app.buttons["设置"].tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["备份与换机"].exists, "电脑端互通与 .lma-backup 备份换机当前版本暂不启用")
+        app.buttons["备份与恢复"].tap()
+        XCTAssertTrue(app.navigationBars["备份与恢复"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["export_backup_button"].exists && app.buttons["import_backup_button"].exists)
+        app.buttons["BackButton"].tap()
         app.buttons["隐私锁"].tap()
         XCTAssertTrue(app.navigationBars["隐私锁"].waitForExistence(timeout: 3))
         app.buttons["BackButton"].tap()
@@ -544,6 +554,15 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["全部指标（4 项）"].waitForExistence(timeout: 3),
                       "从就诊详情进入指标页后，点「‹ 全部指标」必须能切回总览列表")
 
+        // 2b. 指标趋势页可打开「合并/别名」统一不同医院叫法
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH '肌酐'")).firstMatch.tap()
+        let manageInd = app.buttons["合并/别名"]
+        XCTAssertTrue(manageInd.waitForExistence(timeout: 3))
+        manageInd.tap()
+        XCTAssertTrue(app.navigationBars["合并与别名"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.textFields["indicator_alias_input"].exists)
+        app.buttons["完成"].tap()
+
         // 3. 就诊详情原始单据区顶部展示类型汇总标签，点单据直接打开查看器，再经 onDismiss 接力打开编辑页
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
@@ -556,6 +575,8 @@ final class MedArchiveUITests: XCTestCase {
         let shareBtn = app.buttons["share_original_doc"]
         XCTAssertTrue(shareBtn.waitForExistence(timeout: 3), "归档单据点开应直接进入原件查看器")
         app.buttons["edit_from_viewer"].tap()
+        XCTAssertTrue(app.buttons["核对识别内容（指标 / 费用等）"].waitForExistence(timeout: 2))
+        app.buttons["核对识别内容（指标 / 费用等）"].tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 4),
                       "查看器关闭后应稳定接力打开核对编辑页")
 
@@ -671,12 +692,13 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["save_encounter_nav"].tap()
         XCTAssertTrue(app.navigationBars["记一次看病"].waitForNonExistence(timeout: 3))
 
-        // 「我的」页应直接显示 1 种在服药与 ¥86.50 年度费用
+        // 「我的」页显示 ¥86.50 年度费用；看病详情页显示刚记录的用药「阿莫西林」
         app.buttons["tab_more"].tap()
-        XCTAssertTrue(app.staticTexts["1 种在服"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["¥86.50"].exists)
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '在服药清单'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["阿莫西林"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["¥86.50"].waitForExistence(timeout: 3))
+        app.buttons["tab_records"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '门诊'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["用药记录(1)"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["阿莫西林"].exists)
     }
 
     private func replaceText(_ text: String, in field: XCUIElement, app: XCUIApplication) {

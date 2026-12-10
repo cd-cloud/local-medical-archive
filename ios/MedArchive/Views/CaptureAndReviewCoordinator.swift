@@ -287,7 +287,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func handleIncomingBackupIfNeeded() {
-        guard AppConfig.isDesktopBackupInteropEnabled,
+        guard AppConfig.isLocalBackupEnabled || AppConfig.isDesktopBackupInteropEnabled,
               let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
         state.pendingBackupURL = nil
         let accessing = url.startAccessingSecurityScopedResource()

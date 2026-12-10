@@ -13,6 +13,7 @@ struct DocumentViewerSheet: View {
     @State private var shareURL: URL?
     @State private var shareTempDir: URL?
     @State private var shareTask: Task<Void, Never>?
+    @State private var showMetaEdit = false
 
     init(docs: [MedicalDocument], initialIndex: Int = 0, onEdit: ((MedicalDocument) -> Void)? = nil) {
         self.docs = docs
@@ -59,16 +60,25 @@ struct DocumentViewerSheet: View {
                         .accessibilityLabel("分享原件")
                         .accessibilityIdentifier("share_original_doc")
 
-                        if let onEdit {
+                        Menu {
                             Button {
-                                onEdit(doc)
-                                dismiss()
+                                showMetaEdit = true
                             } label: {
-                                Image(systemName: "pencil")
+                                Label("修改单据日期 / 医院 / 类型", systemImage: "calendar.badge.clock")
                             }
-                            .accessibilityLabel("核对或编辑")
-                            .accessibilityIdentifier("edit_from_viewer")
+                            if let onEdit {
+                                Button {
+                                    onEdit(doc)
+                                    dismiss()
+                                } label: {
+                                    Label("核对识别内容（指标 / 费用等）", systemImage: "checklist")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "pencil")
                         }
+                        .accessibilityLabel("核对或编辑")
+                        .accessibilityIdentifier("edit_from_viewer")
                     }
                 }
             }
@@ -77,6 +87,11 @@ struct DocumentViewerSheet: View {
                 cleanupShareTempFile()
             }) { url in
                 ShareSheet(items: [url])
+            }
+            .sheet(isPresented: $showMetaEdit) {
+                if let doc = currentDoc {
+                    DocumentMetaEditSheet(doc: doc) { showMetaEdit = false }
+                }
             }
             .onDisappear {
                 shareTask?.cancel()
@@ -148,6 +163,72 @@ nonisolated enum ShareTempFileStore {
     static func remove(directory: URL?) {
         guard let directory else { return }
         try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+/// 单独修改某一张单据的日期、医院与类型，不影响同一次看病里的其他单据
+struct DocumentMetaEditSheet: View {
+    let doc: MedicalDocument
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @State private var hasDate: Bool
+    @State private var date: Date
+    @State private var hospital: String
+    @State private var kind: DocumentKind
+    @State private var saved = false
+
+    init(doc: MedicalDocument, onDone: @escaping () -> Void) {
+        self.doc = doc
+        self.onDone = onDone
+        _hasDate = State(initialValue: doc.documentDate != nil)
+        _date = State(initialValue: doc.documentDate ?? Date())
+        _hospital = State(initialValue: doc.hospital ?? "")
+        _kind = State(initialValue: doc.kind ?? .other)
+    }
+
+    var body: some View {
+        @Bindable var state = state
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("已知单据日期", isOn: $hasDate)
+                    if hasDate {
+                        DatePicker("单据日期", selection: $date, displayedComponents: .date)
+                    }
+                    TextField("医院或机构名称", text: $hospital)
+                    Picker("单据类型", selection: $kind) {
+                        ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
+                    }
+                } footer: {
+                    Text("仅修改这一张单据；从这张单据提取且未单独改过日期的指标和费用会一并同步。")
+                }
+            }
+            .appListBackground()
+            .navigationTitle("修改单据信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        guard !saved else { return }
+                        let ok = Persistence.perform(context) {
+                            try ArchiveRepository(context: context).updateDocumentMetadata(
+                                doc, date: hasDate ? date : nil, hospital: hospital, kind: kind
+                            )
+                        }
+                        if ok {
+                            saved = true
+                            state.toastMessage = "单据信息已更新"
+                            onDone()
+                        }
+                    }
+                    .disabled(saved)
+                    .accessibilityIdentifier("save_doc_meta_button")
+                }
+            }
+            .toast($state.toastMessage)
+        }
     }
 }
 

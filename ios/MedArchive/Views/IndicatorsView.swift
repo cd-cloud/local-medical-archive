@@ -11,6 +11,7 @@ struct IndicatorsView: View {
     @Query private var allObservations: [ObservationRecord]
     @State private var showEntry = false
     @State private var editingObs: ObservationRecord?
+    @State private var managingIndicator: IndicatorDefinition?
 
     init(member: FamilyMember?, initialIndicatorID: UUID? = nil) {
         self.member = member
@@ -132,7 +133,11 @@ struct IndicatorsView: View {
                     }
 
                     if let ind = selected {
-                        SectionCard(title: "\(ind.canonicalName) 趋势") {
+                        SectionCard(
+                            title: "\(ind.canonicalName) 趋势",
+                            actionTitle: "合并/别名",
+                            onAction: { managingIndicator = ind }
+                        ) {
                             if unitGroups.count > 1 {
                                 Label("不同单位的结果已分开展示，未做自动换算。", systemImage: "exclamationmark.triangle.fill")
                                     .font(.caption)
@@ -223,6 +228,17 @@ struct IndicatorsView: View {
         }
         .sheet(item: $editingObs) { obs in
             ObservationEditSheet(obs: obs) { editingObs = nil }
+        }
+        .sheet(item: $managingIndicator) { ind in
+            IndicatorManageSheet(
+                source: ind,
+                otherIndicators: memberIndicators.filter { $0.id != ind.id },
+                onMerged: { target in
+                    state.selectedIndicatorID = target.id
+                    managingIndicator = nil
+                },
+                onDone: { managingIndicator = nil }
+            )
         }
     }
 
@@ -456,6 +472,108 @@ private struct IndicatorUnitChart: View {
             }
             .chartXSelection(value: $selectedDate)
             .frame(height: 210)
+        }
+    }
+}
+
+/// 统一不同医院对同一项指标的叫法：合并重复指标曲线，或为当前指标添加别名
+struct IndicatorManageSheet: View {
+    let source: IndicatorDefinition
+    let otherIndicators: [IndicatorDefinition]
+    var onMerged: (IndicatorDefinition) -> Void
+    var onDone: () -> Void
+
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @State private var aliasInput = ""
+    @State private var inlineError: String?
+    @State private var pendingTarget: IndicatorDefinition?
+
+    var body: some View {
+        @Bindable var state = state
+        NavigationStack {
+            Form {
+                if !source.aliases.isEmpty {
+                    Section("当前已识别的其他叫法") {
+                        Text(source.aliases.joined(separator: "、"))
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                }
+
+                Section {
+                    TextField("输入其他医院报告上的名称（如 HbA1c）", text: $aliasInput)
+                        .accessibilityIdentifier("indicator_alias_input")
+                    if let inlineError {
+                        Text(inlineError).font(.caption).foregroundStyle(.red)
+                    }
+                    Button("添加别名") {
+                        do {
+                            let moved = try ArchiveRepository(context: context).addIndicatorAlias(aliasInput, to: source)
+                            state.toastMessage = moved > 0
+                                ? "已合并同名指标（迁移 \(moved) 条记录），今后会自动归入本曲线"
+                                : "别名已添加，今后识别到该名称会自动归入本曲线"
+                            aliasInput = ""
+                            inlineError = nil
+                        } catch {
+                            inlineError = error.localizedDescription
+                        }
+                    }
+                    .disabled(aliasInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("add_indicator_alias_button")
+                } header: {
+                    Text("添加别名")
+                } footer: {
+                    Text("添加后，今后拍照识别到这种写法会自动归入「\(source.canonicalName)」；若已存在同名指标会自动合并。")
+                }
+
+                if !otherIndicators.isEmpty {
+                    Section {
+                        ForEach(otherIndicators) { target in
+                            Button {
+                                pendingTarget = target
+                            } label: {
+                                HStack {
+                                    Text(target.canonicalName).foregroundStyle(AppTheme.ink)
+                                    Spacer()
+                                    Image(systemName: "arrow.triangle.merge").foregroundStyle(AppTheme.primary)
+                                }
+                            }
+                            .accessibilityIdentifier("merge_indicator_target_\(target.id.uuidString)")
+                        }
+                    } header: {
+                        Text("或把「\(source.canonicalName)」合并到另一个指标")
+                    } footer: {
+                        Text("适用于同一项检查被识别成了两个指标：合并后所有历史记录会归入所选指标，当前名称会保留为别名。")
+                    }
+                }
+            }
+            .appListBackground()
+            .navigationTitle("合并与别名")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成", action: onDone) }
+            }
+            .toast($state.toastMessage)
+            .alert("合并指标", isPresented: Binding(
+                get: { pendingTarget != nil },
+                set: { if !$0 { pendingTarget = nil } }
+            )) {
+                Button("取消", role: .cancel) { pendingTarget = nil }
+                if let target = pendingTarget {
+                    Button("合并到「\(target.canonicalName)」") {
+                        let ok = Persistence.perform(context) {
+                            let moved = try ArchiveRepository(context: context).mergeIndicator(source, into: target)
+                            state.toastMessage = "已合并到「\(target.canonicalName)」（迁移 \(moved) 条记录）"
+                        }
+                        if ok { onMerged(target) }
+                    }
+                }
+            } message: {
+                if let target = pendingTarget {
+                    Text("「\(source.canonicalName)」的全部检测记录将并入「\(target.canonicalName)」，此操作不可撤销。")
+                }
+            }
         }
     }
 }

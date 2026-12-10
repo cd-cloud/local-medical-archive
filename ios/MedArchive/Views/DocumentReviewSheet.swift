@@ -58,6 +58,7 @@ struct DocumentReviewSheet: View {
     @State private var showNormalObs = false
     @State private var archiveChoice: ArchiveTarget = .newEncounter
     @State private var showCustomOrganize = false
+    @State private var showDocMetaEdit = false
 
     enum ArchiveTarget: Hashable {
         case newEncounter
@@ -546,6 +547,11 @@ struct DocumentReviewSheet: View {
             .sheet(item: $previewTab) { tab in
                 DocumentComparePreview(doc: doc, initialTab: tab)
             }
+            .sheet(isPresented: $showDocMetaEdit, onDismiss: {
+                loadCandidatesForCurrent()
+            }) {
+                DocumentMetaEditSheet(doc: currentDoc) { showDocMetaEdit = false }
+            }
             .sheet(isPresented: $showCustomOrganize) {
                 if let member = unfiledSessionDocs.first?.member ?? currentDoc.member {
                     OrganizeSheet(
@@ -613,7 +619,9 @@ struct DocumentReviewSheet: View {
                 case .expense:
                     state.toastMessage = "已记入档案，可在「我的 → 费用与报销」中修改"
                 case .medication:
-                    state.toastMessage = "已记入用药记录，可在「在服药清单」或就诊详情中查看"
+                    state.toastMessage = "已记入用药记录，可在对应看病记录中查看"
+                case .date, .hospital, .documentType:
+                    showDocMetaEdit = true
                 default:
                     state.toastMessage = "已确认保存"
                 }

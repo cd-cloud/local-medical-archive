@@ -1,7 +1,7 @@
 # 就诊档案 iOS 独立版(MedArchive)
 
 纯本地(On-Device First)原生 iOS 客户端:**不依赖电脑或服务器**,拍照识别、原件存储、
-指标趋势、费用报销与检索全部在 iPhone 本地完成。电脑端互通与 `.lma-backup` 备份换机当前版本暂不启用（`AppConfig.isDesktopBackupInteropEnabled = false`），作为后续版本可选附加能力上线。
+指标趋势、费用报销、体检对比与加密备份全部在 iPhone 本地完成。支持在「设置 → 备份与恢复」导出密码加密的 `.lma-backup` 备份包到「文件 / iCloud 云盘」用于防丢与换机恢复；电脑端互通（`AppConfig.isDesktopBackupInteropEnabled`）作为后续版本可选附加能力。
 
 > 本系统仅用于个人医疗资料整理、检索与展示,不提供诊断、治疗或用药建议。
 
@@ -76,9 +76,9 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   电子票据与处方药费金额 + 处方药品/剂量/频次/疗程提取;超长微信截图自动分片识别
 - [x] **iOS Share Extension(`MedArchiveShare`)**:微信/相册/文件直接「分享 → 存入就诊档案」,高清照片流式降采样、大 PDF 流式拷贝,
   部分格式不支持时明确提示成功/失败数量;打开主 App 解锁后自动识别并弹出校对页（损坏元数据自动清理，不重复报错）
-- [ ] **电脑端互通与备份换机（后续版本上线，当前已关闭）**:底层已实现零依赖 ZIP 读写器（单文件 256MB / 总体 1GB / 200 倍压缩比上限防 ZIP 炸弹）+
-  10 万轮 SHA-256 拉伸 + HKDF-SHA256 + AES-256-GCM 的 `.lma-backup` 编解码与单元测试；当前版本由 `AppConfig.isDesktopBackupInteropEnabled = false`
-  统一关闭「备份与换机」设置入口、`.lma-backup` 文件关联及外部 URL 导入，后续版本开启开关并恢复 `Info.plist` 文件类型声明即可上线
+- [x] **纯手机本地加密备份与恢复（`AppConfig.isLocalBackupEnabled`）**:零依赖 ZIP 读写器（单文件 256MB / 总体 1GB / 200 倍压缩比上限防 ZIP 炸弹）+
+  10 万轮 SHA-256 拉伸 + HKDF-SHA256 + AES-256-GCM 的 `.lma-backup` 编解码；支持导出至「文件 / iCloud 云盘」、从「文件」直接点开备份包恢复（幂等去重合并）
+- [ ] **电脑端互通（后续版本可选附加能力）**:`AppConfig.isDesktopBackupInteropEnabled = false`
 - [x] **可选 AI 识别与整理**:自填 OpenAI 兼容 API Key(存 Keychain)单张/自动提取与批量整理已归档就诊(写入前可展开逐项核对拟写入明细),
   覆盖类型/日期/医院/诊断/指标/用药/费用;公网端点强制 HTTPS、禁止跨源重定向与磁盘缓存,发送前自动本机脱敏,指标匹配按单位区分同名缩写;
   未配置 API 时核对页优先引导配置 API,免 API Key「AI App 脱敏接力」作为实验功能收在 AI 设置高级区(界面仅展示脱敏后的单据文字供核对，复制/分享时自动拼接提取格式说明)
@@ -140,7 +140,12 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - 「原始单据」区顶部新增类型汇总胶囊（图标 + 类型 + 份数，如「检验报告 2 · 医嘱/处方 1 · 发票/费用清单 1」）;
   - 每份单据行展示缩略图与彩色类型徽标；`DocumentThumbnail` 新增 PDF 首页缩略图渲染与多页「N 页」角标;
   - 单据超过 3 份且跨多个大类时，按「检验检查 / 病历与处方 / 费用票据 / 其他单据」分组展示
-- 2026-12-10 本机验证（Xcode 27.2，iPhone 17 模拟器）：100 项 Swift Testing 单元测试与 20 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 200 通过。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.42 聚焦单据核心链路：本地加密备份、体检对比、指标合并与单据信息修改**:
+  - 开放纯手机本地加密「备份与恢复」（导出 `.lma-backup` 至文件/iCloud 云盘，支持从文件直接点开恢复，分享后自动清理临时备份文件）；下架独立「在服药清单」入口（处方用药仍保留在各次看病详情中）;
+  - 单张单据可单独修改日期、医院与类型（原图查看器右上角铅笔菜单，或核对页点按已确认的日期/医院/类型行），自动同步继承自该单据的指标/费用日期与机构;
+  - 指标趋势页新增「合并/别名」：可把被识别成两个名称的同一项检查合并为一条曲线，或添加各医院特殊叫法作为别名（今后识别自动归入同一指标，已合并的种子指标不会复活）;
+  - 新增「体检对比」（我的 → 健康工具，以及体检详情页「··· → 与既往体检对比」）：自动对齐两次体检的指标与结论摘要，新出现异常、已恢复正常与文字结论变化置顶，稳定项默认折叠
+- 2026-12-10 本机验证（Xcode 27.2，iPhone 17 模拟器）：103 项 Swift Testing 单元测试与 20 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 200 通过。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

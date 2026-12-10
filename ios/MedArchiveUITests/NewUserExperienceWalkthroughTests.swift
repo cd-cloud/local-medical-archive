@@ -127,15 +127,8 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 5))
         shot(app, "20-我的")
 
-        // 在服药清单（含脱离就诊直接添加）
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '在服药清单'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["在服药清单"].waitForExistence(timeout: 5))
-        shot(app, "20b-在服药清单")
-        app.buttons["add_medication_button"].tap()
-        XCTAssertTrue(app.navigationBars["记一种用药"].waitForExistence(timeout: 5))
-        shot(app, "20c-直接添加长期用药")
-        app.buttons["取消"].tap()
-        app.navigationBars.buttons["我的"].tap()
+        // 独立「在服药清单」已下架，聚焦单据收集与看病记录；处方用药仍在对应看病详情中展示
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '在服药清单'")).firstMatch.exists)
 
         // 疾病档案 + 疾病详情
         app.buttons["疾病档案"].tap()

@@ -58,6 +58,14 @@ struct ArchiveRepository {
                 }
                 continue
             }
+            // 若该标准名已被用户合并为其他指标的别名，则补全到合并目标上，不再重新创建导致曲线再次分裂
+            if let mergedTarget = existing.first(where: { $0.aliases.contains(where: { $0.lowercased() == key }) }) {
+                let mergedAliases = Array(Set(mergedTarget.aliases + seed.aliases)).sorted()
+                let mergedUnits = Array(Set(mergedTarget.commonUnits + seed.units)).sorted()
+                if mergedAliases != mergedTarget.aliases { mergedTarget.aliases = mergedAliases }
+                if mergedUnits != mergedTarget.commonUnits { mergedTarget.commonUnits = mergedUnits }
+                continue
+            }
             context.insert(IndicatorDefinition(
                 categoryName: seed.category, canonicalName: seed.canonical,
                 aliases: seed.aliases, commonUnits: seed.units, loinc: seed.loinc
@@ -77,6 +85,10 @@ struct ArchiveRepository {
             if !exact.isActive { exact.isActive = true }
             return exact
         }
+        // 完整别名优先精确命中（含用户手动合并/添加的各医院特殊叫法），再按分词模糊匹配
+        if let aliasExact = all.first(where: { $0.isActive && $0.aliases.contains(where: { $0.lowercased() == folded }) }) {
+            return aliasExact
+        }
         let tokens = name.replacingOccurrences(of: "(", with: " ")
             .replacingOccurrences(of: ")", with: " ")
             .split(whereSeparator: \.isWhitespace)
@@ -90,6 +102,52 @@ struct ArchiveRepository {
         let created = IndicatorDefinition(categoryName: "未分类", canonicalName: name)
         context.insert(created)
         return created
+    }
+
+    /// 将重复/别名指标 source 合并进 target：迁移全部检测记录，并把 source 的名称与别名收录进 target，
+    /// 以后识别到其他医院写法时会自动归入同一条趋势曲线。
+    @discardableResult
+    func mergeIndicator(_ source: IndicatorDefinition, into target: IndicatorDefinition) throws -> Int {
+        guard source.id != target.id else { return 0 }
+        let sourceID = source.id
+        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
+        var moved = 0
+        for obs in observations where obs.indicator?.id == sourceID {
+            obs.indicator = target
+            moved += 1
+        }
+        let newAliases = [source.canonicalName] + source.aliases
+        let existingFolded = Set((target.aliases + [target.canonicalName]).map { $0.lowercased() })
+        for alias in newAliases {
+            let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !existingFolded.contains(trimmed.lowercased()) else { continue }
+            target.aliases.append(trimmed)
+        }
+        target.aliases.sort()
+        target.commonUnits = Array(Set(target.commonUnits + source.commonUnits)).sorted()
+        if target.loinc == nil { target.loinc = source.loinc }
+        context.delete(source)
+        try Persistence.commit(context)
+        return moved
+    }
+
+    /// 给指标添加一个其他医院的叫法；若已有同名指标存在，则自动把它合并进来并返回迁移的记录数
+    @discardableResult
+    func addIndicatorAlias(_ rawAlias: String, to target: IndicatorDefinition) throws -> Int {
+        let alias = rawAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !alias.isEmpty else { throw RepositoryError.invalidInput("请输入其他医院使用的指标名称") }
+        let folded = alias.lowercased()
+        if target.canonicalName.lowercased() == folded || target.aliases.contains(where: { $0.lowercased() == folded }) {
+            throw RepositoryError.invalidInput("该名称已经是「\(target.canonicalName)」的名称或别名")
+        }
+        let all = try context.fetch(FetchDescriptor<IndicatorDefinition>())
+        if let existing = all.first(where: { $0.id != target.id && $0.canonicalName.lowercased() == folded }) {
+            return try mergeIndicator(existing, into: target)
+        }
+        target.aliases.append(alias)
+        target.aliases.sort()
+        try Persistence.commit(context)
+        return 0
     }
 
     func findOrCreateCondition(name rawName: String) throws -> ConditionTag {

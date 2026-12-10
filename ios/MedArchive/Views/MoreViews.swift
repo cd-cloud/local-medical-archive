@@ -7,7 +7,6 @@ struct MoreView: View {
     @Environment(AppState.self) private var state
     @Query private var encounterExpenses: [ExpenseRecord]
     @Query private var documentExpenses: [ExpenseRecord]
-    @Query private var activeMedications: [MedicationRecord]
     @State private var showGuide = false
     @State private var showReplayIntro = false
     @State private var pendingReplayIntro = false
@@ -20,9 +19,6 @@ struct MoreView: View {
         })
         _documentExpenses = Query(filter: #Predicate<ExpenseRecord> {
             $0.isConfirmed && $0.document?.member?.id == mid
-        })
-        _activeMedications = Query(filter: #Predicate<MedicationRecord> {
-            $0.isConfirmed && $0.isActive && $0.member?.id == mid
         })
     }
 
@@ -68,16 +64,8 @@ struct MoreView: View {
             }
 
             Section("健康工具") {
-                NavigationLink(value: MoreDestination.medications) {
-                    HStack {
-                        Label("在服药清单", systemImage: "pills")
-                        Spacer()
-                        if !activeMedications.isEmpty {
-                            Text("\(activeMedications.count) 种在服")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.secondary)
-                        }
-                    }
+                NavigationLink(value: MoreDestination.checkupComparison) {
+                    Label("体检对比", systemImage: "arrow.left.arrow.right")
                 }
                 NavigationLink(value: MoreDestination.expenses) {
                     HStack {

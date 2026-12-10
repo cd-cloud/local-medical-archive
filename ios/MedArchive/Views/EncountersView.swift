@@ -267,6 +267,13 @@ struct EncounterDetailView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if encounter.kind == .checkup {
+                        NavigationLink {
+                            CheckupComparisonView(member: encounter.member, initialCurrentID: encounter.id)
+                        } label: {
+                            Label("与既往体检对比", systemImage: "arrow.left.arrow.right")
+                        }
+                    }
                     Button { showEdit = true } label: {
                         Label("编辑就诊信息", systemImage: "pencil")
                     }
@@ -737,7 +744,7 @@ struct EncounterEditSheet: View {
         } header: {
             Text("费用与用药（可选）")
         } footer: {
-            Text("不填可留空；保存后会自动计入费用汇总与在服药清单。")
+            Text("不填可留空；保存后会自动计入这次看病的费用汇总与用药记录。")
         }
     }
 

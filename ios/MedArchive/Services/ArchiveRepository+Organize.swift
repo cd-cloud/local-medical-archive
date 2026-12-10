@@ -307,8 +307,57 @@ extension ArchiveRepository {
         }
     }
 
+    /// 单独修改某一张单据的日期、医院或类型：同步更新候选快照，并联动仍沿用该单据原日期/医院的指标、费用与用药
+    func updateDocumentMetadata(_ doc: MedicalDocument, date: Date?, hospital: String?, kind: DocumentKind?) throws {
+        let previousDate = doc.documentDate
+        let previousHospital = doc.hospital
+        let previousEffectiveDate = previousDate ?? doc.createdAt
+        let cleanedHospital = hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+
+        doc.documentDate = date
+        doc.hospital = cleanedHospital
+        if let kind { doc.kind = kind }
+        Self.refreshAutoTitleIfGeneric(doc)
+
+        // 同步候选中的日期/医院/类型，避免下次打开核对页仍显示旧的误读内容
+        var list = candidates(of: doc)
+        for idx in list.indices {
+            switch list[idx].kind {
+            case .date:
+                if let date { list[idx].dateString = date.medicalDateString }
+            case .hospital:
+                if let cleanedHospital { list[idx].hospital = cleanedHospital }
+            case .documentType:
+                if let kind { list[idx].documentType = kind.rawValue }
+            default:
+                break
+            }
+        }
+        if !list.isEmpty {
+            doc.candidatesData = try JSONEncoder().encode(list)
+        }
+
+        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
+        let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        syncDocumentRecordsMetadata(
+            docID: doc.id,
+            previousDate: previousDate,
+            previousEffectiveDate: previousEffectiveDate,
+            previousHospital: previousHospital,
+            newDate: date,
+            newHospital: cleanedHospital,
+            member: nil,
+            encounter: nil,
+            observations: observations,
+            expenses: expenses,
+            meds: meds
+        )
+        try Persistence.commit(context)
+    }
+
     /// 候选确认时指标/费用/用药的日期与医院继承自单据；归档或改期时只同步仍与单据原值一致的记录
-    private func syncDocumentRecordsMetadata(
+    func syncDocumentRecordsMetadata(
         docID: UUID,
         previousDate: Date?,
         previousEffectiveDate: Date,

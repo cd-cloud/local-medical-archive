@@ -41,13 +41,14 @@ struct RootTabView: View {
                             case .conditions: ConditionsView(member: currentMember)
                             case .expenses: ExpensesView(member: currentMember)
                             case .medications: MedicationsView(member: currentMember)
+                            case .checkupComparison: CheckupComparisonView(member: currentMember)
                             case .aiOrganize: AIBatchOrganizeView(member: currentMember)
                             case .aiSettings: AISettingsPage()
                             case .settings: SettingsView()
                             case .familyMembers: FamilyMembersSettingsView()
                             case .privacyAlerts: PrivacyAndAlertsSettingsView()
                             case .backupSettings:
-                                if AppConfig.isDesktopBackupInteropEnabled {
+                                if AppConfig.isLocalBackupEnabled || AppConfig.isDesktopBackupInteropEnabled {
                                     BackupSettingsView()
                                 }
                             case .externalAIHandoffGuide: ExternalAIHandoffGuideView()

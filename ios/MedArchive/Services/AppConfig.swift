@@ -3,7 +3,9 @@ import Foundation
 /// 主 App 与共享服务统一配置常量与线程安全日期格式化工具。
 enum AppConfig {
     static let appGroupID = "group.com.cdcloud.localmedicalarchive"
-    /// 电脑端互通与 .lma-backup 备份换机：当前版本暂不启用，后续版本开启（底层编解码与单元测试保留）
+    /// 纯手机本地加密备份与恢复（导出到「文件」/ iCloud 云盘，换新手机后导入恢复）
+    static let isLocalBackupEnabled = true
+    /// 电脑端互通：后续版本作为可选附加能力开启
     static let isDesktopBackupInteropEnabled = false
 
     static let sourceCodeURL = URL(string: "https://github.com/cd-cloud/local-medical-archive")!
