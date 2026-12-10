@@ -512,6 +512,7 @@ struct EncounterEditSheet: View {
                             Menu {
                                 ForEach(mergeableEncounters.prefix(10)) { other in
                                     Button("\(other.encounterDate?.medicalDateString ?? "未定") \(other.hospital ?? "未知医院")") {
+                                        guard validateExtras() else { return }
                                         mergingSource = other
                                         showMergeConfirm = true
                                     }
@@ -562,7 +563,11 @@ struct EncounterEditSheet: View {
                 titleVisibility: .visible
             ) {
                 Button("合并到本次就诊", role: .destructive) {
-                    guard let source = mergingSource, let existing, saveFormFields(into: existing) else { return }
+                    guard let source = mergingSource, let existing else { return }
+                    guard saveFormFields(into: existing) else {
+                        showMergeConfirm = false
+                        return
+                    }
                     mergingSource = nil
                     do {
                         try ArchiveRepository(context: context).mergeEncounter(source: source, into: existing)
@@ -602,11 +607,11 @@ struct EncounterEditSheet: View {
                     .keyboardType(.decimalPad)
             }
 
-            ForEach($extras.medications) { $med in
+            ForEach(Array($extras.medications.enumerated()), id: \.element.id) { idx, $med in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         TextField("药品名称（如 阿莫西林胶囊）", text: $med.name)
-                            .accessibilityIdentifier("encounter_quick_med_name")
+                            .accessibilityIdentifier("encounter_quick_med_name_\(idx)")
                         Button {
                             extras.medications.removeAll { $0.id == med.id }
                         } label: {
@@ -650,19 +655,25 @@ struct EncounterEditSheet: View {
         guard Persistence.save(context) else { return }
     }
 
-    @discardableResult
-    private func saveFormFields(into enc: Encounter) -> Bool {
+    private func validateExtras() -> Bool {
         if let error = extras.validationError() {
             formError = error
             return false
         }
         formError = nil
+        return true
+    }
+
+    @discardableResult
+    private func saveFormFields(into enc: Encounter, insertIfNew: Bool = false) -> Bool {
+        guard validateExtras() else { return false }
         let previousDate = existing?.encounterDate
         let previousHospital = existing?.hospital
         let dateChanged = existing != nil &&
             (previousDate?.medicalDateString != (hasDate ? date : nil)?.medicalDateString || previousHospital != (hospital.isEmpty ? nil : hospital))
         let currentExtras = extras
         return Persistence.perform(context) {
+            if insertIfNew { context.insert(enc) }
             enc.encounterDate = hasDate ? date : nil
             enc.hospital = hospital.isEmpty ? nil : hospital
             enc.department = department.isEmpty ? nil : department
@@ -674,14 +685,14 @@ struct EncounterEditSheet: View {
                 try repo.propagateEncounterMetadata(enc, previousDate: previousDate, previousHospital: previousHospital)
             }
             try repo.attachManualExtras(currentExtras, to: enc, member: member)
+            try Persistence.commit(context)
         }
     }
 
     private func saveEncounter() {
-        guard !saved else { return }
+        guard !saved, validateExtras() else { return }
         let enc = existing ?? Encounter(member: member)
-        if existing == nil { context.insert(enc) }
-        guard saveFormFields(into: enc) else { return }
+        guard saveFormFields(into: enc, insertIfNew: existing == nil) else { return }
         saved = true
         onDone()
     }

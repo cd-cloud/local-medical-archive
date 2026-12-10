@@ -628,16 +628,37 @@ final class MedArchiveUITests: XCTestCase {
         manualBtn.tap()
         XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
 
-        // 顺手填写费用与一种用药，一次保存全部入库
+        // 1. 先填一个格式错误的费用并点保存：表单应报错且不得向数据库插入空白看病记录
         let feeField = app.textFields["encounter_quick_expense_total"]
         if !feeField.exists { app.swipeUp() }
         XCTAssertTrue(feeField.waitForExistence(timeout: 3))
-        typeTextReliably("86.5", into: feeField)
+        typeTextReliably("abc", into: feeField)
+        app.navigationBars["记一次看病"].tap()
+        app.buttons["save_encounter_nav"].tap()
+        XCTAssertTrue(app.staticTexts["encounter_form_validation_error"].waitForExistence(timeout: 2))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForNonExistence(timeout: 3))
+
+        // 切换 Tab 再切回强制刷新查询，时间线上仍应为空态，无孤儿空白看病记录
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
+        app.buttons["tab_records"].tap()
+        XCTAssertTrue(app.buttons["empty_manual_visit"].waitForExistence(timeout: 4),
+                      "校验失败并取消后不应残留空白看病记录")
+        XCTAssertFalse(app.staticTexts["未知医院"].exists)
+        manualBtn.tap()
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
+
+        // 2. 顺手填写正确费用与一种用药，一次保存全部入库
+        let feeField2 = app.textFields["encounter_quick_expense_total"]
+        if !feeField2.exists { app.swipeUp() }
+        XCTAssertTrue(feeField2.waitForExistence(timeout: 3))
+        typeTextReliably("86.5", into: feeField2)
         app.navigationBars["记一次看病"].tap()
         let addMed = app.buttons["encounter_quick_add_med"]
         if !addMed.isHittable { app.swipeUp() }
         addMed.tap()
-        let medName = app.textFields["encounter_quick_med_name"]
+        let medName = app.textFields["encounter_quick_med_name_0"]
         XCTAssertTrue(medName.waitForExistence(timeout: 2))
         typeTextReliably("阿莫西林", into: medName)
         app.navigationBars["记一次看病"].tap()

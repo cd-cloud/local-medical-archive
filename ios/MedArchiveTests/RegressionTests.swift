@@ -743,7 +743,8 @@ struct RegressionTests {
             totalYuan: "86.50", selfPayYuan: "20.00",
             medications: [
                 QuickMedicationInput(name: "", usage: ""),
-                QuickMedicationInput(name: " 阿莫西林胶囊 ", usage: "每日2次 每次1粒")
+                QuickMedicationInput(name: " 阿莫西林胶囊 ", usage: "每日2次 每次1粒"),
+                QuickMedicationInput(name: "阿莫西林胶囊", usage: "每日2次 每次1粒")
             ]
         )
         #expect(extras.validationError() == nil)

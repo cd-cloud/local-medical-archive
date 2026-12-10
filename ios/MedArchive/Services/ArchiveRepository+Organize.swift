@@ -61,22 +61,21 @@ extension ArchiveRepository {
         let encID = encounter.id
         let memberID = member.id
         let existingMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        var seenKeys = Set(existingMeds.compactMap { record -> String? in
+            guard record.member?.id == memberID, record.encounter?.id == encID, record.isConfirmed else { return nil }
+            return "\(record.drugName)|\(record.frequency ?? "")"
+        })
         for med in extras.medications {
             let name = med.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
             let usage = med.usage.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            let duplicate = existingMeds.contains {
-                $0.member?.id == memberID && $0.encounter?.id == encID
-                    && $0.drugName == name && ($0.frequency ?? "") == (usage ?? "") && $0.isConfirmed
-            }
-            if !duplicate {
-                context.insert(MedicationRecord(
-                    member: member, drugName: name, frequency: usage,
-                    startDate: encounter.encounterDate, encounter: encounter,
-                    sourceType: "manual", isConfirmed: true
-                ))
-                medCount += 1
-            }
+            guard seenKeys.insert("\(name)|\(usage ?? "")").inserted else { continue }
+            context.insert(MedicationRecord(
+                member: member, drugName: name, frequency: usage,
+                startDate: encounter.encounterDate, encounter: encounter,
+                sourceType: "manual", isConfirmed: true
+            ))
+            medCount += 1
         }
         return (expenseAdded, medCount)
     }
