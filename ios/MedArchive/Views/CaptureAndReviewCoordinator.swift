@@ -186,32 +186,29 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
         showScanner = false
         state.isScannerActive = false
-        let isMultiPage = pages.count > 1
-        if isMultiPage {
-            state.toastMessage = "正在将 \(pages.count) 页扫描件合并为一份单据…"
+        if pages.count > 1 {
+            state.toastMessage = "已扫描 \(pages.count) 张单据，正在本机识别…"
         }
+        // 连拍的每张默认存为独立单据（化验单/处方/发票各自识别类型），整批连续核对后一次归入同一次看病；
+        // 若确为同一份多页报告，可在核对页点「与上一张合并」合成一份 PDF。
         Task { @MainActor in
-            let assembled = await Task.detached(priority: .userInitiated) {
-                ScannedPDFAssembler.makePDF(fromJPEGPages: pages)
-            }.value
-            guard let data = assembled else {
-                state.toastMessage = "扫描件合并失败，请重新拍摄"
-                return
+            var batch: [MedicalDocument] = []
+            for (idx, rawPage) in pages.enumerated() {
+                let data = await Task.detached(priority: .userInitiated) {
+                    OCRService.normalizePhotoToJPEG(rawPage) ?? rawPage
+                }.value
+                DocumentIngestService.importAndRecognize(
+                    data: data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg",
+                    member: member, context: context,
+                    onIngested: { batch.append($0) },
+                    onReady: { _ in },
+                    onError: { state.toastMessage = $0 }
+                )
             }
-            DocumentIngestService.importAndRecognize(
-                data: data,
-                name: isMultiPage ? "扫描单据-\(pages.count)页.pdf" : "扫描单据-1.jpg",
-                mime: isMultiPage ? "application/pdf" : "image/jpeg",
-                member: member, context: context,
-                onIngested: { doc in
-                    // 等扫描器 sheet 关闭动画结束后再拉起核对页，避免双 sheet 动画撞车
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        openBatchReview([doc])
-                    }
-                },
-                onReady: { _ in },
-                onError: { state.toastMessage = $0 }
-            )
+            if !batch.isEmpty {
+                try? await Task.sleep(for: .milliseconds(350))
+                openBatchReview(batch)
+            }
         }
     }
 

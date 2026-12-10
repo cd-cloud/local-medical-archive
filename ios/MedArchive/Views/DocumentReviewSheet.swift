@@ -231,6 +231,19 @@ struct DocumentReviewSheet: View {
                             .foregroundStyle(AppTheme.primary)
                         ProgressView(value: Double(currentIndex + 1), total: Double(session.docs.count))
                             .tint(AppTheme.primary)
+                        Spacer(minLength: 8)
+                        if canMergeWithPrevious {
+                            Button {
+                                mergeWithPrevious()
+                            } label: {
+                                Label("与上一张合并", systemImage: "arrow.merge")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.primary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("merge_with_previous_doc")
+                            .accessibilityHint("同一份多页报告可合并为一份单据")
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
@@ -824,6 +837,31 @@ struct DocumentReviewSheet: View {
             handleCurrentDocCompleted()
         } else {
             confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 忽略")"
+        }
+    }
+
+    private var canMergeWithPrevious: Bool {
+        guard session.docs.count > 1, currentIndex > 0, !analyzing, !aiExtracting, currentDoc.isReady else { return false }
+        let prevDoc = session.docs[currentIndex - 1]
+        return prevDoc.isReady && !deletedIDs.contains(prevDoc.id) && !deletedIDs.contains(currentDoc.id)
+    }
+
+    /// 同一份多页报告：把当前张并入上一张，候选合并后只需核对一次即可整批归档
+    private func mergeWithPrevious() {
+        guard canMergeWithPrevious, saveDrafts() else { return }
+        let source = currentDoc
+        let target = session.docs[currentIndex - 1]
+        let sourceID = source.id
+        let targetID = target.id
+        let targetIndex = currentIndex - 1
+        if Persistence.perform(context, {
+            try ArchiveRepository(context: context).mergeDocument(source, into: target)
+        }) {
+            deletedIDs.insert(sourceID)
+            autoAIAttempted.remove(targetID)
+            currentIndex = targetIndex
+            loadCandidatesForCurrent()
+            state.toastMessage = "已与上一张合并为同一份单据"
         }
     }
 

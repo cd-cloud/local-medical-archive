@@ -155,6 +155,122 @@ struct ArchiveRepository {
         }
     }
 
+    /// 将 source 单据并入 target（用于同一份多页报告）：原件按页合成 PDF，OCR 原文、候选与已确认的识别记录一并迁移
+    func mergeDocument(_ source: MedicalDocument, into target: MedicalDocument) throws {
+        guard source.id != target.id else { return }
+        guard let targetData = store.data(for: target.storedFileName),
+              let sourceData = store.data(for: source.storedFileName),
+              let mergedData = ScannedPDFAssembler.combineDocuments([
+                  (targetData, target.mimeType),
+                  (sourceData, source.mimeType)
+              ]) else {
+            throw RepositoryError.invalidInput("合并原件失败，请确认原件文件完整后重试")
+        }
+
+        let baseName = (target.originalFileName as NSString).deletingPathExtension
+        let mergedFileName = (baseName.isEmpty ? "合并单据" : baseName) + ".pdf"
+        let (newStoredName, newDigest) = try store.save(data: mergedData, originalFileName: mergedFileName)
+        if let existing = findDocumentBySHA256(newDigest), existing.id != target.id, existing.id != source.id {
+            store.delete(storedFileName: newStoredName)
+            throw RepositoryError.duplicateDocument
+        }
+
+        let oldTargetDigest = target.sha256
+        let oldTargetStored = target.storedFileName
+        let sourceDigest = source.sha256
+        let sourceStored = source.storedFileName
+        let sourceID = source.id
+
+        do {
+            target.storedFileName = newStoredName
+            target.sha256 = newDigest
+            target.mimeType = "application/pdf"
+            target.originalFileName = mergedFileName
+
+            let tText = target.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let sText = source.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !sText.isEmpty {
+                target.ocrText = tText.isEmpty ? sText : "\(tText)\n\n\(sText)"
+            }
+            if source.isReady { target.isReady = true }
+            if target.ocrEngine == "none" || target.ocrEngine == "failed" { target.ocrEngine = source.ocrEngine }
+            target.recognitionError = nil
+
+            // 候选合并：相同指纹（如两页相同的医院/日期）只保留一行并继承确认/忽略状态，其余候选依序追加
+            let tList = candidates(of: target)
+            let sList = candidates(of: source)
+            var mergedList = tList
+            var confirmed = target.confirmedIndices
+            var rejected = target.rejectedIndices
+            var seenConfirmed = Set(confirmed.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
+            var seenRejected = Set(rejected.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
+            var indexByFingerprint: [String: Int] = [:]
+            for (i, cand) in tList.enumerated() where indexByFingerprint[cand.fingerprint] == nil {
+                indexByFingerprint[cand.fingerprint] = i
+            }
+
+            for (idx, cand) in sList.enumerated() {
+                let fp = cand.fingerprint
+                let isSourceConfirmed = source.confirmedIndices.contains(idx)
+                let isSourceRejected = source.rejectedIndices.contains(idx)
+                if let existingIdx = indexByFingerprint[fp] {
+                    if isSourceConfirmed && !rejected.contains(existingIdx) {
+                        if !confirmed.contains(existingIdx) { confirmed.append(existingIdx) }
+                    } else if isSourceRejected && !confirmed.contains(existingIdx) && !rejected.contains(existingIdx) {
+                        rejected.append(existingIdx)
+                    }
+                    continue
+                }
+                let newIdx = mergedList.count
+                mergedList.append(cand)
+                indexByFingerprint[fp] = newIdx
+                if isSourceConfirmed && !seenRejected.contains(fp) {
+                    confirmed.append(newIdx)
+                    seenConfirmed.insert(fp)
+                } else if isSourceRejected && !seenConfirmed.contains(fp) {
+                    rejected.append(newIdx)
+                    seenRejected.insert(fp)
+                }
+            }
+            target.candidatesData = try JSONEncoder().encode(mergedList)
+            target.confirmedIndices = confirmed.sorted()
+            target.rejectedIndices = rejected.sorted()
+
+            if target.member == nil { target.member = source.member }
+            if target.encounter == nil { target.encounter = source.encounter }
+            if target.documentDate == nil { target.documentDate = source.documentDate }
+            if target.hospital == nil { target.hospital = source.hospital }
+
+            let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
+            for obs in allObs where obs.document?.id == sourceID { obs.document = target }
+            let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
+            for exp in allExp where exp.document?.id == sourceID { exp.document = target }
+            let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+            for med in allMeds where med.document?.id == sourceID { med.document = target }
+            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in tags where tag.documentIDs.contains(sourceID) {
+                tag.documentIDs.removeAll { $0 == sourceID }
+                if !tag.documentIDs.contains(target.id) { tag.documentIDs.append(target.id) }
+            }
+
+            context.delete(source)
+            try Persistence.commit(context)
+        } catch {
+            context.rollback()
+            if findDocumentBySHA256(newDigest) == nil {
+                store.delete(storedFileName: newStoredName)
+            }
+            throw error
+        }
+
+        if findDocumentBySHA256(sourceDigest) == nil {
+            store.delete(storedFileName: sourceStored)
+        }
+        if oldTargetDigest != newDigest, findDocumentBySHA256(oldTargetDigest) == nil {
+            store.delete(storedFileName: oldTargetStored)
+        }
+    }
+
     /// 删除就诊：原始单据移回待整理；单据派生的指标/费用/用药保留并解除就诊关联；
     /// 无单据来源的手工补录记录随就诊一并删除，避免成为按成员过滤后永久不可见的孤儿数据。
     func deleteEncounter(_ encounter: Encounter) throws {

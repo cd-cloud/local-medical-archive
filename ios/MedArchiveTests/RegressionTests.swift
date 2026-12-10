@@ -513,17 +513,99 @@ struct RegressionTests {
             }
             return try #require(img.jpegData(compressionQuality: 0.9))
         }
-        let single = try #require(ScannedPDFAssembler.makePDF(fromJPEGPages: [pages[0]]))
-        #expect(single == pages[0], "单页扫描保持原图，不套 PDF 容器")
-        let pdfData = try #require(ScannedPDFAssembler.makePDF(fromJPEGPages: pages))
+        let single = try #require(ScannedPDFAssembler.combineDocuments([(pages[0], "image/jpeg")]))
+        let singlePDF = try #require(PDFDocument(data: single))
+        #expect(singlePDF.pageCount == 1)
+        let pdfData = try #require(ScannedPDFAssembler.combineDocuments(
+            pages.map { ($0, "image/jpeg") } + [(single, "application/pdf")]
+        ))
         let pdf = try #require(PDFDocument(data: pdfData))
-        #expect(pdf.pageCount == 3, "3 页连拍应合并为 1 份 3 页 PDF")
+        #expect(pdf.pageCount == 4, "3 张图片与 1 份单页 PDF 应按序合并为 4 页 PDF")
 
         let (text, engine) = try await OCRService().recognize(data: pdfData, mimeType: "application/pdf")
         #expect(engine == "apple_vision")
         for expected in ["5.42", "6.1", "70.5"] {
             #expect(text.contains(expected), "合并后的多页 PDF 应能逐页识别出 \(expected)，实际: \(text)")
         }
+    }
+
+    @Test func mergeDocumentCombinesOriginalsCandidatesAndRecords() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+
+        func makePNG(_ label: String) throws -> Data {
+            let img = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 200)).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 320, height: 200))
+                (label as NSString).draw(at: CGPoint(x: 20, y: 80), withAttributes: [.font: UIFont.systemFont(ofSize: 24)])
+            }
+            return try #require(img.pngData())
+        }
+
+        let doc1 = try repo.ingest(data: makePNG("page-1"), originalFileName: "扫描单据-1.png", mimeType: "image/png", member: member)
+        let doc2 = try repo.ingest(data: makePNG("page-2"), originalFileName: "扫描单据-2.png", mimeType: "image/png", member: member)
+        let store = DocumentStore()
+        let oldStored1 = doc1.storedFileName
+        let oldStored2 = doc2.storedFileName
+        doc1.isReady = true
+        doc2.isReady = true
+        doc1.ocrText = "空腹血糖 5.42 mmol/L"
+        doc2.ocrText = "肌酐 70.5 umol/L"
+        doc1.kind = .labReport
+        doc2.kind = .prescription
+
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-12-05"),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.42, unit: "mmol/L")
+        ], on: doc1)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-12-05"),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "肌酐", valueNumeric: 70.5, unit: "umol/L")
+        ], on: doc2)
+        // 第 1 张已核对确认，第 2 张尚未确认
+        #expect(repo.confirmAll(on: doc1).isEmpty)
+        #expect(try context.fetch(FetchDescriptor<ObservationRecord>()).count == 1)
+
+        try repo.mergeDocument(doc2, into: doc1)
+
+        #expect(doc1.mimeType == "application/pdf")
+        #expect(doc1.kind == .labReport, "合并后保留第一张的单据类型")
+        #expect(doc1.ocrText?.contains("5.42") == true && doc1.ocrText?.contains("70.5") == true)
+        let mergedPDF = try #require(store.data(for: doc1.storedFileName).flatMap(PDFDocument.init(data:)))
+        #expect(mergedPDF.pageCount == 2)
+        #expect(store.data(for: oldStored1) == nil && store.data(for: oldStored2) == nil, "合并后旧单页原件应清理")
+        #expect(try context.fetch(FetchDescriptor<MedicalDocument>()).count == 1, "被合并的第 2 张单据应删除")
+
+        let mergedCands = repo.candidates(of: doc1)
+        #expect(mergedCands.count == 3, "两页相同的日期候选应按指纹去重，只保留 1 行")
+        #expect(doc1.confirmedIndices.count == 2, "第 1 张已确认的日期与指标应继承确认状态")
+
+        // 合并后统一确认一次：第 2 张的指标入库，且不会重复生成第 1 张已确认的指标
+        #expect(repo.confirmAll(on: doc1).isEmpty)
+        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
+        #expect(observations.count == 2)
+        #expect(observations.allSatisfy { $0.document?.id == doc1.id })
+
+        // 再并入第 3 张（两张均未确认，且第 3 张带有已确认的费用与用药）：验证连续合并与派生记录迁移
+        let doc3 = try repo.ingest(data: makePNG("page-3"), originalFileName: "扫描单据-3.png", mimeType: "image/png", member: member)
+        doc3.isReady = true
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .expense, provider: "rules", amountYuan: "45.00"),
+            ParsedCandidate(kind: .medication, provider: "rules", name: "二甲双胍")
+        ], on: doc3)
+        #expect(repo.confirmAll(on: doc3).isEmpty)
+        try repo.mergeDocument(doc3, into: doc1)
+
+        #expect(doc1.confirmedIndices.count == 5, "第 3 张已确认的费用与用药候选应一并继承")
+        let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        #expect(expenses.count == 1 && expenses[0].document?.id == doc1.id)
+        #expect(meds.count == 1 && meds[0].document?.id == doc1.id)
+        let finalPDF = try #require(store.data(for: doc1.storedFileName).flatMap(PDFDocument.init(data:)))
+        #expect(finalPDF.pageCount == 3, "连续合并两次后应为 3 页 PDF")
     }
 
     @Test func standaloneMedicationWithoutEncounterAppearsInActiveMedicationQuery() throws {

@@ -34,7 +34,6 @@ struct EncounterDetailView: View {
     @State private var pendingViewerEditDoc: MedicalDocument?
     @State private var docToEdit: MedicalDocument?
     @State private var reviewSession: ReviewSession?
-    @State private var pendingReviewDocs: [MedicalDocument] = []
 
     init(encounter: Encounter) {
         self.encounter = encounter
@@ -299,11 +298,6 @@ struct EncounterDetailView: View {
         }
         .sheet(isPresented: $showScanner, onDismiss: {
             state.isScannerActive = false
-            if !pendingReviewDocs.isEmpty {
-                let docs = pendingReviewDocs
-                pendingReviewDocs = []
-                reviewSession = ReviewSession(docs: docs, isBatchImport: false)
-            }
         }) {
             DocumentScannerView(onFinish: { pages in
                 guard !pages.isEmpty else {
@@ -313,22 +307,22 @@ struct EncounterDetailView: View {
                 }
                 showScanner = false
                 state.isScannerActive = false
-                let isMultiPage = pages.count > 1
                 Task { @MainActor in
-                    let assembled = await Task.detached(priority: .userInitiated) {
-                        ScannedPDFAssembler.makePDF(fromJPEGPages: pages)
-                    }.value
-                    guard let data = assembled else {
-                        state.toastMessage = "扫描件合并失败，请重新拍摄"
-                        return
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    var batch: [MedicalDocument] = []
+                    for (idx, rawPage) in pages.enumerated() {
+                        let data = await Task.detached(priority: .userInitiated) {
+                            OCRService.normalizePhotoToJPEG(rawPage) ?? rawPage
+                        }.value
                         importDirect(
                             data: data,
-                            name: isMultiPage ? "补拍单据-\(pages.count)页.pdf" : "补拍单据-1.jpg",
-                            mime: isMultiPage ? "application/pdf" : "image/jpeg"
-                        ) { doc in
-                            reviewSession = ReviewSession(docs: [doc], isBatchImport: false)
+                            name: "补拍单据-\(idx + 1).jpg",
+                            mime: "image/jpeg"
+                        ) { batch.append($0) }
+                    }
+                    if !batch.isEmpty {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        if reviewSession == nil {
+                            reviewSession = ReviewSession(docs: batch, isBatchImport: false)
                         }
                     }
                 }

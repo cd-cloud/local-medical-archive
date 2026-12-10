@@ -1,29 +1,32 @@
 import Foundation
+import PDFKit
 import UIKit
 
-/// 将 VisionKit 一次连拍的多页扫描图合并为单份多页 PDF：
-/// 同一份多页化验单/病历只需核对一次、归档一次，不再拆成 N 份独立单据逐张确认。
+/// 按需将同一份多页报告的图片或 PDF 原件合并为单份多页 PDF（由核对页「与上一张合并」触发）。
 enum ScannedPDFAssembler {
-    static func makePDF(fromJPEGPages pages: [Data]) -> Data? {
-        guard !pages.isEmpty else { return nil }
-        if pages.count == 1 { return pages[0] }
-        let firstSize: CGSize? = autoreleasepool {
-            guard let img = UIImage(data: pages[0]), img.size.width > 0, img.size.height > 0 else { return nil }
-            return img.size
-        }
-        guard let firstSize else { return nil }
-        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: firstSize))
-        return renderer.pdfData { ctx in
-            // 逐页在 autoreleasepool 内解码绘制，避免 10 页连拍时全部位图同时驻留内存
-            for pageData in pages {
-                autoreleasepool {
-                    guard let img = UIImage(data: pageData) else { return }
-                    let size = img.size
-                    guard size.width > 0, size.height > 0 else { return }
-                    ctx.beginPage(withBounds: CGRect(origin: .zero, size: size), pageInfo: [:])
-                    img.draw(in: CGRect(origin: .zero, size: size))
+    /// 按顺序把多份图片或 PDF 原件合并为一份 PDF；已有 PDF 保留原始页面与文字层，图片逐张解码避免峰值内存
+    static func combineDocuments(_ payloads: [(data: Data, mimeType: String)]) -> Data? {
+        let combined = PDFDocument()
+        var insertIndex = 0
+        for payload in payloads {
+            if payload.mimeType == "application/pdf" {
+                guard let pdf = PDFDocument(data: payload.data) else { return nil }
+                for pageIndex in 0..<pdf.pageCount {
+                    guard let page = pdf.page(at: pageIndex) else { return nil }
+                    combined.insert(page, at: insertIndex)
+                    insertIndex += 1
                 }
+            } else {
+                let page: PDFPage? = autoreleasepool {
+                    guard let img = UIImage(data: payload.data), img.size.width > 0, img.size.height > 0 else { return nil }
+                    return PDFPage(image: img)
+                }
+                guard let page else { return nil }
+                combined.insert(page, at: insertIndex)
+                insertIndex += 1
             }
         }
+        guard combined.pageCount > 0 else { return nil }
+        return combined.dataRepresentation()
     }
 }
