@@ -9,6 +9,7 @@ struct CheckupSideSnapshot: Sendable {
         let unit: String?
         let referenceLow: Double?
         let referenceHigh: Double?
+        var referenceText: String? = nil
         let observedAt: Date
 
         var displayValue: String {
@@ -73,6 +74,22 @@ struct CheckupComparisonRow: Identifiable, Sendable {
         if !pt.isEmpty && !ct.isEmpty && pt != ct { return "结论有变化" }
         return nil
     }
+
+    /// 两次数值结果的单位口径不一致（如 umol/L 与 mg/dL），不能直接比较数值涨跌
+    var hasUnitMismatch: Bool {
+        guard let p = previous, let c = current, p.valueNumeric != nil, c.valueNumeric != nil else { return false }
+        return (p.unit ?? "").trimmingCharacters(in: .whitespaces) != (c.unit ?? "").trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 单位不同时，只有双方都写明单位且各自带有参考范围，才能各自对照参考范围判断是否异常
+    var canCompareAcrossUnits: Bool {
+        guard hasUnitMismatch, let p = previous, let c = current else { return true }
+        let hasPU = !(p.unit ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        let hasCU = !(c.unit ?? "").trimmingCharacters(in: .whitespaces).isEmpty
+        let hasPRef = p.referenceLow != nil || p.referenceHigh != nil || !(p.referenceText ?? "").isEmpty
+        let hasCRef = c.referenceLow != nil || c.referenceHigh != nil || !(c.referenceText ?? "").isEmpty
+        return hasPU && hasCU && hasPRef && hasCRef
+    }
 }
 
 struct CheckupComparisonResult: Sendable {
@@ -135,7 +152,9 @@ enum CheckupComparisonEngine {
                     && (p.valueText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                         != (c.valueText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let kind: CheckupComparisonRow.ChangeKind
-                if !pAbn && cAbn { kind = .newlyAbnormal }
+                if row.hasUnitMismatch && !row.canCompareAcrossUnits {
+                    kind = .changed
+                } else if !pAbn && cAbn { kind = .newlyAbnormal }
                 else if pAbn && !cAbn { kind = .resolvedAbnormal }
                 else if cAbn { kind = .abnormalChanged }
                 else if textChanged { kind = .changed }

@@ -245,6 +245,7 @@ struct BackupSettingsView: View {
     @Environment(AppState.self) private var state
     @State private var backupPassword = ""
     @State private var exportURL: URL?
+    @State private var exportedTempFile: URL?
     @State private var showImporter = false
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
@@ -318,12 +319,14 @@ struct BackupSettingsView: View {
         } message: {
             Text("当前未设置备份密码，导出的文件可被直接解压查看全部病历原件与隐私信息。建议先填写备份密码再导出。")
         }
+        // SwiftUI 在触发 onDismiss 前会先将 exportURL 置为 nil，必须按独立的 exportedTempFile 清理临时备份包
         .sheet(item: $exportURL, onDismiss: {
-            if let url = exportURL {
-                Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }
-            }
+            cleanupExportedTempFile()
         }) { url in
             ShareSheet(items: [url])
+        }
+        .onDisappear {
+            cleanupExportedTempFile()
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [
             UTType(exportedAs: "com.cdcloud.localmedicalarchive.backup"), .zip, .data
@@ -357,10 +360,20 @@ struct BackupSettingsView: View {
         Task { @MainActor in
             defer { isExporting = false }
             do {
-                exportURL = try await BackupService(context: context).exportBackup(password: password)
+                let url = try await BackupService(context: context).exportBackup(password: password)
+                exportedTempFile = url
+                exportURL = url
             } catch {
                 state.toastMessage = error.localizedDescription
             }
+        }
+    }
+
+    private func cleanupExportedTempFile() {
+        guard let url = exportedTempFile else { return }
+        exportedTempFile = nil
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 

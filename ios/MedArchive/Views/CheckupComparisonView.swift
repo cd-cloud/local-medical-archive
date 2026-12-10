@@ -66,6 +66,7 @@ struct CheckupComparisonView: View {
                 unit: obs.unit,
                 referenceLow: obs.referenceLow,
                 referenceHigh: obs.referenceHigh,
+                referenceText: obs.referenceText,
                 observedAt: obs.observedAt
             )
         }
@@ -244,11 +245,19 @@ struct CheckupComparisonView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if row.hasUnitMismatch {
+                Label("两次单位不同，未直接比较数值涨跌，请对照各自参考范围", systemImage: "exclamationmark.triangle")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
         }
         .padding(.vertical, 5)
     }
 
     private func changeBadge(_ row: CheckupComparisonRow) -> (text: String, tint: Color)? {
+        if row.hasUnitMismatch && !row.canCompareAcrossUnits {
+            return ("单位不同", .orange)
+        }
         switch row.changeKind {
         case .newlyAbnormal:
             return (row.previous == nil ? "本次新增异常" : "新出现异常", .red)

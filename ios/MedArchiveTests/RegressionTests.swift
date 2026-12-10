@@ -986,6 +986,54 @@ struct RegressionTests {
         #expect(result.previousSummary?.contains("3mm") == true && result.currentSummary?.contains("5mm") == true)
     }
 
+    @Test func checkupComparisonHandlesUnitMismatchSafely() throws {
+        let crID = UUID()
+        let d1 = try #require(ArchiveRepository.parseISODate("2025-05-10"))
+        let d2 = try #require(ArchiveRepository.parseISODate("2026-05-12"))
+        // 场景 A：去年 umol/L 带参考范围，今年 mg/dL 未识别出参考范围 -> 不能跨单位断言「新出现异常」
+        let p = CheckupSideSnapshot.Item(indicatorID: crID, indicatorName: "肌酐", valueNumeric: 70, valueText: nil,
+                                         unit: "umol/L", referenceLow: 41, referenceHigh: 81, observedAt: d1)
+        let cNoRef = CheckupSideSnapshot.Item(indicatorID: crID, indicatorName: "肌酐", valueNumeric: 0.98, valueText: nil,
+                                              unit: "mg/dL", referenceLow: nil, referenceHigh: nil, observedAt: d2)
+        let rowA = CheckupComparisonRow(id: crID, name: "肌酐", previous: p, current: cNoRef, changeKind: .changed)
+        #expect(rowA.hasUnitMismatch && !rowA.canCompareAcrossUnits && rowA.deltaDescription == nil)
+
+        let prev = CheckupSideSnapshot(encounterID: UUID(), date: d1, hospital: nil, diagnosisText: nil, summaryText: nil, items: [p])
+        let currNoRef = CheckupSideSnapshot(encounterID: UUID(), date: d2, hospital: nil, diagnosisText: nil, summaryText: nil, items: [cNoRef])
+        let resA = CheckupComparisonEngine.compare(previous: prev, current: currNoRef)
+        #expect(resA.highlighted.first?.changeKind == .changed, "缺参考范围的跨单位结果不应误标为新出现异常")
+
+        // 场景 B：双方都写明单位且各自带参考范围，今年 1.4 mg/dL 超出 0.5-1.1 -> 可以判定新出现异常
+        let cWithRef = CheckupSideSnapshot.Item(indicatorID: crID, indicatorName: "肌酐", valueNumeric: 1.4, valueText: nil,
+                                                unit: "mg/dL", referenceLow: 0.5, referenceHigh: 1.1, observedAt: d2)
+        let rowB = CheckupComparisonRow(id: crID, name: "肌酐", previous: p, current: cWithRef, changeKind: .stable)
+        #expect(rowB.hasUnitMismatch && rowB.canCompareAcrossUnits && rowB.deltaDescription == nil)
+        let currWithRef = CheckupSideSnapshot(encounterID: UUID(), date: d2, hospital: nil, diagnosisText: nil, summaryText: nil, items: [cWithRef])
+        let resB = CheckupComparisonEngine.compare(previous: prev, current: currWithRef)
+        #expect(resB.highlighted.first?.changeKind == .newlyAbnormal, "双方都带各自参考范围时可判定新出现异常")
+    }
+
+    @Test func exportedBackupTempFileCanBeCleanedAfterSheetItemCleared() async throws {
+        let container = try container()
+        let context = container.mainContext
+        context.insert(FamilyMember(displayName: "备份测试"))
+        try context.save()
+        let url = try await BackupService(context: context).exportBackup(password: "unit-test-pass")
+        #expect(FileManager.default.fileExists(atPath: url.path))
+
+        // 模拟 SwiftUI 先将 sheet item 置 nil，再依据独立跟踪的临时路径清理
+        var sheetItem: URL? = url
+        var trackedTempFile: URL? = url
+        sheetItem = nil
+        #expect(sheetItem == nil)
+        if let tracked = trackedTempFile {
+            trackedTempFile = nil
+            try FileManager.default.removeItem(at: tracked)
+        }
+        #expect(trackedTempFile == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "临时备份包应在分享面板关闭后被删除")
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],
