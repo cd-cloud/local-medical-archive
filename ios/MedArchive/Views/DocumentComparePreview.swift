@@ -1,4 +1,5 @@
 import ImageIO
+import PDFKit
 import SwiftUI
 import UIKit
 
@@ -8,46 +9,73 @@ enum PreviewTab: Int, Identifiable {
     var id: Int { rawValue }
 }
 
-/// 核对页顶部缩略原件：后台线程流式解码 180px 缩略图，避免主线程读盘
+/// 单据缩略图：后台线程解码图片或渲染 PDF 首页缩略图，多页 PDF 右下角标注页数
 struct DocumentThumbnail: View {
     let storedFileName: String
     let mimeType: String
     @State private var image: UIImage?
+    @State private var pdfPages = 0
 
     var body: some View {
-        ZStack {
-            AppTheme.surface
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image(systemName: mimeType == "application/pdf" ? "doc.richtext.fill" : "doc.text.fill")
-                    .font(.title3)
-                    .foregroundStyle(AppTheme.primary)
+        ZStack(alignment: .bottomTrailing) {
+            ZStack {
+                AppTheme.surface
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: mimeType == "application/pdf" ? "doc.richtext.fill" : "doc.text.fill")
+                        .font(.title3)
+                        .foregroundStyle(AppTheme.primary)
+                }
+            }
+            if pdfPages > 1 {
+                Text("\(pdfPages)页")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 4))
+                    .padding(2)
             }
         }
+        .clipped()
         .task(id: storedFileName) {
-            guard mimeType.hasPrefix("image/") else {
-                image = nil
-                return
-            }
             let fileName = storedFileName
-            let decoded: UIImage? = await Task.detached(priority: .utility) {
-                guard let data = DocumentStore().data(for: fileName),
-                      let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-                let opts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 180,
-                ]
-                guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
-                    return UIImage(data: data)
+            let mime = mimeType
+            if mime == "application/pdf" {
+                let rendered: (UIImage?, Int)? = await Task.detached(priority: .utility) {
+                    guard let data = DocumentStore().data(for: fileName),
+                          let pdf = PDFDocument(data: data) else { return nil }
+                    let thumb = pdf.page(at: 0)?.thumbnail(of: CGSize(width: 132, height: 168), for: .cropBox)
+                    return (thumb, pdf.pageCount)
+                }.value
+                if !Task.isCancelled, let rendered {
+                    image = rendered.0
+                    pdfPages = rendered.1
                 }
-                return UIImage(cgImage: cg)
-            }.value
-            if !Task.isCancelled {
-                image = decoded
+            } else if mime.hasPrefix("image/") {
+                let decoded: UIImage? = await Task.detached(priority: .utility) {
+                    guard let data = DocumentStore().data(for: fileName),
+                          let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                    let opts: [CFString: Any] = [
+                        kCGImageSourceCreateThumbnailFromImageAlways: true,
+                        kCGImageSourceCreateThumbnailWithTransform: true,
+                        kCGImageSourceThumbnailMaxPixelSize: 180,
+                    ]
+                    guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
+                        return UIImage(data: data)
+                    }
+                    return UIImage(cgImage: cg)
+                }.value
+                if !Task.isCancelled {
+                    image = decoded
+                    pdfPages = 0
+                }
+            } else {
+                image = nil
+                pdfPages = 0
             }
         }
     }

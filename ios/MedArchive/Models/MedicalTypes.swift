@@ -14,6 +14,33 @@ enum EncounterKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 单据在看病详情页中的归组分类，便于一眼看清「检验检查 / 病历与处方 / 费用票据」
+enum DocumentCategory: String, Codable, CaseIterable, Identifiable, Sendable {
+    case labAndExam = "lab_and_exam"
+    case recordAndPrescription = "record_and_prescription"
+    case billing = "billing"
+    case other = "other"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .labAndExam: "检验检查"
+        case .recordAndPrescription: "病历与处方"
+        case .billing: "费用票据"
+        case .other: "其他单据"
+        }
+    }
+
+    var sortOrder: Int {
+        switch self {
+        case .labAndExam: 0
+        case .recordAndPrescription: 1
+        case .billing: 2
+        case .other: 3
+        }
+    }
+}
+
 enum DocumentKind: String, Codable, CaseIterable, Identifiable {
     case outpatientRecord = "outpatient_record"
     case emergencyRecord = "emergency_record"
@@ -41,6 +68,29 @@ enum DocumentKind: String, Codable, CaseIterable, Identifiable {
         case .reimbursement: "报销材料"
         case .guidance: "导引/申请单"
         case .other: "其他"
+        }
+    }
+
+    var category: DocumentCategory {
+        switch self {
+        case .labReport, .imagingReport, .pathologyReport: .labAndExam
+        case .outpatientRecord, .emergencyRecord, .dischargeSummary, .prescription, .guidance: .recordAndPrescription
+        case .invoice, .reimbursement: .billing
+        case .other: .other
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .outpatientRecord, .emergencyRecord, .dischargeSummary: "doc.text"
+        case .prescription: "pills"
+        case .labReport: "waveform.path.ecg"
+        case .imagingReport: "photo.on.rectangle"
+        case .pathologyReport: "doc.text.magnifyingglass"
+        case .invoice: "yensign.circle"
+        case .reimbursement: "creditcard"
+        case .guidance: "list.bullet.rectangle"
+        case .other: "doc"
         }
     }
 }

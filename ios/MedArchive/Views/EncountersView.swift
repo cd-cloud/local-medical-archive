@@ -203,36 +203,36 @@ struct EncounterDetailView: View {
                 }
             }
 
+            let sortedDocs = sortedEncounterDocuments
             Section {
-                if encounter.documents.isEmpty {
+                if sortedDocs.isEmpty {
                     Text("尚无单据，点右上角「+」可补拍或导入")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
-                }
-                let sortedDocs = encounter.documents.sorted { $0.createdAt < $1.createdAt }
-                ForEach(Array(sortedDocs.enumerated()), id: \.element.id) { idx, doc in
-                    Button {
-                        viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(doc.title).font(.subheadline).foregroundStyle(AppTheme.ink)
-                                Text("\(doc.kind?.label ?? "未分类") · 点击查看原图").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    documentTypeSummaryRow(docs: sortedDocs)
+
+                    let categories = distinctDocumentCategories(in: sortedDocs)
+                    if sortedDocs.count > 3 && categories.count > 1 {
+                        ForEach(categories) { category in
+                            let groupDocs = sortedDocs.filter { ($0.kind?.category ?? .other) == category }
+                            Text("\(category.label)（\(groupDocs.count)）")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.secondary)
+                                .padding(.top, 4)
+                                .listRowSeparator(.hidden)
+                            ForEach(groupDocs) { doc in
+                                encounterDocumentRow(doc, in: sortedDocs)
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
                         }
-                    }
-                    .swipeActions(edge: .trailing) {
-                        Button("从这次看病移出") {
-                            guard Persistence.perform(context, { try ArchiveRepository(context: context).detachDocumentFromEncounter(doc) }) else { return }
-                            state.toastMessage = "已从这次看病移出，可在待整理中重新归档"
+                    } else {
+                        ForEach(sortedDocs) { doc in
+                            encounterDocumentRow(doc, in: sortedDocs)
                         }
-                        .tint(.orange)
                     }
                 }
             } header: {
-                Text("原始单据(\(encounter.documents.count))")
+                Text("原始单据(\(sortedDocs.count))")
             }
         }
         .appListBackground()
@@ -390,6 +390,101 @@ struct EncounterDetailView: View {
         }
         .sheet(item: $docToEdit) { doc in
             DocumentReviewSheet(doc: doc)
+        }
+    }
+
+    private var sortedEncounterDocuments: [MedicalDocument] {
+        encounter.documents.sorted { a, b in
+            let oa = (a.kind?.category ?? .other).sortOrder
+            let ob = (b.kind?.category ?? .other).sortOrder
+            if oa != ob { return oa < ob }
+            return a.createdAt < b.createdAt
+        }
+    }
+
+    private func distinctDocumentCategories(in docs: [MedicalDocument]) -> [DocumentCategory] {
+        var seen = Set<DocumentCategory>()
+        for doc in docs { seen.insert(doc.kind?.category ?? .other) }
+        return seen.sorted { $0.sortOrder < $1.sortOrder }
+    }
+
+    private func documentTint(for kind: DocumentKind?) -> Color {
+        switch kind?.category ?? .other {
+        case .labAndExam: Color(red: 0.16, green: 0.44, blue: 0.78)
+        case .recordAndPrescription: AppTheme.primary
+        case .billing: Color(red: 0.82, green: 0.48, blue: 0.10)
+        case .other: AppTheme.secondary
+        }
+    }
+
+    /// 单据类型一览：顶部一排小标签直观展示本次看病包含哪些类型的单据、各有几份
+    private func documentTypeSummaryRow(docs: [MedicalDocument]) -> some View {
+        var counts: [DocumentKind?: Int] = [:]
+        for doc in docs { counts[doc.kind, default: 0] += 1 }
+        let kinds = counts.keys.sorted { a, b in
+            let oa = (a?.category ?? .other).sortOrder
+            let ob = (b?.category ?? .other).sortOrder
+            if oa != ob { return oa < ob }
+            return (counts[a] ?? 0) > (counts[b] ?? 0)
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(kinds, id: \.?.rawValue) { kind in
+                    let tint = documentTint(for: kind)
+                    HStack(spacing: 4) {
+                        Image(systemName: kind?.iconName ?? "doc")
+                            .font(.caption2)
+                        Text("\(kind?.label ?? "未分类") \(counts[kind] ?? 0)")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(tint.opacity(0.1), in: Capsule())
+                    .accessibilityIdentifier("encounter_doc_kind_chip_\(kind?.rawValue ?? "unclassified")")
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .listRowSeparator(.hidden)
+    }
+
+    private func encounterDocumentRow(_ doc: MedicalDocument, in sortedDocs: [MedicalDocument]) -> some View {
+        Button {
+            if let idx = sortedDocs.firstIndex(where: { $0.id == doc.id }) {
+                viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                    .frame(width: 44, height: 56)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(doc.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.ink)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        BadgeView(text: doc.kind?.label ?? "未分类", tint: documentTint(for: doc.kind))
+                        Text("点击查看原图")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .trailing) {
+            Button("从这次看病移出") {
+                guard Persistence.perform(context, { try ArchiveRepository(context: context).detachDocumentFromEncounter(doc) }) else { return }
+                state.toastMessage = "已从这次看病移出，可在待整理中重新归档"
+            }
+            .tint(.orange)
         }
     }
 

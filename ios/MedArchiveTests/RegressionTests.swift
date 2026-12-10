@@ -853,6 +853,22 @@ struct RegressionTests {
         #expect(try context.fetch(FetchDescriptor<MedicationRecord>()).count == 1)
     }
 
+    @Test func documentKindsMapToClearCategoriesAndIcons() {
+        #expect(DocumentKind.labReport.category == .labAndExam)
+        #expect(DocumentKind.imagingReport.category == .labAndExam)
+        #expect(DocumentKind.pathologyReport.category == .labAndExam)
+        #expect(DocumentKind.prescription.category == .recordAndPrescription)
+        #expect(DocumentKind.outpatientRecord.category == .recordAndPrescription)
+        #expect(DocumentKind.invoice.category == .billing)
+        #expect(DocumentKind.reimbursement.category == .billing)
+        #expect(DocumentKind.other.category == .other)
+        #expect(DocumentCategory.labAndExam.sortOrder < DocumentCategory.recordAndPrescription.sortOrder)
+        #expect(DocumentCategory.recordAndPrescription.sortOrder < DocumentCategory.billing.sortOrder)
+        for kind in DocumentKind.allCases {
+            #expect(!kind.iconName.isEmpty && !kind.label.isEmpty)
+        }
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

@@ -136,7 +136,11 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - [x] **v0.2.40 连拍单据独立入库 + 按需合并**:
   - 拍照连拍与就诊内补拍不再强制把所有页面揉成一个 PDF：每张默认存为独立单据（化验单/处方/发票各自识别类型与日期），整批连续核对后一次归入同一次看病;
   - 批量核对页第 2 张起顶部提供「与上一张合并」：确为同一份多页报告时一键合成单份多页 PDF（`ArchiveRepository.mergeDocument`），自动迁移 OCR 原文、按指纹去重候选并继承已确认状态与识别记录
-- 2026-12-10 本机验证（Xcode 27.2，iPhone 17 模拟器）：99 项 Swift Testing 单元测试与 20 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 200 通过。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.41 看病详情单据附件一目了然**:
+  - 「原始单据」区顶部新增类型汇总胶囊（图标 + 类型 + 份数，如「检验报告 2 · 医嘱/处方 1 · 发票/费用清单 1」）;
+  - 每份单据行展示缩略图与彩色类型徽标；`DocumentThumbnail` 新增 PDF 首页缩略图渲染与多页「N 页」角标;
+  - 单据超过 3 份且跨多个大类时，按「检验检查 / 病历与处方 / 费用票据 / 其他单据」分组展示
+- 2026-12-10 本机验证（Xcode 27.2，iPhone 17 模拟器）：100 项 Swift Testing 单元测试与 20 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 200 通过。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

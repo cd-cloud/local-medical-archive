@@ -544,9 +544,12 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["全部指标（4 项）"].waitForExistence(timeout: 3),
                       "从就诊详情进入指标页后，点「‹ 全部指标」必须能切回总览列表")
 
-        // 3. 就诊详情点原始单据直接打开查看器，再点右上角铅笔经 onDismiss 接力打开核对编辑页
+        // 3. 就诊详情原始单据区顶部展示类型汇总标签，点单据直接打开查看器，再经 onDismiss 接力打开编辑页
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
+        let kindChip = app.staticTexts["检验报告 1"]
+        if !kindChip.exists { app.swipeUp() }
+        XCTAssertTrue(kindChip.waitForExistence(timeout: 3), "原始单据区顶部应直观显示单据类型与份数汇总")
         let docRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '点击查看原图'")).firstMatch
         XCTAssertTrue(docRow.waitForExistence(timeout: 3))
         docRow.tap()
