@@ -1,7 +1,86 @@
 import Foundation
 import SwiftData
 
+struct QuickMedicationInput: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    var name: String = ""
+    var usage: String = ""
+
+    var isBlank: Bool {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && usage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// 手动「记一次看病」表单中顺手填写的可选费用与用药，随看病记录一次保存入库
+struct ManualEncounterExtras: Equatable, Sendable {
+    var totalYuan: String = ""
+    var selfPayYuan: String = ""
+    var insuranceYuan: String = ""
+    var medications: [QuickMedicationInput] = []
+
+    func validationError() -> String? {
+        let totalRaw = totalYuan.trimmingCharacters(in: .whitespaces)
+        if !totalRaw.isEmpty && MoneyParser.toCents(totalRaw) == nil {
+            return "总费用金额格式不正确，请输入数字（如 86.50）"
+        }
+        for (label, raw) in [("个人自付", selfPayYuan), ("医保支付", insuranceYuan)] {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if !trimmed.isEmpty && MoneyParser.toCents(trimmed) == nil {
+                return "\(label)金额格式不正确"
+            }
+        }
+        for med in medications where !med.isBlank && med.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "请填写药品名称，或点 × 移除这一行"
+        }
+        return nil
+    }
+}
+
 extension ArchiveRepository {
+    /// 将手动记看病时填写的可选费用与用药挂到本次看病下；空白行自动跳过，不产生空记录
+    @discardableResult
+    func attachManualExtras(_ extras: ManualEncounterExtras, to encounter: Encounter, member: FamilyMember) throws -> (expenseAdded: Bool, medicationsAdded: Int) {
+        if let error = extras.validationError() {
+            throw RepositoryError.invalidInput(error)
+        }
+        var expenseAdded = false
+        if let cents = MoneyParser.toCents(extras.totalYuan) {
+            context.insert(ExpenseRecord(
+                encounter: encounter,
+                expenseDate: encounter.encounterDate,
+                totalCents: cents,
+                selfPayCents: MoneyParser.toCents(extras.selfPayYuan),
+                insurancePaidCents: MoneyParser.toCents(extras.insuranceYuan),
+                sourceType: "manual", isConfirmed: true
+            ))
+            expenseAdded = true
+        }
+
+        var medCount = 0
+        let encID = encounter.id
+        let memberID = member.id
+        let existingMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in extras.medications {
+            let name = med.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            let usage = med.usage.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let duplicate = existingMeds.contains {
+                $0.member?.id == memberID && $0.encounter?.id == encID
+                    && $0.drugName == name && ($0.frequency ?? "") == (usage ?? "") && $0.isConfirmed
+            }
+            if !duplicate {
+                context.insert(MedicationRecord(
+                    member: member, drugName: name, frequency: usage,
+                    startDate: encounter.encounterDate, encounter: encounter,
+                    sourceType: "manual", isConfirmed: true
+                ))
+                medCount += 1
+            }
+        }
+        return (expenseAdded, medCount)
+    }
+
     struct BatchSummary {
         let date: Date?
         let hospital: String?

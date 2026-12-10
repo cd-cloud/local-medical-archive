@@ -4,6 +4,7 @@ import SwiftData
 enum RepositoryError: Error, LocalizedError {
     case memberRequired
     case invalidAmount(String)
+    case invalidInput(String)
     case missingValue
     case duplicateDocument
 
@@ -11,6 +12,7 @@ enum RepositoryError: Error, LocalizedError {
         switch self {
         case .memberRequired: "请先选择一位家庭成员"
         case .invalidAmount(let raw): "金额格式不正确:\(raw)"
+        case .invalidInput(let message): message
         case .missingValue: "数值与文本结果至少需要一个"
         case .duplicateDocument: "相同内容的原件已存在(单一原件库)"
         }

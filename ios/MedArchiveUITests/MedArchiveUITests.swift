@@ -616,6 +616,42 @@ final class MedArchiveUITests: XCTestCase {
                       "设置里载入示例档案后应直接切换到示例看病时间线")
     }
 
+    func testManualEncounterQuickExpenseAndMedicationAppearInSummaries() {
+        let app = launchApp()
+        XCTAssertTrue(app.buttons["onboarding_skip"].waitForExistence(timeout: 4))
+        app.buttons["onboarding_skip"].tap()
+        app.buttons["本人"].tap()
+        app.buttons["创建并开始使用"].tap()
+
+        let manualBtn = app.buttons["empty_manual_visit"]
+        XCTAssertTrue(manualBtn.waitForExistence(timeout: 4))
+        manualBtn.tap()
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
+
+        // 顺手填写费用与一种用药，一次保存全部入库
+        let feeField = app.textFields["encounter_quick_expense_total"]
+        if !feeField.exists { app.swipeUp() }
+        XCTAssertTrue(feeField.waitForExistence(timeout: 3))
+        typeTextReliably("86.5", into: feeField)
+        app.navigationBars["记一次看病"].tap()
+        let addMed = app.buttons["encounter_quick_add_med"]
+        if !addMed.isHittable { app.swipeUp() }
+        addMed.tap()
+        let medName = app.textFields["encounter_quick_med_name"]
+        XCTAssertTrue(medName.waitForExistence(timeout: 2))
+        typeTextReliably("阿莫西林", into: medName)
+        app.navigationBars["记一次看病"].tap()
+        app.buttons["save_encounter_nav"].tap()
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForNonExistence(timeout: 3))
+
+        // 「我的」页应直接显示 1 种在服药与 ¥86.50 年度费用
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.staticTexts["1 种在服"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["¥86.50"].exists)
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '在服药清单'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["阿莫西林"].waitForExistence(timeout: 3))
+    }
+
     private func replaceText(_ text: String, in field: XCUIElement, app: XCUIApplication) {
         field.tap()
         if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true { field.tap() }

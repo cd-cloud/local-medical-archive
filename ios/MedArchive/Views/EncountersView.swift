@@ -420,6 +420,8 @@ struct EncounterEditSheet: View {
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @Query private var observations: [ObservationRecord]
+    @Query private var memberExpenses: [ExpenseRecord]
+    @Query private var memberMedications: [MedicationRecord]
     @Query private var conditions: [ConditionTag]
 
     @State private var saved = false
@@ -430,6 +432,8 @@ struct EncounterEditSheet: View {
     @State private var kind: EncounterKind = .outpatient
     @State private var diagnosis = ""
     @State private var summary = ""
+    @State private var extras = ManualEncounterExtras()
+    @State private var formError: String?
     @State private var mergingSource: Encounter?
     @State private var showMergeConfirm = false
     @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
@@ -444,6 +448,8 @@ struct EncounterEditSheet: View {
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
+        _memberExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.isConfirmed && $0.encounter?.member?.id == mid })
+        _memberMedications = Query(filter: #Predicate<MedicationRecord> { $0.isConfirmed && $0.member?.id == mid })
     }
 
     private var activeConditions: [ConditionTag] {
@@ -460,20 +466,26 @@ struct EncounterEditSheet: View {
         @Bindable var state = state
         NavigationStack {
             Form {
-                // 新建默认今天不增加开关负担;编辑已有就诊时可双向补填或清空为未定日期
-                if existing != nil {
-                    Toggle("已知就诊日期", isOn: $hasDate)
+                Section {
+                    // 新建默认今天不增加开关负担;编辑已有就诊时可双向补填或清空为未定日期
+                    if existing != nil {
+                        Toggle("已知就诊日期", isOn: $hasDate)
+                    }
+                    if hasDate {
+                        DatePicker("就诊日期", selection: $date, displayedComponents: .date)
+                    }
+                    Picker("类型", selection: $kind) {
+                        ForEach(EncounterKind.allCases) { Text($0.label).tag($0) }
+                    }
+                    SmartSuggestField(placeholder: "医院", text: $hospital, kind: .hospital, history: hospitalHist)
+                    SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
+                    SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
+                    TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
+                } footer: {
+                    Text("「诊断」填病名（如 感冒、高血压）；「就诊摘要」可记症状或医生叮嘱。除日期外均可留空。")
                 }
-                if hasDate {
-                    DatePicker("就诊日期", selection: $date, displayedComponents: .date)
-                }
-                Picker("类型", selection: $kind) {
-                    ForEach(EncounterKind.allCases) { Text($0.label).tag($0) }
-                }
-                SmartSuggestField(placeholder: "医院", text: $hospital, kind: .hospital, history: hospitalHist)
-                SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
-                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
-                TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(3...6)
+
+                quickExtrasSection
 
                 if let existing, !activeConditions.isEmpty || !mergeableEncounters.isEmpty {
                     Section {
@@ -566,6 +578,69 @@ struct EncounterEditSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var quickExtrasSection: some View {
+        Section {
+            if let existing {
+                let expCount = memberExpenses.filter { $0.encounter?.id == existing.id }.count
+                let medCount = memberMedications.filter { $0.encounter?.id == existing.id }.count
+                if expCount > 0 || medCount > 0 {
+                    Text("本次已记录费用 \(expCount) 笔、用药 \(medCount) 种（可在看病详情页点按修改）；下方填写将作为新记录补充。")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            }
+
+            TextField("总费用（元，如 86.50）", text: $extras.totalYuan)
+                .keyboardType(.decimalPad)
+                .accessibilityIdentifier("encounter_quick_expense_total")
+            if !extras.totalYuan.trimmingCharacters(in: .whitespaces).isEmpty {
+                TextField("个人自付（元，可选）", text: $extras.selfPayYuan)
+                    .keyboardType(.decimalPad)
+                    .accessibilityIdentifier("encounter_quick_expense_selfpay")
+                TextField("医保支付（元，可选）", text: $extras.insuranceYuan)
+                    .keyboardType(.decimalPad)
+            }
+
+            ForEach($extras.medications) { $med in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        TextField("药品名称（如 阿莫西林胶囊）", text: $med.name)
+                            .accessibilityIdentifier("encounter_quick_med_name")
+                        Button {
+                            extras.medications.removeAll { $0.id == med.id }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("移除这条用药")
+                    }
+                    TextField("用法用量（可选，如 每日2次 每次1粒）", text: $med.usage)
+                        .font(.caption)
+                }
+                .padding(.vertical, 2)
+            }
+            Button {
+                extras.medications.append(QuickMedicationInput())
+            } label: {
+                Label("添加一种用药", systemImage: "plus.circle")
+            }
+            .accessibilityIdentifier("encounter_quick_add_med")
+
+            if let formError {
+                Text(formError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .accessibilityIdentifier("encounter_form_validation_error")
+            }
+        } header: {
+            Text("费用与用药（可选）")
+        } footer: {
+            Text("不填可留空；保存后会自动计入费用汇总与在服药清单。")
+        }
+    }
+
     private func toggleCondition(_ tag: ConditionTag, in encounter: Encounter) {
         if tag.encounterIDs.contains(encounter.id) {
             tag.encounterIDs.removeAll { $0 == encounter.id }
@@ -577,21 +652,29 @@ struct EncounterEditSheet: View {
 
     @discardableResult
     private func saveFormFields(into enc: Encounter) -> Bool {
+        if let error = extras.validationError() {
+            formError = error
+            return false
+        }
+        formError = nil
         let previousDate = existing?.encounterDate
         let previousHospital = existing?.hospital
-        enc.encounterDate = hasDate ? date : nil
-        enc.hospital = hospital.isEmpty ? nil : hospital
-        enc.department = department.isEmpty ? nil : department
-        enc.kind = kind
-        enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
-        enc.summaryText = summary.isEmpty ? nil : summary
-        if existing != nil,
-           previousDate?.medicalDateString != enc.encounterDate?.medicalDateString || previousHospital != enc.hospital {
-            try? ArchiveRepository(context: context).propagateEncounterMetadata(
-                enc, previousDate: previousDate, previousHospital: previousHospital
-            )
+        let dateChanged = existing != nil &&
+            (previousDate?.medicalDateString != (hasDate ? date : nil)?.medicalDateString || previousHospital != (hospital.isEmpty ? nil : hospital))
+        let currentExtras = extras
+        return Persistence.perform(context) {
+            enc.encounterDate = hasDate ? date : nil
+            enc.hospital = hospital.isEmpty ? nil : hospital
+            enc.department = department.isEmpty ? nil : department
+            enc.kind = kind
+            enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
+            enc.summaryText = summary.isEmpty ? nil : summary
+            let repo = ArchiveRepository(context: context)
+            if dateChanged {
+                try repo.propagateEncounterMetadata(enc, previousDate: previousDate, previousHospital: previousHospital)
+            }
+            try repo.attachManualExtras(currentExtras, to: enc, member: member)
         }
-        return Persistence.save(context)
     }
 
     private func saveEncounter() {

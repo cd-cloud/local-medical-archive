@@ -723,6 +723,51 @@ struct RegressionTests {
         #expect((exp.reimbursedCents ?? 0) <= (exp.selfPayCents ?? 0), "二次报销不应超过个人自付金额")
     }
 
+    @Test func manualEncounterExtrasValidateAndAttachWithoutBlankOrDuplicateRows() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+        let enc = Encounter(member: member, encounterDate: ArchiveRepository.parseISODate("2026-12-10"), hospital: "社区医院")
+        context.insert(enc)
+
+        let bad = ManualEncounterExtras(totalYuan: "abc")
+        #expect(bad.validationError() != nil)
+        #expect(throws: RepositoryError.self) { try repo.attachManualExtras(bad, to: enc, member: member) }
+
+        let missingName = ManualEncounterExtras(medications: [QuickMedicationInput(name: "", usage: "每日1次")])
+        #expect(missingName.validationError() != nil)
+
+        let extras = ManualEncounterExtras(
+            totalYuan: "86.50", selfPayYuan: "20.00",
+            medications: [
+                QuickMedicationInput(name: "", usage: ""),
+                QuickMedicationInput(name: " 阿莫西林胶囊 ", usage: "每日2次 每次1粒")
+            ]
+        )
+        #expect(extras.validationError() == nil)
+        let result = try repo.attachManualExtras(extras, to: enc, member: member)
+        #expect(result.expenseAdded && result.medicationsAdded == 1)
+        try Persistence.commit(context)
+
+        let exp = try #require(context.fetch(FetchDescriptor<ExpenseRecord>()).first)
+        #expect(exp.encounter?.id == enc.id)
+        #expect(exp.totalCents == 8650 && exp.selfPayCents == 2000)
+        #expect(exp.expenseDate?.medicalDateString == "2026-12-10")
+
+        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        #expect(meds.count == 1)
+        #expect(meds[0].drugName == "阿莫西林胶囊" && meds[0].frequency == "每日2次 每次1粒")
+        #expect(meds[0].encounter?.id == enc.id && meds[0].member?.id == member.id)
+
+        // 再次提交同名同用法用药不重复生成；空白 extras 不产生任何新记录
+        _ = try repo.attachManualExtras(extras, to: enc, member: member)
+        let emptyResult = try repo.attachManualExtras(ManualEncounterExtras(), to: enc, member: member)
+        #expect(!emptyResult.expenseAdded && emptyResult.medicationsAdded == 0)
+        #expect(try context.fetch(FetchDescriptor<MedicationRecord>()).count == 1)
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],
