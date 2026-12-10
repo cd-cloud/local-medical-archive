@@ -117,7 +117,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - 核对页手势下滑关闭时在 `onDisappear` 兜底保存未收起的编辑草稿，切换下一张时重置正常指标折叠状态;
   - 原件查看器分享复制任务可取消，关闭查看器时中断并清理临时明文副本；查看器跳转编辑页改用 `onDismiss` 接力替代固定延时;
   - 移除删光单据时偶发弹出旧归档表单的 `onBatchFinished` 遗留链路与死状态
-- 2026-12-08 本机验证（Xcode 27.2，iPhone 17 模拟器）：通过 `TEST_RUNNER_LMA_LIVE_DESKTOP_BACKUP=<电脑端加密包路径> xcodebuild test ...` 注入后，93 项 Swift Testing 单元测试与 17 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）。后续结果以实际 `.xcresult` 为准。
+- 2026-12-09 本机验证（Xcode 27.2，iPhone 17 模拟器）：96 项 Swift Testing 单元测试与 18 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 200 通过。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证
