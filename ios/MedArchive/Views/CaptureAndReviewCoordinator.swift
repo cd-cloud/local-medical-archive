@@ -37,6 +37,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     @State private var showOnboarding = false
+    @State private var didCheckInitialOnboarding = false
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
@@ -170,8 +171,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                     consumeAutoReviewIfNeeded()
                 }
             }
-            .onChange(of: members.isEmpty, initial: true) { _, _ in
-                checkInitialOnboarding()
+            .onChange(of: members.isEmpty, initial: true) { _, isEmpty in
+                // 仅在冷启动且无成员时自动弹出首启引导；使用中删除最后一位成员或清空示例时，
+                // 由首页空态引导用户添加，避免全屏欢迎页突然盖住当前设置页
+                if isEmpty { checkInitialOnboarding() }
             }
     }
 
@@ -322,6 +325,8 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func checkInitialOnboarding() {
+        guard !didCheckInitialOnboarding else { return }
+        didCheckInitialOnboarding = true
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-DemoMode") { return }
         #endif

@@ -2,9 +2,12 @@ import Foundation
 import SwiftData
 
 extension ArchiveRepository {
-    func loadDemoIfNeeded() throws {
+    @discardableResult
+    func loadDemoIfNeeded() throws -> FamilyMember {
         let members = try context.fetch(FetchDescriptor<FamilyMember>())
-        guard !members.contains(where: { $0.isDemo || $0.notes == "虚构演示数据" }) else { return }
+        if let existing = members.first(where: { $0.isDemo || $0.notes == "虚构演示数据" }) {
+            return existing
+        }
         let m = FamilyMember(displayName: "妈妈(演示)", birthYear: 1958, notes: "虚构演示数据")
         m.isDemo = true
         context.insert(m)
@@ -130,7 +133,7 @@ extension ArchiveRepository {
         context.insert(ExpenseRecord(
             encounter: enc, expenseDate: Self.parseISODate("2026-11-20"),
             totalCents: 48650, selfPayCents: 17450, insurancePaidCents: 31200,
-            reimbursedCents: 31200, status: .reimbursed
+            reimbursedCents: 8000, status: .reimbursed
         ))
         let t1 = try findOrCreateCondition(name: "2型糖尿病")
         let t2 = try findOrCreateCondition(name: "高血压")
@@ -141,6 +144,7 @@ extension ArchiveRepository {
             t2.documentIDs.append(archivedDoc.id)
         }
         try Persistence.commit(context)
+        return m
     }
 
     func clearDemoData() throws {

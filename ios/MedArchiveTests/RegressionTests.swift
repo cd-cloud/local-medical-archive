@@ -704,6 +704,25 @@ struct RegressionTests {
         #expect(obsIndep.observedAt.medicalDateString == "2026-11-15")
     }
 
+    @Test func loadDemoReturnsDemoMemberIdempotentlyWithRealisticExpense() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let user = FamilyMember(displayName: "本人")
+        context.insert(user)
+        try context.save()
+
+        let demo = try repo.loadDemoIfNeeded()
+        #expect(demo.isDemo && demo.id != user.id)
+        let again = try repo.loadDemoIfNeeded()
+        #expect(again.id == demo.id)
+        #expect(try context.fetch(FetchDescriptor<FamilyMember>()).count == 2)
+
+        let exp = try #require(context.fetch(FetchDescriptor<ExpenseRecord>()).first)
+        #expect((exp.selfPayCents ?? 0) + (exp.insurancePaidCents ?? 0) == exp.totalCents)
+        #expect((exp.reimbursedCents ?? 0) <= (exp.selfPayCents ?? 0), "二次报销不应超过个人自付金额")
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

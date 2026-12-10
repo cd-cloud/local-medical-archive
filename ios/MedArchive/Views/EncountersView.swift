@@ -73,24 +73,28 @@ struct EncounterDetailView: View {
                         .foregroundStyle(AppTheme.secondary)
                 }
                 if !encConditions.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(encConditions) { tag in
-                                HStack(spacing: 4) {
-                                    Text(tag.name).font(.caption.weight(.medium))
-                                    Button {
-                                        tag.encounterIDs.removeAll { $0 == encounter.id }
-                                        guard Persistence.save(context) else { return }
-                                        state.toastMessage = "已解除「\(tag.name)」关联"
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("关联疾病（点标签查看历次看病）")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.secondary)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(encConditions) { tag in
+                                    NavigationLink {
+                                        ConditionDetailView(tag: tag, member: encounter.member)
                                     } label: {
-                                        Image(systemName: "xmark.circle.fill").font(.caption2)
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "cross.case.fill").font(.caption2)
+                                            Text(tag.name).font(.caption.weight(.medium))
+                                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                                        }
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(AppTheme.primarySoft, in: Capsule())
+                                        .foregroundStyle(AppTheme.primary)
                                     }
-                                    .accessibilityLabel("解除\(tag.name)关联")
+                                    .buttonStyle(.plain)
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(AppTheme.primarySoft, in: Capsule())
-                                .foregroundStyle(AppTheme.primary)
                             }
                         }
                     }
@@ -515,7 +519,7 @@ struct EncounterEditSheet: View {
                 }
             }
             .appListBackground()
-            .navigationTitle(existing == nil ? "新建就诊" : "编辑就诊")
+            .navigationTitle(existing == nil ? "记一次看病" : "编辑看病记录")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
                 ToolbarItem(placement: .confirmationAction) {

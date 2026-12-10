@@ -28,7 +28,7 @@ struct SettingsView: View {
                     HStack {
                         Label("AI 辅助识别", systemImage: "sparkles")
                         Spacer()
-                        Text(AISettingsStore.shared.isAPIReady ? "已配置 API" : "未配置 API")
+                        Text(AISettingsStore.shared.isAPIReady ? "已开启" : "未开启（可选）")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                     }
@@ -46,14 +46,27 @@ struct SettingsView: View {
             }
 
             Section {
-                if hasDemo {
-                    Button("清除示例档案", role: .destructive) { showClearDemoConfirm = true }
-                } else {
-                    Button("载入示例档案（体验用）") {
-                        guard Persistence.perform(context, { try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
-                        state.toastMessage = "示例档案已载入"
+                Button(hasDemo ? "清除示例档案" : "载入示例档案（体验用）", role: hasDemo ? .destructive : .none) {
+                    if hasDemo {
+                        showClearDemoConfirm = true
+                        return
                     }
+                    var demoMember: FamilyMember?
+                    guard Persistence.perform(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
+                    if let demoMember {
+                        state.selectedMemberID = demoMember.id
+                        state.morePath = []
+                        state.selectedTab = .records
+                        state.recordsSubTab = .encounters
+                        state.recordsPath = []
+                    }
+                    state.toastMessage = "已切换到示例档案，体验完可在「设置」中一键清除"
                 }
+                .accessibilityIdentifier(hasDemo ? "clear_demo_archive" : "load_demo_archive")
+                Link(destination: AppConfig.sourceCodeURL) {
+                    Label("开源代码与项目主页（GitHub）", systemImage: "chevron.left.forwardslash.chevron.right")
+                }
+                .accessibilityIdentifier("open_github_repo")
                 LabeledContent("版本", value: AppConfig.appVersionDisplay)
             } header: {
                 Text("示例档案与关于")
@@ -124,10 +137,16 @@ struct AISettingsPage: View {
 
     var body: some View {
         Form {
+            Section {
+                Text("不开启 AI 也能正常拍照存档、自动提取常见化验指标。开启后可辅助提取复杂单据、批量整理既往看病记录，所有结果都需你核对确认后才会写入档案。")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+            .listRowBackground(Color.clear)
             AISettingsSection()
             if AISettingsStore.shared.enabled && !AISettingsStore.shared.isAPIReady {
                 Section {
-                    Label("API 尚未配置完整（需填写并保存 Key、同意远程发送授权）。完成前点单据核对页的「AI 帮我重读」会提示先完成配置，或临时选用免 Key 手机 AI 帮看。",
+                    Label("尚未配置完整：请在上方填写并保存 API Key，并勾选同意发送脱敏文字。配置完成后，扫描和单据核对页就会出现「AI 帮我重读」。",
                           systemImage: "info.circle.fill")
                         .font(.caption)
                         .foregroundStyle(AppTheme.primary)
@@ -168,14 +187,14 @@ struct ExternalAIHandoffGuideView: View {
     var body: some View {
         Form {
             Section("这是什么") {
-                Text("没有 API Key 时，可借用手机里已安装的 Kimi、豆包、DeepSeek 或 ChatGPT App 帮看单据：App 先把常见隐私信息打码，由你核对后复制过去，再把 AI 回复粘回来自动提取字段。")
+                Text("没有 API Key 时，可借用手机里已安装的 Kimi、豆包、DeepSeek 或 ChatGPT，帮忙整理某一次看病的单据文字：先把常见隐私信息打码，由你核对后复制过去，再把 AI 回复粘回来提取指标与用药。")
                     .font(.subheadline)
             }
             Section("使用步骤") {
-                Label("在单据核对页点「AI 帮我重读」，选择「免 Key 手机 AI App 帮看」", systemImage: "1.circle")
-                Label("核对打码后的文字，点「复制提示词」", systemImage: "2.circle")
+                Label("返回上一页，进入「AI 批量整理旧病历」，选择一次看病记录", systemImage: "1.circle")
+                Label("点该记录下方的「用 AI 整理」，核对打码后的文字并点「复制提示词」", systemImage: "2.circle")
                 Label("切换到手机里的 AI App 粘贴并发送，复制它的完整回复", systemImage: "3.circle")
-                Label("回到就诊档案点「粘贴并导入」，核对提取结果后确认保存", systemImage: "4.circle")
+                Label("回到就诊档案点「粘贴并导入」，核对提取结果后点「采用并写入」", systemImage: "4.circle")
             }
             .font(.subheadline)
             Section {
@@ -453,7 +472,7 @@ struct AISettingsSection: View {
                     .foregroundStyle(AppTheme.ink)
             }
         } footer: {
-            Text("配置 API 后仅发送脱敏后的识别文字，所有结果仍需你核对确认；不配置 Key 时，可在单据核对页点「AI 帮我重读」选择下方的免 Key 手机 AI 帮看（实验）。")
+            Text("配置后仅发送脱敏后的识别文字（不上传原图），所有结果仍需你核对确认；未配置时不影响本机自动识别与手动归档。")
         }
     }
 

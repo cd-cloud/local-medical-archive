@@ -40,26 +40,30 @@ struct MoreView: View {
         List {
             if let member {
                 Section {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill(AppTheme.primarySoft)
-                                .frame(width: 44, height: 44)
-                            Text(String(member.displayName.prefix(1)))
-                                .font(.headline)
-                                .foregroundStyle(AppTheme.primary)
+                    NavigationLink(value: MoreDestination.familyMembers) {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .fill(AppTheme.primarySoft)
+                                    .frame(width: 44, height: 44)
+                                Text(String(member.displayName.prefix(1)))
+                                    .font(.headline)
+                                    .foregroundStyle(AppTheme.primary)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(member.displayName) 的档案")
+                                    .font(.headline)
+                                    .foregroundStyle(AppTheme.ink)
+                                    .lineLimit(1)
+                                Text("查看或编辑成员资料、添加家人")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondary)
+                            }
+                            Spacer()
                         }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(member.displayName) 的档案")
-                                .font(.headline)
-                                .lineLimit(1)
-                            Text("资料默认保存在本机")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.secondary)
-                        }
-                        Spacer()
+                        .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
+                    .accessibilityIdentifier("more_member_card")
                 }
             }
 

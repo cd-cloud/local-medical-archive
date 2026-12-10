@@ -6,9 +6,10 @@ enum AppConfig {
     /// 电脑端互通与 .lma-backup 备份换机：当前版本暂不启用，后续版本开启（底层编解码与单元测试保留）
     static let isDesktopBackupInteropEnabled = false
 
+    static let sourceCodeURL = URL(string: "https://github.com/cd-cloud/local-medical-archive")!
+
     static var appVersionDisplay: String {
-        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
-        return "\(ver) (iOS 独立版)"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.0"
     }
 }
 

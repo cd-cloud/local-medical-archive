@@ -40,7 +40,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
         // 6. 手动记一次看病表单
         app.buttons["没有单据？记一次看病"].tap()
-        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 5))
         shot(app, "06-手动新建就诊")
         app.buttons["取消"].tap()
 

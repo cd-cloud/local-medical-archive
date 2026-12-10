@@ -57,7 +57,7 @@ final class MedArchiveUITests: XCTestCase {
         let manual = app.buttons["empty_manual_visit"]
         XCTAssertTrue(manual.exists)
         manual.tap()
-        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
         app.buttons["取消"].tap()
     }
 
@@ -82,7 +82,7 @@ final class MedArchiveUITests: XCTestCase {
         let manual = app.buttons["empty_manual_visit"]
         XCTAssertTrue(manual.waitForExistence(timeout: 3))
         manual.tap()
-        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.switches["已知就诊日期"].exists, "新建就诊默认今天,不再要求用户切换日期开关")
 
         let hospitalField = app.textFields["医院"]
@@ -105,13 +105,13 @@ final class MedArchiveUITests: XCTestCase {
         diagSuggestion.tap()
 
         app.buttons["save_encounter_nav"].tap()
-        XCTAssertTrue(app.navigationBars["新建就诊"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '北京大学第三医院'")).firstMatch.waitForExistence(timeout: 3))
 
         // 3. 再次新建就诊:空输入聚焦医院框应直接带出刚保存过的高频历史
         app.buttons["tab_add"].tap()
         app.buttons["add_manual_visit"].tap()
-        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
         app.textFields["医院"].tap()
         let historySuggestion = app.buttons["suggest_hospital_北京大学第三医院"]
         XCTAssertTrue(historySuggestion.waitForExistence(timeout: 3), "聚焦空医院框应展示最近保存的医院")
@@ -378,7 +378,7 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["就诊管理"].tap()
         XCTAssertFalse(app.buttons["合并其他就诊到本次"].exists, "低频合并操作应从主菜单移入编辑页")
         app.buttons["编辑就诊信息"].tap()
-        XCTAssertTrue(app.navigationBars["编辑就诊"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
         let dateSwitch = app.switches["已知就诊日期"]
         XCTAssertTrue(dateSwitch.waitForExistence(timeout: 3), "编辑已有就诊时必须保留双向日期开关")
         XCTAssertEqual(dateSwitch.value as? String, "1")
@@ -399,7 +399,7 @@ final class MedArchiveUITests: XCTestCase {
         conditionMenu.tap()
         XCTAssertTrue(app.buttons["2型糖尿病"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["高血压"].exists)
-        app.navigationBars["编辑就诊"].tap()
+        app.navigationBars["编辑看病记录"].tap()
         app.buttons["取消"].tap()
 
         XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
@@ -565,6 +565,55 @@ final class MedArchiveUITests: XCTestCase {
         confirmDelete.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+    }
+
+    func testOnboardingDemoSwitchMemberCardAndConditionTagNavigation() {
+        let app = launchApp()
+
+        // 1. 首启点「跳过 → 先看看演示效果」应直接进入演示成员的看病时间线
+        XCTAssertTrue(app.buttons["onboarding_skip"].waitForExistence(timeout: 4))
+        app.buttons["onboarding_skip"].tap()
+        XCTAssertTrue(app.buttons["onboarding_try_demo"].waitForExistence(timeout: 3))
+        app.buttons["onboarding_try_demo"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch.waitForExistence(timeout: 5),
+                      "首启点「先看看演示效果」应直接展示示例档案时间线")
+
+        // 2. 就诊详情点疾病胶囊应进入该疾病的关联看病列表，不再直接显示 × 误删关联
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["解除高血压关联"].exists)
+        let condTag = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '高血压'")).firstMatch
+        XCTAssertTrue(condTag.waitForExistence(timeout: 2))
+        condTag.tap()
+        XCTAssertTrue(app.staticTexts["关联就诊(1)"].waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
+
+        // 3. 「我的」顶部成员卡片可点进家庭成员管理；设置里有 GitHub 开源入口且无「未配置 API」黑话
+        app.buttons["tab_more"].tap()
+        let memberCard = app.buttons["more_member_card"]
+        XCTAssertTrue(memberCard.waitForExistence(timeout: 3))
+        memberCard.tap()
+        XCTAssertTrue(app.navigationBars["家庭成员"].waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
+
+        app.buttons["设置"].tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["未开启（可选）"].exists)
+        XCTAssertFalse(app.staticTexts["未配置 API"].exists)
+        XCTAssertTrue(app.buttons["open_github_repo"].waitForExistence(timeout: 2) || app.links["open_github_repo"].exists)
+
+        // 4. 清除示例后再点「载入示例档案」应自动切回示例时间线，而不是停留在空档案
+        app.buttons["clear_demo_archive"].tap()
+        let confirmClear = app.sheets.buttons["清除示例档案"].firstMatch
+        XCTAssertTrue(confirmClear.waitForExistence(timeout: 2))
+        confirmClear.tap()
+        let loadBtn = app.buttons["load_demo_archive"]
+        XCTAssertTrue(loadBtn.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["onboarding_skip"].exists, "使用中清空示例后不应再次弹出首启欢迎页盖住设置")
+        loadBtn.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch.waitForExistence(timeout: 5),
+                      "设置里载入示例档案后应直接切换到示例看病时间线")
     }
 
     private func replaceText(_ text: String, in field: XCUIElement, app: XCUIApplication) {

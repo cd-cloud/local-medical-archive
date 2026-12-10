@@ -120,9 +120,15 @@ struct OnboardingSheet: View {
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
 
                     Button("先看看演示效果") {
-                        guard Persistence.perform(context, { try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
-                        onDone()
+                        var demoMember: FamilyMember?
+                        guard Persistence.perform(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
+                        if let demoMember {
+                            onCreated(demoMember)
+                        } else {
+                            onDone()
+                        }
                     }
+                    .accessibilityIdentifier("onboarding_try_demo")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                 }

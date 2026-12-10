@@ -190,10 +190,18 @@ struct HomeView: View {
                 if memberEncounters.isEmpty && inboxCount == 0 {
                     freshEmptyHero
                     Button { showManualEncounter = true } label: {
-                        Label("没有单据？记一次看病", systemImage: "calendar.badge.plus")
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                        Label("没有单据？记一次看病", systemImage: "square.and.pencil")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.primary)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(AppTheme.primary.opacity(0.35), lineWidth: 1)
+                            )
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 12)
                     .accessibilityIdentifier("empty_manual_visit")
                 } else {
                     if inboxCount > 0 {

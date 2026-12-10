@@ -9,8 +9,8 @@ struct ReviewSession: Identifiable {
 }
 
 /// 极简核对页：
-/// 第一屏直接呈现识别结果（点击任意项即改、点 × 忽略），顶部只留一行缩略原件预览，
-/// 「重扫 / 看原文 / 删除」收进右上角 `···`，底部仅留 1 个悬浮主按钮「没问题，确认保存」。
+/// 第一屏直接呈现识别结果（异常与关键信息置顶、正常指标默认折叠，点未确认项即改、点 × 忽略），
+/// 顶部可页内展开原图对照，底部内嵌「保存到」归档去向与「确认并记为一次看病」主按钮一步完成归档。
 struct DocumentReviewSheet: View {
     let session: ReviewSession
     var onSingleFinished: (() -> Void)? = nil
