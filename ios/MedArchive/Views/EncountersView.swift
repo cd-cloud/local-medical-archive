@@ -433,7 +433,7 @@ struct EncounterEditSheet: View {
     @State private var diagnosis = ""
     @State private var summary = ""
     @State private var extras = ManualEncounterExtras()
-    @State private var formError: String?
+    @State private var extrasIssues = ManualEncounterExtras.ValidationIssues()
     @State private var mergingSource: Encounter?
     @State private var showMergeConfirm = false
     @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
@@ -599,12 +599,21 @@ struct EncounterEditSheet: View {
             TextField("总费用（元，如 86.50）", text: $extras.totalYuan)
                 .keyboardType(.decimalPad)
                 .accessibilityIdentifier("encounter_quick_expense_total")
+            if let error = extrasIssues.totalError {
+                fieldError(error, identifier: "encounter_form_validation_error")
+            }
             if !extras.totalYuan.trimmingCharacters(in: .whitespaces).isEmpty {
                 TextField("个人自付（元，可选）", text: $extras.selfPayYuan)
                     .keyboardType(.decimalPad)
                     .accessibilityIdentifier("encounter_quick_expense_selfpay")
+                if let error = extrasIssues.selfPayError {
+                    fieldError(error, identifier: "encounter_quick_expense_selfpay_error")
+                }
                 TextField("医保支付（元，可选）", text: $extras.insuranceYuan)
                     .keyboardType(.decimalPad)
+                if let error = extrasIssues.insuranceError {
+                    fieldError(error, identifier: "encounter_quick_expense_insurance_error")
+                }
             }
 
             ForEach(Array($extras.medications.enumerated()), id: \.element.id) { idx, $med in
@@ -614,6 +623,7 @@ struct EncounterEditSheet: View {
                             .accessibilityIdentifier("encounter_quick_med_name_\(idx)")
                         Button {
                             extras.medications.removeAll { $0.id == med.id }
+                            extrasIssues.medicationErrors.removeValue(forKey: idx)
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.tertiary)
@@ -623,6 +633,9 @@ struct EncounterEditSheet: View {
                     }
                     TextField("用法用量（可选，如 每日2次 每次1粒）", text: $med.usage)
                         .font(.caption)
+                    if let error = extrasIssues.medicationErrors[idx] {
+                        fieldError(error, identifier: "encounter_quick_med_error_\(idx)")
+                    }
                 }
                 .padding(.vertical, 2)
             }
@@ -632,13 +645,6 @@ struct EncounterEditSheet: View {
                 Label("添加一种用药", systemImage: "plus.circle")
             }
             .accessibilityIdentifier("encounter_quick_add_med")
-
-            if let formError {
-                Text(formError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .accessibilityIdentifier("encounter_form_validation_error")
-            }
         } header: {
             Text("费用与用药（可选）")
         } footer: {
@@ -655,12 +661,21 @@ struct EncounterEditSheet: View {
         guard Persistence.save(context) else { return }
     }
 
+    private func fieldError(_ message: String, identifier: String) -> some View {
+        Text(message)
+            .font(.caption)
+            .foregroundStyle(.red)
+            .accessibilityIdentifier(identifier)
+    }
+
     private func validateExtras() -> Bool {
-        if let error = extras.validationError() {
-            formError = error
+        let issues = extras.validate()
+        extrasIssues = issues
+        if !issues.isEmpty {
+            // 数字键盘无「完成」键，校验失败时主动收起键盘，确保输入框下方的错误提示不被遮挡
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             return false
         }
-        formError = nil
         return true
     }
 
@@ -672,7 +687,7 @@ struct EncounterEditSheet: View {
         let dateChanged = existing != nil &&
             (previousDate?.medicalDateString != (hasDate ? date : nil)?.medicalDateString || previousHospital != (hospital.isEmpty ? nil : hospital))
         let currentExtras = extras
-        return Persistence.perform(context) {
+        let succeeded = Persistence.perform(context) {
             if insertIfNew { context.insert(enc) }
             enc.encounterDate = hasDate ? date : nil
             enc.hospital = hospital.isEmpty ? nil : hospital
@@ -687,6 +702,10 @@ struct EncounterEditSheet: View {
             try repo.attachManualExtras(currentExtras, to: enc, member: member)
             try Persistence.commit(context)
         }
+        if succeeded {
+            extras = ManualEncounterExtras()
+        }
+        return succeeded
     }
 
     private func saveEncounter() {

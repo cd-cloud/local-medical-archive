@@ -633,9 +633,12 @@ final class MedArchiveUITests: XCTestCase {
         if !feeField.exists { app.swipeUp() }
         XCTAssertTrue(feeField.waitForExistence(timeout: 3))
         typeTextReliably("abc", into: feeField)
-        app.navigationBars["记一次看病"].tap()
         app.buttons["save_encounter_nav"].tap()
-        XCTAssertTrue(app.staticTexts["encounter_form_validation_error"].waitForExistence(timeout: 2))
+        let feeError = app.staticTexts["encounter_form_validation_error"]
+        XCTAssertTrue(feeError.waitForExistence(timeout: 2))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 2),
+                      "校验失败时应自动收起数字键盘，避免遮挡错误提示")
+        XCTAssertTrue(feeError.isHittable, "金额错误提示应紧贴输入框下方且不被键盘遮挡")
         app.buttons["取消"].tap()
         XCTAssertTrue(app.navigationBars["记一次看病"].waitForNonExistence(timeout: 3))
 

@@ -734,10 +734,12 @@ struct RegressionTests {
 
         let bad = ManualEncounterExtras(totalYuan: "abc")
         #expect(bad.validationError() != nil)
+        #expect(bad.validate().totalError != nil)
         #expect(throws: RepositoryError.self) { try repo.attachManualExtras(bad, to: enc, member: member) }
 
         let missingName = ManualEncounterExtras(medications: [QuickMedicationInput(name: "", usage: "每日1次")])
         #expect(missingName.validationError() != nil)
+        #expect(missingName.validate().medicationErrors[0] != nil)
 
         let extras = ManualEncounterExtras(
             totalYuan: "86.50", selfPayYuan: "20.00",

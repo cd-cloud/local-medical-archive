@@ -14,27 +14,46 @@ struct QuickMedicationInput: Identifiable, Equatable, Sendable {
 
 /// 手动「记一次看病」表单中顺手填写的可选费用与用药，随看病记录一次保存入库
 struct ManualEncounterExtras: Equatable, Sendable {
+    struct ValidationIssues: Equatable, Sendable {
+        var totalError: String?
+        var selfPayError: String?
+        var insuranceError: String?
+        var medicationErrors: [Int: String] = [:]
+
+        var isEmpty: Bool {
+            totalError == nil && selfPayError == nil && insuranceError == nil && medicationErrors.isEmpty
+        }
+        var firstMessage: String? {
+            totalError ?? selfPayError ?? insuranceError ?? medicationErrors.sorted(by: { $0.key < $1.key }).first?.value
+        }
+    }
+
     var totalYuan: String = ""
     var selfPayYuan: String = ""
     var insuranceYuan: String = ""
     var medications: [QuickMedicationInput] = []
 
-    func validationError() -> String? {
+    func validate() -> ValidationIssues {
+        var issues = ValidationIssues()
         let totalRaw = totalYuan.trimmingCharacters(in: .whitespaces)
         if !totalRaw.isEmpty && MoneyParser.toCents(totalRaw) == nil {
-            return "总费用金额格式不正确，请输入数字（如 86.50）"
+            issues.totalError = "总费用格式不正确，请输入数字（如 86.50）"
         }
-        for (label, raw) in [("个人自付", selfPayYuan), ("医保支付", insuranceYuan)] {
-            let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty && MoneyParser.toCents(trimmed) == nil {
-                return "\(label)金额格式不正确"
-            }
+        let selfRaw = selfPayYuan.trimmingCharacters(in: .whitespaces)
+        if !selfRaw.isEmpty && MoneyParser.toCents(selfRaw) == nil {
+            issues.selfPayError = "个人自付格式不正确"
         }
-        for med in medications where !med.isBlank && med.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "请填写药品名称，或点 × 移除这一行"
+        let insRaw = insuranceYuan.trimmingCharacters(in: .whitespaces)
+        if !insRaw.isEmpty && MoneyParser.toCents(insRaw) == nil {
+            issues.insuranceError = "医保支付格式不正确"
         }
-        return nil
+        for (idx, med) in medications.enumerated() where !med.isBlank && med.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            issues.medicationErrors[idx] = "请填写药品名称，或点 × 移除"
+        }
+        return issues
     }
+
+    func validationError() -> String? { validate().firstMessage }
 }
 
 extension ArchiveRepository {
