@@ -10,6 +10,10 @@ struct GlobalSearchView: View {
     @Query private var encounterExpenses: [ExpenseRecord]
     @Query private var documentExpenses: [ExpenseRecord]
     @Query private var medications: [MedicationRecord]
+    @Query private var allConditions: [ConditionTag]
+    @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppState.self) private var state
     @State private var query = ""
     @State private var searchResult = GlobalSearchResult()
     @State private var isSearching = false
@@ -73,10 +77,17 @@ struct GlobalSearchView: View {
     }
 
     private func makeSnapshot() -> GlobalSearchSnapshot {
-        GlobalSearchSnapshot(
+        var conditionNamesByEncounter: [UUID: [String]] = [:]
+        for tag in allConditions where tag.isActive {
+            for encID in tag.encounterIDs {
+                conditionNamesByEncounter[encID, default: []].append(tag.name)
+            }
+        }
+        return GlobalSearchSnapshot(
             encounters: encounters.map {
                 .init(id: $0.id, hospital: $0.hospital, department: $0.department,
-                      diagnosisText: $0.diagnosisText, summaryText: $0.summaryText)
+                      diagnosisText: $0.diagnosisText, summaryText: $0.summaryText,
+                      conditionNames: (conditionNamesByEncounter[$0.id] ?? []).joined(separator: " "))
             },
             documents: documents.map {
                 .init(id: $0.id, title: $0.title, hospital: $0.hospital, ocrText: $0.ocrText)
@@ -92,6 +103,9 @@ struct GlobalSearchView: View {
             expenses: expenses.map {
                 .init(id: $0.id, notes: $0.notes, statusLabel: $0.status.label,
                       formattedTotal: MoneyParser.formatYuan($0.totalCents), encounterHospital: $0.encounter?.hospital)
+            },
+            members: allMembers.filter { !$0.isDemo }.map {
+                .init(id: $0.id, displayName: $0.displayName, notes: $0.notes, birthYear: $0.birthYear)
             }
         )
     }
@@ -107,8 +121,38 @@ struct GlobalSearchView: View {
         let matchedObs = searchResult.observationIDs.compactMap { obsByID[$0] }
         let matchedMeds = searchResult.medicationIDs.compactMap { medByID[$0] }
         let matchedExps = searchResult.expenseIDs.compactMap { expByID[$0] }
+        let memberByID = Dictionary(allMembers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let matchedMembers = searchResult.memberIDs.compactMap { memberByID[$0] }
 
         List {
+            if !matchedMembers.isEmpty {
+                Section("家庭成员(\(matchedMembers.count))") {
+                    ForEach(matchedMembers) { m in
+                        Button {
+                            state.selectedMemberID = m.id
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "person.crop.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.primary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(m.displayName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
+                                    if let notes = m.notes, !notes.isEmpty {
+                                        Text(notes).font(.caption).foregroundStyle(AppTheme.primary).lineLimit(2)
+                                    } else if let y = m.birthYear {
+                                        Text(verbatim: "\(y) 年生").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
             if !matchedEncounters.isEmpty {
                 Section("就诊(\(matchedEncounters.count))") {
                     ForEach(matchedEncounters) { enc in
@@ -204,7 +248,7 @@ struct GlobalSearchView: View {
                 ContentUnavailableView(
                     "搜索本机病历",
                     systemImage: "magnifyingglass",
-                    description: Text("可搜医院（如北医三院）、药名、指标和费用")
+                    description: Text("可搜医院、疾病、药名、指标、费用或过敏史")
                 )
                 .listRowBackground(Color.clear)
             } else if isSearching || completedQuery != trimmedQuery {
@@ -222,7 +266,7 @@ struct GlobalSearchView: View {
         .navigationTitle("统一搜索")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "医院、药名、指标、费用")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "医院、疾病、药名、指标、过敏史")
         .task(id: SearchTrigger(query: query, dataSignature: dataSignature, editRefreshToken: editRefreshToken)) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {

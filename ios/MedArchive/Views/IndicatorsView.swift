@@ -542,10 +542,23 @@ struct IndicatorManageSheet: View {
         NavigationStack {
             Form {
                 if !source.aliases.isEmpty {
-                    Section("当前已识别的其他叫法") {
-                        Text(source.aliases.joined(separator: "、"))
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
+                    Section {
+                        ForEach(source.aliases, id: \.self) { alias in
+                            HStack {
+                                Text(alias).font(.subheadline).foregroundStyle(AppTheme.ink)
+                                Spacer()
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button("移除", role: .destructive) {
+                                    source.aliases.removeAll { $0 == alias }
+                                    if Persistence.save(context) {
+                                        state.toastMessage = "已移除别名「\(alias)」"
+                                    }
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("当前已识别的其他叫法（左滑可移除误加的别名）")
                     }
                 }
 

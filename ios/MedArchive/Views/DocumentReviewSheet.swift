@@ -320,14 +320,47 @@ struct DocumentReviewSheet: View {
                         // 2. 识别结果清单：关键信息与异常置顶，正常指标默认折叠
                         Section {
                             if visibleCandidateIndices.isEmpty {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text("这张图暂未自动读出数据")
-                                        .font(.subheadline.weight(.medium))
-                                    Text("可直接保存原图留档，或点下方「手动补一条」补记指标、用药与费用。")
+                                // 手写病历、CT/B超胶片等无文字字段的单据：直接给出三行基本信息简表，免去连开三次「手动补一条」
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("未自动读出文字字段，补一下基本信息即可归档留底（也可点下方「手动补一条」记指标或费用）")
                                         .font(.caption)
                                         .foregroundStyle(AppTheme.secondary)
+
+                                    HStack {
+                                        Text("单据类型").font(.subheadline)
+                                        Spacer()
+                                        Picker("单据类型", selection: Binding(
+                                            get: { doc.kind ?? .outpatientRecord },
+                                            set: { doc.kind = $0; _ = Persistence.save(context) }
+                                        )) {
+                                            ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
+                                        }
+                                        .labelsHidden()
+                                        .accessibilityIdentifier("empty_doc_kind_picker")
+                                    }
+                                    Divider()
+                                    DatePicker(
+                                        "单据日期",
+                                        selection: Binding(
+                                            get: { doc.documentDate ?? Date() },
+                                            set: { doc.documentDate = $0; _ = Persistence.save(context) }
+                                        ),
+                                        displayedComponents: .date
+                                    )
+                                    .font(.subheadline)
+                                    Divider()
+                                    SmartSuggestField(
+                                        placeholder: "医院或机构（可选）",
+                                        text: Binding(
+                                            get: { doc.hospital ?? "" },
+                                            set: { doc.hospital = $0.nilIfEmpty; _ = Persistence.save(context) }
+                                        ),
+                                        kind: .hospital,
+                                        history: hospitalHist
+                                    )
+                                    .accessibilityIdentifier("empty_doc_hospital_field")
                                 }
-                                .padding(.vertical, 6)
+                                .padding(.vertical, 4)
                             } else {
                                 ForEach(prioritizedIndices, id: \.self) { idx in
                                     candidateRow(for: idx, doc: doc)

@@ -41,6 +41,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
+    @State private var showRestoreImporter = false
 
     @State private var pendingCaptureAction: PendingCaptureAction?
     @State private var showManualEncounter = false
@@ -129,11 +130,38 @@ struct CaptureAndReviewModifier: ViewModifier {
                 DocumentReviewSheet(session: session)
             }
             .sheet(isPresented: $showOnboarding) {
-                OnboardingSheet(isInitial: true, onCreated: { m in
-                    state.selectedMemberID = m.id
-                    showOnboarding = false
-                }, onDone: { showOnboarding = false })
+                OnboardingSheet(
+                    isInitial: true,
+                    hasPendingBackup: state.pendingBackupURL != nil,
+                    onRestorePendingBackup: {
+                        showOnboarding = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            handleIncomingBackupIfNeeded()
+                        }
+                    },
+                    onRestoreFromFiles: { showRestoreImporter = true },
+                    onCreated: { m in
+                        state.selectedMemberID = m.id
+                        showOnboarding = false
+                    },
+                    onDone: { showOnboarding = false }
+                )
                 .environment(\.modelContext, context)
+            }
+            .fileImporter(isPresented: $showRestoreImporter, allowedContentTypes: [
+                UTType(exportedAs: "com.cdcloud.localmedicalarchive.backup"), .zip, .data
+            ]) { result in
+                guard case .success(let url) = result else { return }
+                let accessing = url.startAccessingSecurityScopedResource()
+                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else {
+                    state.toastMessage = "无法读取备份文件"
+                    return
+                }
+                showOnboarding = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    beginBackupImport(data: data)
+                }
             }
             .sheet(isPresented: $state.showAddMember) {
                 OnboardingSheet(isInitial: false, onCreated: { m in
@@ -296,10 +324,14 @@ struct CaptureAndReviewModifier: ViewModifier {
             state.toastMessage = "无法读取备份文件"
             return
         }
+        beginBackupImport(data: data)
+    }
+
+    private func beginBackupImport(data: Data) {
         if BackupService.needsPassword(for: data) {
             pendingImportData = data
             importPassword = ""
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 showImportPasswordAlert = true
             }
         } else {
@@ -314,7 +346,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                 if let warning = BackupService.legacyPrivacyWarning(for: data) {
                     PersistenceErrors.shared.message = warning
                 }
-                state.toastMessage = "备份导入完成，新增 \(count) 条记录"
+                state.selectedTab = .records
+                state.recordsSubTab = .encounters
+                state.recordsPath = []
+                state.toastMessage = "备份恢复完成，新增 \(count) 条记录"
             } catch {
                 state.toastMessage = error.localizedDescription
             }

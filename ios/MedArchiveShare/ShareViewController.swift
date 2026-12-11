@@ -54,14 +54,14 @@ final class ShareViewController: UIViewController {
             var saved = 0
             var failed = 0
             var lastError: String?
-            for provider in providers {
+            for (seq, provider) in providers.enumerated() {
                 do {
                     if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
-                        try await saveFileRepresentation(from: provider, type: .pdf, name: "分享病历.pdf", mime: "application/pdf")
+                        try await saveFileRepresentation(from: provider, type: .pdf, name: "分享病历.pdf", mime: "application/pdf", seq: seq)
                         saved += 1
                     } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                         let data = try await loadImageData(from: provider)
-                        try save(data: data, name: "分享照片.jpg", mime: "image/jpeg")
+                        try save(data: data, name: "分享照片.jpg", mime: "image/jpeg", seq: seq)
                         saved += 1
                     } else {
                         failed += 1
@@ -85,7 +85,7 @@ final class ShareViewController: UIViewController {
     }
 
     /// 大 PDF 直接从系统提供的临时文件流式拷贝到投递箱，不在扩展 ~120MB 内存限额内整份读入内存。
-    private func saveFileRepresentation(from provider: NSItemProvider, type: UTType, name: String, mime: String) async throws {
+    private func saveFileRepresentation(from provider: NSItemProvider, type: UTType, name: String, mime: String, seq: Int) async throws {
         let dir = try inboxDirectory()
         let id = UUID().uuidString
         let binURL = dir.appendingPathComponent("\(id).bin")
@@ -108,9 +108,10 @@ final class ShareViewController: UIViewController {
             }
         }
         do {
-            let meta: [String: String] = [
+            let meta: [String: Any] = [
                 "id": id, "originalFileName": name, "mimeType": mime,
                 "createdAt": ISO8601DateFormatter().string(from: Date()),
+                "seq": seq,
             ]
             let metaData = try JSONSerialization.data(withJSONObject: meta)
             try metaData.write(to: dir.appendingPathComponent("\(id).json"), options: [.atomic, .completeFileProtection])
@@ -120,12 +121,13 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    private func save(data: Data, name: String, mime: String) throws {
+    private func save(data: Data, name: String, mime: String, seq: Int) throws {
         let dir = try inboxDirectory()
         let id = UUID().uuidString
-        let meta: [String: String] = [
+        let meta: [String: Any] = [
             "id": id, "originalFileName": name, "mimeType": mime,
             "createdAt": ISO8601DateFormatter().string(from: Date()),
+            "seq": seq,
         ]
         try data.write(to: dir.appendingPathComponent("\(id).bin"), options: [.atomic, .completeFileProtection])
         let metaData = try JSONSerialization.data(withJSONObject: meta)

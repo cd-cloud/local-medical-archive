@@ -1106,6 +1106,84 @@ struct RegressionTests {
         #expect(expense.status == .notRequired && expense.status.label == "无需报销")
     }
 
+    @Test func sharedInboxPreservesMultiPageShareOrder() throws {
+        let container = try container()
+        let context = container.mainContext
+        context.insert(FamilyMember(displayName: "本人"))
+        try context.save()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("inbox-order-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 随机 UUID 文件名乱序落盘，但 seq 依次是 2、0、1
+        let items = [
+            (seq: 2, name: "报告第3页.png"),
+            (seq: 0, name: "报告第1页.png"),
+            (seq: 1, name: "报告第2页.png")
+        ]
+        for entry in items {
+            let id = UUID().uuidString
+            let meta = SharedInboxItem(id: id, originalFileName: entry.name, mimeType: "image/png",
+                                       createdAt: "2026-12-11T10:00:00Z", seq: entry.seq)
+            try JSONEncoder().encode(meta).write(to: dir.appendingPathComponent("\(id).json"))
+            try Data("page-\(entry.seq)-\(UUID().uuidString)".utf8).write(to: dir.appendingPathComponent("\(id).bin"))
+        }
+
+        let docs = SharedInboxService.drain(inboxDirectory: dir, into: context)
+        #expect(docs.map(\.title) == ["报告第1页", "报告第2页", "报告第3页"], "多页分享必须按选择顺序导入，不能按随机 UUID 文件名乱序")
+    }
+
+    @Test func mergeDocumentKeepsSingleDateCandidateWhenPagesHaveDifferentDates() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+        func png(_ seed: String) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: 120, height: 80)).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 80))
+                (seed as NSString).draw(at: .zero, withAttributes: [.font: UIFont.systemFont(ofSize: 14)])
+            }.pngData()!
+        }
+        let d1 = try repo.ingest(data: png("p1"), originalFileName: "p1.png", mimeType: "image/png", member: member)
+        let d2 = try repo.ingest(data: png("p2"), originalFileName: "p2.png", mimeType: "image/png", member: member)
+        d1.isReady = true
+        d2.isReady = true
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-12-01"),
+            ParsedCandidate(kind: .hospital, provider: "rules", hospital: "某医院"),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.4)
+        ], on: d1)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-12-02"),
+            ParsedCandidate(kind: .hospital, provider: "rules", hospital: "某医院检验科"),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "肌酐", valueNumeric: 70)
+        ], on: d2)
+
+        try repo.mergeDocument(d2, into: d1)
+        let merged = repo.candidates(of: d1)
+        #expect(merged.filter { $0.kind == .date }.count == 1, "合并后不应出现两行日期候选")
+        #expect(merged.filter { $0.kind == .hospital }.count == 1, "合并后不应出现两行医院候选")
+        #expect(merged.first { $0.kind == .date }?.dateString == "2026-12-01")
+        #expect(merged.filter { $0.kind == .observation }.count == 2)
+    }
+
+    @Test func globalSearchIndexesConditionTagsAndMemberAllergyNotes() {
+        let encID = UUID()
+        let memberID = UUID()
+        var snapshot = GlobalSearchSnapshot()
+        var enc = GlobalSearchSnapshot.EncounterItem(id: encID, hospital: "社区医院", department: nil,
+                                                     diagnosisText: nil, summaryText: "规律服药中")
+        enc.conditionNames = "高血压 冠心病"
+        snapshot.encounters = [enc]
+        snapshot.members = [.init(id: memberID, displayName: "爸爸", notes: "青霉素过敏，A型血", birthYear: 1960)]
+
+        #expect(GlobalSearchEngine.search(snapshot, query: "高血压", hospitalSynonyms: []).encounterIDs == [encID])
+        let allergyHit = GlobalSearchEngine.search(snapshot, query: "青霉素", hospitalSynonyms: [])
+        #expect(allergyHit.memberIDs == [memberID])
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

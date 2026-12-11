@@ -49,6 +49,7 @@ final class MedArchiveUITests: XCTestCase {
 
         let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["onboarding_restore_from_files"].exists, "新手机首启页应提供从备份包恢复入口，无需先建假成员")
         typeTextReliably("爷爷", into: nameField)
         app.buttons["创建并开始使用"].tap()
 

@@ -3,6 +3,9 @@ import SwiftUI
 
 struct OnboardingSheet: View {
     var isInitial: Bool = true
+    var hasPendingBackup: Bool = false
+    var onRestorePendingBackup: (() -> Void)? = nil
+    var onRestoreFromFiles: (() -> Void)? = nil
     var onCreated: (FamilyMember) -> Void
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
@@ -119,6 +122,28 @@ struct OnboardingSheet: View {
                     .buttonStyle(.plain)
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
 
+                    if hasPendingBackup {
+                        Button {
+                            onRestorePendingBackup?()
+                        } label: {
+                            Label("恢复刚打开的备份包（无需新建成员）", systemImage: "arrow.down.doc.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                .foregroundStyle(AppTheme.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("onboarding_restore_pending_backup")
+                    }
+
+                    if AppConfig.isLocalBackupEnabled, let onRestoreFromFiles {
+                        Button("换新手机？从备份包恢复档案", action: onRestoreFromFiles)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityIdentifier("onboarding_restore_from_files")
+                    }
+
                     Button("先看看演示效果") {
                         var demoMember: FamilyMember?
                         guard Persistence.perform(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
@@ -133,7 +158,7 @@ struct OnboardingSheet: View {
                     .foregroundStyle(AppTheme.secondary)
                 }
 
-                Text("资料默认仅保存在您的手机里；主动使用外部 AI 时，您确认的脱敏内容会发送到所选服务。相机与面容 ID 仅在您使用对应功能时才会询问授权，从相册选图无需授予完整相册权限。本软件不做诊断或用药建议。")
+                Text("资料仅保存在您的手机里，不做诊断或用药建议。相机与面容 ID 仅在使用时请求授权，从相册选图无需完整相册权限。")
                     .font(.caption2)
                     .foregroundStyle(AppTheme.secondary)
                     .multilineTextAlignment(.center)

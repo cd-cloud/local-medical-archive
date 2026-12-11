@@ -8,6 +8,13 @@ struct GlobalSearchSnapshot: Sendable {
         let department: String?
         let diagnosisText: String?
         let summaryText: String?
+        var conditionNames: String = ""
+    }
+    struct MemberItem: Sendable {
+        let id: UUID
+        let displayName: String
+        let notes: String?
+        let birthYear: Int?
     }
     struct DocumentItem: Sendable {
         let id: UUID
@@ -42,6 +49,7 @@ struct GlobalSearchSnapshot: Sendable {
     var observations: [ObservationItem] = []
     var medications: [MedicationItem] = []
     var expenses: [ExpenseItem] = []
+    var members: [MemberItem] = []
 }
 
 struct GlobalSearchResult: Sendable, Equatable {
@@ -50,11 +58,12 @@ struct GlobalSearchResult: Sendable, Equatable {
     var observationIDs: [UUID] = []
     var medicationIDs: [UUID] = []
     var expenseIDs: [UUID] = []
+    var memberIDs: [UUID] = []
     var documentSnippets: [UUID: String] = [:]
 
     var isEmpty: Bool {
         encounterIDs.isEmpty && documentIDs.isEmpty && observationIDs.isEmpty
-            && medicationIDs.isEmpty && expenseIDs.isEmpty
+            && medicationIDs.isEmpty && expenseIDs.isEmpty && memberIDs.isEmpty
     }
 }
 
@@ -100,6 +109,14 @@ enum GlobalSearchEngine {
                 || matchesText($0.department)
                 || matchesText($0.diagnosisText)
                 || matchesText($0.summaryText)
+                || matchesText($0.conditionNames)
+        }.map(\.id)
+
+        // 急诊/复诊时可直接搜过敏史、血型等成员备注
+        result.memberIDs = snapshot.members.filter {
+            matchesText($0.displayName)
+                || matchesText($0.notes)
+                || ($0.birthYear.map { matchesText(String($0)) } ?? false)
         }.map(\.id)
 
         for doc in snapshot.documents {

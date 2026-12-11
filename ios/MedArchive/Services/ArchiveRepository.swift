@@ -263,8 +263,15 @@ struct ArchiveRepository {
             var seenConfirmed = Set(confirmed.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
             var seenRejected = Set(rejected.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
             var indexByFingerprint: [String: Int] = [:]
-            for (i, cand) in tList.enumerated() where indexByFingerprint[cand.fingerprint] == nil {
-                indexByFingerprint[cand.fingerprint] = i
+            let singletonKinds: Set<CandidateKind> = [.date, .hospital, .documentType]
+            var activeSingletonKinds = Set<CandidateKind>()
+            for (i, cand) in tList.enumerated() {
+                if indexByFingerprint[cand.fingerprint] == nil {
+                    indexByFingerprint[cand.fingerprint] = i
+                }
+                if !rejected.contains(i) && singletonKinds.contains(cand.kind) {
+                    activeSingletonKinds.insert(cand.kind)
+                }
             }
 
             for (idx, cand) in sList.enumerated() {
@@ -279,9 +286,16 @@ struct ArchiveRepository {
                     }
                     continue
                 }
+                // 日期、医院、单据类型属于单据级单值字段：以第一张的有效候选为准，不并列第二行导致确认时静默覆盖
+                if singletonKinds.contains(cand.kind) && activeSingletonKinds.contains(cand.kind) && !isSourceRejected {
+                    continue
+                }
                 let newIdx = mergedList.count
                 mergedList.append(cand)
                 indexByFingerprint[fp] = newIdx
+                if singletonKinds.contains(cand.kind) && !isSourceRejected {
+                    activeSingletonKinds.insert(cand.kind)
+                }
                 if isSourceConfirmed && !seenRejected.contains(fp) {
                     confirmed.append(newIdx)
                     seenConfirmed.insert(fp)

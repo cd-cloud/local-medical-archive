@@ -744,6 +744,9 @@ struct EncounterEditSheet: View {
                         }
                         if ok {
                             state.selectedMemberID = owner.id
+                            state.selectedTab = .records
+                            state.recordsSubTab = .encounters
+                            state.recordsPath = []
                             saved = true
                             state.toastMessage = "已转到「\(owner.displayName)」名下"
                             onDone()

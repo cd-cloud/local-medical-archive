@@ -6,6 +6,7 @@ struct SharedInboxItem: Codable, Sendable {
     var originalFileName: String
     var mimeType: String
     var createdAt: String
+    var seq: Int? = nil
 }
 
 /// App Group 投递箱:Share Extension 仅秒存文件,主 App 前台激活时自动入库并触发本机 OCR。
@@ -45,16 +46,26 @@ enum SharedInboxService {
         guard let defaultMember = members.first(where: { $0.id == selectedID }) ?? members.first else { return [] }
         lastTargetMemberName = defaultMember.displayName
 
-        var imported: [MedicalDocument] = []
+        // 目录遍历顺序取决于随机 UUID 文件名，必须按 createdAt + seq 恢复用户在微信/相册中选择的页面顺序
+        var validItems: [(metaURL: URL, item: SharedInboxItem)] = []
         for metaURL in files where metaURL.pathExtension == "json" {
             guard let metaData = try? Data(contentsOf: metaURL),
                   let item = try? JSONDecoder().decode(SharedInboxItem.self, from: metaData),
                   UUID(uuidString: item.id) != nil else {
-                // 损坏的 .json 无法通过重试恢复，直接清理避免每次回到前台都触发毒丸报错
                 try? fm.removeItem(at: metaURL)
                 lastDiscardedCount += 1
                 continue
             }
+            validItems.append((metaURL, item))
+        }
+        validItems.sort { lhs, rhs in
+            if lhs.item.createdAt != rhs.item.createdAt { return lhs.item.createdAt < rhs.item.createdAt }
+            if (lhs.item.seq ?? 0) != (rhs.item.seq ?? 0) { return (lhs.item.seq ?? 0) < (rhs.item.seq ?? 0) }
+            return lhs.item.id < rhs.item.id
+        }
+
+        var imported: [MedicalDocument] = []
+        for (metaURL, item) in validItems {
             let binURL = dir.appendingPathComponent("\(item.id).bin")
             guard let payload = try? Data(contentsOf: binURL) else {
                 // .json 后于 .bin 写入，若有效 .json 缺少对应 .bin 说明原件已丢失，重试无意义，清理孤立元数据
