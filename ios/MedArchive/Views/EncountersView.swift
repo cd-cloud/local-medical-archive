@@ -247,6 +247,7 @@ struct EncounterDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
+                        guard state.guardWritableArchive() else { return }
                         if VNDocumentCameraViewController.isSupported { showScanner = true }
                         else { showFileImporter = true }
                     } label: {

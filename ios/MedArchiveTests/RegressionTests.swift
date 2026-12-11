@@ -1184,6 +1184,144 @@ struct RegressionTests {
         #expect(allergyHit.memberIDs == [memberID])
     }
 
+    @Test func encryptedPDFIsDetectedAndUnlocksWithCorrectPassword() async throws {
+        let plainPDF = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 400, height: 300)).pdfData { ctx in
+            ctx.beginPage()
+            ("检验报告单\n空腹血糖 5.6 mmol/L" as NSString).draw(at: CGPoint(x: 20, y: 20), withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
+        }
+        // 用 CoreGraphics 生成带用户密码的加密 PDF
+        let encryptedData = NSMutableData()
+        let userPass = "123456" as CFString
+        let ownerPass = "owner-secret" as CFString
+        var box = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let info: [CFString: Any] = [kCGPDFContextUserPassword: userPass, kCGPDFContextOwnerPassword: ownerPass]
+        let consumer = CGDataConsumer(data: encryptedData as CFMutableData)!
+        let pdfCtx = CGContext(consumer: consumer, mediaBox: &box, info as CFDictionary)!
+        pdfCtx.beginPDFPage(nil)
+        let page = try #require(PDFDocument(data: plainPDF)?.page(at: 0))
+        page.draw(with: .mediaBox, to: pdfCtx)
+        pdfCtx.endPDFPage()
+        pdfCtx.closePDF()
+        let encrypted = encryptedData as Data
+
+        #expect(OCRService.isLockedPDF(data: encrypted), "加密 PDF 必须被识别为锁定状态")
+        await #expect(throws: OCRServiceError.self) {
+            _ = try await OCRService().recognize(data: encrypted, mimeType: "application/pdf")
+        }
+        #expect(OCRService.unlockPDF(data: encrypted, password: "wrong") == nil)
+        let unlocked = try #require(OCRService.unlockPDF(data: encrypted, password: "123456"))
+        #expect(!OCRService.isLockedPDF(data: unlocked))
+    }
+
+    @Test func columnScrambledNativeLabPDFTriggersVisionFallback() {
+        let scrambled = """
+        某医院检验报告单
+        项目
+        空腹血糖
+        糖化血红蛋白
+        肌酐
+        尿酸
+        结果
+        5.4
+        6.1
+        68.0
+        320
+        单位
+        mmol/L
+        %
+        umol/L
+        umol/L
+        参考范围
+        3.9-6.1
+        4.0-6.0
+        41-81
+        150-420
+        """
+        #expect(OCRService.shouldFallbackToVisionForNativePDF(scrambled), "按列错位的化验单原生文字必须回退到 Vision 坐标识别")
+
+        let aligned = """
+        某医院检验报告单
+        空腹血糖 5.4 mmol/L 3.9-6.1
+        糖化血红蛋白 6.1 % 4.0-6.0
+        肌酐 68.0 umol/L 41-81
+        尿酸 320 umol/L 150-420
+        """
+        #expect(!OCRService.shouldFallbackToVisionForNativePDF(aligned), "行列对齐的电子 PDF 应保留快速原生文字通道")
+    }
+
+    @Test func backupRestoreWithSameHashDocUnderAnotherMemberDoesNotCorruptOrThrow() async throws {
+        let src = try container()
+        let srcCtx = src.mainContext
+        let mom = FamilyMember(displayName: "妈妈")
+        srcCtx.insert(mom)
+        let momEnc = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-01"), hospital: "某医院", department: "内分泌科")
+        srcCtx.insert(momEnc)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 100)).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
+        }.pngData()!
+        let momDoc = try ArchiveRepository(context: srcCtx).ingest(data: png, originalFileName: "shared.png", mimeType: "image/png", member: mom)
+        momDoc.encounter = momEnc
+        momDoc.isReady = true
+        try ArchiveRepository(context: srcCtx).saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.2, unit: "mmol/L"),
+            ParsedCandidate(kind: .medication, provider: "rules", name: "二甲双胍")
+        ], on: momDoc)
+        #expect(ArchiveRepository(context: srcCtx).confirmAll(on: momDoc).isEmpty)
+        for o in try srcCtx.fetch(FetchDescriptor<ObservationRecord>()) { o.encounter = momEnc }
+        for m in try srcCtx.fetch(FetchDescriptor<MedicationRecord>()) { m.encounter = momEnc }
+        try srcCtx.save()
+        let archiveURL = try await BackupService(context: srcCtx).exportBackup(password: "pw-test")
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
+        let archiveData = try Data(contentsOf: archiveURL)
+
+        // 目标手机：爸爸名下已提前导入同一张单据
+        let dst = try container()
+        let dstCtx = dst.mainContext
+        let dad = FamilyMember(displayName: "爸爸")
+        dstCtx.insert(dad)
+        let dadEnc = Encounter(member: dad, encounterDate: ArchiveRepository.parseISODate("2026-12-01"), hospital: "某医院", department: "内分泌科")
+        dstCtx.insert(dadEnc)
+        let dadDoc = try ArchiveRepository(context: dstCtx).ingest(data: png, originalFileName: "shared.png", mimeType: "image/png", member: dad)
+        dadDoc.encounter = dadEnc
+        try dstCtx.save()
+
+        let added = try await BackupService(context: dstCtx).importBackup(archiveData: archiveData, password: "pw-test")
+        #expect(added > 0)
+        #expect(dadDoc.member?.id == dad.id && dadDoc.encounter?.id == dadEnc.id, "爸爸已有的单据不得被错挂到妈妈名下")
+        let members = try dstCtx.fetch(FetchDescriptor<FamilyMember>())
+        let restoredMom = try #require(members.first { $0.displayName == "妈妈" })
+        let momObs = try dstCtx.fetch(FetchDescriptor<ObservationRecord>()).filter { $0.member?.id == restoredMom.id }
+        let momMeds = try dstCtx.fetch(FetchDescriptor<MedicationRecord>()).filter { $0.member?.id == restoredMom.id }
+        #expect(momObs.count == 1 && momObs[0].document == nil && momObs[0].encounter?.member?.id == restoredMom.id)
+        #expect(momMeds.count == 1 && momMeds[0].document == nil)
+    }
+
+    @Test func failedBackgroundActionDoesNotRollbackUnsavedForegroundEdits() {
+        do {
+            let container = try container()
+            let context = container.mainContext
+            let foregroundDraft = FamilyMember(displayName: "前台正在编辑")
+            context.insert(foregroundDraft)
+            #expect(context.hasChanges)
+
+            let ok = Persistence.perform(context) {
+                context.insert(FamilyMember(displayName: "后台失败插入"))
+                throw RepositoryError.invalidInput("模拟保存失败")
+            }
+            #expect(!ok)
+            let liveInserted = context.insertedModelsArray.compactMap { $0 as? FamilyMember }.filter { !$0.isDeleted }
+            let pendingNames = liveInserted.map(\.displayName)
+            #expect(pendingNames.contains("前台正在编辑"), "后台任务失败不得回滚前台未保存的编辑")
+            #expect(!pendingNames.contains("后台失败插入"), "失败操作自身插入的对象应被撤销")
+            let fetched = (try? context.fetch(FetchDescriptor<FamilyMember>())) ?? []
+            #expect(fetched.contains { $0.displayName == "前台正在编辑" })
+            #expect(!fetched.contains { $0.displayName == "后台失败插入" })
+        } catch {
+            Issue.record("container init failed: \(error)")
+        }
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

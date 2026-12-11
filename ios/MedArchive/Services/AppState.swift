@@ -47,6 +47,17 @@ final class AppState {
     var isScannerActive = false
     /// 系统相册/扫描/文件选择器任一打开期间为 true，防止底栏「+」重入冲突丢失选择结果
     var isCapturePickerActive = false
+    /// 本地数据库打开失败降级为内存模式：重启即丢数据，必须常驻警示并禁止新增录入
+    var isInMemoryFallback = false
+
+    @discardableResult
+    func guardWritableArchive() -> Bool {
+        guard !isInMemoryFallback else {
+            toastMessage = "当前为临时模式，数据不会被保存，请重启 App 后再录入"
+            return false
+        }
+        return true
+    }
 
     func navigateToInbox() {
         selectedTab = .records

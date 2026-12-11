@@ -73,6 +73,7 @@ enum SharedInboxService {
                 lastDiscardedCount += 1
                 continue
             }
+            let guardState = ContextChangeGuard(context)
             do {
                 let doc: MedicalDocument
                 if let ingest {
@@ -86,7 +87,7 @@ enum SharedInboxService {
                 lastDuplicateCount += 1
             } catch {
                 // Retain both files for the next foreground retry. Never acknowledge a failed write.
-                context.rollback()
+                guardState.undo(on: context)
                 lastFailureCount += 1
                 continue
             }

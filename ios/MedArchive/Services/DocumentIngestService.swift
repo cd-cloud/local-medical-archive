@@ -54,9 +54,68 @@ enum DocumentIngestService {
         } catch { PersistenceErrors.shared.message = error.localizedDescription }
     }
 
+    static func isEncryptedPDF(_ doc: MedicalDocument) -> Bool {
+        guard doc.mimeType == "application/pdf",
+              let data = DocumentStore().data(for: doc.storedFileName) else { return false }
+        return OCRService.isLockedPDF(data: data)
+    }
+
+    /// 输入密码解锁加密 PDF：校验通过后替换为明文 PDF 原件（若明文与库中其他单据同哈希则仅在内存中识别），再继续本机识别
+    static func unlockAndRecognize(
+        _ doc: MedicalDocument,
+        password: String,
+        context: ModelContext,
+        onResult: @escaping (Bool, String?) -> Void,
+        onReady: @escaping (MedicalDocument) -> Void
+    ) {
+        let id = doc.id
+        let stored = doc.storedFileName
+        Task { @MainActor in
+            let unlocked = await Task.detached(priority: .userInitiated) { () -> Data? in
+                guard let data = DocumentStore().data(for: stored) else { return nil }
+                return OCRService.unlockPDF(data: data, password: password)
+            }.value
+            guard !doc.isDeleted,
+                  let liveDoc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == id })).first else {
+                onResult(false, "单据已被删除")
+                return
+            }
+            guard let unlocked else {
+                onResult(false, "密码不正确或无法解密，请核对后重试")
+                return
+            }
+            let store = DocumentStore()
+            let repo = ArchiveRepository(context: context)
+            let digest = store.sha256(of: unlocked)
+            if repo.findDocumentBySHA256(digest) == nil {
+                let guardState = ContextChangeGuard(context)
+                do {
+                    let oldDigest = liveDoc.sha256
+                    let oldStored = liveDoc.storedFileName
+                    let saved = try store.save(data: unlocked, originalFileName: liveDoc.originalFileName)
+                    liveDoc.storedFileName = saved.storedFileName
+                    liveDoc.sha256 = saved.sha256
+                    try Persistence.commit(context)
+                    if oldDigest != saved.sha256, repo.findDocumentBySHA256(oldDigest) == nil {
+                        store.delete(storedFileName: oldStored)
+                    }
+                    onResult(true, nil)
+                    recognizeExisting(liveDoc, context: context, onReady: onReady)
+                    return
+                } catch {
+                    guardState.undo(on: context)
+                }
+            }
+            // 明文与另一份已有单据同哈希时保留原文件引用，直接用解密后的数据完成识别
+            onResult(true, nil)
+            recognizeExisting(liveDoc, context: context, payloadOverride: unlocked, onReady: onReady)
+        }
+    }
+
     static func recognizeExisting(
         _ doc: MedicalDocument,
         context: ModelContext,
+        payloadOverride: Data? = nil,
         onFinish: (() -> Void)? = nil,
         onReady: ((MedicalDocument) -> Void)? = nil
     ) {
@@ -73,7 +132,7 @@ enum DocumentIngestService {
             onFinish?()
         }
         let storedFileName = doc.storedFileName
-        guard !doc.isDeleted, FileManager.default.fileExists(atPath: DocumentStore().url(for: storedFileName).path) else {
+        guard !doc.isDeleted, payloadOverride != nil || FileManager.default.fileExists(atPath: DocumentStore().url(for: storedFileName).path) else {
             fail("无法读取原件。请检查文件是否可用或重新导入原件后重试。")
             return
         }
@@ -90,7 +149,7 @@ enum DocumentIngestService {
                     defer { Task { await OCRConcurrencyLimiter.shared.release() } }
                     try Task.checkCancellation()
                     // 原件读盘也放在闸门之后，避免批量恢复时所有排队任务先把文件同时读入内存
-                    guard let payload = DocumentStore().data(for: storedFileName) else {
+                    guard let payload = payloadOverride ?? DocumentStore().data(for: storedFileName) else {
                         throw RecognitionFailure.originalMissing
                     }
                     let (text, engine) = try await OCRService().recognize(data: payload, mimeType: mime)

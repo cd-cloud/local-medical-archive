@@ -172,11 +172,12 @@ struct BackupService {
                 throw BackupError.invalidMedicationData
             }
         }
+        let guardState = ContextChangeGuard(context)
         var completed = false
         var newlyStoredFileNames = Set<String>()
         defer {
             if !completed {
-                context.rollback()
+                guardState.undo(on: context)
                 // 回滚数据库的同时清理本次新落盘且已无引用的原件，避免导入失败残留孤儿文件
                 let referenced = (try? context.fetch(FetchDescriptor<MedicalDocument>())) ?? []
                 let stillUsed = Set(referenced.map(\.storedFileName))
@@ -200,6 +201,19 @@ struct BackupService {
             $0[$1.displayName.trimmingCharacters(in: .whitespaces).lowercased()] = $1
         }
         var encMap: [UUID: Encounter] = Dictionary(uniqueKeysWithValues: existingEncounters.map { ($0.id, $0) })
+        func encContentKey(_ memberID: UUID, _ date: Date?, _ hospital: String?, _ dept: String?) -> String? {
+            let h = (hospital ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let d = (dept ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let day = date?.medicalDateString ?? ""
+            guard !h.isEmpty, !day.isEmpty else { return nil }
+            return "\(memberID.uuidString)|\(day)|\(h.lowercased())|\(d.lowercased())"
+        }
+        var encByContent: [String: Encounter] = [:]
+        for enc in existingEncounters {
+            if let mid = enc.member?.id, let key = encContentKey(mid, enc.encounterDate, enc.hospital, enc.department), encByContent[key] == nil {
+                encByContent[key] = enc
+            }
+        }
         var docMap: [UUID: MedicalDocument] = Dictionary(uniqueKeysWithValues: existingDocs.map { ($0.id, $0) })
         var docByHash: [String: MedicalDocument] = existingDocs.reduce(into: [:]) {
             if $0[$1.sha256] == nil { $0[$1.sha256] = $1 }
@@ -259,17 +273,27 @@ struct BackupService {
         for dto in backup.encounters {
             let id = uuid(dto.id)
             if encMap[id] == nil, let member = memberMap[uuid(dto.memberId)] {
-                let enc = Encounter(
-                    member: member, encounterDate: Self.parseDate(dto.encounterDate),
-                    hospital: dto.hospital, department: dto.department,
-                    kind: EncounterKind(rawValue: dto.encounterType) ?? .outpatient,
-                    diagnosisText: dto.diagnosisText, summaryText: dto.summaryText
-                )
-                enc.id = id
-                enc.sourceType = dto.sourceType
-                enc.createdAt = Self.parseDate(dto.createdAt) ?? Date()
-                context.insert(enc)
-                encMap[id] = enc
+                let parsedDate = Self.parseDate(dto.encounterDate)
+                let key = encContentKey(member.id, parsedDate, dto.hospital, dto.department)
+                if let key, let existing = encByContent[key] {
+                    // 同一成员同日同医院同科室的看病记录直接复用，避免同哈希单据已存在时生成空壳重复看病
+                    if existing.diagnosisText?.isEmpty != false, let diag = dto.diagnosisText { existing.diagnosisText = diag }
+                    if existing.summaryText?.isEmpty != false, let sum = dto.summaryText { existing.summaryText = sum }
+                    encMap[id] = existing
+                } else {
+                    let enc = Encounter(
+                        member: member, encounterDate: parsedDate,
+                        hospital: dto.hospital, department: dto.department,
+                        kind: EncounterKind(rawValue: dto.encounterType) ?? .outpatient,
+                        diagnosisText: dto.diagnosisText, summaryText: dto.summaryText
+                    )
+                    enc.id = id
+                    enc.sourceType = dto.sourceType
+                    enc.createdAt = Self.parseDate(dto.createdAt) ?? Date()
+                    context.insert(enc)
+                    encMap[id] = enc
+                    if let key { encByContent[key] = enc }
+                }
             }
         }
 
@@ -279,11 +303,18 @@ struct BackupService {
             let id = uuid(dto.id)
             if docMap[id] != nil { continue }
             func linkExisting(_ existing: MedicalDocument) {
-                if existing.encounter == nil, let eid = dto.encounterId {
-                    existing.encounter = encMap[uuid(eid)]
+                let targetMember = dto.memberId.flatMap { memberMap[uuid($0)] }
+                if existing.member == nil, let targetMember {
+                    existing.member = targetMember
                 }
-                if existing.member == nil, let mid = dto.memberId {
-                    existing.member = memberMap[uuid(mid)]
+                // 单一原件库虽共享文件，但单据归属必须按成员隔离：若已有单据属于另一位成员，
+                // 不错挂到当前成员的看病下，也不让当前成员的指标/用药指向他人单据（指标/用药仍挂到正确的看病上）
+                if let owner = existing.member, let targetMember, owner.id != targetMember.id {
+                    return
+                }
+                if existing.encounter == nil, let eid = dto.encounterId,
+                   let enc = encMap[uuid(eid)], enc.member?.id == existing.member?.id {
+                    existing.encounter = enc
                 }
                 docMap[id] = existing
             }
@@ -400,7 +431,7 @@ struct BackupService {
                 encounter: enc, expenseDate: expDate,
                 totalCents: dto.totalAmountCents, selfPayCents: dto.selfPayAmountCents,
                 insurancePaidCents: dto.insurancePaidAmountCents, reimbursedCents: dto.reimbursedAmountCents,
-                status: ReimbursementStatus(rawValue: dto.reimbursementStatus) ?? .notSubmitted,
+                status: ReimbursementStatus(rawValue: dto.reimbursementStatus) ?? .notRequired,
                 notes: dto.notes, document: dto.documentId.flatMap { docMap[uuid($0)] },
                 sourceType: dto.sourceType, isConfirmed: dto.isConfirmed
             )

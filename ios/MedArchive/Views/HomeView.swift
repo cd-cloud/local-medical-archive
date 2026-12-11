@@ -215,7 +215,10 @@ struct HomeView: View {
 
                 if memberEncounters.isEmpty && inboxCount == 0 {
                     freshEmptyHero
-                    Button { showManualEncounter = true } label: {
+                    Button {
+                        guard state.guardWritableArchive() else { return }
+                        showManualEncounter = true
+                    } label: {
                         Label("没有单据？记一次看病", systemImage: "square.and.pencil")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.primary)
@@ -324,6 +327,7 @@ struct HomeView: View {
             }
 
             Button {
+                guard state.guardWritableArchive() else { return }
                 state.showCaptureSheet = true
             } label: {
                 Label("拍第一张单据 / 传报告", systemImage: "plus.circle.fill")

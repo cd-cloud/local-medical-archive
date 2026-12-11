@@ -36,6 +36,9 @@ struct MedArchiveApp: App {
         let (container, isFallback) = Self.makeContainer()
         self.container = container
         _isInMemoryFallback = State(initialValue: isFallback)
+        let initialState = AppState()
+        initialState.isInMemoryFallback = isFallback
+        _appState = State(initialValue: initialState)
     }
 
     private var launchMinimumDuration: TimeInterval {

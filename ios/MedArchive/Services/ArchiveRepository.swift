@@ -238,6 +238,7 @@ struct ArchiveRepository {
         let sourceDigest = source.sha256
         let sourceStored = source.storedFileName
         let sourceID = source.id
+        let guardState = ContextChangeGuard(context)
 
         do {
             target.storedFileName = newStoredName
@@ -328,7 +329,7 @@ struct ArchiveRepository {
             context.delete(source)
             try Persistence.commit(context)
         } catch {
-            context.rollback()
+            guardState.undo(on: context)
             if findDocumentBySHA256(newDigest) == nil {
                 store.delete(storedFileName: newStoredName)
             }

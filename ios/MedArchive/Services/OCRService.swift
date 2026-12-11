@@ -27,11 +27,15 @@ struct OCRTextBlock: Sendable, Equatable {
 enum OCRServiceError: Error, LocalizedError {
     case unsupportedImage
     case recognitionFailed
+    case encryptedPDF
+    case invalidPDF
 
     var errorDescription: String? {
         switch self {
         case .unsupportedImage: "无法读取该图片或 PDF 页面"
         case .recognitionFailed: "文字识别失败,请换一张更清晰的照片重试"
+        case .encryptedPDF: "这份 PDF 设有打开密码，请在下方输入密码解锁识别"
+        case .invalidPDF: "PDF 文件已损坏或格式不受支持"
         }
     }
 }
@@ -260,11 +264,66 @@ struct OCRService: Sendable {
         }.joined(separator: "\n")
     }
 
+    /// 医院电子 PDF 常按“列”输出文字流：字数足够但项目名与数值错位。
+    /// 先用规则解析器试跑：若明显是化验单（含检验关键词或 ≥4 处检验单位）却解析不出 ≥3 项指标，则回退 Vision 坐标重建表格。
+    static func shouldFallbackToVisionForNativePDF(_ text: String) -> Bool {
+        let parsed = MedicalTextParser().parse(text: text)
+        let obsCount = parsed.filter { $0.kind == .observation }.count
+        if obsCount >= 3 { return false }
+        let isLabDoc = parsed.contains { $0.kind == .documentType && $0.documentType == DocumentKind.labReport.rawValue }
+            || text.contains("检验报告") || text.contains("化验单") || text.contains("参考范围") || text.contains("参考区间")
+        if isLabDoc { return true }
+        guard let unitRegex = try? NSRegularExpression(
+            pattern: #"mmol/L|umol/L|μmol/L|mg/L|g/L|10\^9/L|10\^12/L|U/L|IU/L|ng/mL|pg/mL"#,
+            options: [.caseInsensitive]
+        ) else { return false }
+        let unitHits = unitRegex.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
+        return unitHits >= 4
+    }
+
+    static func isLockedPDF(data: Data) -> Bool {
+        guard let pdf = PDFDocument(data: data) else { return false }
+        return pdf.isEncrypted && pdf.isLocked
+    }
+
+    /// 用密码解锁 PDF 并返回真正无密码的明文 PDF 数据；密码错误返回 nil。
+    /// 注意：仅用用户密码解锁时 PDFKit 的 dataRepresentation() 可能保留所有者密码加密，此时用 CGPDFContext 重写为无加密副本。
+    static func unlockPDF(data: Data, password: String) -> Data? {
+        guard !password.isEmpty, let pdf = PDFDocument(data: data) else { return nil }
+        if !pdf.isEncrypted { return data }
+        guard !pdf.isLocked || pdf.unlock(withPassword: password) else { return nil }
+        if let rep = pdf.dataRepresentation(), !isLockedPDF(data: rep) {
+            return rep
+        }
+        let out = NSMutableData()
+        guard let consumer = CGDataConsumer(data: out as CFMutableData) else { return nil }
+        var defaultBox = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &defaultBox, nil) else { return nil }
+        for idx in 0..<pdf.pageCount {
+            guard let page = pdf.page(at: idx) else { continue }
+            let pageInfo: [CFString: Any] = [
+                kCGPDFContextMediaBox: page.bounds(for: .cropBox),
+                "Rotate" as CFString: page.rotation
+            ]
+            ctx.beginPDFPage(pageInfo as CFDictionary)
+            ctx.saveGState()
+            page.draw(with: .cropBox, to: ctx)
+            ctx.restoreGState()
+            ctx.endPDFPage()
+        }
+        ctx.closePDF()
+        let result = out as Data
+        return isLockedPDF(data: result) ? nil : result
+    }
+
     func recognize(data: Data, mimeType: String) async throws -> (text: String, engine: String) {
         if mimeType == "application/pdf" {
-            if let pdf = PDFDocument(data: data) {
-                let native = (pdf.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if Self.isUsableNativePDFText(native) {
+            guard let pdf = PDFDocument(data: data) else { throw OCRServiceError.invalidPDF }
+            if pdf.isEncrypted && pdf.isLocked {
+                throw OCRServiceError.encryptedPDF
+            }
+            let native = (pdf.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if Self.isUsableNativePDFText(native), !Self.shouldFallbackToVisionForNativePDF(native) {
                     return (native, "pdfkit_native")
                 }
                 var pages: [String] = []
@@ -284,11 +343,11 @@ struct OCRService: Sendable {
                 if pdf.pageCount > limit {
                     visionText += "\n\n[提示:该扫描 PDF 共 \(pdf.pageCount) 页,本次已自动识别前 \(limit) 页]"
                 }
-                if visionText.count >= native.count || !Self.isUsableNativePDFText(native) {
+                if !visionText.isEmpty,
+                   visionText.count >= native.count || !Self.isUsableNativePDFText(native) || Self.shouldFallbackToVisionForNativePDF(native) {
                     return (visionText, "apple_vision")
                 }
                 return (native, "pdfkit_native")
-            }
         }
         guard let uiImage = UIImage(data: data) else { throw OCRServiceError.unsupportedImage }
         let cg = try normalizedCGImage(from: uiImage)

@@ -60,6 +60,10 @@ struct DocumentReviewSheet: View {
     @State private var showCustomOrganize = false
     @State private var showDocMetaEdit = false
     @State private var showEncounterPicker = false
+    @State private var isDocEncryptedPDF = false
+    @State private var pdfPassword = ""
+    @State private var pdfUnlocking = false
+    @State private var pdfUnlockError: String?
 
     enum ArchiveTarget: Hashable {
         case newEncounter
@@ -298,7 +302,42 @@ struct DocumentReviewSheet: View {
                         Section("识别未完成") {
                             Label(error, systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.orange)
-                            Button("重新识别", action: runAnalysis).disabled(analyzing)
+                            if isDocEncryptedPDF {
+                                SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $pdfPassword)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .accessibilityIdentifier("pdf_password_field")
+                                if let pdfUnlockError {
+                                    Text(pdfUnlockError).font(.caption).foregroundStyle(.red)
+                                }
+                                Button {
+                                    guard !pdfPassword.isEmpty, !pdfUnlocking else { return }
+                                    pdfUnlocking = true
+                                    pdfUnlockError = nil
+                                    DocumentIngestService.unlockAndRecognize(
+                                        doc, password: pdfPassword, context: context,
+                                        onResult: { ok, err in
+                                            pdfUnlocking = false
+                                            if ok {
+                                                isDocEncryptedPDF = false
+                                                pdfPassword = ""
+                                            } else {
+                                                pdfUnlockError = err
+                                            }
+                                        },
+                                        onReady: { _ in state.toastMessage = "PDF 已解锁并完成识别" }
+                                    )
+                                } label: {
+                                    HStack {
+                                        if pdfUnlocking { ProgressView().controlSize(.small) }
+                                        Text(pdfUnlocking ? "正在解锁识别…" : "解锁并识别 PDF")
+                                    }
+                                }
+                                .disabled(pdfPassword.isEmpty || pdfUnlocking)
+                                .accessibilityIdentifier("unlock_pdf_button")
+                            } else {
+                                Button("重新识别", action: runAnalysis).disabled(analyzing)
+                            }
                             Button("查看原件后手动补录") {
                                 doc.isReady = true
                                 doc.recognitionError = nil
@@ -608,12 +647,20 @@ struct DocumentReviewSheet: View {
             }
             .task(id: doc.id) {
                 let stored = doc.storedFileName
+                let mime = doc.mimeType
                 inlineOriginalData = nil
+                pdfPassword = ""
+                pdfUnlockError = nil
                 let loaded = await Task.detached(priority: .userInitiated) {
                     DocumentStore().data(for: stored)
                 }.value
                 guard !Task.isCancelled else { return }
                 inlineOriginalData = loaded
+                if let loaded, mime == "application/pdf" {
+                    isDocEncryptedPDF = OCRService.isLockedPDF(data: loaded)
+                } else {
+                    isDocEncryptedPDF = false
+                }
             }
             .onAppear {
                 loadCandidatesForCurrent()
