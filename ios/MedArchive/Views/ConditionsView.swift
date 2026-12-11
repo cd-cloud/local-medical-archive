@@ -68,8 +68,9 @@ struct ConditionsView: View {
                 }
                 .onDelete { idxSet in
                     let active = activeConditions
-                    for i in idxSet { context.delete(active[i]) }
-                    guard Persistence.save(context) else { return }
+                    guard Persistence.update(context, {
+                        for i in idxSet { context.delete(active[i]) }
+                    }) else { return }
                 }
             }
         }
@@ -110,10 +111,9 @@ struct ConditionsView: View {
     private func addCondition() {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard Persistence.perform(context, { _ = try ArchiveRepository(context: context).findOrCreateCondition(name: trimmed) }) else { return }
+        guard Persistence.update(context, { _ = try ArchiveRepository(context: context).findOrCreateCondition(name: trimmed) }) else { return }
         newName = ""
         isAddingCondition = false
-        guard Persistence.save(context) else { return }
     }
 }
 

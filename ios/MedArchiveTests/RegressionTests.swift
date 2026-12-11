@@ -1,3 +1,4 @@
+import CoreText
 import Foundation
 import PDFKit
 import SwiftData
@@ -1320,6 +1321,171 @@ struct RegressionTests {
         } catch {
             Issue.record("container init failed: \(error)")
         }
+    }
+
+    @Test func backupRestorePreservesSeparateSameDaySameHospitalEncounters() async throws {
+        let src = try container()
+        let srcCtx = src.mainContext
+        let member = FamilyMember(displayName: "本人")
+        srcCtx.insert(member)
+        let day = ArchiveRepository.parseISODate("2026-12-05")
+        let morning = Encounter(member: member, encounterDate: day, hospital: "某三甲医院", department: "内分泌科",
+                                kind: .outpatient, diagnosisText: "上午抽血复查")
+        let afternoon = Encounter(member: member, encounterDate: day, hospital: "某三甲医院", department: "内分泌科",
+                                  kind: .outpatient, diagnosisText: "下午复诊调药")
+        srcCtx.insert(morning)
+        srcCtx.insert(afternoon)
+        try srcCtx.save()
+
+        let archiveURL = try await BackupService(context: srcCtx).exportBackup(password: "pw-enc")
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
+        let archiveData = try Data(contentsOf: archiveURL)
+
+        // 1. 全新手机恢复：同天同医院同科室的两次独立看病必须各自保留
+        let fresh = try container()
+        _ = try await BackupService(context: fresh.mainContext).importBackup(archiveData: archiveData, password: "pw-enc")
+        let freshEncs = try fresh.mainContext.fetch(FetchDescriptor<Encounter>())
+        #expect(freshEncs.count == 2, "备份包内同天同医院同科室的独立看病不得被合并")
+        #expect(Set(freshEncs.compactMap(\.diagnosisText)) == ["上午抽血复查", "下午复诊调药"])
+
+        // 2. 本地已有一条同天同院同科室空壳看病：仅配对其中一条，第二条仍独立恢复
+        let partial = try container()
+        let partialCtx = partial.mainContext
+        let localMember = FamilyMember(displayName: "本人")
+        partialCtx.insert(localMember)
+        let shell = Encounter(member: localMember, encounterDate: day, hospital: "某三甲医院", department: "内分泌科")
+        partialCtx.insert(shell)
+        try partialCtx.save()
+        _ = try await BackupService(context: partialCtx).importBackup(archiveData: archiveData, password: "pw-enc")
+        let partialEncs = try partialCtx.fetch(FetchDescriptor<Encounter>())
+        #expect(partialEncs.count == 2, "已有看病只能一对一配对一次，不能把备份里的两次独立看病都吸进去")
+        #expect(Set(partialEncs.compactMap(\.diagnosisText)) == ["上午抽血复查", "下午复诊调药"])
+    }
+
+    @Test func encryptedRotatedPDFWithOwnerPasswordPreservesGeometryRotationAndTextLayer() throws {
+        func cfRect(_ r: CGRect) -> CFData {
+            var rect = r
+            return withUnsafeBytes(of: &rect) { Data($0) } as CFData
+        }
+        let media = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let crop = CGRect(x: 10, y: 20, width: 380, height: 260)
+        let plainData = NSMutableData()
+        var mediaVar = media
+        let plainCtx = CGContext(consumer: CGDataConsumer(data: plainData as CFMutableData)!, mediaBox: &mediaVar, nil)!
+        plainCtx.beginPDFPage([
+            kCGPDFContextMediaBox: cfRect(media),
+            kCGPDFContextCropBox: cfRect(crop),
+            "Rotate" as CFString: 90
+        ] as CFDictionary)
+        plainCtx.textMatrix = .identity
+        let attr = NSAttributedString(string: "Glucose 5.6 mmol/L", attributes: [.font: UIFont.systemFont(ofSize: 16)])
+        let line = CTLineCreateWithAttributedString(attr)
+        plainCtx.textPosition = CGPoint(x: 30, y: 150)
+        CTLineDraw(line, plainCtx)
+        plainCtx.endPDFPage()
+        plainCtx.closePDF()
+
+        // 同时设置用户密码与所有者密码，强制走 CGPDFDocument 重写分支（dataRepresentation 仍锁定）
+        let encData = NSMutableData()
+        var encMedia = media
+        let encInfo: [CFString: Any] = [
+            kCGPDFContextUserPassword: "123456" as CFString,
+            kCGPDFContextOwnerPassword: "owner-secret" as CFString
+        ]
+        let encCtx = CGContext(consumer: CGDataConsumer(data: encData as CFMutableData)!, mediaBox: &encMedia, encInfo as CFDictionary)!
+        let srcCG = try #require(CGPDFDocument(CGDataProvider(data: plainData as CFData)!))
+        encCtx.beginPDFPage([
+            kCGPDFContextMediaBox: cfRect(media),
+            kCGPDFContextCropBox: cfRect(crop),
+            "Rotate" as CFString: 90
+        ] as CFDictionary)
+        encCtx.drawPDFPage(try #require(srcCG.page(at: 1)))
+        encCtx.endPDFPage()
+        encCtx.closePDF()
+        let encrypted = encData as Data
+
+        let lockedPDF = try #require(PDFDocument(data: encrypted))
+        #expect(lockedPDF.isLocked)
+
+        let unlocked = try #require(OCRService.unlockPDF(data: encrypted, password: "123456"))
+        let unlockedPDF = try #require(PDFDocument(data: unlocked))
+        #expect(!unlockedPDF.isLocked)
+        let page = try #require(unlockedPDF.page(at: 0))
+        #expect(page.bounds(for: .mediaBox) == media, "解锁后不得丢失原页面 MediaBox 尺寸")
+        #expect(page.bounds(for: .cropBox) == crop, "解锁后不得丢失非零原点的 CropBox 偏移")
+        #expect(page.rotation == 90, "解锁后旋转角应保持一次 90°，不得二次旋转")
+        #expect((unlockedPDF.string ?? "").contains("5.6 mmol/L"), "解锁重写必须保留电子 PDF 原生文字层")
+    }
+
+    @Test func nativeLabPDFFallbackOnlyWhenMisalignedAndPrefersHigherYield() {
+        let singleAligned = "某医院检验报告单\n空腹血糖 5.4 mmol/L 3.9-6.1"
+        let twoAligned = "某医院检验报告单\n空腹血糖 5.4 mmol/L 3.9-6.1\n糖化血红蛋白 6.1 % 4.0-6.0"
+        #expect(!OCRService.shouldFallbackToVisionForNativePDF(singleAligned), "单项清晰电子化验单不应被强制回退 Vision")
+        #expect(!OCRService.shouldFallbackToVisionForNativePDF(twoAligned), "双项清晰电子化验单不应被强制回退 Vision")
+
+        let scrambledTwo = """
+        某医院检验报告单
+        项目
+        空腹血糖
+        糖化血红蛋白
+        结果
+        5.4
+        6.1
+        单位
+        mmol/L
+        %
+        参考范围
+        3.9-6.1
+        4.0-6.0
+        """
+        #expect(OCRService.shouldFallbackToVisionForNativePDF(scrambledTwo), "按列错位导致漏行的化验单仍需回退 Vision")
+
+        #expect(!OCRService.shouldPreferVisionText("某医院检验报告单", overNative: twoAligned), "Vision 只读出表头时不得覆盖原生正确指标")
+        #expect(!OCRService.shouldPreferVisionText(singleAligned, overNative: twoAligned), "Vision 指标更少时应保留原生结果")
+        #expect(OCRService.shouldPreferVisionText(twoAligned, overNative: singleAligned), "Vision 解析出更多指标时才替换")
+        #expect(OCRService.shouldPreferVisionText(singleAligned, overNative: ""), "原生无文字时采用 Vision 结果")
+        #expect(!OCRService.shouldPreferVisionText("", overNative: singleAligned), "Vision 为空时不得清空原生文字")
+    }
+
+    @Test func memoryFallbackBlocksCaptureAndMemberCreation() {
+        let state = AppState()
+        state.isInMemoryFallback = true
+        #expect(!state.guardWritableArchive())
+        state.toastMessage = nil
+        state.showCaptureSheet = true
+        #expect(!state.showCaptureSheet, "内存降级模式下必须拒绝打开录入面板")
+        #expect(state.toastMessage != nil)
+        state.showAddMember = true
+        #expect(!state.showAddMember, "内存降级模式下必须拒绝新建家庭成员")
+
+        state.isInMemoryFallback = false
+        state.showCaptureSheet = true
+        #expect(state.showCaptureSheet)
+    }
+
+    @Test func persistenceUpdateRollsBackMutationsAndInsertsOnFailure() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "原始姓名")
+        ctx.insert(member)
+        try ctx.save()
+
+        let editOK = Persistence.update(ctx) {
+            member.displayName = "改坏的姓名"
+            throw RepositoryError.invalidInput("模拟写入失败")
+        }
+        #expect(!editOK)
+        #expect(member.displayName == "原始姓名", "update 内的属性修改失败必须真正撤回")
+        #expect(!ctx.hasChanges)
+
+        let insertOK = Persistence.update(ctx) {
+            ctx.insert(FamilyMember(displayName: "未保存的新成员"))
+            throw RepositoryError.invalidInput("模拟写入失败")
+        }
+        #expect(!insertOK)
+        #expect(!ctx.hasChanges)
+        let all = try ctx.fetch(FetchDescriptor<FamilyMember>())
+        #expect(all.map(\.displayName) == ["原始姓名"])
     }
 
     private func makeArchive(

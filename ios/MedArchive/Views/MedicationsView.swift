@@ -129,16 +129,14 @@ struct MedicationsView: View {
         .buttonStyle(.plain)
         .swipeActions(edge: .leading) {
             Button(med.isActive ? "标记停药" : "恢复服用") {
-                med.isActive.toggle()
-                guard Persistence.save(context) else { return }
+                guard Persistence.update(context, { med.isActive.toggle() }) else { return }
                 state.toastMessage = med.isActive ? "已恢复为正在服用" : "已标记为停药"
             }
             .tint(med.isActive ? .orange : AppTheme.primary)
         }
         .swipeActions(edge: .trailing) {
             Button("删除", role: .destructive) {
-                context.delete(med)
-                guard Persistence.save(context) else { return }
+                guard Persistence.update(context, { context.delete(med) }) else { return }
                 state.toastMessage = "用药记录已删除"
             }
         }

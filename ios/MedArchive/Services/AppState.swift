@@ -37,9 +37,17 @@ final class AppState {
     var recordsPath: [RecordsDestination] = []
     var morePath: [MoreDestination] = []
     var toastMessage: String?
-    var showAddMember = false
+    var showAddMember = false {
+        didSet {
+            if showAddMember && !guardWritableArchive() { showAddMember = false }
+        }
+    }
     /// 全局「+」录入弹层开关（任意页面点击底部中间 + 弹出）
-    var showCaptureSheet = false
+    var showCaptureSheet = false {
+        didSet {
+            if showCaptureSheet && !guardWritableArchive() { showCaptureSheet = false }
+        }
+    }
     var autoReviewDocID: UUID?
     var pendingReviewBatchIDs: [UUID] = []
     var pendingBackupURL: URL?

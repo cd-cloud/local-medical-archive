@@ -64,6 +64,7 @@ struct DocumentReviewSheet: View {
     @State private var pdfPassword = ""
     @State private var pdfUnlocking = false
     @State private var pdfUnlockError: String?
+    @State private var showPDFUnlockAlert = false
 
     enum ArchiveTarget: Hashable {
         case newEncounter
@@ -296,6 +297,28 @@ struct DocumentReviewSheet: View {
                                     .frame(maxWidth: .infinity, minHeight: 120)
                             }
                         }
+
+                        if isDocEncryptedPDF && doc.recognitionError == nil {
+                            Button {
+                                pdfUnlockError = nil
+                                showPDFUnlockAlert = true
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: pdfUnlocking ? "hourglass" : "lock.fill")
+                                    Text(pdfUnlocking ? "正在解锁识别 PDF…" : "PDF 已加密，点这里输入密码解锁查看与识别")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(AppTheme.primary)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(pdfUnlocking)
+                            .accessibilityIdentifier("review_unlock_encrypted_pdf")
+                            if let pdfUnlockError, doc.recognitionError == nil {
+                                Text(pdfUnlockError)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                        }
                     }
 
                     if let error = doc.recognitionError {
@@ -311,22 +334,7 @@ struct DocumentReviewSheet: View {
                                     Text(pdfUnlockError).font(.caption).foregroundStyle(.red)
                                 }
                                 Button {
-                                    guard !pdfPassword.isEmpty, !pdfUnlocking else { return }
-                                    pdfUnlocking = true
-                                    pdfUnlockError = nil
-                                    DocumentIngestService.unlockAndRecognize(
-                                        doc, password: pdfPassword, context: context,
-                                        onResult: { ok, err in
-                                            pdfUnlocking = false
-                                            if ok {
-                                                isDocEncryptedPDF = false
-                                                pdfPassword = ""
-                                            } else {
-                                                pdfUnlockError = err
-                                            }
-                                        },
-                                        onReady: { _ in state.toastMessage = "PDF 已解锁并完成识别" }
-                                    )
+                                    unlockCurrentPDF()
                                 } label: {
                                     HStack {
                                         if pdfUnlocking { ProgressView().controlSize(.small) }
@@ -339,9 +347,10 @@ struct DocumentReviewSheet: View {
                                 Button("重新识别", action: runAnalysis).disabled(analyzing)
                             }
                             Button("查看原件后手动补录") {
-                                doc.isReady = true
-                                doc.recognitionError = nil
-                                guard Persistence.save(context) else { return }
+                                guard Persistence.update(context, {
+                                    doc.isReady = true
+                                    doc.recognitionError = nil
+                                }) else { return }
                                 loadCandidatesForCurrent()
                             }
                         }
@@ -599,6 +608,14 @@ struct DocumentReviewSheet: View {
                     .accessibilityLabel("更多操作")
                 }
             }
+            .alert("解锁加密 PDF", isPresented: $showPDFUnlockAlert) {
+                SecureField("PDF 打开密码（如身份证后6位）", text: $pdfPassword)
+                Button("取消", role: .cancel) {}
+                Button("解锁并识别") { unlockCurrentPDF() }
+                    .disabled(pdfPassword.isEmpty)
+            } message: {
+                Text("密码仅在本机用于解密这份 PDF，不会上传。")
+            }
             .toast($state.toastMessage)
             .confirmationDialog("确定删除单据「\(doc.title)」吗？本地原件与未归档识别记录将被移除。",
                                 isPresented: $showDeleteConfirm, titleVisibility: .visible) {
@@ -645,7 +662,7 @@ struct DocumentReviewSheet: View {
                     )
                 }
             }
-            .task(id: doc.id) {
+            .task(id: "\(doc.id.uuidString)-\(doc.storedFileName)") {
                 let stored = doc.storedFileName
                 let mime = doc.mimeType
                 inlineOriginalData = nil
@@ -842,9 +859,10 @@ struct DocumentReviewSheet: View {
             candidates[$0].kind == .actionItem && !currentDoc.rejectedIndices.contains($0)
         }
         if !legacyTodoIndices.isEmpty {
-            currentDoc.rejectedIndices.append(contentsOf: legacyTodoIndices)
-            currentDoc.rejectedIndices.sort()
-            _ = Persistence.save(context)
+            _ = Persistence.update(context) {
+                currentDoc.rejectedIndices.append(contentsOf: legacyTodoIndices)
+                currentDoc.rejectedIndices.sort()
+            }
         }
         confirmError = nil
         newlyAddedIndex = nil
@@ -869,12 +887,34 @@ struct DocumentReviewSheet: View {
 
     private func setIgnored(_ idx: Int, _ ignored: Bool) {
         guard saveDrafts() else { return }
-        if ignored {
-            if !currentDoc.rejectedIndices.contains(idx) { currentDoc.rejectedIndices.append(idx) }
-        } else {
-            currentDoc.rejectedIndices.removeAll { $0 == idx }
-        }
-        guard Persistence.save(context) else { return }
+        guard Persistence.update(context, {
+            if ignored {
+                if !currentDoc.rejectedIndices.contains(idx) { currentDoc.rejectedIndices.append(idx) }
+            } else {
+                currentDoc.rejectedIndices.removeAll { $0 == idx }
+            }
+        }) else { return }
+    }
+
+    private func unlockCurrentPDF() {
+        guard !pdfPassword.isEmpty, !pdfUnlocking else { return }
+        pdfUnlocking = true
+        pdfUnlockError = nil
+        let target = currentDoc
+        let targetID = target.id
+        let password = pdfPassword
+        DocumentIngestService.unlockAndRecognize(
+            target, password: password, context: context,
+            onResult: { ok, err in
+                pdfUnlocking = false
+                // 替换原件成功时 storedFileName 变化会触发 .task 后台重算锁定状态并清空密码；
+                // 同哈希未替换原件时保留 isDocEncryptedPDF 与已输入密码，OCR 若失败可直接重试
+                if !ok, currentDoc.id == targetID {
+                    pdfUnlockError = err
+                }
+            },
+            onReady: { _ in state.toastMessage = "PDF 已解锁并完成识别" }
+        )
     }
 
     private func runAnalysis() {
@@ -913,7 +953,13 @@ struct DocumentReviewSheet: View {
                 guard currentDoc.id == targetID else { return }
                 let aiCands = AIService.candidates(from: result, provider: "ai:\(AISettingsStore.shared.model)")
                 let merged = AIService.mergeCandidates(rule: candidates, ai: aiCands)
-                try ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
+                let guardState = ContextChangeGuard(context)
+                do {
+                    try ArchiveRepository(context: context).saveCandidates(merged, on: currentDoc)
+                } catch {
+                    guardState.undo(on: context)
+                    throw error
+                }
                 candidates = merged
                 newlyAddedIndex = nil
                 state.toastMessage = "AI 已补充提取 \(aiCands.count) 项"

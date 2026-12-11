@@ -54,4 +54,13 @@ enum Persistence {
     static func save(_ context: ModelContext) -> Bool {
         perform(context) { try commit(context) }
     }
+
+    /// 将模型修改与提交放在同一个保护块内：若提交失败，能正确回到操作前状态，而不是把进入保护块前就已修改的对象误判为“前台既有修改”。
+    @discardableResult
+    static func update(_ context: ModelContext, _ action: () throws -> Void) -> Bool {
+        perform(context) {
+            try action()
+            try commit(context)
+        }
+    }
 }

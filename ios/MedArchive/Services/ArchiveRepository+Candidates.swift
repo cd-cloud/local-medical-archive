@@ -177,15 +177,16 @@ extension ArchiveRepository {
                 rejectedLegacyTodo = true
                 continue
             }
+            let guardState = ContextChangeGuard(context)
             do {
                 try confirmCandidate(on: doc, at: idx, override: overrides[idx])
             } catch {
+                guardState.undo(on: context)
                 errors[idx] = error.localizedDescription
             }
         }
         if rejectedLegacyTodo {
-            doc.rejectedIndices.sort()
-            _ = Persistence.save(context)
+            _ = Persistence.update(context) { doc.rejectedIndices.sort() }
         }
         return errors
     }

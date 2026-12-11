@@ -550,8 +550,7 @@ struct IndicatorManageSheet: View {
                             }
                             .swipeActions(edge: .trailing) {
                                 Button("移除", role: .destructive) {
-                                    source.aliases.removeAll { $0 == alias }
-                                    if Persistence.save(context) {
+                                    if Persistence.update(context, { source.aliases.removeAll { $0 == alias } }) {
                                         state.toastMessage = "已移除别名「\(alias)」"
                                     }
                                 }
@@ -818,8 +817,7 @@ struct ObservationEditSheet: View {
             .toast($state.toastMessage)
             .confirmationDialog("确定删除这条指标记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
-                    context.delete(obs)
-                    guard Persistence.save(context) else { return }
+                    guard Persistence.update(context, { context.delete(obs) }) else { return }
                     state.toastMessage = "记录已删除"
                     onDone()
                 }

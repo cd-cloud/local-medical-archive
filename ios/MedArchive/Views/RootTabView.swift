@@ -32,6 +32,7 @@ struct RootTabView: View {
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color.red.opacity(0.92))
+                .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("memory_fallback_banner")
             }
             Group {

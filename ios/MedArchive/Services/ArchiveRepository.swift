@@ -179,9 +179,18 @@ struct ArchiveRepository {
             member: member, title: title, storedFileName: storedName,
             originalFileName: originalFileName, mimeType: mimeType, sha256: digest
         )
-        context.insert(doc)
-        try Persistence.commit(context)
-        return doc
+        let guardState = ContextChangeGuard(context)
+        do {
+            context.insert(doc)
+            try Persistence.commit(context)
+            return doc
+        } catch {
+            guardState.undo(on: context)
+            if findDocumentBySHA256(digest) == nil {
+                store.delete(storedFileName: storedName)
+            }
+            throw error
+        }
     }
 
     /// 删除单据：未归档（未关联就诊）的指标/费用/用药一并删除，避免失去单据来源后成为按成员过滤的孤儿记录；
@@ -235,6 +244,8 @@ struct ArchiveRepository {
 
         let oldTargetDigest = target.sha256
         let oldTargetStored = target.storedFileName
+        let oldTargetMime = target.mimeType
+        let oldTargetOriginalName = target.originalFileName
         let sourceDigest = source.sha256
         let sourceStored = source.storedFileName
         let sourceID = source.id
@@ -330,6 +341,12 @@ struct ArchiveRepository {
             try Persistence.commit(context)
         } catch {
             guardState.undo(on: context)
+            if !target.isDeleted {
+                target.storedFileName = oldTargetStored
+                target.sha256 = oldTargetDigest
+                target.mimeType = oldTargetMime
+                target.originalFileName = oldTargetOriginalName
+            }
             if findDocumentBySHA256(newDigest) == nil {
                 store.delete(storedFileName: newStoredName)
             }

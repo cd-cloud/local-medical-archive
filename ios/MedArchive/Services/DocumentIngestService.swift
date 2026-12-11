@@ -20,6 +20,7 @@ enum DocumentIngestService {
         onError: @escaping (String) -> Void
     ) {
         let repo = ArchiveRepository(context: context)
+        let guardState = ContextChangeGuard(context)
         do {
             let doc = try repo.ingest(data: data, originalFileName: name, mimeType: mime, member: member)
             if let encounter {
@@ -34,6 +35,7 @@ enum DocumentIngestService {
         } catch RepositoryError.duplicateDocument {
             onError("相同内容的原件已存在，已跳过")
         } catch {
+            guardState.undo(on: context)
             onError(error.localizedDescription)
         }
     }
@@ -43,11 +45,19 @@ enum DocumentIngestService {
         do {
             let documents = try context.fetch(FetchDescriptor<MedicalDocument>())
             let oldFailures = documents.filter { $0.ocrEngine == "failed" && $0.recognitionError == nil }
-            for doc in oldFailures {
-                doc.isReady = false
-                doc.recognitionError = "上次识别未完成，可重新识别或查看原件后手动补录。"
+            if !oldFailures.isEmpty {
+                let guardState = ContextChangeGuard(context)
+                do {
+                    for doc in oldFailures {
+                        doc.isReady = false
+                        doc.recognitionError = "上次识别未完成，可重新识别或查看原件后手动补录。"
+                    }
+                    try Persistence.commit(context)
+                } catch {
+                    guardState.undo(on: context)
+                    throw error
+                }
             }
-            if !oldFailures.isEmpty { try Persistence.commit(context) }
             for doc in documents where !doc.isReady && doc.recognitionError == nil {
                 recognizeExisting(doc, context: context)
             }
@@ -60,55 +70,91 @@ enum DocumentIngestService {
         return OCRService.isLockedPDF(data: data)
     }
 
+    struct UnlockedPDFPayload {
+        let data: Data
+        let replacedOriginal: Bool
+    }
+
+    /// 校验密码并解锁加密 PDF：若明文哈希唯一则原子替换磁盘原件；若与库中其他单据同哈希则保留原引用并返回内存明文供查看/识别。
+    static func unlockStoredPDF(
+        _ doc: MedicalDocument,
+        password: String,
+        context: ModelContext
+    ) async throws -> UnlockedPDFPayload {
+        let id = doc.id
+        let stored = doc.storedFileName
+        let unlocked = try await Task.detached(priority: .userInitiated) { () -> Data in
+            guard let data = DocumentStore().data(for: stored) else {
+                throw RepositoryError.invalidInput("无法读取原件")
+            }
+            guard let unlocked = OCRService.unlockPDF(data: data, password: password) else {
+                throw RepositoryError.invalidInput("密码不正确或无法解密，请核对后重试")
+            }
+            return unlocked
+        }.value
+        try Task.checkCancellation()
+        guard !doc.isDeleted,
+              let liveDoc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == id })).first else {
+            throw RepositoryError.invalidInput("单据已被删除")
+        }
+        let store = DocumentStore()
+        let repo = ArchiveRepository(context: context)
+        let digest = store.sha256(of: unlocked)
+        guard repo.findDocumentBySHA256(digest) == nil else {
+            return UnlockedPDFPayload(data: unlocked, replacedOriginal: false)
+        }
+        let guardState = ContextChangeGuard(context)
+        let oldDigest = liveDoc.sha256
+        let oldStored = liveDoc.storedFileName
+        var newStoredName: String?
+        do {
+            let saved = try store.save(data: unlocked, originalFileName: liveDoc.originalFileName)
+            newStoredName = saved.storedFileName
+            liveDoc.storedFileName = saved.storedFileName
+            liveDoc.sha256 = saved.sha256
+            try Persistence.commit(context)
+        } catch {
+            guardState.undo(on: context)
+            if !liveDoc.isDeleted {
+                liveDoc.storedFileName = oldStored
+                liveDoc.sha256 = oldDigest
+            }
+            if let newStoredName, repo.findDocumentBySHA256(digest) == nil {
+                store.delete(storedFileName: newStoredName)
+            }
+            throw RepositoryError.invalidInput("解锁后的文件保存失败，请检查手机剩余空间后重试")
+        }
+        if oldDigest != digest, repo.findDocumentBySHA256(oldDigest) == nil {
+            store.delete(storedFileName: oldStored)
+        }
+        return UnlockedPDFPayload(data: unlocked, replacedOriginal: true)
+    }
+
     /// 输入密码解锁加密 PDF：校验通过后替换为明文 PDF 原件（若明文与库中其他单据同哈希则仅在内存中识别），再继续本机识别
     static func unlockAndRecognize(
         _ doc: MedicalDocument,
         password: String,
         context: ModelContext,
         onResult: @escaping (Bool, String?) -> Void,
+        onFinish: (() -> Void)? = nil,
         onReady: @escaping (MedicalDocument) -> Void
     ) {
-        let id = doc.id
-        let stored = doc.storedFileName
         Task { @MainActor in
-            let unlocked = await Task.detached(priority: .userInitiated) { () -> Data? in
-                guard let data = DocumentStore().data(for: stored) else { return nil }
-                return OCRService.unlockPDF(data: data, password: password)
-            }.value
-            guard !doc.isDeleted,
-                  let liveDoc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == id })).first else {
-                onResult(false, "单据已被删除")
-                return
-            }
-            guard let unlocked else {
-                onResult(false, "密码不正确或无法解密，请核对后重试")
-                return
-            }
-            let store = DocumentStore()
-            let repo = ArchiveRepository(context: context)
-            let digest = store.sha256(of: unlocked)
-            if repo.findDocumentBySHA256(digest) == nil {
-                let guardState = ContextChangeGuard(context)
-                do {
-                    let oldDigest = liveDoc.sha256
-                    let oldStored = liveDoc.storedFileName
-                    let saved = try store.save(data: unlocked, originalFileName: liveDoc.originalFileName)
-                    liveDoc.storedFileName = saved.storedFileName
-                    liveDoc.sha256 = saved.sha256
-                    try Persistence.commit(context)
-                    if oldDigest != saved.sha256, repo.findDocumentBySHA256(oldDigest) == nil {
-                        store.delete(storedFileName: oldStored)
-                    }
-                    onResult(true, nil)
-                    recognizeExisting(liveDoc, context: context, onReady: onReady)
+            do {
+                let payload = try await unlockStoredPDF(doc, password: password, context: context)
+                guard !doc.isDeleted else {
+                    onResult(false, "单据已被删除")
                     return
-                } catch {
-                    guardState.undo(on: context)
                 }
+                onResult(true, nil)
+                recognizeExisting(
+                    doc, context: context,
+                    payloadOverride: payload.replacedOriginal ? nil : payload.data,
+                    onFinish: onFinish, onReady: onReady
+                )
+            } catch {
+                onResult(false, error.localizedDescription)
             }
-            // 明文与另一份已有单据同哈希时保留原文件引用，直接用解密后的数据完成识别
-            onResult(true, nil)
-            recognizeExisting(liveDoc, context: context, payloadOverride: unlocked, onReady: onReady)
         }
     }
 
@@ -125,10 +171,11 @@ enum DocumentIngestService {
             // 启动前失败（如原件缺失）也必须释放 inFlight，否则本次会话内无法手动重试；任务内 defer 重复 remove 为安全空操作
             inFlight.remove(id)
             guard !doc.isDeleted else { onFinish?(); return }
-            doc.isReady = false
-            doc.ocrEngine = "failed"
-            doc.recognitionError = message
-            _ = Persistence.save(context)
+            _ = Persistence.update(context) {
+                doc.isReady = false
+                doc.ocrEngine = "failed"
+                doc.recognitionError = message
+            }
             onFinish?()
         }
         let storedFileName = doc.storedFileName
@@ -136,9 +183,10 @@ enum DocumentIngestService {
             fail("无法读取原件。请检查文件是否可用或重新导入原件后重试。")
             return
         }
-        doc.recognitionError = nil
-        doc.isReady = false
-        guard Persistence.save(context) else { inFlight.remove(id); onFinish?(); return }
+        guard Persistence.update(context, {
+            doc.recognitionError = nil
+            doc.isReady = false
+        }) else { inFlight.remove(id); onFinish?(); return }
         let mime = doc.mimeType
         Task { @MainActor in
             defer { inFlight.remove(id) }
@@ -165,11 +213,17 @@ enum DocumentIngestService {
                     onFinish?()
                     return
                 }
-                liveDoc.ocrText = result.0
-                liveDoc.ocrEngine = result.1
-                liveDoc.isReady = true
-                liveDoc.recognitionError = nil
-                try ArchiveRepository(context: context).saveCandidates(result.2, on: liveDoc)
+                let guardState = ContextChangeGuard(context)
+                do {
+                    liveDoc.ocrText = result.0
+                    liveDoc.ocrEngine = result.1
+                    liveDoc.isReady = true
+                    liveDoc.recognitionError = nil
+                    try ArchiveRepository(context: context).saveCandidates(result.2, on: liveDoc)
+                } catch {
+                    guardState.undo(on: context)
+                    throw error
+                }
                 onFinish?()
                 onReady?(liveDoc)
             } catch is CancellationError {

@@ -53,6 +53,16 @@ struct MedArchiveApp: App {
     private static func makeContainer() -> (ModelContainer, isFallback: Bool) {
         let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-SimulateMemoryFallback") {
+            let fallback = try! ModelContainer(
+                for: schema,
+                configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
+            )
+            Task { @MainActor in
+                PersistenceErrors.shared.message = "本地数据库打开失败，已进入临时模式（本次修改不会被保存）。请重启 App 后重试。"
+            }
+            return (fallback, true)
+        }
         let inMemory = ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
         #else
         let inMemory = false

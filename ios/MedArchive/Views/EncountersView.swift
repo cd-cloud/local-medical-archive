@@ -253,16 +253,16 @@ struct EncounterDetailView: View {
                     } label: {
                         Label("补拍单据", systemImage: "doc.viewfinder")
                     }
-                    Button { showFileImporter = true } label: {
+                    Button { guard state.guardWritableArchive() else { return }; showFileImporter = true } label: {
                         Label("导入图片 / PDF", systemImage: "doc.badge.plus")
                     }
-                    Button { showAddObs = true } label: {
+                    Button { guard state.guardWritableArchive() else { return }; showAddObs = true } label: {
                         Label("记一项指标", systemImage: "waveform.path.ecg")
                     }
-                    Button { showAddMed = true } label: {
+                    Button { guard state.guardWritableArchive() else { return }; showAddMed = true } label: {
                         Label("记一种用药", systemImage: "pills")
                     }
-                    Button { showAddExp = true } label: {
+                    Button { guard state.guardWritableArchive() else { return }; showAddExp = true } label: {
                         Label("记一笔费用", systemImage: "yensign.circle")
                     }
                 } label: {
@@ -832,12 +832,13 @@ struct EncounterEditSheet: View {
     }
 
     private func toggleCondition(_ tag: ConditionTag, in encounter: Encounter) {
-        if tag.encounterIDs.contains(encounter.id) {
-            tag.encounterIDs.removeAll { $0 == encounter.id }
-        } else {
-            tag.encounterIDs.append(encounter.id)
+        Persistence.update(context) {
+            if tag.encounterIDs.contains(encounter.id) {
+                tag.encounterIDs.removeAll { $0 == encounter.id }
+            } else {
+                tag.encounterIDs.append(encounter.id)
+            }
         }
-        guard Persistence.save(context) else { return }
     }
 
     private func fieldError(_ message: String, identifier: String) -> some View {
@@ -946,8 +947,7 @@ struct MedicationEditSheet: View {
                     .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
                     if existing != nil {
                         Button("删除此用药记录", role: .destructive) {
-                            if let existing { context.delete(existing) }
-                            guard Persistence.save(context) else { return }
+                            guard let existing, Persistence.update(context, { context.delete(existing) }) else { return }
                             state.toastMessage = "用药记录已删除"
                             onDone()
                         }
@@ -974,14 +974,19 @@ struct MedicationEditSheet: View {
         let med = existing ?? MedicationRecord(
             member: member, drugName: name, startDate: encounter?.encounterDate ?? Date(), encounter: encounter
         )
-        if existing == nil { context.insert(med) }
-        med.drugName = name
-        med.dosage = dosage.trimmingCharacters(in: .whitespaces).isEmpty ? nil : dosage.trimmingCharacters(in: .whitespaces)
-        med.frequency = frequency.trimmingCharacters(in: .whitespaces).isEmpty ? nil : frequency.trimmingCharacters(in: .whitespaces)
-        med.durationText = durationText.trimmingCharacters(in: .whitespaces).isEmpty ? nil : durationText.trimmingCharacters(in: .whitespaces)
-        med.isActive = isActive
-        med.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes.trimmingCharacters(in: .whitespaces)
-        guard Persistence.save(context) else { return }
+        let cleanedDosage = dosage.trimmingCharacters(in: .whitespaces)
+        let cleanedFreq = frequency.trimmingCharacters(in: .whitespaces)
+        let cleanedDuration = durationText.trimmingCharacters(in: .whitespaces)
+        let cleanedNotes = notes.trimmingCharacters(in: .whitespaces)
+        guard Persistence.update(context, {
+            if existing == nil { context.insert(med) }
+            med.drugName = name
+            med.dosage = cleanedDosage.isEmpty ? nil : cleanedDosage
+            med.frequency = cleanedFreq.isEmpty ? nil : cleanedFreq
+            med.durationText = cleanedDuration.isEmpty ? nil : cleanedDuration
+            med.isActive = isActive
+            med.notes = cleanedNotes.isEmpty ? nil : cleanedNotes
+        }) else { return }
         saved = true
         state.toastMessage = existing == nil ? "已记录用药" : "用药已更新"
         onDone()

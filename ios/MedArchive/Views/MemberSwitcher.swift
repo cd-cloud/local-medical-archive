@@ -25,6 +25,7 @@ struct MemberSwitcher: View {
             if current?.isDemo == true {
                 Divider()
                 Button {
+                    guard state.guardWritableArchive() else { return }
                     guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
                     state.showAddMember = true
                 } label: {

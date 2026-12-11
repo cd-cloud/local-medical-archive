@@ -710,6 +710,39 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["阿莫西林"].exists)
     }
 
+    func testMemoryFallbackModeBlocksCaptureAndRestore() {
+        let app = launchApp(extraArgs: ["-SimulateMemoryFallback"])
+        if app.alerts["提示"].waitForExistence(timeout: 4) {
+            app.alerts["提示"].buttons["知道了"].tap()
+        }
+        let banner = app.descendants(matching: .any)["memory_fallback_banner"].firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 4), "内存降级模式必须显示顶部常驻警示条")
+        XCTAssertFalse(app.navigationBars["欢迎使用就诊档案"].exists, "内存降级模式下不得弹出首启建档/恢复引导")
+
+        // 底栏「+」与首页空态主按钮均不得打开录入面板
+        app.buttons["tab_add"].tap()
+        XCTAssertFalse(app.buttons["close_capture_sheet"].waitForExistence(timeout: 1))
+        XCTAssertFalse(app.navigationBars["添加家庭成员"].exists)
+
+        let heroCTA = app.buttons["拍第一张单据或传报告"]
+        if heroCTA.waitForExistence(timeout: 2) {
+            heroCTA.tap()
+            XCTAssertFalse(app.buttons["close_capture_sheet"].waitForExistence(timeout: 1))
+        }
+
+        // 设置页「从备份包恢复」在临时模式下同样被拦截，避免用户误以为数据已恢复
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
+        let backupRow = app.cells.containing(.staticText, identifier: "备份与恢复").firstMatch
+        if backupRow.waitForExistence(timeout: 2) {
+            backupRow.tap()
+            let importBtn = app.buttons["import_backup_button"]
+            XCTAssertTrue(importBtn.waitForExistence(timeout: 3))
+            importBtn.tap()
+            XCTAssertFalse(app.alerts["请输入备份密码"].waitForExistence(timeout: 1))
+        }
+    }
+
     private func replaceText(_ text: String, in field: XCUIElement, app: XCUIApplication) {
         field.tap()
         if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true { field.tap() }

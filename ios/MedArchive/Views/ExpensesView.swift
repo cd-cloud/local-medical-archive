@@ -297,14 +297,15 @@ struct NewExpenseSheet: View {
                                 }
                             }
                             validationError = nil
-                            context.insert(ExpenseRecord(
-                                encounter: enc, expenseDate: enc.encounterDate,
-                                totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
-                                insurancePaidCents: MoneyParser.toCents(insurance),
-                                reimbursedCents: MoneyParser.toCents(reimbursed),
-                                status: reimbStatus
-                            ))
-                            guard Persistence.save(context) else { return }
+                            guard Persistence.update(context, {
+                                context.insert(ExpenseRecord(
+                                    encounter: enc, expenseDate: enc.encounterDate,
+                                    totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
+                                    insurancePaidCents: MoneyParser.toCents(insurance),
+                                    reimbursedCents: MoneyParser.toCents(reimbursed),
+                                    status: reimbStatus
+                                ))
+                            }) else { return }
                             state.toastMessage = "费用已录入"
                             onDone()
                         } label: {
@@ -391,14 +392,16 @@ struct ExpenseEditSheet: View {
                             }
                         }
                         validationError = nil
-                        exp.expenseDate = date
-                        exp.totalCents = cents
-                        exp.selfPayCents = MoneyParser.toCents(selfPay)
-                        exp.insurancePaidCents = MoneyParser.toCents(insurance)
-                        exp.reimbursedCents = MoneyParser.toCents(reimbursed)
-                        exp.status = status
-                        exp.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes
-                        guard Persistence.save(context) else { return }
+                        let cleanedNotes = notes.trimmingCharacters(in: .whitespaces)
+                        guard Persistence.update(context, {
+                            exp.expenseDate = date
+                            exp.totalCents = cents
+                            exp.selfPayCents = MoneyParser.toCents(selfPay)
+                            exp.insurancePaidCents = MoneyParser.toCents(insurance)
+                            exp.reimbursedCents = MoneyParser.toCents(reimbursed)
+                            exp.status = status
+                            exp.notes = cleanedNotes.isEmpty ? nil : cleanedNotes
+                        }) else { return }
                         state.toastMessage = "费用记录已更新"
                         onDone()
                     }
@@ -411,8 +414,7 @@ struct ExpenseEditSheet: View {
             .toast($state.toastMessage)
             .confirmationDialog("确定删除这条费用记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
-                    context.delete(exp)
-                    guard Persistence.save(context) else { return }
+                    guard Persistence.update(context, { context.delete(exp) }) else { return }
                     state.toastMessage = "费用记录已删除"
                     onDone()
                 }

@@ -9,6 +9,7 @@ struct OnboardingSheet: View {
     var onCreated: (FamilyMember) -> Void
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
     @State private var saved = false
     @State private var showCreateStep = false
     @State private var name = ""
@@ -145,6 +146,7 @@ struct OnboardingSheet: View {
                     }
 
                     Button("先看看演示效果") {
+                        guard state.guardWritableArchive() else { return }
                         var demoMember: FamilyMember?
                         guard Persistence.perform(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
                         if let demoMember {
@@ -203,7 +205,7 @@ struct OnboardingSheet: View {
     }
 
     private func create() {
-        guard !saved else { return }
+        guard !saved, state.guardWritableArchive() else { return }
         let trimmedYear = birthYear.trimmingCharacters(in: .whitespaces)
         let currentYear = Calendar.current.component(.year, from: Date())
         var year: Int?
@@ -220,8 +222,7 @@ struct OnboardingSheet: View {
             birthYear: year,
             notes: trimmedNotes.isEmpty ? nil : trimmedNotes
         )
-        context.insert(member)
-        guard Persistence.save(context) else { return }
+        guard Persistence.update(context, { context.insert(member) }) else { return }
         saved = true
         onCreated(member)
     }

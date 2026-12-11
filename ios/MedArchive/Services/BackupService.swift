@@ -275,8 +275,9 @@ struct BackupService {
             if encMap[id] == nil, let member = memberMap[uuid(dto.memberId)] {
                 let parsedDate = Self.parseDate(dto.encounterDate)
                 let key = encContentKey(member.id, parsedDate, dto.hospital, dto.department)
-                if let key, let existing = encByContent[key] {
-                    // 同一成员同日同医院同科室的看病记录直接复用，避免同哈希单据已存在时生成空壳重复看病
+                if let key, let existing = encByContent.removeValue(forKey: key) {
+                    // 仅与导入前本地已有的一条看病做一次配对，避免同哈希单据已存在时生成空壳重复看病；
+                    // 备份包内同天同医院同科室的多次独立看病各自保留，绝不互相合并
                     if existing.diagnosisText?.isEmpty != false, let diag = dto.diagnosisText { existing.diagnosisText = diag }
                     if existing.summaryText?.isEmpty != false, let sum = dto.summaryText { existing.summaryText = sum }
                     encMap[id] = existing
@@ -292,7 +293,6 @@ struct BackupService {
                     enc.createdAt = Self.parseDate(dto.createdAt) ?? Date()
                     context.insert(enc)
                     encMap[id] = enc
-                    if let key { encByContent[key] = enc }
                 }
             }
         }

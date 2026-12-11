@@ -128,9 +128,10 @@ struct PDFKitView: UIViewRepresentable {
             context.coordinator.loadedData = data
             if let count = doc?.pageCount { onPageCount?(count) }
         }
-        if paged, let currentPage, let doc = uiView.document {
-            let target = min(max(currentPage.wrappedValue - 1, 0), max(doc.pageCount - 1, 0))
-            if doc.index(for: uiView.currentPage ?? doc.page(at: 0)!) != target, let page = doc.page(at: target) {
+        if paged, let currentPage, let doc = uiView.document, !doc.isLocked, doc.pageCount > 0 {
+            let target = min(max(currentPage.wrappedValue - 1, 0), doc.pageCount - 1)
+            if let current = uiView.currentPage ?? doc.page(at: 0),
+               doc.index(for: current) != target, let page = doc.page(at: target) {
                 uiView.go(to: page)
             }
         }
@@ -227,12 +228,23 @@ struct DocumentPreview: View {
 
     @State private var decodedImage: UIImage?
     @State private var didDecode = false
+    @State private var isLockedPDF: Bool?
 
     var body: some View {
         Group {
             if let data {
                 if mimeType == "application/pdf" {
-                    PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount)
+                    switch isLockedPDF {
+                    case .some(true):
+                        ContentUnavailableView(
+                            "PDF 已加密", systemImage: "lock.doc.fill",
+                            description: Text("请先输入打开密码解锁后查看")
+                        )
+                    case .some(false):
+                        PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount)
+                    case .none:
+                        ProgressView("正在加载 PDF…")
+                    }
                 } else if let image = overrideImage ?? decodedImage {
                     // 缓存解码后的 UIImage 实例，避免 SwiftUI 重绘时新建 UIImage 导致缩放倍数被重置
                     ZoomableImageView(image: image)
@@ -251,7 +263,16 @@ struct DocumentPreview: View {
         .task(id: data) {
             decodedImage = nil
             didDecode = false
-            guard let data, mimeType != "application/pdf" else { return }
+            isLockedPDF = nil
+            guard let data else { return }
+            if mimeType == "application/pdf" {
+                let locked = await Task.detached(priority: .utility) {
+                    OCRService.isLockedPDF(data: data)
+                }.value
+                guard !Task.isCancelled else { return }
+                isLockedPDF = locked
+                return
+            }
             let img = await Task.detached(priority: .userInitiated) {
                 UIImage(data: data)
             }.value

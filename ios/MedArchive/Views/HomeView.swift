@@ -189,6 +189,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 14) {
                 if member?.isDemo == true {
                     Button {
+                        guard state.guardWritableArchive() else { return }
                         guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
                         state.showAddMember = true
                     } label: {

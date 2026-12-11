@@ -51,6 +51,7 @@ struct SettingsView: View {
                         showClearDemoConfirm = true
                         return
                     }
+                    guard state.guardWritableArchive() else { return }
                     var demoMember: FamilyMember?
                     guard Persistence.perform(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
                     if let demoMember {
@@ -322,6 +323,7 @@ struct BackupSettingsView: View {
                         .foregroundStyle(AppTheme.secondary)
                 }
                 Button {
+                    guard state.guardWritableArchive() else { return }
                     showImporter = true
                 } label: {
                     HStack {
@@ -415,7 +417,7 @@ struct BackupSettingsView: View {
     }
 
     private func performImport(data: Data, password: String) {
-        guard !isBusy else { return }
+        guard state.guardWritableArchive(), !isBusy else { return }
         isImporting = true
         Task { @MainActor in
             defer { isImporting = false }
@@ -619,19 +621,23 @@ struct MemberEditSheet: View {
                         guard !trimmedName.isEmpty else { return }
                         let currentYear = Calendar.current.component(.year, from: Date())
                         let yRaw = birthYear.trimmingCharacters(in: .whitespaces)
+                        let parsedYear: Int?
                         if !yRaw.isEmpty {
                             guard let y = Int(yRaw), (1900...currentYear).contains(y) else {
                                 validationError = "请输入有效的出生年份（1900–\(currentYear)）"
                                 return
                             }
-                            member.birthYear = y
+                            parsedYear = y
                         } else {
-                            member.birthYear = nil
+                            parsedYear = nil
                         }
                         validationError = nil
-                        member.displayName = trimmedName
-                        member.notes = notes.trimmingCharacters(in: .whitespaces).isEmpty ? nil : notes
-                        guard Persistence.save(context) else { return }
+                        let cleanedNotes = notes.trimmingCharacters(in: .whitespaces)
+                        guard Persistence.update(context, {
+                            member.birthYear = parsedYear
+                            member.displayName = trimmedName
+                            member.notes = cleanedNotes.isEmpty ? nil : cleanedNotes
+                        }) else { return }
                         state.toastMessage = "成员信息已更新"
                         onDone()
                     }

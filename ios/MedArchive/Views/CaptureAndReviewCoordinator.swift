@@ -134,12 +134,16 @@ struct CaptureAndReviewModifier: ViewModifier {
                     isInitial: true,
                     hasPendingBackup: state.pendingBackupURL != nil,
                     onRestorePendingBackup: {
+                        guard state.guardWritableArchive() else { return }
                         showOnboarding = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                             handleIncomingBackupIfNeeded()
                         }
                     },
-                    onRestoreFromFiles: { showRestoreImporter = true },
+                    onRestoreFromFiles: {
+                        guard state.guardWritableArchive() else { return }
+                        showRestoreImporter = true
+                    },
                     onCreated: { m in
                         state.selectedMemberID = m.id
                         showOnboarding = false
@@ -317,6 +321,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     private func handleIncomingBackupIfNeeded() {
         guard AppConfig.isLocalBackupEnabled || AppConfig.isDesktopBackupInteropEnabled,
               let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
+        guard state.guardWritableArchive() else { return }
         state.pendingBackupURL = nil
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -328,6 +333,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func beginBackupImport(data: Data) {
+        guard state.guardWritableArchive() else { return }
         if BackupService.needsPassword(for: data) {
             pendingImportData = data
             importPassword = ""
@@ -357,7 +363,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func checkInitialOnboarding() {
-        guard !didCheckInitialOnboarding else { return }
+        guard !didCheckInitialOnboarding, !state.isInMemoryFallback else { return }
         didCheckInitialOnboarding = true
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-DemoMode") { return }

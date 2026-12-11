@@ -265,20 +265,46 @@ struct OCRService: Sendable {
     }
 
     /// 医院电子 PDF 常按“列”输出文字流：字数足够但项目名与数值错位。
-    /// 先用规则解析器试跑：若明显是化验单（含检验关键词或 ≥4 处检验单位）却解析不出 ≥3 项指标，则回退 Vision 坐标重建表格。
+    /// 先用规则解析器试跑：若化验单一项指标都未解析出，或文中检验单位数明显多于已解析指标数（存在漏行/错位），才回退 Vision；
+    /// 单项/双项复查等本身项数少但行列对齐的电子报告直接走快速原生文字通道。
     static func shouldFallbackToVisionForNativePDF(_ text: String) -> Bool {
         let parsed = MedicalTextParser().parse(text: text)
         let obsCount = parsed.filter { $0.kind == .observation }.count
         if obsCount >= 3 { return false }
         let isLabDoc = parsed.contains { $0.kind == .documentType && $0.documentType == DocumentKind.labReport.rawValue }
             || text.contains("检验报告") || text.contains("化验单") || text.contains("参考范围") || text.contains("参考区间")
-        if isLabDoc { return true }
+        if isLabDoc && obsCount == 0 { return true }
         guard let unitRegex = try? NSRegularExpression(
             pattern: #"mmol/L|umol/L|μmol/L|mg/L|g/L|10\^9/L|10\^12/L|U/L|IU/L|ng/mL|pg/mL"#,
             options: [.caseInsensitive]
         ) else { return false }
         let unitHits = unitRegex.numberOfMatches(in: text, range: NSRange(text.startIndex..., in: text))
-        return unitHits >= 4
+        if isLabDoc { return unitHits > obsCount }
+        return unitHits >= 4 && unitHits > obsCount
+    }
+
+    /// 判断原生文字是否可靠：除长文本可读性检查外，单项/双项短报告虽不足 120 字，但只要无乱码且能解析出有效指标，同样可靠。
+    static func hasReliableNativePDFContent(_ text: String) -> Bool {
+        if isUsableNativePDFText(text) { return true }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let hasGarbled = trimmed.unicodeScalars.contains {
+            $0.value == 0xFFFD || (0xE000...0xF8FF).contains($0.value)
+        }
+        guard !hasGarbled else { return false }
+        return MedicalTextParser().parse(text: trimmed).contains { $0.kind == .observation }
+    }
+
+    /// 回退 Vision 后与原生文字择优：只有 Vision 实际解析出更多指标（或原生文本本身不可用）时才替换，绝不丢弃原生已读准的指标。
+    static func shouldPreferVisionText(_ visionText: String, overNative native: String) -> Bool {
+        let trimmedVision = visionText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedVision.isEmpty else { return false }
+        let parser = MedicalTextParser()
+        let nativeObs = parser.parse(text: native).filter { $0.kind == .observation }.count
+        let visionObs = parser.parse(text: trimmedVision).filter { $0.kind == .observation }.count
+        if nativeObs > 0 { return visionObs > nativeObs }
+        guard hasReliableNativePDFContent(native) else { return true }
+        return visionObs > 0 || trimmedVision.count >= native.count
     }
 
     static func isLockedPDF(data: Data) -> Bool {
@@ -286,8 +312,14 @@ struct OCRService: Sendable {
         return pdf.isEncrypted && pdf.isLocked
     }
 
+    private static func cfDataRect(_ rect: CGRect) -> CFData {
+        var value = rect
+        return withUnsafeBytes(of: &value) { Data($0) } as CFData
+    }
+
     /// 用密码解锁 PDF 并返回真正无密码的明文 PDF 数据；密码错误返回 nil。
-    /// 注意：仅用用户密码解锁时 PDFKit 的 dataRepresentation() 可能保留所有者密码加密，此时用 CGPDFContext 重写为无加密副本。
+    /// 对“用户密码+所有者密码”PDF，PDFKit 的 dataRepresentation() 仍可能保留加密；此时用 CGPDFDocument + drawPDFPage
+    /// 原样嵌入页面流，并以 CFData 传入 MediaBox/CropBox 与 Rotate，完整保留原生文字层、非零裁剪框偏移和旋转角。
     static func unlockPDF(data: Data, password: String) -> Data? {
         guard !password.isEmpty, let pdf = PDFDocument(data: data) else { return nil }
         if !pdf.isEncrypted { return data }
@@ -295,25 +327,32 @@ struct OCRService: Sendable {
         if let rep = pdf.dataRepresentation(), !isLockedPDF(data: rep) {
             return rep
         }
+        guard let provider = CGDataProvider(data: data as CFData),
+              let cgDoc = CGPDFDocument(provider),
+              cgDoc.unlockWithPassword(password),
+              cgDoc.numberOfPages > 0,
+              let firstPage = cgDoc.page(at: 1) else { return nil }
         let out = NSMutableData()
         guard let consumer = CGDataConsumer(data: out as CFMutableData) else { return nil }
-        var defaultBox = CGRect(x: 0, y: 0, width: 612, height: 792)
-        guard let ctx = CGContext(consumer: consumer, mediaBox: &defaultBox, nil) else { return nil }
-        for idx in 0..<pdf.pageCount {
-            guard let page = pdf.page(at: idx) else { continue }
+        var firstMediaBox = firstPage.getBoxRect(.mediaBox)
+        guard let ctx = CGContext(consumer: consumer, mediaBox: &firstMediaBox, nil) else { return nil }
+        for index in 1...cgDoc.numberOfPages {
+            guard let cgPage = cgDoc.page(at: index) else { continue }
             let pageInfo: [CFString: Any] = [
-                kCGPDFContextMediaBox: page.bounds(for: .cropBox),
-                "Rotate" as CFString: page.rotation
+                kCGPDFContextMediaBox: cfDataRect(cgPage.getBoxRect(.mediaBox)),
+                kCGPDFContextCropBox: cfDataRect(cgPage.getBoxRect(.cropBox)),
+                "Rotate" as CFString: cgPage.rotationAngle
             ]
             ctx.beginPDFPage(pageInfo as CFDictionary)
             ctx.saveGState()
-            page.draw(with: .cropBox, to: ctx)
+            ctx.drawPDFPage(cgPage)
             ctx.restoreGState()
             ctx.endPDFPage()
         }
         ctx.closePDF()
         let result = out as Data
-        return isLockedPDF(data: result) ? nil : result
+        guard let rewritten = PDFDocument(data: result), !rewritten.isEncrypted, !rewritten.isLocked else { return nil }
+        return result
     }
 
     func recognize(data: Data, mimeType: String) async throws -> (text: String, engine: String) {
@@ -323,31 +362,30 @@ struct OCRService: Sendable {
                 throw OCRServiceError.encryptedPDF
             }
             let native = (pdf.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                if Self.isUsableNativePDFText(native), !Self.shouldFallbackToVisionForNativePDF(native) {
-                    return (native, "pdfkit_native")
-                }
-                var pages: [String] = []
-                let limit = min(pdf.pageCount, Self.maxVisionPDFPages)
-                for idx in 0..<limit {
-                    let cgImage: CGImage? = autoreleasepool {
-                        guard let page = pdf.page(at: idx) else { return nil }
-                        return render(page: page)
-                    }
-                    guard let image = cgImage else { continue }
-                    let text = try await recognizeCGImage(image)
-                    if !text.isEmpty {
-                        pages.append(text)
-                    }
-                }
-                var visionText = pages.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                if pdf.pageCount > limit {
-                    visionText += "\n\n[提示:该扫描 PDF 共 \(pdf.pageCount) 页,本次已自动识别前 \(limit) 页]"
-                }
-                if !visionText.isEmpty,
-                   visionText.count >= native.count || !Self.isUsableNativePDFText(native) || Self.shouldFallbackToVisionForNativePDF(native) {
-                    return (visionText, "apple_vision")
-                }
+            if Self.hasReliableNativePDFContent(native), !Self.shouldFallbackToVisionForNativePDF(native) {
                 return (native, "pdfkit_native")
+            }
+            var pages: [String] = []
+            let limit = min(pdf.pageCount, Self.maxVisionPDFPages)
+            for idx in 0..<limit {
+                let cgImage: CGImage? = autoreleasepool {
+                    guard let page = pdf.page(at: idx) else { return nil }
+                    return render(page: page)
+                }
+                guard let image = cgImage else { continue }
+                let text = try await recognizeCGImage(image)
+                if !text.isEmpty {
+                    pages.append(text)
+                }
+            }
+            var visionText = pages.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if pdf.pageCount > limit {
+                visionText += "\n\n[提示:该扫描 PDF 共 \(pdf.pageCount) 页,本次已自动识别前 \(limit) 页]"
+            }
+            if Self.shouldPreferVisionText(visionText, overNative: native) {
+                return (visionText, "apple_vision")
+            }
+            return (native, "pdfkit_native")
         }
         guard let uiImage = UIImage(data: data) else { throw OCRServiceError.unsupportedImage }
         let cg = try normalizedCGImage(from: uiImage)

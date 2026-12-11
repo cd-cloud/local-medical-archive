@@ -256,17 +256,64 @@ struct DocumentMetaEditSheet: View {
 
 private struct DocumentOriginalPage: View {
     let doc: MedicalDocument
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
     @State private var data: Data?
     @State private var loaded = false
     @State private var pdfPage = 1
     @State private var pdfPageCount = 0
     @State private var rotatedImage: UIImage?
     @State private var isRotating = false
+    @State private var isLockedPDF = false
+    @State private var unlockPassword = ""
+    @State private var isUnlocking = false
+    @State private var unlockError: String?
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Group {
-                if loaded {
+                if loaded, isLockedPDF, doc.mimeType == "application/pdf" {
+                    VStack(spacing: 14) {
+                        Image(systemName: "lock.doc.fill")
+                            .font(.system(size: 40))
+                            .foregroundStyle(AppTheme.primary)
+                        Text("这份 PDF 设有打开密码")
+                            .font(.headline)
+                            .foregroundStyle(AppTheme.ink)
+                        Text("输入密码即可在本机解锁查看；若尚未识别，也会自动继续识别。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .multilineTextAlignment(.center)
+                        SecureField("PDF 打开密码（如身份证后6位）", text: $unlockPassword)
+                            .textFieldStyle(.roundedBorder)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("viewer_pdf_password_field")
+                        if let unlockError {
+                            Text(unlockError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.center)
+                        }
+                        Button {
+                            unlockForViewing()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isUnlocking { ProgressView().controlSize(.small) }
+                                Text(isUnlocking ? "正在解锁…" : "解锁查看原件")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(unlockPassword.isEmpty || isUnlocking)
+                        .accessibilityIdentifier("viewer_unlock_pdf_button")
+                    }
+                    .padding(24)
+                    .frame(maxWidth: 360)
+                } else if loaded {
                     DocumentPreview(
                         data: data, mimeType: doc.mimeType,
                         pagedPDF: true,
@@ -280,7 +327,7 @@ private struct DocumentOriginalPage: View {
             }
             .padding(12)
 
-            if doc.mimeType == "application/pdf", pdfPageCount > 1 {
+            if loaded, !isLockedPDF, doc.mimeType == "application/pdf", pdfPageCount > 1 {
                 HStack(spacing: 14) {
                     Button {
                         if pdfPage > 1 { pdfPage -= 1 }
@@ -331,16 +378,49 @@ private struct DocumentOriginalPage: View {
                 .padding(.bottom, 22)
             }
         }
-        .task(id: doc.id) {
+        .task(id: "\(doc.id.uuidString)-\(doc.storedFileName)") {
             let stored = doc.storedFileName
-            let loadedData = await Task.detached(priority: .userInitiated) {
-                DocumentStore().data(for: stored)
+            let mime = doc.mimeType
+            let result = await Task.detached(priority: .userInitiated) { () -> (Data?, Bool) in
+                let loaded = DocumentStore().data(for: stored)
+                let locked = mime == "application/pdf" && loaded.map { OCRService.isLockedPDF(data: $0) } == true
+                return (loaded, locked)
             }.value
             guard !Task.isCancelled else { return }
-            data = loadedData
+            data = result.0
+            isLockedPDF = result.1
+            unlockError = nil
             pdfPage = 1
+            pdfPageCount = 0
             rotatedImage = nil
             loaded = true
+        }
+    }
+
+    private func unlockForViewing() {
+        guard !unlockPassword.isEmpty, !isUnlocking else { return }
+        isUnlocking = true
+        unlockError = nil
+        let password = unlockPassword
+        Task { @MainActor in
+            defer { isUnlocking = false }
+            do {
+                let payload = try await DocumentIngestService.unlockStoredPDF(doc, password: password, context: context)
+                data = payload.data
+                isLockedPDF = false
+                pdfPage = 1
+                pdfPageCount = 0
+                unlockPassword = ""
+                if !doc.isReady {
+                    DocumentIngestService.recognizeExisting(
+                        doc, context: context,
+                        payloadOverride: payload.replacedOriginal ? nil : payload.data
+                    )
+                }
+                state.toastMessage = "PDF 已解锁"
+            } catch {
+                unlockError = error.localizedDescription
+            }
         }
     }
 
