@@ -90,7 +90,11 @@ struct CheckupComparisonView: View {
                     EmptyStateView(
                         icon: "arrow.left.arrow.right",
                         title: "还没有可对比的两次记录",
-                        hint: "录入至少两次体检报告（类型选「体检」）并确认指标后，即可在这里对照各项指标与结论的前后变化。"
+                        hint: scope == .checkup
+                            ? "录入至少两次体检报告（类型选「体检」）并确认指标后，即可对照各项指标与结论的前后变化。"
+                            : "录入至少两次带化验指标的看病记录并确认后，即可在这里对照前后变化。",
+                        buttonTitle: "去添加单据",
+                        action: { state.showCaptureSheet = true }
                     )
                     .padding(.top, 24)
                 } else if let curr = currentEncounter, let prev = previousEncounter {

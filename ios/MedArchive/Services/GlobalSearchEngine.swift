@@ -59,11 +59,35 @@ struct GlobalSearchResult: Sendable, Equatable {
 }
 
 enum GlobalSearchEngine {
+    /// 常见医疗关联词：让用户搜「血糖」也能找到写着「糖化血红蛋白 / 糖尿病」的记录
+    private static let medicalTermGroups: [[String]] = [
+        ["血糖", "糖化血红蛋白", "葡萄糖", "hba1c", "糖耐量", "糖尿病"],
+        ["血压", "高血压", "收缩压", "舒张压"],
+        ["血脂", "总胆固醇", "甘油三酯", "低密度脂蛋白", "高密度脂蛋白"],
+        ["转氨酶", "丙氨酸氨基转移酶", "天门冬氨酸氨基转移酶", "肝功能"],
+        ["肌酐", "尿素氮", "肾功能"],
+        ["甲状腺", "甲功", "tsh", "ft3", "ft4"]
+    ]
+
+    nonisolated static func expandedTerms(for query: String) -> [String] {
+        let q = query.lowercased()
+        var terms = [query]
+        for group in medicalTermGroups where group.contains(where: { q == $0.lowercased() }) {
+            for term in group where !terms.contains(term) { terms.append(term) }
+        }
+        return terms
+    }
+
     nonisolated static func search(
         _ snapshot: GlobalSearchSnapshot, query rawQuery: String, hospitalSynonyms: [String]
     ) -> GlobalSearchResult {
         let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return GlobalSearchResult() }
+        let terms = expandedTerms(for: q)
+        func matchesText(_ raw: String?) -> Bool {
+            guard let raw, !raw.isEmpty else { return false }
+            return terms.contains { raw.localizedStandardContains($0) }
+        }
         func matchesHospital(_ raw: String?) -> Bool {
             guard let raw, !raw.isEmpty else { return false }
             return raw.localizedStandardContains(q)
@@ -73,39 +97,40 @@ enum GlobalSearchEngine {
         var result = GlobalSearchResult()
         result.encounterIDs = snapshot.encounters.filter {
             matchesHospital($0.hospital)
-                || ($0.department ?? "").localizedStandardContains(q)
-                || ($0.diagnosisText ?? "").localizedStandardContains(q)
-                || ($0.summaryText ?? "").localizedStandardContains(q)
+                || matchesText($0.department)
+                || matchesText($0.diagnosisText)
+                || matchesText($0.summaryText)
         }.map(\.id)
 
         for doc in snapshot.documents {
-            let hit = doc.title.localizedStandardContains(q)
+            let hit = matchesText(doc.title)
                 || matchesHospital(doc.hospital)
-                || (doc.ocrText ?? "").localizedStandardContains(q)
+                || matchesText(doc.ocrText)
             if hit {
                 result.documentIDs.append(doc.id)
-                if let snip = snippet(for: doc.ocrText, matching: q) {
+                if let matchedTerm = terms.first(where: { (doc.ocrText ?? "").localizedStandardContains($0) }),
+                   let snip = snippet(for: doc.ocrText, matching: matchedTerm) {
                     result.documentSnippets[doc.id] = snip
                 }
             }
         }
 
         result.observationIDs = snapshot.observations.filter {
-            $0.indicatorName.localizedStandardContains(q)
-                || $0.aliasText.localizedStandardContains(q)
-                || ($0.valueText ?? "").localizedStandardContains(q)
+            matchesText($0.indicatorName)
+                || matchesText($0.aliasText)
+                || matchesText($0.valueText)
                 || matchesHospital($0.hospitalOrLab)
         }.map(\.id)
 
         result.medicationIDs = snapshot.medications.filter {
-            $0.drugName.localizedStandardContains(q)
-                || ($0.dosage ?? "").localizedStandardContains(q)
-                || ($0.frequency ?? "").localizedStandardContains(q)
-                || ($0.notes ?? "").localizedStandardContains(q)
+            matchesText($0.drugName)
+                || matchesText($0.dosage)
+                || matchesText($0.frequency)
+                || matchesText($0.notes)
         }.map(\.id)
 
         result.expenseIDs = snapshot.expenses.filter {
-            ($0.notes ?? "").localizedStandardContains(q)
+            matchesText($0.notes)
                 || $0.statusLabel.localizedStandardContains(q)
                 || $0.formattedTotal.localizedStandardContains(q)
                 || matchesHospital($0.encounterHospital)

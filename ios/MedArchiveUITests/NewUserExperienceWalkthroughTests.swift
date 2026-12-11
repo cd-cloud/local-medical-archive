@@ -96,7 +96,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
         // 就诊详情
         app.buttons.matching(NSPredicate(format: "label CONTAINS '内分泌科'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 5))
         shot(app, "16-就诊详情")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 

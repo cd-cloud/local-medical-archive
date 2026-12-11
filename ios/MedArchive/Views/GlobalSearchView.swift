@@ -146,6 +146,11 @@ struct GlobalSearchView: View {
             if !matchedObs.isEmpty {
                 Section("指标记录(\(matchedObs.count))") {
                     ForEach(matchedObs) { obs in
+                        let flag = ObservationAbnormality.flag(
+                            valueNumeric: obs.valueNumeric, valueText: obs.valueText,
+                            referenceLow: obs.referenceLow, referenceHigh: obs.referenceHigh
+                        )
+                        let tint: Color = flag == "↓" ? .orange : (flag != nil ? .red : AppTheme.ink)
                         Button { editingObs = obs } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -153,8 +158,8 @@ struct GlobalSearchView: View {
                                     Text(obs.observedAt.medicalDateString).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")")
-                                    .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.primary)
+                                Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")\(flag.map { " \($0)" } ?? "")")
+                                    .font(.subheadline.weight(.semibold)).foregroundStyle(tint)
                             }
                         }
                     }

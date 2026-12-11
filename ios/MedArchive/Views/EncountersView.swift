@@ -58,42 +58,43 @@ struct EncounterDetailView: View {
     }
 
     var body: some View {
+        let placeLine = [encounter.hospital, encounter.department].compactMap { $0?.nilIfEmpty }.joined(separator: " · ")
         List {
-            Section("就诊摘要") {
+            Section(placeLine.isEmpty ? "就诊摘要" : placeLine) {
                 if let diag = encounter.diagnosisText, !diag.isEmpty {
-                    LabeledContent("诊断", value: diag)
+                    Text(diag)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.ink)
                 }
                 if let sum = encounter.summaryText, !sum.isEmpty {
-                    Text(sum).font(.subheadline)
+                    Text(sum)
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.ink)
                 }
                 if (encounter.diagnosisText?.isEmpty != false) && (encounter.summaryText?.isEmpty != false) && encConditions.isEmpty {
-                    Text("暂无摘要，点右上角「···」编辑诊断，或点「+」补记指标、用药、费用和单据")
+                    Text("暂无摘要，点右上角「···」编辑诊断，或点「补充」记指标、用药、费用和单据")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
                 if !encConditions.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("关联疾病（点标签查看历次看病）")
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.secondary)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(encConditions) { tag in
-                                    NavigationLink {
-                                        ConditionDetailView(tag: tag, member: encounter.member)
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "cross.case.fill").font(.caption2)
-                                            Text(tag.name).font(.caption.weight(.medium))
-                                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(AppTheme.primarySoft, in: Capsule())
-                                        .foregroundStyle(AppTheme.primary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(encConditions) { tag in
+                                NavigationLink {
+                                    ConditionDetailView(tag: tag, member: encounter.member)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "cross.case.fill").font(.caption2)
+                                        Text(tag.name).font(.caption.weight(.medium))
+                                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                                     }
-                                    .buttonStyle(.plain)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(AppTheme.primarySoft, in: Capsule())
+                                    .foregroundStyle(AppTheme.primary)
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("查看该疾病的历次看病")
                             }
                         }
                     }
@@ -210,7 +211,10 @@ struct EncounterDetailView: View {
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 } else {
-                    documentTypeSummaryRow(docs: sortedDocs)
+                    // 只有 1 份单据时行内徽标已足够清晰，不重复显示顶部类型汇总胶囊
+                    if sortedDocs.count > 1 {
+                        documentTypeSummaryRow(docs: sortedDocs)
+                    }
 
                     let categories = distinctDocumentCategories(in: sortedDocs)
                     if sortedDocs.count > 3 && categories.count > 1 {
@@ -236,7 +240,7 @@ struct EncounterDetailView: View {
             }
         }
         .appListBackground()
-        .navigationTitle("\(encounter.encounterDate?.medicalDateString ?? "未定") \(encounter.hospital ?? "")")
+        .navigationTitle(encounter.encounterDate?.medicalDateString ?? "看病记录")
         .navigationBarHidden(false)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -261,7 +265,8 @@ struct EncounterDetailView: View {
                         Label("记一笔费用", systemImage: "yensign.circle")
                     }
                 } label: {
-                    Image(systemName: "plus")
+                    Label("补充", systemImage: "plus")
+                        .font(.subheadline.weight(.medium))
                 }
                 .accessibilityLabel("补充资料")
             }
@@ -415,12 +420,22 @@ struct EncounterDetailView: View {
         return seen.sorted { $0.sortOrder < $1.sortOrder }
     }
 
+    /// 深浅色自适应的单据分类配色，保证深色模式卡片上依然清晰可读
     private func documentTint(for kind: DocumentKind?) -> Color {
+        func adaptive(_ light: UIColor, _ dark: UIColor) -> Color {
+            Color(UIColor { $0.userInterfaceStyle == .dark ? dark : light })
+        }
         switch kind?.category ?? .other {
-        case .labAndExam: Color(red: 0.16, green: 0.44, blue: 0.78)
-        case .recordAndPrescription: AppTheme.primary
-        case .billing: Color(red: 0.82, green: 0.48, blue: 0.10)
-        case .other: AppTheme.secondary
+        case .labAndExam:
+            return adaptive(UIColor(red: 0.10, green: 0.38, blue: 0.76, alpha: 1),
+                            UIColor(red: 0.48, green: 0.75, blue: 1.00, alpha: 1))
+        case .recordAndPrescription:
+            return AppTheme.primary
+        case .billing:
+            return adaptive(UIColor(red: 0.74, green: 0.42, blue: 0.04, alpha: 1),
+                            UIColor(red: 1.00, green: 0.74, blue: 0.38, alpha: 1))
+        case .other:
+            return AppTheme.secondary
         }
     }
 

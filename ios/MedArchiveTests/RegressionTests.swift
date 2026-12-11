@@ -1034,6 +1034,22 @@ struct RegressionTests {
         #expect(!FileManager.default.fileExists(atPath: url.path), "临时备份包应在分享面板关闭后被删除")
     }
 
+    @Test func globalSearchExpandsCommonMedicalSynonyms() {
+        let encID = UUID()
+        let obsID = UUID()
+        var snapshot = GlobalSearchSnapshot()
+        snapshot.encounters = [.init(id: encID, hospital: "某医院", department: "内分泌科",
+                                     diagnosisText: "2型糖尿病", summaryText: "3个月后复查糖化血红蛋白")]
+        snapshot.observations = [.init(id: obsID, indicatorName: "糖化血红蛋白", aliasText: "HbA1c",
+                                       valueText: nil, hospitalOrLab: "某医院")]
+        let hit = GlobalSearchEngine.search(snapshot, query: "血糖", hospitalSynonyms: [])
+        #expect(hit.encounterIDs == [encID], "搜「血糖」应能带出写着糖化血红蛋白/糖尿病的看病记录")
+        #expect(hit.observationIDs == [obsID])
+
+        let miss = GlobalSearchEngine.search(snapshot, query: "骨科", hospitalSynonyms: [])
+        #expect(miss.isEmpty)
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

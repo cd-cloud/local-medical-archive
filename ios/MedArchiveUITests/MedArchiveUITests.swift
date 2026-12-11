@@ -184,6 +184,8 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["备份与恢复"].tap()
         XCTAssertTrue(app.navigationBars["备份与恢复"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["export_backup_button"].exists && app.buttons["import_backup_button"].exists)
+        XCTAssertTrue(app.staticTexts["当前本机档案"].exists)
+        XCTAssertTrue(app.buttons["toggle_backup_password_visibility"].exists)
         app.buttons["BackButton"].tap()
         app.buttons["隐私锁"].tap()
         XCTAssertTrue(app.navigationBars["隐私锁"].waitForExistence(timeout: 3))
@@ -235,7 +237,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["2型糖尿病"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["关联就诊(1)"].waitForExistence(timeout: 3))
         app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3)
+        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3)
                       || app.staticTexts["医保支付"].exists)
         app.navigationBars.buttons["2型糖尿病"].tap()
         app.navigationBars.buttons["疾病档案"].tap()
@@ -266,7 +268,7 @@ final class MedArchiveUITests: XCTestCase {
         let encCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院'")).firstMatch
         XCTAssertTrue(encCard.waitForExistence(timeout: 3))
         encCard.tap()
-        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["tab_add"].exists, "进入就诊详情页时底部三格导航栏应自动隐藏")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 3))
@@ -363,8 +365,9 @@ final class MedArchiveUITests: XCTestCase {
                           "正常指标默认折叠，展开后可查看")
         }
 
-        let compareBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '全屏 / 原文'")).firstMatch
-        XCTAssertTrue(compareBtn.waitForExistence(timeout: 3))
+        app.buttons["更多操作"].tap()
+        let compareBtn = app.buttons["open_compare_preview"]
+        XCTAssertTrue(compareBtn.waitForExistence(timeout: 2))
         compareBtn.tap()
         XCTAssertTrue(app.navigationBars["原件与识别对照"].waitForExistence(timeout: 3))
         app.buttons["识别原文"].tap()
@@ -377,7 +380,7 @@ final class MedArchiveUITests: XCTestCase {
         let archivedCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch
         XCTAssertTrue(archivedCard.waitForExistence(timeout: 5))
         archivedCard.tap()
-        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
 
         app.buttons["补充资料"].tap()
         XCTAssertTrue(app.buttons["记一项指标"].waitForExistence(timeout: 2))
@@ -412,7 +415,7 @@ final class MedArchiveUITests: XCTestCase {
         app.navigationBars["编辑看病记录"].tap()
         app.buttons["取消"].tap()
 
-        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
         app.buttons["BackButton"].tap()
         app.buttons["tab_more"].tap()
         XCTAssertFalse(app.buttons["AI 批量整理旧病历"].exists, "AI 批量整理应从「我的」一级入口收进 AI 设置")
@@ -554,21 +557,23 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["全部指标（4 项）"].waitForExistence(timeout: 3),
                       "从就诊详情进入指标页后，点「‹ 全部指标」必须能切回总览列表")
 
-        // 2b. 指标趋势页可打开「合并/别名」统一不同医院叫法
+        // 2b. 指标趋势页右上角「···」菜单可打开指标管理，且不会把完全不相关的指标平铺出来误合并
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH '肌酐'")).firstMatch.tap()
-        let manageInd = app.buttons["合并/别名"]
-        XCTAssertTrue(manageInd.waitForExistence(timeout: 3))
-        manageInd.tap()
+        let manageMenu = app.buttons["manage_indicator_menu"]
+        XCTAssertTrue(manageMenu.waitForExistence(timeout: 3))
+        manageMenu.tap()
+        app.buttons["open_indicator_manage"].tap()
         XCTAssertTrue(app.navigationBars["合并与别名"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.textFields["indicator_alias_input"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'merge_indicator_target_'")).firstMatch.exists,
+                       "合并列表不应默认平铺完全不相关的指标（如把肌酐和C肽并列）")
         app.buttons["完成"].tap()
 
-        // 3. 就诊详情原始单据区顶部展示类型汇总标签，点单据直接打开查看器，再经 onDismiss 接力打开编辑页
+        // 3. 就诊详情单份单据不重复显示顶部汇总胶囊，行内缩略图+徽标直看原图，再经 onDismiss 接力打开编辑页
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
-        let kindChip = app.staticTexts["检验报告 1"]
-        if !kindChip.exists { app.swipeUp() }
-        XCTAssertTrue(kindChip.waitForExistence(timeout: 3), "原始单据区顶部应直观显示单据类型与份数汇总")
+        app.swipeUp()
+        XCTAssertFalse(app.staticTexts["检验报告 1"].exists, "只有 1 份单据时不重复显示类型汇总胶囊")
         let docRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '点击查看原图'")).firstMatch
         XCTAssertTrue(docRow.waitForExistence(timeout: 3))
         docRow.tap()
@@ -588,7 +593,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(confirmDelete.waitForExistence(timeout: 2))
         confirmDelete.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["就诊摘要"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
     }
 
     func testOnboardingDemoSwitchMemberCardAndConditionTagNavigation() {

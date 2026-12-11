@@ -243,7 +243,12 @@ struct PrivacyAndAlertsSettingsView: View {
 struct BackupSettingsView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @Query private var members: [FamilyMember]
+    @Query private var encounters: [Encounter]
+    @Query private var documents: [MedicalDocument]
+    @AppStorage("lma_last_backup_export_at") private var lastExportTimestamp: Double = 0
     @State private var backupPassword = ""
+    @State private var showPassword = false
     @State private var exportURL: URL?
     @State private var exportedTempFile: URL?
     @State private var showImporter = false
@@ -260,9 +265,40 @@ struct BackupSettingsView: View {
         @Bindable var state = state
         Form {
             Section {
-                SecureField("备份密码（用于加密保护病历，请务必牢记）", text: $backupPassword)
-                    .disabled(isBusy)
-                    .accessibilityIdentifier("backup_password_field")
+                LabeledContent("当前本机档案", value: "\(members.count) 位成员 · \(encounters.count) 次看病 · \(documents.count) 份单据")
+                    .font(.subheadline)
+                if lastExportTimestamp > 0 {
+                    LabeledContent("上次导出备份", value: Date(timeIntervalSince1970: lastExportTimestamp).medicalDateString)
+                        .font(.subheadline)
+                } else {
+                    Text("还没有导出过备份，建议导出一份加密备份保存到「文件」或 iCloud 云盘，防止换机或误删丢失。")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            }
+
+            Section {
+                HStack {
+                    if showPassword {
+                        TextField("设置备份密码（恢复时需要）", text: $backupPassword)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("backup_password_field")
+                    } else {
+                        SecureField("设置备份密码（恢复时需要）", text: $backupPassword)
+                            .accessibilityIdentifier("backup_password_field")
+                    }
+                    Button {
+                        showPassword.toggle()
+                    } label: {
+                        Image(systemName: showPassword ? "eye.slash" : "eye")
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
+                    .accessibilityIdentifier("toggle_backup_password_visibility")
+                }
+                .disabled(isBusy)
                 Button {
                     if backupPassword.isEmpty {
                         showPlaintextWarning = true
@@ -304,9 +340,9 @@ struct BackupSettingsView: View {
                         .foregroundStyle(AppTheme.secondary)
                 }
             } header: {
-                Text("本机备份与换机恢复")
+                Text("导出与恢复")
             } footer: {
-                Text("备份包包含全部家庭成员的档案数据与原始单据，在本机用密码加密（AES-256）。导出后选「存储到文件」即可保存到 iCloud 云盘或手机本地；换新手机后安装本 App，点这里选择备份包（或在「文件」中直接点开备份包）即可恢复。恢复会自动去重合并，不会覆盖现有记录。遗失密码将无法解密，请妥善保管。")
+                Text("导出后选「存储到文件」可保存到 iCloud 云盘；换新手机后安装本 App，直接点开备份包即可自动去重恢复，不会覆盖现有记录。请牢记密码，遗失将无法解密。")
             }
         }
         .appListBackground()
@@ -361,6 +397,7 @@ struct BackupSettingsView: View {
             defer { isExporting = false }
             do {
                 let url = try await BackupService(context: context).exportBackup(password: password)
+                lastExportTimestamp = Date().timeIntervalSince1970
                 exportedTempFile = url
                 exportURL = url
             } catch {

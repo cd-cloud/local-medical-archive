@@ -106,6 +106,23 @@ struct IndicatorsView: View {
                             .background(AppTheme.primarySoft, in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    if !useOverview, let ind = selected {
+                        Menu {
+                            Button {
+                                managingIndicator = ind
+                            } label: {
+                                Label("合并指标 / 添加别名…", systemImage: "arrow.triangle.merge")
+                            }
+                            .accessibilityIdentifier("open_indicator_manage")
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.title3)
+                                .foregroundStyle(AppTheme.secondary)
+                                .frame(width: 32, height: 32)
+                        }
+                        .accessibilityLabel("指标管理")
+                        .accessibilityIdentifier("manage_indicator_menu")
+                    }
                 }
 
                 if useOverview {
@@ -133,11 +150,7 @@ struct IndicatorsView: View {
                     }
 
                     if let ind = selected {
-                        SectionCard(
-                            title: "\(ind.canonicalName) 趋势",
-                            actionTitle: "合并/别名",
-                            onAction: { managingIndicator = ind }
-                        ) {
+                        SectionCard(title: "\(ind.canonicalName) 趋势") {
                             if unitGroups.count > 1 {
                                 Label("不同单位的结果已分开展示，未做自动换算。", systemImage: "exclamationmark.triangle.fill")
                                     .font(.caption)
@@ -375,8 +388,8 @@ struct IndicatorsView: View {
         let arrow = diff > 0 ? "↑" : "↓"
         let formatted = String(format: "%.2f", diff).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
         let u = unit == "(无单位)" ? "" : " \(unit)"
-        let tint: Color = abnormalStatus(pts.last!) == .normal ? AppTheme.primary : .red
-        return ("较上次 \(arrow) \(sign)\(formatted)\(u)", tint)
+        // 涨跌方向本身不代表好坏（下降往往是好转），变化徽标保持中性色，红色仅用于标识当前值异常
+        return ("较上次 \(arrow) \(sign)\(formatted)\(u)", AppTheme.secondary)
     }
 
     private func refLabel(_ p: ObservationRecord) -> String {
@@ -440,7 +453,7 @@ private struct IndicatorUnitChart: View {
                         xStart: nil, xEnd: nil,
                         yStart: .value("下限", ref.low), yEnd: .value("上限", ref.high)
                     )
-                    .foregroundStyle(AppTheme.primary.opacity(0.08))
+                    .foregroundStyle(AppTheme.primary.opacity(0.14))
                 }
                 ForEach(points) { p in
                     LineMark(
@@ -465,9 +478,22 @@ private struct IndicatorUnitChart: View {
             .chartYAxisLabel(unit == "(无单位)" ? "" : unit)
             .chartYScale(domain: .automatic(includesZero: false))
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: min(points.count, 4))) { _ in
-                    AxisGridLine()
-                    AxisValueLabel(format: .dateTime.year(.twoDigits).month(.twoDigits).day(.twoDigits), centered: true)
+                if points.count <= 4 {
+                    AxisMarks(values: points.map(\.observedAt)) { value in
+                        AxisGridLine()
+                        if let date = value.as(Date.self) {
+                            AxisValueLabel(date.medicalDateString, centered: true)
+                                .font(.system(size: 9))
+                        }
+                    }
+                } else {
+                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
+                        AxisGridLine()
+                        if let date = value.as(Date.self) {
+                            AxisValueLabel(date.medicalDateString, centered: true)
+                                .font(.system(size: 9))
+                        }
+                    }
                 }
             }
             .chartXSelection(value: $selectedDate)
@@ -486,8 +512,30 @@ struct IndicatorManageSheet: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @State private var aliasInput = ""
+    @State private var mergeSearch = ""
     @State private var inlineError: String?
     @State private var pendingTarget: IndicatorDefinition?
+
+    /// 默认只列出名称有重合的相近指标，避免把完全不相关的指标平铺出来误点合并；其余需主动搜索确认
+    private var suggestedTargets: [IndicatorDefinition] {
+        let query = mergeSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !query.isEmpty {
+            return otherIndicators.filter {
+                $0.canonicalName.lowercased().contains(query)
+                    || $0.aliases.contains { $0.lowercased().contains(query) }
+            }
+        }
+        let sourceLetters = Set(source.canonicalName.filter { $0.isLetter || $0.isNumber })
+        return otherIndicators.filter { cand in
+            let candLetters = Set(cand.canonicalName.filter { $0.isLetter || $0.isNumber })
+            let shared = sourceLetters.intersection(candLetters).count
+            let aliasRelated = cand.aliases.contains { alias in
+                alias.count >= 2 && (source.canonicalName.localizedStandardContains(alias)
+                                     || alias.localizedStandardContains(source.canonicalName))
+            }
+            return shared >= 2 || aliasRelated
+        }
+    }
 
     var body: some View {
         @Bindable var state = state
@@ -529,22 +577,32 @@ struct IndicatorManageSheet: View {
 
                 if !otherIndicators.isEmpty {
                     Section {
-                        ForEach(otherIndicators) { target in
-                            Button {
-                                pendingTarget = target
-                            } label: {
-                                HStack {
-                                    Text(target.canonicalName).foregroundStyle(AppTheme.ink)
-                                    Spacer()
-                                    Image(systemName: "arrow.triangle.merge").foregroundStyle(AppTheme.primary)
+                        TextField("搜索要并入的指标名称", text: $mergeSearch)
+                            .accessibilityIdentifier("indicator_merge_search")
+                        if suggestedTargets.isEmpty {
+                            Text(mergeSearch.isEmpty
+                                 ? "未发现名称相近的其他指标。通常用上方「添加别名」即可；确需合并时可在上方搜索名称。"
+                                 : "没有匹配该名称的指标")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                        } else {
+                            ForEach(suggestedTargets) { target in
+                                Button {
+                                    pendingTarget = target
+                                } label: {
+                                    HStack {
+                                        Text(target.canonicalName).foregroundStyle(AppTheme.ink)
+                                        Spacer()
+                                        Image(systemName: "arrow.triangle.merge").foregroundStyle(AppTheme.primary)
+                                    }
                                 }
+                                .accessibilityIdentifier("merge_indicator_target_\(target.id.uuidString)")
                             }
-                            .accessibilityIdentifier("merge_indicator_target_\(target.id.uuidString)")
                         }
                     } header: {
-                        Text("或把「\(source.canonicalName)」合并到另一个指标")
+                        Text("或把「\(source.canonicalName)」合并到已有指标")
                     } footer: {
-                        Text("适用于同一项检查被识别成了两个指标：合并后所有历史记录会归入所选指标，当前名称会保留为别名。")
+                        Text("仅适用于同一项检查被误建成了两个指标：合并后历史记录会归入所选指标，当前名称会保留为别名。")
                     }
                 }
             }

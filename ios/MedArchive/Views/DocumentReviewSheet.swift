@@ -251,44 +251,33 @@ struct DocumentReviewSheet: View {
                 }
 
                 List {
-                    // 1. 原件条：点击在当前页内展开原图对照，也可全屏查看/看原文
+                    // 1. 原件条：整行单一动作（页内展开/收起原图对照），全屏与原文收进右上角「···」避免图标拥挤
                     Section {
-                        HStack(spacing: 12) {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.22)) { showInlineOriginal.toggle() }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                                        .frame(width: 44, height: 56)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.line.opacity(0.4)))
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(doc.title)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundStyle(AppTheme.ink)
-                                            .lineLimit(1)
-                                        Text(showInlineOriginal ? "点击收起原图" : "\(doc.kind?.label ?? "单据") · 点击展开原图")
-                                            .font(.caption)
-                                            .foregroundStyle(AppTheme.secondary)
-                                    }
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.22)) { showInlineOriginal.toggle() }
+                        } label: {
+                            HStack(spacing: 10) {
+                                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                                    .frame(width: 38, height: 48)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(doc.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.ink)
+                                        .lineLimit(2)
+                                    Text(showInlineOriginal ? "收起原图" : "展开原图对照")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondary)
                                 }
-                                .contentShape(Rectangle())
+                                Spacer(minLength: 8)
+                                Image(systemName: showInlineOriginal ? "chevron.up" : "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.secondary)
                             }
-                            .buttonStyle(.plain)
-
-                            Spacer(minLength: 4)
-                            Button {
-                                previewTab = .image
-                            } label: {
-                                Label("全屏 / 原文", systemImage: "arrow.up.left.and.arrow.down.right")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(AppTheme.primary)
-                            }
-                            .buttonStyle(.plain)
-                            Image(systemName: showInlineOriginal ? "chevron.up" : "chevron.down")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(AppTheme.secondary)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .padding(.vertical, 2)
 
                         if showInlineOriginal {
@@ -374,7 +363,7 @@ struct DocumentReviewSheet: View {
                                 }
                             }
                         } header: {
-                            Text(visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（异常与关键信息已置顶，点任意项可修改）")
+                            Text(visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（点任意项可修改）")
                         }
 
                         // 3. 轻量辅助行：仅在已配置 AI 时展示「AI 帮我重读」，避免向普通用户暴露极客配置
@@ -519,6 +508,10 @@ struct DocumentReviewSheet: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        Button { previewTab = .image } label: {
+                            Label("全屏 / 原文对照", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                        .accessibilityIdentifier("open_compare_preview")
                         Button { runAnalysis() } label: {
                             Label("重新本机识别", systemImage: "arrow.clockwise")
                         }

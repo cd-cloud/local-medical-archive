@@ -45,7 +45,7 @@ struct BadgeView: View {
             .font(.caption2.weight(.medium))
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+            .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
             .foregroundStyle(tint)
     }
 }
