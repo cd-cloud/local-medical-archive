@@ -534,6 +534,7 @@ struct EncounterEditSheet: View {
     @Query private var memberExpenses: [ExpenseRecord]
     @Query private var memberMedications: [MedicationRecord]
     @Query private var conditions: [ConditionTag]
+    @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
 
     @State private var saved = false
     @State private var hasDate = true
@@ -547,6 +548,8 @@ struct EncounterEditSheet: View {
     @State private var extrasIssues = ManualEncounterExtras.ValidationIssues()
     @State private var mergingSource: Encounter?
     @State private var showMergeConfirm = false
+    @State private var showMergePicker = false
+    @State private var pendingNewOwner: FamilyMember?
     @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
     @State private var deptHist: [String: SuggestionHistoryStat] = [:]
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
@@ -598,7 +601,8 @@ struct EncounterEditSheet: View {
 
                 quickExtrasSection
 
-                if let existing, !activeConditions.isEmpty || !mergeableEncounters.isEmpty {
+                let otherMembers = allMembers.filter { $0.id != existing?.member?.id }
+                if let existing, !activeConditions.isEmpty || !mergeableEncounters.isEmpty || !otherMembers.isEmpty {
                     Section {
                         if !activeConditions.isEmpty {
                             let linkedCount = activeConditions.filter { $0.encounterIDs.contains(existing.id) }.count
@@ -628,16 +632,35 @@ struct EncounterEditSheet: View {
                                         showMergeConfirm = true
                                     }
                                 }
+                                if mergeableEncounters.count > 10 {
+                                    Divider()
+                                    Button("搜索全部 \(mergeableEncounters.count) 次看病记录…") {
+                                        guard validateExtras() else { return }
+                                        showMergePicker = true
+                                    }
+                                }
                             } label: {
-                                Label("合并其他就诊到本次", systemImage: "arrow.triangle.merge")
+                                Label("合并其他看病到本次", systemImage: "arrow.triangle.merge")
                             }
                             .accessibilityIdentifier("edit_encounter_merge")
+                        }
+                        if !otherMembers.isEmpty {
+                            Menu {
+                                ForEach(otherMembers) { m in
+                                    Button("转到「\(m.displayName)」名下") {
+                                        pendingNewOwner = m
+                                    }
+                                }
+                            } label: {
+                                Label("转到其他家庭成员…", systemImage: "person.crop.circle.badge.arrow.right")
+                            }
+                            .accessibilityIdentifier("reassign_encounter_member")
                         }
                     } header: {
                         Text("更多管理")
                     } footer: {
                         if !mergeableEncounters.isEmpty {
-                            Text("合并后，所选就诊的单据、指标、用药与费用会并入本次就诊。")
+                            Text("合并后，所选看病的单据、指标、用药与费用会并入本次看病。")
                         }
                     }
                 }
@@ -690,6 +713,47 @@ struct EncounterEditSheet: View {
                     }
                 }
                 Button("取消", role: .cancel) { mergingSource = nil }
+            }
+            .sheet(isPresented: $showMergePicker) {
+                EncounterPickerSheet(
+                    title: "合并哪次看病到本次？",
+                    encounters: mergeableEncounters,
+                    onPick: { enc in
+                        showMergePicker = false
+                        mergingSource = enc
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            showMergeConfirm = true
+                        }
+                    },
+                    onCancel: { showMergePicker = false }
+                )
+            }
+            .alert("转到其他家庭成员", isPresented: Binding(
+                get: { pendingNewOwner != nil },
+                set: { if !$0 { pendingNewOwner = nil } }
+            )) {
+                Button("取消", role: .cancel) { pendingNewOwner = nil }
+                if let owner = pendingNewOwner {
+                    Button("转到「\(owner.displayName)」") {
+                        guard let existing, saveFormFields(into: existing) else {
+                            pendingNewOwner = nil
+                            return
+                        }
+                        let ok = Persistence.perform(context) {
+                            try ArchiveRepository(context: context).reassignEncounter(existing, to: owner)
+                        }
+                        if ok {
+                            state.selectedMemberID = owner.id
+                            saved = true
+                            state.toastMessage = "已转到「\(owner.displayName)」名下"
+                            onDone()
+                        }
+                    }
+                }
+            } message: {
+                if let owner = pendingNewOwner {
+                    Text("这次看病及其包含的单据、指标、费用和用药将一并转到「\(owner.displayName)」的档案中。")
+                }
             }
         }
     }

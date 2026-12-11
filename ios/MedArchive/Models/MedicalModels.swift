@@ -207,7 +207,7 @@ final class ExpenseRecord {
 
     init(encounter: Encounter?, expenseDate: Date? = nil, totalCents: Int? = nil,
          selfPayCents: Int? = nil, insurancePaidCents: Int? = nil, reimbursedCents: Int? = nil,
-         status: ReimbursementStatus = .notSubmitted, notes: String? = nil,
+         status: ReimbursementStatus = .notRequired, notes: String? = nil,
          document: MedicalDocument? = nil, sourceType: String = "manual", isConfirmed: Bool = true) {
         self.id = UUID()
         self.encounter = encounter

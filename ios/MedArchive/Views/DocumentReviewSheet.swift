@@ -59,6 +59,7 @@ struct DocumentReviewSheet: View {
     @State private var archiveChoice: ArchiveTarget = .newEncounter
     @State private var showCustomOrganize = false
     @State private var showDocMetaEdit = false
+    @State private var showEncounterPicker = false
 
     enum ArchiveTarget: Hashable {
         case newEncounter
@@ -545,6 +546,17 @@ struct DocumentReviewSheet: View {
             }) {
                 DocumentMetaEditSheet(doc: currentDoc) { showDocMetaEdit = false }
             }
+            .sheet(isPresented: $showEncounterPicker) {
+                EncounterPickerSheet(
+                    title: "并入哪次看病？",
+                    encounters: memberEncounters,
+                    onPick: { enc in
+                        archiveChoice = .existingEncounter(enc.id)
+                        showEncounterPicker = false
+                    },
+                    onCancel: { showEncounterPicker = false }
+                )
+            }
             .sheet(isPresented: $showCustomOrganize) {
                 if let member = unfiledSessionDocs.first?.member ?? currentDoc.member {
                     OrganizeSheet(
@@ -655,6 +667,12 @@ struct DocumentReviewSheet: View {
                                     systemImage: archiveChoice == .existingEncounter(enc.id) ? "checkmark" : "calendar"
                                 )
                             }
+                        }
+                        if memberEncounters.count > 5 {
+                            Button("搜索全部 \(memberEncounters.count) 次看病记录…") {
+                                showEncounterPicker = true
+                            }
+                            .accessibilityIdentifier("search_all_encounters_for_archive")
                         }
                     }
                     Divider()

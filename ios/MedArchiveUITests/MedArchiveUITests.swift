@@ -247,6 +247,8 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["合计汇总"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["虚构市协和第一医院"].exists, "费用明细应显示所属医院名称")
+        XCTAssertTrue(app.buttons["expense_year_2026"].exists, "费用页应提供按年份筛选")
         app.buttons.matching(NSPredicate(format: "label CONTAINS '486.50'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["编辑费用记录"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.textFields["医保支付"].exists)
@@ -389,7 +391,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["就诊管理"].waitForExistence(timeout: 3))
         sleep(1)
         app.buttons["就诊管理"].tap()
-        XCTAssertFalse(app.buttons["合并其他就诊到本次"].exists, "低频合并操作应从主菜单移入编辑页")
+        XCTAssertFalse(app.buttons["合并其他看病到本次"].exists, "低频合并操作应从「补充」菜单移入编辑页")
         app.buttons["编辑就诊信息"].tap()
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
         let dateSwitch = app.switches["已知就诊日期"]
@@ -606,6 +608,7 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["onboarding_try_demo"].tap()
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch.waitForExistence(timeout: 5),
                       "首启点「先看看演示效果」应直接展示示例档案时间线")
+        XCTAssertTrue(app.buttons["exit_demo_create_own"].exists, "演示档案首页应提供一键建自己档案的出口")
 
         // 2. 就诊详情点疾病胶囊应进入该疾病的关联看病列表，不再直接显示 × 误删关联
         app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch.tap()

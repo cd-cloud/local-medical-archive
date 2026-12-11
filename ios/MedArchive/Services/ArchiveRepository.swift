@@ -426,6 +426,42 @@ struct ArchiveRepository {
         context.delete(source)
         try Persistence.commit(context)
     }
+
+    /// 将单据转到另一位家庭成员名下：派生的指标/用药/费用一并转移；原已归入看病的解除原看病关联，移入新成员的待整理
+    func reassignDocument(_ doc: MedicalDocument, to newMember: FamilyMember) throws {
+        guard doc.member?.id != newMember.id else { return }
+        let docID = doc.id
+        doc.member = newMember
+        doc.encounter = nil
+        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
+        for obs in observations where obs.document?.id == docID {
+            obs.member = newMember
+            obs.encounter = nil
+        }
+        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in meds where med.document?.id == docID {
+            med.member = newMember
+            med.encounter = nil
+        }
+        let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        for exp in expenses where exp.document?.id == docID {
+            exp.encounter = nil
+        }
+        try Persistence.commit(context)
+    }
+
+    /// 将整次看病（含其下单据、指标、用药、费用）转到另一位家庭成员名下
+    func reassignEncounter(_ encounter: Encounter, to newMember: FamilyMember) throws {
+        guard encounter.member?.id != newMember.id else { return }
+        let encID = encounter.id
+        encounter.member = newMember
+        for doc in encounter.documents { doc.member = newMember }
+        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
+        for obs in observations where obs.encounter?.id == encID { obs.member = newMember }
+        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        for med in meds where med.encounter?.id == encID { med.member = newMember }
+        try Persistence.commit(context)
+    }
 }
 
 extension String {

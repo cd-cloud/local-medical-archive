@@ -10,6 +10,28 @@ struct ExpensesView: View {
     @Query private var documentExpenses: [ExpenseRecord]
     @State private var showNew = false
     @State private var editingExpense: ExpenseRecord?
+    @State private var selectedYear: Int? = nil
+    @State private var statusFilter: StatusFilter = .all
+
+    private enum StatusFilter: String, CaseIterable {
+        case all, pending, reimbursed, notRequired
+        var label: String {
+            switch self {
+            case .all: "全部状态"
+            case .pending: "待报销"
+            case .reimbursed: "已报销"
+            case .notRequired: "无需报销"
+            }
+        }
+        func matches(_ s: ReimbursementStatus) -> Bool {
+            switch self {
+            case .all: true
+            case .pending: s == .notSubmitted || s == .processing || s == .partial
+            case .reimbursed: s == .reimbursed
+            case .notRequired: s == .notRequired
+            }
+        }
+    }
 
     init(member: FamilyMember?) {
         self.member = member
@@ -37,14 +59,64 @@ struct ExpensesView: View {
             .sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
     }
     private var confirmedItems: [ExpenseRecord] { items.filter(\.isConfirmed) }
-    private var sumTotal: Decimal { MoneyParser.sumCents(confirmedItems.map(\.totalCents)) }
-    private var sumSelf: Decimal { MoneyParser.sumCents(confirmedItems.map(\.selfPayCents)) }
-    private var sumIns: Decimal { MoneyParser.sumCents(confirmedItems.map(\.insurancePaidCents)) }
-    private var sumReimb: Decimal { MoneyParser.sumCents(confirmedItems.map(\.reimbursedCents)) }
+
+    private var availableYears: [Int] {
+        let years = Set(confirmedItems.compactMap { $0.expenseDate }.map { Calendar(identifier: .gregorian).component(.year, from: $0) })
+        return years.sorted(by: >)
+    }
+
+    private var filteredItems: [ExpenseRecord] {
+        confirmedItems.filter { exp in
+            if let selectedYear {
+                guard let d = exp.expenseDate, Calendar(identifier: .gregorian).component(.year, from: d) == selectedYear else { return false }
+            }
+            return statusFilter.matches(exp.status)
+        }
+    }
+
+    private var sumTotal: Decimal { MoneyParser.sumCents(filteredItems.map(\.totalCents)) }
+    private var sumSelf: Decimal { MoneyParser.sumCents(filteredItems.map(\.selfPayCents)) }
+    private var sumIns: Decimal { MoneyParser.sumCents(filteredItems.map(\.insurancePaidCents)) }
+    private var sumReimb: Decimal { MoneyParser.sumCents(filteredItems.map(\.reimbursedCents)) }
 
     var body: some View {
         List {
-            Section("合计汇总") {
+            if !confirmedItems.isEmpty {
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            yearChip(title: "全部年份", year: nil)
+                            ForEach(availableYears, id: \.self) { year in
+                                yearChip(title: "\(year) 年", year: year)
+                            }
+                            Menu {
+                                ForEach(StatusFilter.allCases, id: \.self) { f in
+                                    Button {
+                                        statusFilter = f
+                                    } label: {
+                                        Label(f.label, systemImage: statusFilter == f ? "checkmark" : "")
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(statusFilter.label).font(.caption.weight(.medium))
+                                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                                }
+                                .foregroundStyle(statusFilter == .all ? AppTheme.ink : AppTheme.primary)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .background(statusFilter == .all ? AppTheme.surface : AppTheme.primarySoft, in: Capsule())
+                                .overlay(Capsule().stroke(AppTheme.line.opacity(0.4)))
+                            }
+                            .accessibilityIdentifier("expense_status_filter")
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .listRowSeparator(.hidden)
+                }
+            }
+
+            Section(selectedYear.map { "\($0) 年汇总" } ?? "合计汇总") {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                     summaryItem("总费用", sumTotal, tint: AppTheme.primary)
                     summaryItem("个人自付", sumSelf, tint: AppTheme.ink)
@@ -53,39 +125,61 @@ struct ExpensesView: View {
                 }
             }
 
-            if items.isEmpty {
+            if confirmedItems.isEmpty {
                 Section {
                     EmptyStateView(
                         icon: "yensign.circle",
                         title: "暂无费用明细",
-                        hint: "扫描发票或缴费凭条会自动汇总，也可点右上角「+」手动记一笔。",
+                        hint: "扫描发票或缴费凭条会自动汇总，也可点右上角「记费用」手动记一笔。",
                         buttonTitle: "记一笔费用",
                         action: { showNew = true }
                     )
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 }
+            } else if filteredItems.isEmpty {
+                Section {
+                    Text("当前筛选条件下没有费用记录")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
             } else {
-                Section("明细(\(items.count)) · 点击可编辑") {
-                    ForEach(items) { x in
+                Section("明细(\(filteredItems.count)) · 点击可编辑") {
+                    ForEach(filteredItems) { x in
+                        let place = x.encounter?.hospital ?? x.document?.hospital ?? "手动记录"
+                        let diag = x.encounter?.diagnosisText?.nilIfEmpty
                         Button { editingExpense = x } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 4) {
-                                        Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
+                            HStack(alignment: .top, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(place)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.ink)
+                                        .lineLimit(1)
+                                    if let diag {
+                                        Text(diag)
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    HStack(spacing: 6) {
+                                        Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption2).foregroundStyle(.secondary)
+                                        BadgeView(
+                                            text: x.status.label,
+                                            tint: x.status == .reimbursed ? .green : (x.status == .notRequired ? AppTheme.secondary : .orange)
+                                        )
                                         if x.encounter == nil {
                                             BadgeView(text: "待放入看病记录", tint: .orange)
                                         }
                                     }
-                                    BadgeView(text: x.status.label, tint: x.status == .reimbursed ? .green : AppTheme.primary)
                                 }
-                                Spacer()
+                                Spacer(minLength: 8)
                                 VStack(alignment: .trailing, spacing: 2) {
                                     Text(MoneyParser.formatYuan(x.totalCents)).font(.headline).foregroundStyle(AppTheme.ink)
                                     Text("自付 \(MoneyParser.formatYuan(x.selfPayCents)) · 医保 \(MoneyParser.formatYuan(x.insurancePaidCents))")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
+                            .padding(.vertical, 2)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -98,10 +192,17 @@ struct ExpensesView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showNew = true } label: { Image(systemName: "plus") }
-                    .disabled(member == nil)
-                    .accessibilityLabel("录入费用")
+                Button { showNew = true } label: {
+                    Label("记费用", systemImage: "plus")
+                        .font(.subheadline.weight(.medium))
+                }
+                .disabled(member == nil)
+                .accessibilityLabel("录入费用")
             }
+        }
+        .onChange(of: member?.id) { _, _ in
+            selectedYear = nil
+            statusFilter = .all
         }
         .sheet(isPresented: $showNew) {
             NewExpenseSheet(encounters: memberEncounters) { showNew = false }
@@ -109,6 +210,22 @@ struct ExpensesView: View {
         .sheet(item: $editingExpense) { exp in
             ExpenseEditSheet(exp: exp) { editingExpense = nil }
         }
+    }
+
+    private func yearChip(title: String, year: Int?) -> some View {
+        let active = selectedYear == year
+        return Button {
+            selectedYear = year
+        } label: {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(active ? .white : AppTheme.primary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(active ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("expense_year_\(year.map(String.init) ?? "all")")
     }
 
     private func summaryItem(_ label: String, _ cents: Decimal, tint: Color) -> some View {
@@ -131,7 +248,7 @@ struct NewExpenseSheet: View {
     @State private var selfPay = ""
     @State private var insurance = ""
     @State private var reimbursed = ""
-    @State private var reimbStatus: ReimbursementStatus = .notSubmitted
+    @State private var reimbStatus: ReimbursementStatus = .notRequired
     @State private var validationError: String?
 
     var body: some View {

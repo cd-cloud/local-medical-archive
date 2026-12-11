@@ -19,6 +19,7 @@ struct InboxView: View {
 
     @State private var organizeDocs: OrganizeRequest?
     @State private var reviewSession: ReviewSession?
+    @State private var pickerTargetDoc: MedicalDocument?
 
     init(member: FamilyMember?) {
         self.member = member
@@ -94,6 +95,17 @@ struct InboxView: View {
         .sheet(item: $reviewSession) { session in
             DocumentReviewSheet(session: session)
         }
+        .sheet(item: $pickerTargetDoc) { doc in
+            EncounterPickerSheet(
+                title: "放到哪次看病？",
+                encounters: memberEncounters,
+                onPick: { enc in
+                    pickerTargetDoc = nil
+                    assign(doc, to: enc.id)
+                },
+                onCancel: { pickerTargetDoc = nil }
+            )
+        }
         .sheet(item: $organizeDocs) { req in
             if let member {
                 OrganizeSheet(
@@ -152,6 +164,11 @@ struct InboxView: View {
                                 assign(doc, to: enc.id)
                             }
                         }
+                        if memberEncounters.count > 8 {
+                            Button("搜索全部 \(memberEncounters.count) 次看病记录…") {
+                                pickerTargetDoc = doc
+                            }
+                        }
                     }
                 } label: {
                     Text("放到看病记录")
@@ -198,6 +215,7 @@ struct OrganizeSheet: View {
     @State private var department = ""
     @State private var diagnosis = ""
     @State private var selectedExistingID: UUID?
+    @State private var showEncounterPicker = false
     @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
     @State private var deptHist: [String: SuggestionHistoryStat] = [:]
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
@@ -253,13 +271,17 @@ struct OrganizeSheet: View {
                     SmartSuggestField(placeholder: "诊断（可选）", text: $diagnosis, kind: .condition, history: condHist)
                 }
                 if !memberEncounters.isEmpty {
-                    Section("或并入已有记录（可选）") {
-                        Picker("已有记录", selection: $selectedExistingID) {
+                    Section("或并入已有看病记录（可选）") {
+                        Picker("已有看病记录", selection: $selectedExistingID) {
                             Text("不并入，新建一次看病").tag(UUID?.none)
                             ForEach(memberEncounters.prefix(10)) { enc in
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")").tag(UUID?.some(enc.id))
                             }
                         }
+                        Button("搜索全部 \(memberEncounters.count) 次看病记录…") {
+                            showEncounterPicker = true
+                        }
+                        .accessibilityIdentifier("organize_search_all_encounters")
                     }
                 }
                 Section {
@@ -281,6 +303,17 @@ struct OrganizeSheet: View {
                 }
             }
             .toast($state.toastMessage)
+            .sheet(isPresented: $showEncounterPicker) {
+                EncounterPickerSheet(
+                    title: "并入哪次看病？",
+                    encounters: memberEncounters,
+                    onPick: { enc in
+                        selectedExistingID = enc.id
+                        showEncounterPicker = false
+                    },
+                    onCancel: { showEncounterPicker = false }
+                )
+            }
             .onAppear {
                 hospitalHist = SmartSuggestionService.hospitalHistory(encounters: allEncounters, documents: allDocuments, observations: observations)
                 deptHist = SmartSuggestionService.departmentHistory(encounters: allEncounters)

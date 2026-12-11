@@ -187,6 +187,32 @@ struct HomeView: View {
         let abnormalCounts = abnormalCountsByEncounter
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                if member?.isDemo == true {
+                    Button {
+                        guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
+                        state.showAddMember = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.primary)
+                            Text("正在浏览演示档案")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                            Spacer()
+                            Text("建我自己的档案 ›")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.primary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppTheme.line.opacity(0.4)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("exit_demo_create_own")
+                }
+
                 if memberEncounters.isEmpty && inboxCount == 0 {
                     freshEmptyHero
                     Button { showManualEncounter = true } label: {

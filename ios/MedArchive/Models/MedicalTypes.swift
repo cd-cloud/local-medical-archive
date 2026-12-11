@@ -105,8 +105,8 @@ enum ReimbursementStatus: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .notSubmitted: "未提交"
-        case .processing: "处理中"
+        case .notSubmitted: "待报销"
+        case .processing: "报销中"
         case .reimbursed: "已报销"
         case .partial: "部分报销"
         case .notRequired: "无需报销"

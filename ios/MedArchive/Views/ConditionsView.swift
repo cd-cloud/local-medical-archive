@@ -8,6 +8,7 @@ struct ConditionsView: View {
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @State private var newName = ""
+    @State private var isAddingCondition = false
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
 
     init(member: FamilyMember?) {
@@ -20,50 +21,81 @@ struct ConditionsView: View {
     private var memberEncounterIDs: Set<UUID> { Set(encounters.map(\.id)) }
     private var memberDocumentIDs: Set<UUID> { Set(documents.map(\.id)) }
 
+    private var activeConditions: [ConditionTag] { conditions.filter(\.isActive) }
+
     var body: some View {
         List {
-            Section {
-                HStack(alignment: .top) {
-                    SmartSuggestField(
-                        placeholder: "添加疾病分类（如：高血压）",
-                        text: $newName,
-                        kind: .condition,
-                        history: condHist,
-                        onPick: addCondition
-                    )
-                    Button("添加", action: addCondition)
-                        .padding(.top, 2)
-                }
-            }
-            ForEach(conditions.filter(\.isActive)) { tag in
-                let encCount = member == nil ? tag.encounterIDs.count : tag.encounterIDs.filter { memberEncounterIDs.contains($0) }.count
-                let docCount = member == nil ? tag.documentIDs.count : tag.documentIDs.filter { memberDocumentIDs.contains($0) }.count
-                NavigationLink(destination: ConditionDetailView(tag: tag, member: member)) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(tag.name).font(.headline)
-                        Text("关联 \(encCount) 次就诊 · \(docCount) 份单据")
-                            .font(.caption).foregroundStyle(.secondary)
+            if isAddingCondition {
+                Section {
+                    HStack(alignment: .top) {
+                        SmartSuggestField(
+                            placeholder: "疾病名称（如：高血压）",
+                            text: $newName,
+                            kind: .condition,
+                            history: condHist,
+                            onPick: addCondition
+                        )
+                        Button("添加", action: addCondition)
+                            .padding(.top, 2)
+                            .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }
-            .onDelete { idxSet in
-                let active = conditions.filter(\.isActive)
-                for i in idxSet { context.delete(active[i]) }
-                guard Persistence.save(context) else { return }
+
+            if activeConditions.isEmpty && !isAddingCondition {
+                Section {
+                    EmptyStateView(
+                        icon: "cross.case",
+                        title: "还没有疾病分类",
+                        hint: "拍病历识别出的诊断会自动归入这里；也可点右上角「新建」手动添加慢病分类。",
+                        buttonTitle: "新建疾病分类",
+                        action: { isAddingCondition = true }
+                    )
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
+            } else {
+                ForEach(activeConditions) { tag in
+                    let encCount = member == nil ? tag.encounterIDs.count : tag.encounterIDs.filter { memberEncounterIDs.contains($0) }.count
+                    let docCount = member == nil ? tag.documentIDs.count : tag.documentIDs.filter { memberDocumentIDs.contains($0) }.count
+                    NavigationLink(destination: ConditionDetailView(tag: tag, member: member)) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(tag.name).font(.headline)
+                            Text("关联 \(encCount) 次看病 · \(docCount) 份单据")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .onDelete { idxSet in
+                    let active = activeConditions
+                    for i in idxSet { context.delete(active[i]) }
+                    guard Persistence.save(context) else { return }
+                }
             }
         }
         .appListBackground()
         .navigationTitle("疾病档案")
         .safeAreaInset(edge: .bottom) {
-            Text("把多次看病归到同一个疾病下，方便连续观察慢病变化；单次看病的诊断可在就诊详情中直接编辑。")
-                .font(.caption2)
-                .foregroundStyle(AppTheme.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
+            if !activeConditions.isEmpty {
+                Text("把多次看病归到同一个疾病下，方便连续观察慢病变化；点疾病可查看历次看病与单据。")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+            }
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    isAddingCondition.toggle()
+                } label: {
+                    Label(isAddingCondition ? "收起" : "新建", systemImage: isAddingCondition ? "xmark" : "plus")
+                        .font(.subheadline.weight(.medium))
+                }
+                .accessibilityLabel(isAddingCondition ? "收起新建疾病" : "新建疾病分类")
+            }
         }
         .onAppear { refreshCondHistory() }
         .onChange(of: conditions.count) { _, _ in refreshCondHistory() }
@@ -80,6 +112,7 @@ struct ConditionsView: View {
         guard !trimmed.isEmpty else { return }
         guard Persistence.perform(context, { _ = try ArchiveRepository(context: context).findOrCreateCondition(name: trimmed) }) else { return }
         newName = ""
+        isAddingCondition = false
         guard Persistence.save(context) else { return }
     }
 }

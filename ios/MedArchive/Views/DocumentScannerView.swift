@@ -68,9 +68,32 @@ struct DocumentScannerView: UIViewControllerRepresentable {
 
 struct PDFKitView: UIViewRepresentable {
     let data: Data
+    var paged: Bool = false
+    var currentPage: Binding<Int>? = nil
+    var onPageCount: ((Int) -> Void)? = nil
 
-    final class Coordinator {
+    @MainActor final class Coordinator: NSObject {
         var loadedData: Data?
+        var currentPage: Binding<Int>?
+        var onPageCount: ((Int) -> Void)?
+        weak var pdfView: PDFView?
+
+        func bind(_ view: PDFView) {
+            NotificationCenter.default.removeObserver(self, name: .PDFViewPageChanged, object: pdfView)
+            pdfView = view
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(handlePageChanged(_:)), name: .PDFViewPageChanged, object: view
+            )
+        }
+
+        @objc private func handlePageChanged(_ notification: Notification) {
+            guard let view = notification.object as? PDFView,
+                  let doc = view.document, let page = view.currentPage else { return }
+            let idx = doc.index(for: page) + 1
+            if currentPage?.wrappedValue != idx {
+                currentPage?.wrappedValue = idx
+            }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -78,17 +101,56 @@ struct PDFKitView: UIViewRepresentable {
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
         view.autoScales = true
-        view.document = PDFDocument(data: data)
+        if paged {
+            view.displayMode = .singlePage
+            view.displayDirection = .horizontal
+            view.usePageViewController(true, withViewOptions: nil)
+        }
+        let doc = PDFDocument(data: data)
+        view.document = doc
         context.coordinator.loadedData = data
+        context.coordinator.currentPage = currentPage
+        context.coordinator.onPageCount = onPageCount
+        context.coordinator.bind(view)
+        if let count = doc?.pageCount {
+            DispatchQueue.main.async { onPageCount?(count) }
+        }
         return view
     }
 
     func updateUIView(_ uiView: PDFView, context: Context) {
+        context.coordinator.currentPage = currentPage
+        context.coordinator.onPageCount = onPageCount
         // 直接比较原始 Data，避免每次 SwiftUI 刷新都在主线程调 dataRepresentation() 重序列化整份 PDF
         if context.coordinator.loadedData != data {
-            uiView.document = PDFDocument(data: data)
+            let doc = PDFDocument(data: data)
+            uiView.document = doc
             context.coordinator.loadedData = data
+            if let count = doc?.pageCount { onPageCount?(count) }
         }
+        if paged, let currentPage, let doc = uiView.document {
+            let target = min(max(currentPage.wrappedValue - 1, 0), max(doc.pageCount - 1, 0))
+            if doc.index(for: uiView.currentPage ?? doc.page(at: 0)!) != target, let page = doc.page(at: target) {
+                uiView.go(to: page)
+            }
+        }
+    }
+}
+
+extension UIImage {
+    /// 顺时针旋转 90° 并交换宽高，保证缩放查看器的比例适配不受 transform 影响
+    nonisolated func rotatedClockwise90() -> UIImage? {
+        let size = CGSize(width: self.size.width * scale, height: self.size.height * scale)
+        let target = CGSize(width: size.height, height: size.width)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let rendered = UIGraphicsImageRenderer(size: target, format: format).image { ctx in
+            ctx.cgContext.translateBy(x: target.width / 2, y: target.height / 2)
+            ctx.cgContext.rotate(by: .pi / 2)
+            ctx.cgContext.translateBy(x: -size.width / 2, y: -size.height / 2)
+            draw(in: CGRect(origin: .zero, size: size))
+        }
+        return rendered
     }
 }
 
@@ -158,6 +220,10 @@ struct ZoomableImageView: UIViewRepresentable {
 struct DocumentPreview: View {
     let data: Data?
     let mimeType: String
+    var pagedPDF: Bool = false
+    var currentPDFPage: Binding<Int>? = nil
+    var onPDFPageCount: ((Int) -> Void)? = nil
+    var overrideImage: UIImage? = nil
 
     @State private var decodedImage: UIImage?
     @State private var didDecode = false
@@ -166,10 +232,10 @@ struct DocumentPreview: View {
         Group {
             if let data {
                 if mimeType == "application/pdf" {
-                    PDFKitView(data: data)
-                } else if let decodedImage {
+                    PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount)
+                } else if let image = overrideImage ?? decodedImage {
                     // 缓存解码后的 UIImage 实例，避免 SwiftUI 重绘时新建 UIImage 导致缩放倍数被重置
-                    ZoomableImageView(image: decodedImage)
+                    ZoomableImageView(image: image)
                 } else if didDecode {
                     ContentUnavailableView("暂不支持预览此格式", systemImage: "doc.questionmark")
                 } else {

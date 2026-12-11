@@ -172,10 +172,12 @@ struct DocumentMetaEditSheet: View {
     var onDone: () -> Void
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @State private var hasDate: Bool
     @State private var date: Date
     @State private var hospital: String
     @State private var kind: DocumentKind
+    @State private var ownerID: UUID?
     @State private var saved = false
 
     init(doc: MedicalDocument, onDone: @escaping () -> Void) {
@@ -185,6 +187,7 @@ struct DocumentMetaEditSheet: View {
         _date = State(initialValue: doc.documentDate ?? Date())
         _hospital = State(initialValue: doc.hospital ?? "")
         _kind = State(initialValue: doc.kind ?? .other)
+        _ownerID = State(initialValue: doc.member?.id)
     }
 
     var body: some View {
@@ -192,6 +195,12 @@ struct DocumentMetaEditSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    if members.count > 1 {
+                        Picker("归属家庭成员", selection: $ownerID) {
+                            ForEach(members) { m in Text(m.displayName).tag(UUID?.some(m.id)) }
+                        }
+                        .accessibilityIdentifier("doc_meta_owner_picker")
+                    }
                     Toggle("已知单据日期", isOn: $hasDate)
                     if hasDate {
                         DatePicker("单据日期", selection: $date, displayedComponents: .date)
@@ -201,7 +210,9 @@ struct DocumentMetaEditSheet: View {
                         ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
                     }
                 } footer: {
-                    Text("仅修改这一张单据；从这张单据提取且未单独改过日期的指标和费用会一并同步。")
+                    Text(ownerID != doc.member?.id
+                         ? "转到其他成员后，这张单据及其识别出的指标、费用会一并转移，并放入该成员的「待整理」。"
+                         : "仅修改这一张单据；从这张单据提取且未单独改过日期的指标和费用会一并同步。")
                 }
             }
             .appListBackground()
@@ -212,14 +223,25 @@ struct DocumentMetaEditSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         guard !saved else { return }
+                        let newOwner = members.first { $0.id == ownerID }
+                        let ownerChanged = newOwner != nil && newOwner?.id != doc.member?.id
                         let ok = Persistence.perform(context) {
-                            try ArchiveRepository(context: context).updateDocumentMetadata(
+                            let repo = ArchiveRepository(context: context)
+                            if let newOwner, ownerChanged {
+                                try repo.reassignDocument(doc, to: newOwner)
+                            }
+                            try repo.updateDocumentMetadata(
                                 doc, date: hasDate ? date : nil, hospital: hospital, kind: kind
                             )
                         }
                         if ok {
                             saved = true
-                            state.toastMessage = "单据信息已更新"
+                            if ownerChanged, let newOwner {
+                                state.selectedMemberID = newOwner.id
+                                state.toastMessage = "已转到「\(newOwner.displayName)」的待整理单据"
+                            } else {
+                                state.toastMessage = "单据信息已更新"
+                            }
                             onDone()
                         }
                     }
@@ -236,16 +258,79 @@ private struct DocumentOriginalPage: View {
     let doc: MedicalDocument
     @State private var data: Data?
     @State private var loaded = false
+    @State private var pdfPage = 1
+    @State private var pdfPageCount = 0
+    @State private var rotatedImage: UIImage?
+    @State private var isRotating = false
 
     var body: some View {
-        Group {
-            if loaded {
-                DocumentPreview(data: data, mimeType: doc.mimeType)
-            } else {
-                ProgressView("正在加载原件…")
+        ZStack(alignment: .bottom) {
+            Group {
+                if loaded {
+                    DocumentPreview(
+                        data: data, mimeType: doc.mimeType,
+                        pagedPDF: true,
+                        currentPDFPage: $pdfPage,
+                        onPDFPageCount: { pdfPageCount = $0 },
+                        overrideImage: rotatedImage
+                    )
+                } else {
+                    ProgressView("正在加载原件…")
+                }
+            }
+            .padding(12)
+
+            if doc.mimeType == "application/pdf", pdfPageCount > 1 {
+                HStack(spacing: 14) {
+                    Button {
+                        if pdfPage > 1 { pdfPage -= 1 }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .disabled(pdfPage <= 1)
+                    .accessibilityLabel("上一页")
+
+                    Text("第 \(pdfPage) / \(pdfPageCount) 页 · 左右滑翻页")
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .accessibilityIdentifier("pdf_page_indicator")
+
+                    Button {
+                        if pdfPage < pdfPageCount { pdfPage += 1 }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 28, height: 28)
+                    }
+                    .disabled(pdfPage >= pdfPageCount)
+                    .accessibilityLabel("下一页")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.bottom, 22)
+            } else if loaded, doc.mimeType.hasPrefix("image/") {
+                HStack {
+                    Spacer()
+                    Button {
+                        rotateCurrentImage()
+                    } label: {
+                        Label("旋转", systemImage: "rotate.right")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRotating)
+                    .accessibilityIdentifier("rotate_original_image")
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 22)
             }
         }
-        .padding(12)
         .task(id: doc.id) {
             let stored = doc.storedFileName
             let loadedData = await Task.detached(priority: .userInitiated) {
@@ -253,7 +338,25 @@ private struct DocumentOriginalPage: View {
             }.value
             guard !Task.isCancelled else { return }
             data = loadedData
+            pdfPage = 1
+            rotatedImage = nil
             loaded = true
+        }
+    }
+
+    private func rotateCurrentImage() {
+        guard let data, !isRotating else { return }
+        isRotating = true
+        let base = rotatedImage
+        Task { @MainActor in
+            let next = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                if let base { return base.rotatedClockwise90() }
+                return UIImage(data: data)?.rotatedClockwise90()
+            }.value
+            if let next {
+                withAnimation(.easeInOut(duration: 0.2)) { rotatedImage = next }
+            }
+            isRotating = false
         }
     }
 }

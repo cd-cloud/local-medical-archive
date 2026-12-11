@@ -1050,6 +1050,62 @@ struct RegressionTests {
         #expect(miss.isEmpty)
     }
 
+    @Test func reassignEncounterAndDocumentMoveDerivedRecordsAcrossMembers() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        context.insert(mom)
+        context.insert(dad)
+        let enc = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-01"), hospital: "某医院")
+        context.insert(enc)
+        let doc = MedicalDocument(member: mom, title: "化验单", storedFileName: "r.pdf",
+                                  originalFileName: "r.pdf", mimeType: "application/pdf", sha256: UUID().uuidString)
+        doc.encounter = enc
+        doc.isReady = true
+        context.insert(doc)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.1, unit: "mmol/L"),
+            ParsedCandidate(kind: .expense, provider: "rules", amountYuan: "80.00"),
+            ParsedCandidate(kind: .medication, provider: "rules", name: "二甲双胍")
+        ], on: doc)
+        #expect(repo.confirmAll(on: doc).isEmpty)
+        let obs = try #require(context.fetch(FetchDescriptor<ObservationRecord>()).first)
+        let exp = try #require(context.fetch(FetchDescriptor<ExpenseRecord>()).first)
+        let med = try #require(context.fetch(FetchDescriptor<MedicationRecord>()).first)
+        obs.encounter = enc
+        exp.encounter = enc
+        med.encounter = enc
+        try context.save()
+
+        // 整次看病转到爸爸名下
+        try repo.reassignEncounter(enc, to: dad)
+        #expect(enc.member?.id == dad.id && doc.member?.id == dad.id)
+        #expect(obs.member?.id == dad.id && med.member?.id == dad.id)
+
+        // 再把单张单据转回妈妈名下：单据移入妈妈的待整理，关联记录一并转移并解除原看病关联
+        try repo.reassignDocument(doc, to: mom)
+        #expect(doc.member?.id == mom.id && doc.encounter == nil)
+        #expect(obs.member?.id == mom.id && obs.encounter == nil)
+        #expect(med.member?.id == mom.id && med.encounter == nil)
+        #expect(exp.encounter == nil)
+    }
+
+    @Test func imageRotationSwapsDimensionsAndNewExpenseDefaultsToNotRequired() throws {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 400, height: 200), format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 200))
+        }
+        let rotated = try #require(img.rotatedClockwise90())
+        #expect(rotated.size.width == 200 && rotated.size.height == 400)
+
+        let expense = ExpenseRecord(encounter: nil, totalCents: 5000)
+        #expect(expense.status == .notRequired && expense.status.label == "无需报销")
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

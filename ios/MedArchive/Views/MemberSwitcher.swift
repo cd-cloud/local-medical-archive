@@ -5,6 +5,7 @@ import SwiftUI
 struct MemberSwitcher: View {
     let current: FamilyMember?
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
+    @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -19,6 +20,15 @@ struct MemberSwitcher: View {
                     } else {
                         Text(m.displayName)
                     }
+                }
+            }
+            if current?.isDemo == true {
+                Divider()
+                Button {
+                    guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
+                    state.showAddMember = true
+                } label: {
+                    Label("建我自己的档案（退出演示）", systemImage: "person.crop.circle.badge.checkmark")
                 }
             }
             Divider()
