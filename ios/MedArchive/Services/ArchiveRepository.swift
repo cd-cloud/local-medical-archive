@@ -225,13 +225,24 @@ struct ArchiveRepository {
     /// 将 source 单据并入 target（用于同一份多页报告）：原件按页合成 PDF，OCR 原文、候选与已确认的识别记录一并迁移
     func mergeDocument(_ source: MedicalDocument, into target: MedicalDocument) throws {
         guard source.id != target.id else { return }
-        guard let targetData = store.data(for: target.storedFileName),
-              let sourceData = store.data(for: source.storedFileName),
-              let mergedData = ScannedPDFAssembler.combineDocuments([
-                  (targetData, target.mimeType),
-                  (sourceData, source.mimeType)
-              ]) else {
-            throw RepositoryError.invalidInput("合并原件失败，请确认原件文件完整后重试")
+        if let sm = source.member, let tm = target.member, sm.id != tm.id {
+            throw RepositoryError.invalidInput("不同家庭成员的单据不能合并")
+        }
+        if let se = source.encounter, let te = target.encounter, se.id != te.id {
+            throw RepositoryError.invalidInput("已归入不同看病记录的单据不能直接合并，请先移出到待整理")
+        }
+        let mergedData: Data
+        do {
+            guard let targetData = store.data(for: target.storedFileName),
+                  let sourceData = store.data(for: source.storedFileName) else {
+                throw ScannedPDFAssembler.AssemblyError.invalidPayload
+            }
+            mergedData = try ScannedPDFAssembler.combineDocumentsThrowing([
+                (targetData, target.mimeType),
+                (sourceData, source.mimeType)
+            ])
+        } catch let error as ScannedPDFAssembler.AssemblyError {
+            throw RepositoryError.invalidInput(error.localizedDescription)
         }
 
         let baseName = (target.originalFileName as NSString).deletingPathExtension

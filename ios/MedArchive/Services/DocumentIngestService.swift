@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import UIKit
 
 /// 统一的单据入库与本机识别入口:供收件箱、首页快捷拍照、微信分享投递箱共用。
 @MainActor
@@ -158,6 +159,11 @@ enum DocumentIngestService {
         }
     }
 
+    /// 锁屏加密（NSFileProtectionComplete）期间无法读取沙盒原件：延迟识别而不是误报失败，解锁后自动续跑
+    static func shouldDeferForProtectedData(payloadOverride: Data?, isProtectedDataAvailable: Bool) -> Bool {
+        payloadOverride == nil && !isProtectedDataAvailable
+    }
+
     static func recognizeExisting(
         _ doc: MedicalDocument,
         context: ModelContext,
@@ -167,6 +173,17 @@ enum DocumentIngestService {
     ) {
         guard inFlight.insert(doc.id).inserted else { onFinish?(); return }
         let id = doc.id
+        func deferForLock() {
+            inFlight.remove(id)
+            guard !doc.isDeleted else { onFinish?(); return }
+            doc.isReady = false
+            doc.recognitionError = nil
+            if doc.ocrEngine == "failed" { doc.ocrEngine = "none" }
+            if UIApplication.shared.isProtectedDataAvailable {
+                _ = Persistence.save(context)
+            }
+            onFinish?()
+        }
         func fail(_ message: String) {
             // 启动前失败（如原件缺失）也必须释放 inFlight，否则本次会话内无法手动重试；任务内 defer 重复 remove 为安全空操作
             inFlight.remove(id)
@@ -177,6 +194,13 @@ enum DocumentIngestService {
                 doc.recognitionError = message
             }
             onFinish?()
+        }
+        if shouldDeferForProtectedData(
+            payloadOverride: payloadOverride,
+            isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
+        ) {
+            deferForLock()
+            return
         }
         let storedFileName = doc.storedFileName
         guard !doc.isDeleted, payloadOverride != nil || FileManager.default.fileExists(atPath: DocumentStore().url(for: storedFileName).path) else {
@@ -189,7 +213,11 @@ enum DocumentIngestService {
         }) else { inFlight.remove(id); onFinish?(); return }
         let mime = doc.mimeType
         Task { @MainActor in
-            defer { inFlight.remove(id) }
+            let bgTask = BackgroundTaskGuard(name: "MedArchiveOCR")
+            defer {
+                bgTask.end()
+                inFlight.remove(id)
+            }
             do {
                 let result = try await Task.detached(priority: .userInitiated) {
                     // 批量导入/恢复时最多并发 2 个 OCR，防止 20 张高清图同时推理导致内存峰值 OOM
@@ -197,8 +225,18 @@ enum DocumentIngestService {
                     defer { Task { await OCRConcurrencyLimiter.shared.release() } }
                     try Task.checkCancellation()
                     // 原件读盘也放在闸门之后，避免批量恢复时所有排队任务先把文件同时读入内存
-                    guard let payload = payloadOverride ?? DocumentStore().data(for: storedFileName) else {
-                        throw RecognitionFailure.originalMissing
+                    let payload: Data
+                    if let payloadOverride {
+                        payload = payloadOverride
+                    } else {
+                        do {
+                            payload = try Data(contentsOf: DocumentStore().url(for: storedFileName))
+                        } catch let nsError as NSError {
+                            if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoPermissionError {
+                                throw RecognitionFailure.protectedDataUnavailable
+                            }
+                            throw RecognitionFailure.originalMissing
+                        }
                     }
                     let (text, engine) = try await OCRService().recognize(data: payload, mimeType: mime)
                     try Task.checkCancellation()
@@ -211,6 +249,10 @@ enum DocumentIngestService {
                 guard !doc.isDeleted,
                       let liveDoc = try context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == id })).first else {
                     onFinish?()
+                    return
+                }
+                if !UIApplication.shared.isProtectedDataAvailable {
+                    deferForLock()
                     return
                 }
                 let guardState = ContextChangeGuard(context)
@@ -226,9 +268,18 @@ enum DocumentIngestService {
                 }
                 onFinish?()
                 onReady?(liveDoc)
+            } catch RecognitionFailure.protectedDataUnavailable {
+                deferForLock()
             } catch is CancellationError {
                 onFinish?()
             } catch {
+                if shouldDeferForProtectedData(
+                    payloadOverride: payloadOverride,
+                    isProtectedDataAvailable: UIApplication.shared.isProtectedDataAvailable
+                ) {
+                    deferForLock()
+                    return
+                }
                 guard !doc.isDeleted else { onFinish?(); return }
                 fail("识别未完成：\(error.localizedDescription)。可以重试或查看原件后手动补录。")
             }
@@ -263,11 +314,12 @@ private actor OCRConcurrencyLimiter {
 }
 
 private enum RecognitionFailure: Error, LocalizedError {
-    case noText, originalMissing
+    case noText, originalMissing, protectedDataUnavailable
     var errorDescription: String? {
         switch self {
         case .noText: "未识别到文字，请使用清晰的报告照片或包含文字的 PDF"
         case .originalMissing: "无法读取原件。请检查文件是否可用或重新导入原件后重试。"
+        case .protectedDataUnavailable: "手机处于锁屏加密状态，解锁后将自动继续识别"
         }
     }
 }

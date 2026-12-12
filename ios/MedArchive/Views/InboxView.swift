@@ -184,14 +184,12 @@ struct InboxView: View {
 
     private func assign(_ doc: MedicalDocument, to encounterID: UUID) {
         guard let member else { return }
-        do {
+        guard Persistence.perform(context, {
             _ = try ArchiveRepository(context: context).organize(
                 documents: [doc], member: member, draft: OrganizeDraft(encounterID: encounterID)
             )
-            state.toastMessage = "已归入所选看病记录"
-        } catch {
-            state.toastMessage = error.localizedDescription
-        }
+        }) else { return }
+        state.toastMessage = "已归入所选看病记录"
     }
 
 }
@@ -323,7 +321,7 @@ struct OrganizeSheet: View {
     }
 
     private func save() {
-        do {
+        guard Persistence.perform(context, {
             _ = try ArchiveRepository(context: context).organize(
                 documents: docs, member: member,
                 draft: OrganizeDraft(
@@ -332,10 +330,8 @@ struct OrganizeSheet: View {
                     department: department, diagnosis: diagnosis
                 )
             )
-            state.toastMessage = "已归入看病时间线"
-            onDone()
-        } catch {
-            state.toastMessage = error.localizedDescription
-        }
+        }) else { return }
+        state.toastMessage = "已归入看病时间线"
+        onDone()
     }
 }

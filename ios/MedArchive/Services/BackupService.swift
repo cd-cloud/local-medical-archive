@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 import SwiftData
+import UIKit
 
 @MainActor
 struct BackupService {
@@ -27,6 +28,9 @@ struct BackupService {
     // MARK: - 导出
 
     func exportBackup(password: String) async throws -> URL {
+        guard UIApplication.shared.isProtectedDataAvailable else { throw BackupError.protectedDataUnavailable }
+        let bgTask = BackgroundTaskGuard(name: "MedArchiveBackupExport")
+        defer { bgTask.end() }
         let now = Self.iso.string(from: Date())
         let members = try context.fetch(FetchDescriptor<FamilyMember>())
         let encounters = try context.fetch(FetchDescriptor<Encounter>())
@@ -137,6 +141,9 @@ struct BackupService {
 
     @discardableResult
     func importBackup(archiveData: Data, password: String) async throws -> Int {
+        guard UIApplication.shared.isProtectedDataAvailable else { throw BackupError.protectedDataUnavailable }
+        let bgTask = BackgroundTaskGuard(name: "MedArchiveBackupImport")
+        defer { bgTask.end() }
         let store = self.store
         // 密钥派生、AES-GCM 解密、ZIP 解包、JSON 解析与原件哈希校验全部在后台执行，避免大档案卡死主线程
         let (backup, files) = try await Task.detached(priority: .userInitiated) { () throws -> (PortableBackup, [String: Data]) in
@@ -223,15 +230,16 @@ struct BackupService {
         let obsIDs = Set(existingObs.map(\.id))
         let expIDs = Set(existingExpenses.map(\.id))
         let medIDs = Set(existingMeds.map(\.id))
+        // 指纹包含映射后的单据 ID 与就诊 ID：跨设备/部分恢复同一份记录仍能去重，
+        // 但同一天不同单据或不同看病下的同值指标、同额票据、同药医嘱各自完整保留，绝不误吞。
         var obsFP = Set(existingObs.map {
-            "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.observedAt.medicalDateString)"
+            "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.unit ?? "")|\($0.observedAt.medicalDateString)|\($0.document?.id.uuidString ?? "")|\($0.encounter?.id.uuidString ?? "")"
         })
-        var expFP = Set(existingExpenses.compactMap { x -> String? in
-            guard let eid = x.encounter?.id else { return nil }
-            return "\(eid.uuidString)|\(x.totalCents ?? -1)|\(x.expenseDate?.medicalDateString ?? "")"
+        var expFP = Set(existingExpenses.map { x in
+            "\(x.encounter?.id.uuidString ?? "")|\(x.document?.id.uuidString ?? "")|\(x.totalCents ?? -1)|\(x.selfPayCents ?? -1)|\(x.insurancePaidCents ?? -1)|\(x.expenseDate?.medicalDateString ?? "")"
         })
         var medFP = Set(existingMeds.map {
-            "\($0.member?.id.uuidString ?? "")|\($0.drugName.trimmingCharacters(in: .whitespaces))|\($0.dosage ?? "")|\($0.frequency ?? "")|\($0.startDate?.medicalDateString ?? "")"
+            "\($0.member?.id.uuidString ?? "")|\($0.drugName.trimmingCharacters(in: .whitespaces))|\($0.dosage ?? "")|\($0.frequency ?? "")|\($0.startDate?.medicalDateString ?? "")|\($0.document?.id.uuidString ?? "")|\($0.encounter?.id.uuidString ?? "")"
         })
 
         func uuid(_ s: String) -> UUID { Self.deterministicUUID(for: s) }
@@ -399,7 +407,9 @@ struct BackupService {
             guard !obsIDs.contains(id), let member = memberMap[uuid(dto.memberId)],
                   let ind = indMap[uuid(dto.indicatorId)] else { continue }
             let observedAt = Self.parseDate(dto.observedAt) ?? Date()
-            let fp = "\(member.id.uuidString)|\(ind.id.uuidString)|\(dto.valueNumeric?.cleanNumberString ?? dto.valueText ?? "")|\(observedAt.medicalDateString)"
+            let linkedDoc = dto.documentId.flatMap { docMap[uuid($0)] }
+            let linkedEnc = dto.encounterId.flatMap { encMap[uuid($0)] }
+            let fp = "\(member.id.uuidString)|\(ind.id.uuidString)|\(dto.valueNumeric?.cleanNumberString ?? dto.valueText ?? "")|\(dto.unit ?? "")|\(observedAt.medicalDateString)|\(linkedDoc?.id.uuidString ?? "")|\(linkedEnc?.id.uuidString ?? "")"
             if obsFP.contains(fp) { continue }
             obsFP.insert(fp)
             let obs = ObservationRecord(
@@ -407,8 +417,8 @@ struct BackupService {
                 valueNumeric: dto.valueNumeric, valueText: dto.valueText, unit: dto.unit,
                 referenceLow: dto.referenceLow, referenceHigh: dto.referenceHigh,
                 referenceText: dto.referenceText, hospitalOrLab: dto.hospitalOrLab,
-                document: dto.documentId.flatMap { docMap[uuid($0)] },
-                encounter: dto.encounterId.flatMap { encMap[uuid($0)] },
+                document: linkedDoc,
+                encounter: linkedEnc,
                 sourceSnippet: dto.sourceSnippet, sourceType: dto.sourceType, isConfirmed: dto.isConfirmed
             )
             obs.id = id
@@ -421,18 +431,17 @@ struct BackupService {
             let id = uuid(dto.id)
             guard !expIDs.contains(id) else { continue }
             let enc = dto.encounterId.flatMap { encMap[uuid($0)] }
+            let doc = dto.documentId.flatMap { docMap[uuid($0)] }
             let expDate = Self.parseDate(dto.expenseDate)
-            if let enc {
-                let fp = "\(enc.id.uuidString)|\(dto.totalAmountCents ?? -1)|\(expDate?.medicalDateString ?? "")"
-                if expFP.contains(fp) { continue }
-                expFP.insert(fp)
-            }
+            let fp = "\(enc?.id.uuidString ?? "")|\(doc?.id.uuidString ?? "")|\(dto.totalAmountCents ?? -1)|\(dto.selfPayAmountCents ?? -1)|\(dto.insurancePaidAmountCents ?? -1)|\(expDate?.medicalDateString ?? "")"
+            if expFP.contains(fp) { continue }
+            expFP.insert(fp)
             let exp = ExpenseRecord(
                 encounter: enc, expenseDate: expDate,
                 totalCents: dto.totalAmountCents, selfPayCents: dto.selfPayAmountCents,
                 insurancePaidCents: dto.insurancePaidAmountCents, reimbursedCents: dto.reimbursedAmountCents,
                 status: ReimbursementStatus(rawValue: dto.reimbursementStatus) ?? .notRequired,
-                notes: dto.notes, document: dto.documentId.flatMap { docMap[uuid($0)] },
+                notes: dto.notes, document: doc,
                 sourceType: dto.sourceType, isConfirmed: dto.isConfirmed
             )
             exp.id = id
@@ -454,7 +463,7 @@ struct BackupService {
                 throw BackupError.invalidMedicationData
             }
             let start = Self.parseDate(dto.startDate)
-            let fp = "\(member.id.uuidString)|\(name)|\(dto.dosage ?? "")|\(dto.frequency ?? "")|\(start?.medicalDateString ?? "")"
+            let fp = "\(member.id.uuidString)|\(name)|\(dto.dosage ?? "")|\(dto.frequency ?? "")|\(start?.medicalDateString ?? "")|\(linkedDoc?.id.uuidString ?? "")|\(linkedEnc?.id.uuidString ?? "")"
             if medFP.contains(fp) { continue }
             medFP.insert(fp)
             let med = MedicationRecord(

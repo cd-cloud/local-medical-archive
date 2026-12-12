@@ -66,11 +66,24 @@ extension ArchiveRepository {
             Self.refreshAutoTitleIfGeneric(doc)
         case .date:
             if let ds = cand.dateString, let d = Self.parseISODate(ds) {
-                doc.documentDate = d
+                let previousDate = doc.documentDate
+                if previousDate != d {
+                    doc.documentDate = d
+                    try syncConfirmedRecordsAfterMetadataChange(
+                        doc: doc, previousDate: previousDate, previousHospital: doc.hospital
+                    )
+                }
                 Self.refreshAutoTitleIfGeneric(doc)
             }
         case .hospital:
-            doc.hospital = cand.hospital
+            let previousHospital = doc.hospital
+            let newHospital = cand.hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            if previousHospital != newHospital {
+                doc.hospital = newHospital
+                try syncConfirmedRecordsAfterMetadataChange(
+                    doc: doc, previousDate: doc.documentDate, previousHospital: previousHospital
+                )
+            }
             Self.refreshAutoTitleIfGeneric(doc)
         case .observation:
             guard let member = doc.member else { throw RepositoryError.memberRequired }
@@ -171,7 +184,15 @@ extension ArchiveRepository {
         let list = candidates(of: doc)
         var errors: [Int: String] = [:]
         var rejectedLegacyTodo = false
-        for idx in list.indices where !doc.confirmedIndices.contains(idx) && !doc.rejectedIndices.contains(idx) {
+        // 单据类型/日期/医院优先确认（手动补录的日期可能排在列表末尾），确保随后创建的指标、费用、用药直接继承正确元数据
+        let pending = list.indices.filter { !doc.confirmedIndices.contains($0) && !doc.rejectedIndices.contains($0) }
+        let metadataOrder: [CandidateKind] = [.documentType, .date, .hospital]
+        let ordered = pending.sorted { lhs, rhs in
+            let l = metadataOrder.firstIndex(of: list[lhs].kind) ?? metadataOrder.count
+            let r = metadataOrder.firstIndex(of: list[rhs].kind) ?? metadataOrder.count
+            return l == r ? lhs < rhs : l < r
+        }
+        for idx in ordered {
             if list[idx].kind == .actionItem {
                 doc.rejectedIndices.append(idx)
                 rejectedLegacyTodo = true
@@ -189,6 +210,28 @@ extension ArchiveRepository {
             _ = Persistence.update(context) { doc.rejectedIndices.sort() }
         }
         return errors
+    }
+
+    /// 单独确认或更正单据日期/医院时，同步本单据下已确认但仍沿用旧值（含无日期时用创建时间兜底）的指标、费用与用药
+    private func syncConfirmedRecordsAfterMetadataChange(
+        doc: MedicalDocument, previousDate: Date?, previousHospital: String?
+    ) throws {
+        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
+        let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
+        syncDocumentRecordsMetadata(
+            docID: doc.id,
+            previousDate: previousDate,
+            previousEffectiveDate: previousDate ?? doc.createdAt,
+            previousHospital: previousHospital,
+            newDate: doc.documentDate,
+            newHospital: doc.hospital,
+            member: nil,
+            encounter: nil,
+            observations: observations,
+            expenses: expenses,
+            meds: meds
+        )
     }
 
     private func parseCentsStrict(_ raw: String?) throws -> Int? {

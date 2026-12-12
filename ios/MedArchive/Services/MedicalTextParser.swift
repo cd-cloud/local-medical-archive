@@ -108,9 +108,9 @@ struct MedicalTextParser: Sendable {
     // 血压专用正则(如 血压 138/86 mmHg)
     private static let bpRegex = rx(#"(?:血压|BP)\s*[:：]?\s*(\d{2,3})\s*/\s*(\d{2,3})\s*(?:mmHg)?"#, caseInsensitive: true)
 
-    // 定性/文本检验结果(尿常规、乙肝五项、病原体、便常规等)
+    // 定性/文本检验结果(尿常规、乙肝五项、病原体、便常规等；第一分支排除把「检出/未检出/阴性」误当中文名，第三分支支持 HPV/HBsAg 等纯英文缩写)
     private static let qualLineRegex = rx(
-        #"([A-Za-z][A-Za-z0-9\-]{1,10}\s+[\p{Han}]{2,14}|[\p{Han}][\p{Han}A-Za-z0-9\-()（）]{1,16}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?)\s*[:：]?\s+(阴性(?:\(\-\))?|阳性(?:\(\+\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\-]{1,4}|\(\-\)|\(\+\)|\+\-|[1-4]\+)(?=\s|$)(?:\s+(阴性(?:\(\-\))?|正常|未检出|\(-\)))?"#
+        #"([A-Za-z][A-Za-z0-9\-]{1,10}\s+(?!(?:未检出|检出|阴性|阳性|弱阳性|可疑阳性|正常|异常|微量|少许)(?:\s|$|[（(]))[\p{Han}]{2,14}|[\p{Han}][\p{Han}A-Za-z0-9\-()（）]{1,16}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?|[A-Za-z][A-Za-z0-9\-]{1,15})\s*[:：]?\s+(阴性(?:\(\-\))?|阳性(?:\(\+\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\-]{1,4}|\(\-\)|\(\+\)|\+\-|[1-4]\+)(?=\s|$)(?:\s+(阴性(?:\(\-\))?|正常|未检出|\(-\)))?"#
     )
 
     private static let totalPrimaryRegex = rx(
@@ -653,7 +653,19 @@ struct MedicalTextParser: Sendable {
         let refText = m.range(at: 3).location != NSNotFound
             ? line.substring(nsRange: m.range(at: 3)).trimmingCharacters(in: .whitespaces)
             : nil
-        let seed = Self.matchIndicatorSeed(code: nil, name: rawName)
+        let hasHan = rawName.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+        let seed = Self.matchIndicatorSeed(code: hasHan ? nil : rawName, name: rawName)
+        // 纯英文缩写（如 HPV 检出、HPV-16 阳性、HBsAg 阴性）：须命中指标词典或常见病原体/筛查缩写且结果为明确中文定性词，防止误抓英文普通单词
+        if !hasHan && seed == nil {
+            let upper = rawName.uppercased()
+            let pathogenPrefixes = ["HPV", "HIV", "HBV", "HCV", "TPPA", "TRUST", "RPR", "TP", "TCT", "HSV", "EBV", "CMV", "MP", "CP", "NG", "UU", "MH", "TB", "T-SPOT", "COVID", "SARS"]
+            let chineseQualValues: Set<String> = ["阴性", "阴性(-)", "阳性", "阳性(+)", "弱阳性", "可疑阳性", "未检出", "检出"]
+            let matchesPathogen = pathogenPrefixes.contains { prefix in
+                if upper == prefix || upper.hasPrefix(prefix + "-") || upper.hasPrefix(prefix + "_") { return true }
+                return upper.hasPrefix(prefix) && !upper.dropFirst(prefix.count).isEmpty && upper.dropFirst(prefix.count).allSatisfy(\.isNumber)
+            }
+            guard chineseQualValues.contains(valText), matchesPathogen else { return nil }
+        }
         return ParsedCandidate(
             kind: .observation, provider: "swift_rules",
             name: seed?.canonical ?? rawName, rawName: rawName,

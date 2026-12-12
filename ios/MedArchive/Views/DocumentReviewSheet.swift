@@ -988,7 +988,10 @@ struct DocumentReviewSheet: View {
     private var canMergeWithPrevious: Bool {
         guard session.docs.count > 1, currentIndex > 0, !analyzing, !aiExtracting, currentDoc.isReady else { return false }
         let prevDoc = session.docs[currentIndex - 1]
-        return prevDoc.isReady && !deletedIDs.contains(prevDoc.id) && !deletedIDs.contains(currentDoc.id)
+        guard prevDoc.isReady && !deletedIDs.contains(prevDoc.id) && !deletedIDs.contains(currentDoc.id) else { return false }
+        if let pm = prevDoc.member, let cm = currentDoc.member, pm.id != cm.id { return false }
+        if let pe = prevDoc.encounter, let ce = currentDoc.encounter, pe.id != ce.id { return false }
+        return true
     }
 
     /// 同一份多页报告：把当前张并入上一张，候选合并后只需核对一次即可整批归档

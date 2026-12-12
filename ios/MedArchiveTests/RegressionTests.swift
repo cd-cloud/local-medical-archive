@@ -1488,6 +1488,178 @@ struct RegressionTests {
         #expect(all.map(\.displayName) == ["原始姓名"])
     }
 
+    @Test func backupRestorePreservesSameDaySameValueRecordsFromDistinctDocuments() async throws {
+        let src = try container()
+        let srcCtx = src.mainContext
+        let repo = ArchiveRepository(context: srcCtx)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "本人")
+        srcCtx.insert(member)
+        let day = ArchiveRepository.parseISODate("2026-12-05")
+        let enc = Encounter(member: member, encounterDate: day, hospital: "某医院", department: "内分泌科")
+        srcCtx.insert(enc)
+
+        let png1 = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 60)).image { _ in
+            UIColor.white.setFill(); UIColor.red.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 40, height: 60))
+        }.pngData()!
+        let png2 = UIGraphicsImageRenderer(size: CGSize(width: 80, height: 60)).image { _ in
+            UIColor.white.setFill(); UIColor.blue.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 40, height: 60))
+        }.pngData()!
+        for (idx, png) in [png1, png2].enumerated() {
+            let doc = try repo.ingest(data: png, originalFileName: "report\(idx + 1).png", mimeType: "image/png", member: member)
+            doc.encounter = enc
+            doc.documentDate = day
+            doc.hospital = "某医院"
+            doc.isReady = true
+            try repo.saveCandidates([
+                ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.6, unit: "mmol/L"),
+                ParsedCandidate(kind: .expense, provider: "rules", amountYuan: "100.00", selfPayYuan: "30.00", insurancePaidYuan: "70.00"),
+                ParsedCandidate(kind: .medication, provider: "rules", name: "二甲双胍", dosage: "0.5g", frequency: "每日2次")
+            ], on: doc)
+            #expect(repo.confirmAll(on: doc).isEmpty)
+        }
+        #expect(try srcCtx.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
+        #expect(try srcCtx.fetch(FetchDescriptor<ExpenseRecord>()).count == 2)
+        #expect(try srcCtx.fetch(FetchDescriptor<MedicationRecord>()).count == 2)
+
+        let url = try await BackupService(context: srcCtx).exportBackup(password: "pw-same-val")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+
+        let dst = try container()
+        let dstCtx = dst.mainContext
+        let added = try await BackupService(context: dstCtx).importBackup(archiveData: data, password: "pw-same-val")
+        #expect(added == 6, "同日不同单据的同值指标、同额费用与同药医嘱必须全部恢复")
+        #expect(try dstCtx.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
+        #expect(try dstCtx.fetch(FetchDescriptor<ExpenseRecord>()).count == 2)
+        #expect(try dstCtx.fetch(FetchDescriptor<MedicationRecord>()).count == 2)
+
+        // 重复导入仍须幂等
+        let again = try await BackupService(context: dstCtx).importBackup(archiveData: data, password: "pw-same-val")
+        #expect(again == 0)
+        #expect(try dstCtx.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
+        #expect(try dstCtx.fetch(FetchDescriptor<ExpenseRecord>()).count == 2)
+        #expect(try dstCtx.fetch(FetchDescriptor<MedicationRecord>()).count == 2)
+    }
+
+    @Test func manualDateAtEndOfCandidatesAppliesBeforeRecordsAndLateConfirmSyncs() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "本人")
+        ctx.insert(member)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 40)).image { _ in
+            UIColor.gray.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 60, height: 40))
+        }.pngData()!
+        let doc = try repo.ingest(data: png, originalFileName: "scan.png", mimeType: "image/png", member: member)
+        doc.isReady = true
+        // 模拟「手动补一条日期/医院」追加到指标、费用、用药之后
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.8, unit: "mmol/L"),
+            ParsedCandidate(kind: .expense, provider: "rules", amountYuan: "25.50"),
+            ParsedCandidate(kind: .medication, provider: "rules", name: "阿莫西林"),
+            ParsedCandidate(kind: .date, provider: "manual_add", dateString: "2026-11-01"),
+            ParsedCandidate(kind: .hospital, provider: "manual_add", hospital: "协和医院")
+        ], on: doc)
+        #expect(repo.confirmAll(on: doc).isEmpty)
+        let obs = try #require(try ctx.fetch(FetchDescriptor<ObservationRecord>()).first)
+        let exp = try #require(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).first)
+        let med = try #require(try ctx.fetch(FetchDescriptor<MedicationRecord>()).first)
+        #expect(obs.observedAt.medicalDateString == "2026-11-01", "末尾补录的日期也必须在建指标前生效")
+        #expect(obs.hospitalOrLab == "协和医院")
+        #expect(exp.expenseDate?.medicalDateString == "2026-11-01")
+        #expect(med.startDate?.medicalDateString == "2026-11-01")
+
+        // 模拟先单独确认指标（无日期，兜底为拍照时间），再单独确认日期与医院
+        let doc2 = try repo.ingest(data: png + Data([0x00]), originalFileName: "scan2.png", mimeType: "image/png", member: member)
+        doc2.isReady = true
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "rules", name: "糖化血红蛋白", valueNumeric: 6.2, unit: "%")
+        ], on: doc2)
+        try repo.confirmCandidate(on: doc2, at: 0)
+        let obs2 = try #require(try ctx.fetch(FetchDescriptor<ObservationRecord>()).first { $0.document?.id == doc2.id })
+        #expect(obs2.observedAt.medicalDateString == doc2.createdAt.medicalDateString)
+        var list = repo.candidates(of: doc2)
+        list.append(ParsedCandidate(kind: .date, provider: "manual_add", dateString: "2026-10-15"))
+        list.append(ParsedCandidate(kind: .hospital, provider: "manual_add", hospital: "华西医院"))
+        try repo.saveCandidateDrafts(list, on: doc2)
+        try repo.confirmCandidate(on: doc2, at: 1)
+        try repo.confirmCandidate(on: doc2, at: 2)
+        #expect(obs2.observedAt.medicalDateString == "2026-10-15", "后确认单据日期必须回写此前按创建时间兜底的指标")
+        #expect(obs2.hospitalOrLab == "华西医院", "后确认单据医院必须回写此前为空的指标机构")
+    }
+
+    @Test func qualitativePlusSymbolsAndDetectedKeywordAreFlaggedAbnormal() throws {
+        for abnormal in ["+", "++", "+++", "(+)", "（++）", "1+", "3+", "+-", "±", "检出", "弱阳性", "阳性"] {
+            #expect(ObservationAbnormality.isAbnormalText(abnormal), "\(abnormal) 应判定为异常")
+        }
+        for normal in ["-", "(-)", "（-）", "阴性", "阴性(-)", "未检出", "未见明显异常", "无异常", "正常", "未见阳性"] {
+            #expect(!ObservationAbnormality.isAbnormalText(normal), "\(normal) 不应误判为异常")
+        }
+        let parsed = MedicalTextParser().parse(text: """
+        某医院检验报告单
+        尿蛋白 ++ 阴性
+        尿潜血 (-) 阴性
+        HPV 检出 未检出
+        """)
+        let byName = Dictionary(uniqueKeysWithValues: parsed.filter { $0.kind == .observation }.map { ($0.name ?? "", $0) })
+        #expect(ObservationAbnormality.isAbnormal(try #require(byName["尿蛋白"])), "尿蛋白 ++ 必须标为异常")
+        #expect(!ObservationAbnormality.isAbnormal(try #require(byName["尿潜血"])), "尿潜血 (-) 必须为正常")
+        #expect(ObservationAbnormality.isAbnormal(try #require(byName["HPV"])), "HPV 检出必须标为异常")
+    }
+
+    @Test func lockScreenProtectionDefersOCRWithoutFalseFailure() {
+        #expect(DocumentIngestService.shouldDeferForProtectedData(payloadOverride: nil, isProtectedDataAvailable: false))
+        #expect(!DocumentIngestService.shouldDeferForProtectedData(payloadOverride: Data([0x01]), isProtectedDataAvailable: false))
+        #expect(!DocumentIngestService.shouldDeferForProtectedData(payloadOverride: nil, isProtectedDataAvailable: true))
+        #expect(BackupError.protectedDataUnavailable.localizedDescription.contains("解锁"))
+    }
+
+    @Test func mergeDocumentRejectsCrossMemberCrossEncounterAndLockedPDF() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        ctx.insert(mom); ctx.insert(dad)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 40)).image { _ in
+            UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 60, height: 40))
+        }.pngData()!
+        let momDoc = try repo.ingest(data: png, originalFileName: "mom.png", mimeType: "image/png", member: mom)
+        let dadDoc = try repo.ingest(data: png + Data([0x01]), originalFileName: "dad.png", mimeType: "image/png", member: dad)
+        #expect(throws: RepositoryError.self) { try repo.mergeDocument(dadDoc, into: momDoc) }
+
+        let enc1 = Encounter(member: mom, hospital: "A医院")
+        let enc2 = Encounter(member: mom, hospital: "B医院")
+        ctx.insert(enc1); ctx.insert(enc2)
+        momDoc.encounter = enc1
+        let momDoc2 = try repo.ingest(data: png + Data([0x02]), originalFileName: "mom2.png", mimeType: "image/png", member: mom)
+        momDoc2.encounter = enc2
+        #expect(throws: RepositoryError.self) { try repo.mergeDocument(momDoc2, into: momDoc) }
+
+        let plainPDF = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 200, height: 200)).pdfData { ctx in
+            ctx.beginPage()
+            ("Test" as NSString).draw(at: .zero, withAttributes: [.font: UIFont.systemFont(ofSize: 14)])
+        }
+        let encData = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let pdfCtx = CGContext(
+            consumer: CGDataConsumer(data: encData as CFMutableData)!, mediaBox: &box,
+            [kCGPDFContextUserPassword: "123456" as CFString, kCGPDFContextOwnerPassword: "owner" as CFString] as CFDictionary
+        )!
+        pdfCtx.beginPDFPage(nil)
+        PDFDocument(data: plainPDF)!.page(at: 0)!.draw(with: .mediaBox, to: pdfCtx)
+        pdfCtx.endPDFPage()
+        pdfCtx.closePDF()
+        let lockedDoc = try repo.ingest(data: encData as Data, originalFileName: "locked.pdf", mimeType: "application/pdf", member: dad)
+        dadDoc.encounter = nil
+        #expect(throws: RepositoryError.self) { try repo.mergeDocument(lockedDoc, into: dadDoc) }
+        #expect(throws: ScannedPDFAssembler.AssemblyError.encryptedPDF) {
+            _ = try ScannedPDFAssembler.combineDocumentsThrowing([(encData as Data, "application/pdf")])
+        }
+    }
+
     private func makeArchive(
         documents: [PortableBackup.DocumentDTO],
         medications: [PortableBackup.MedicationDTO] = [],

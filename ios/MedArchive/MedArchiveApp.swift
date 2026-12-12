@@ -153,6 +153,12 @@ struct MedArchiveApp: App {
                         processSharedInboxIfUnlocked()
                     }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                    if !lockService.isLocked {
+                        DocumentIngestService.resumePending(context: container.mainContext)
+                        processSharedInboxIfUnlocked()
+                    }
+                }
                 .onOpenURL { url in
                     guard AppConfig.isLocalBackupEnabled || AppConfig.isDesktopBackupInteropEnabled else { return }
                     appState.pendingBackupURL = url
@@ -209,7 +215,7 @@ struct MedArchiveApp: App {
     /// 内存模式下重启即丢数据，绝不能读取并删除投递箱里的真实原件。
     @MainActor
     private func processSharedInboxIfUnlocked() {
-        guard !lockService.isLocked, !isInMemoryFallback else { return }
+        guard !lockService.isLocked, !isInMemoryFallback, UIApplication.shared.isProtectedDataAvailable else { return }
         let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
             appState.pendingReviewBatchIDs = docs.map(\.id)
             appState.selectedTab = .records
