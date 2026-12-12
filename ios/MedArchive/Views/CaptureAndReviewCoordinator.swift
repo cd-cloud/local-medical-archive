@@ -319,7 +319,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func handleIncomingBackupIfNeeded() {
-        guard AppConfig.isLocalBackupEnabled || AppConfig.isDesktopBackupInteropEnabled,
+        guard AppConfig.isLocalBackupEnabled,
               let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
         guard state.guardWritableArchive() else { return }
         state.pendingBackupURL = nil

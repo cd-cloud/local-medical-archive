@@ -37,13 +37,11 @@ struct GlobalSearchView: View {
     }
 
     private var documents: [MedicalDocument] {
-        var seen = Set<UUID>()
-        return (memberDocuments + encounterDocuments).filter { seen.insert($0.id).inserted }
+        ArchiveSummary.uniqueByID(memberDocuments, encounterDocuments, id: \.id)
     }
 
     private var expenses: [ExpenseRecord] {
-        var seen = Set<UUID>()
-        return (encounterExpenses + documentExpenses).filter { seen.insert($0.id).inserted }
+        ArchiveSummary.uniqueByID(encounterExpenses, documentExpenses, id: \.id)
     }
 
     private struct SearchTrigger: Hashable {

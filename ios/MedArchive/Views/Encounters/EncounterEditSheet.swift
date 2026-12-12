@@ -1,0 +1,375 @@
+import SwiftData
+import SwiftUI
+
+struct EncounterEditSheet: View {
+    let member: FamilyMember
+    var existing: Encounter?
+    var onDone: () -> Void
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
+    @Query private var encounters: [Encounter]
+    @Query private var documents: [MedicalDocument]
+    @Query private var observations: [ObservationRecord]
+    @Query private var memberExpenses: [ExpenseRecord]
+    @Query private var memberMedications: [MedicationRecord]
+    @Query private var conditions: [ConditionTag]
+    @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
+
+    @State private var saved = false
+    @State private var hasDate = true
+    @State private var date = Date()
+    @State private var hospital = ""
+    @State private var department = ""
+    @State private var kind: EncounterKind = .outpatient
+    @State private var diagnosis = ""
+    @State private var summary = ""
+    @State private var extras = ManualEncounterExtras()
+    @State private var extrasIssues = ManualEncounterExtras.ValidationIssues()
+    @State private var mergingSource: Encounter?
+    @State private var showMergeConfirm = false
+    @State private var showMergePicker = false
+    @State private var pendingNewOwner: FamilyMember?
+    @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
+    @State private var deptHist: [String: SuggestionHistoryStat] = [:]
+    @State private var condHist: [String: SuggestionHistoryStat] = [:]
+
+    init(member: FamilyMember, existing: Encounter? = nil, onDone: @escaping () -> Void) {
+        self.member = member
+        self.existing = existing
+        self.onDone = onDone
+        let mid = member.id
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+        _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
+        _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
+        _memberExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.isConfirmed && $0.encounter?.member?.id == mid })
+        _memberMedications = Query(filter: #Predicate<MedicationRecord> { $0.isConfirmed && $0.member?.id == mid })
+    }
+
+    private var activeConditions: [ConditionTag] {
+        conditions.filter { $0.isActive }
+    }
+
+    private var mergeableEncounters: [Encounter] {
+        guard let existing else { return [] }
+        return encounters.filter { $0.id != existing.id }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+    }
+
+    var body: some View {
+        @Bindable var state = state
+        NavigationStack {
+            Form {
+                Section {
+                    // 新建默认今天不增加开关负担;编辑已有就诊时可双向补填或清空为未定日期
+                    if existing != nil {
+                        Toggle("已知就诊日期", isOn: $hasDate)
+                    }
+                    if hasDate {
+                        DatePicker("就诊日期", selection: $date, displayedComponents: .date)
+                    }
+                    Picker("类型", selection: $kind) {
+                        ForEach(EncounterKind.allCases) { Text($0.label).tag($0) }
+                    }
+                    SmartSuggestField(placeholder: "医院", text: $hospital, kind: .hospital, history: hospitalHist)
+                    SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
+                    SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
+                    TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
+                } footer: {
+                    Text("「诊断」填病名（如 感冒、高血压）；「就诊摘要」可记症状或医生叮嘱。除日期外均可留空。")
+                }
+
+                quickExtrasSection
+
+                let otherMembers = allMembers.filter { $0.id != existing?.member?.id }
+                if let existing, !activeConditions.isEmpty || !mergeableEncounters.isEmpty || !otherMembers.isEmpty {
+                    Section {
+                        if !activeConditions.isEmpty {
+                            let linkedCount = activeConditions.filter { $0.encounterIDs.contains(existing.id) }.count
+                            Menu {
+                                ForEach(activeConditions) { tag in
+                                    Button {
+                                        toggleCondition(tag, in: existing)
+                                    } label: {
+                                        if tag.encounterIDs.contains(existing.id) {
+                                            Label(tag.name, systemImage: "checkmark")
+                                        } else {
+                                            Text(tag.name)
+                                        }
+                                    }
+                                }
+                            } label: {
+                                LabeledContent("关联疾病标签", value: linkedCount > 0 ? "已关联 \(linkedCount) 项" : "未关联")
+                            }
+                            .accessibilityIdentifier("edit_encounter_conditions")
+                        }
+                        if !mergeableEncounters.isEmpty {
+                            Menu {
+                                ForEach(mergeableEncounters.prefix(10)) { other in
+                                    Button("\(other.encounterDate?.medicalDateString ?? "未定") \(other.hospital ?? "未知医院")") {
+                                        guard validateExtras() else { return }
+                                        mergingSource = other
+                                        showMergeConfirm = true
+                                    }
+                                }
+                                if mergeableEncounters.count > 10 {
+                                    Divider()
+                                    Button("搜索全部 \(mergeableEncounters.count) 次看病记录…") {
+                                        guard validateExtras() else { return }
+                                        showMergePicker = true
+                                    }
+                                }
+                            } label: {
+                                Label("合并其他看病到本次", systemImage: "arrow.triangle.merge")
+                            }
+                            .accessibilityIdentifier("edit_encounter_merge")
+                        }
+                        if !otherMembers.isEmpty {
+                            Menu {
+                                ForEach(otherMembers) { m in
+                                    Button("转到「\(m.displayName)」名下") {
+                                        pendingNewOwner = m
+                                    }
+                                }
+                            } label: {
+                                Label("转到其他家庭成员…", systemImage: "person.crop.circle.badge.arrow.right")
+                            }
+                            .accessibilityIdentifier("reassign_encounter_member")
+                        }
+                    } header: {
+                        Text("更多管理")
+                    } footer: {
+                        if !mergeableEncounters.isEmpty {
+                            Text("合并后，所选看病的单据、指标、用药与费用会并入本次看病。")
+                        }
+                    }
+                }
+            }
+            .appListBackground()
+            .navigationTitle(existing == nil ? "记一次看病" : "编辑看病记录")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存", action: saveEncounter)
+                        .fontWeight(.semibold)
+                        .disabled(saved)
+                        .accessibilityIdentifier("save_encounter_nav")
+                }
+            }
+            .toast($state.toastMessage)
+            .onAppear {
+                if let existing {
+                    hasDate = existing.encounterDate != nil
+                    date = existing.encounterDate ?? Date()
+                    hospital = existing.hospital ?? ""
+                    department = existing.department ?? ""
+                    kind = existing.kind
+                    diagnosis = existing.diagnosisText ?? ""
+                    summary = existing.summaryText ?? ""
+                }
+                hospitalHist = SmartSuggestionService.hospitalHistory(encounters: encounters, documents: documents, observations: observations)
+                deptHist = SmartSuggestionService.departmentHistory(encounters: encounters)
+                condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
+            }
+            .confirmationDialog(
+                "确定将「\(mergingSource?.encounterDate?.medicalDateString ?? "未定日期") \(mergingSource?.hospital ?? "")」并入本次就诊吗？",
+                isPresented: $showMergeConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("合并到本次就诊", role: .destructive) {
+                    guard let source = mergingSource, let existing else { return }
+                    guard saveFormFields(into: existing) else {
+                        showMergeConfirm = false
+                        return
+                    }
+                    mergingSource = nil
+                    do {
+                        try ArchiveRepository(context: context).mergeEncounter(source: source, into: existing)
+                        saved = true
+                        state.toastMessage = "已保存修改并合并到本次就诊"
+                        onDone()
+                    } catch {
+                        state.toastMessage = error.localizedDescription
+                    }
+                }
+                Button("取消", role: .cancel) { mergingSource = nil }
+            }
+            .sheet(isPresented: $showMergePicker) {
+                EncounterPickerSheet(
+                    title: "合并哪次看病到本次？",
+                    encounters: mergeableEncounters,
+                    onPick: { enc in
+                        showMergePicker = false
+                        mergingSource = enc
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            showMergeConfirm = true
+                        }
+                    },
+                    onCancel: { showMergePicker = false }
+                )
+            }
+            .alert("转到其他家庭成员", isPresented: Binding(
+                get: { pendingNewOwner != nil },
+                set: { if !$0 { pendingNewOwner = nil } }
+            )) {
+                Button("取消", role: .cancel) { pendingNewOwner = nil }
+                if let owner = pendingNewOwner {
+                    Button("转到「\(owner.displayName)」") {
+                        guard let existing, saveFormFields(into: existing) else {
+                            pendingNewOwner = nil
+                            return
+                        }
+                        let ok = Persistence.update(context) {
+                            try ArchiveRepository(context: context).reassignEncounter(existing, to: owner)
+                        }
+                        if ok {
+                            state.selectedMemberID = owner.id
+                            state.selectedTab = .records
+                            state.recordsSubTab = .encounters
+                            state.recordsPath = []
+                            saved = true
+                            state.toastMessage = "已转到「\(owner.displayName)」名下"
+                            onDone()
+                        }
+                    }
+                }
+            } message: {
+                if let owner = pendingNewOwner {
+                    Text("这次看病及其包含的单据、指标、费用和用药将一并转到「\(owner.displayName)」的档案中。")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var quickExtrasSection: some View {
+        Section {
+            if let existing {
+                let expCount = memberExpenses.filter { $0.encounter?.id == existing.id }.count
+                let medCount = memberMedications.filter { $0.encounter?.id == existing.id }.count
+                if expCount > 0 || medCount > 0 {
+                    Text("本次已记录费用 \(expCount) 笔、用药 \(medCount) 种（可在看病详情页点按修改）；下方填写将作为新记录补充。")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            }
+
+            TextField("总费用（元，如 86.50）", text: $extras.totalYuan)
+                .keyboardType(.decimalPad)
+                .accessibilityIdentifier("encounter_quick_expense_total")
+            if let error = extrasIssues.totalError {
+                fieldError(error, identifier: "encounter_form_validation_error")
+            }
+            if !extras.totalYuan.trimmingCharacters(in: .whitespaces).isEmpty {
+                TextField("个人自付（元，可选）", text: $extras.selfPayYuan)
+                    .keyboardType(.decimalPad)
+                    .accessibilityIdentifier("encounter_quick_expense_selfpay")
+                if let error = extrasIssues.selfPayError {
+                    fieldError(error, identifier: "encounter_quick_expense_selfpay_error")
+                }
+                TextField("医保支付（元，可选）", text: $extras.insuranceYuan)
+                    .keyboardType(.decimalPad)
+                if let error = extrasIssues.insuranceError {
+                    fieldError(error, identifier: "encounter_quick_expense_insurance_error")
+                }
+            }
+
+            ForEach(Array($extras.medications.enumerated()), id: \.element.id) { idx, $med in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        TextField("药品名称（如 阿莫西林胶囊）", text: $med.name)
+                            .accessibilityIdentifier("encounter_quick_med_name_\(idx)")
+                        Button {
+                            extras.medications.removeAll { $0.id == med.id }
+                            extrasIssues.medicationErrors.removeValue(forKey: idx)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("移除这条用药")
+                    }
+                    TextField("用法用量（可选，如 每日2次 每次1粒）", text: $med.usage)
+                        .font(.caption)
+                    if let error = extrasIssues.medicationErrors[idx] {
+                        fieldError(error, identifier: "encounter_quick_med_error_\(idx)")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            Button {
+                extras.medications.append(QuickMedicationInput())
+            } label: {
+                Label("添加一种用药", systemImage: "plus.circle")
+            }
+            .accessibilityIdentifier("encounter_quick_add_med")
+        } header: {
+            Text("费用与用药（可选）")
+        } footer: {
+            Text("不填可留空；保存后会自动计入这次看病的费用汇总与用药记录。")
+        }
+    }
+
+    private func toggleCondition(_ tag: ConditionTag, in encounter: Encounter) {
+        Persistence.update(context) {
+            if tag.encounterIDs.contains(encounter.id) {
+                tag.encounterIDs.removeAll { $0 == encounter.id }
+            } else {
+                tag.encounterIDs.append(encounter.id)
+            }
+        }
+    }
+
+    private func fieldError(_ message: String, identifier: String) -> some View {
+        Text(message)
+            .font(.caption)
+            .foregroundStyle(.red)
+            .accessibilityIdentifier(identifier)
+    }
+
+    private func validateExtras() -> Bool {
+        let issues = extras.validate()
+        extrasIssues = issues
+        if !issues.isEmpty {
+            // 数字键盘无「完成」键，校验失败时主动收起键盘，确保输入框下方的错误提示不被遮挡
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    private func saveFormFields(into enc: Encounter, insertIfNew: Bool = false) -> Bool {
+        guard validateExtras() else { return false }
+        let previousDate = existing?.encounterDate
+        let previousHospital = existing?.hospital
+        let dateChanged = existing != nil &&
+            (previousDate?.medicalDateString != (hasDate ? date : nil)?.medicalDateString || previousHospital != (hospital.isEmpty ? nil : hospital))
+        let currentExtras = extras
+        let succeeded = Persistence.update(context) {
+            if insertIfNew { context.insert(enc) }
+            enc.encounterDate = hasDate ? date : nil
+            enc.hospital = hospital.isEmpty ? nil : hospital
+            enc.department = department.isEmpty ? nil : department
+            enc.kind = kind
+            enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
+            enc.summaryText = summary.isEmpty ? nil : summary
+            let repo = ArchiveRepository(context: context)
+            if dateChanged {
+                try repo.propagateEncounterMetadata(enc, previousDate: previousDate, previousHospital: previousHospital)
+            }
+            try repo.attachManualExtras(currentExtras, to: enc, member: member)
+        }
+        if succeeded {
+            extras = ManualEncounterExtras()
+        }
+        return succeeded
+    }
+
+    private func saveEncounter() {
+        guard !saved, validateExtras() else { return }
+        let enc = existing ?? Encounter(member: member)
+        guard saveFormFields(into: enc, insertIfNew: existing == nil) else { return }
+        saved = true
+        onDone()
+    }
+}

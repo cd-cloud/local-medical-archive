@@ -194,7 +194,14 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - **共享资源防漂移**：新增 `scripts/sync_shared_resources.sh`（含 `--check` 并接入 `verify_ios_core.sh` 与 CI），`IndicatorCatalogFallback.swift` 由 `shared/indicators.json` 自动生成；桌面端待办提示词作为后端显式扩展追加;
   - **清理幽灵代码与门面**：旧版 `actionItem` 在读写网关集中剥离并重映射下标，移除无入口的 `MedicationsView` 死路由；重写根目录 `README.md`，以 iOS 独立版为第一主角、桌面 Docker 版为可选附加端;
   - **核对页状态机拆解与迁移基线**：抽取 `DocumentReviewViewModel` 承载核对/归档/合并/解锁状态机，`DocumentReviewSheet` 回归纯视图；新增真实磁盘 SwiftData `SchemaV1` 重开/迁移与状态机单元测试基线
-- 2026-12-12 本机验证（Xcode 27.2，iPhone 17 模拟器）：129 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 + 共享资源一致性校验通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 205 通过。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.51 跨端解析契约、派生摘要收口与视图分层收尾**:
+  - **彻底移除旧版待办残留**：清理 `CandidateKind.actionItem`、`actionType`、`ActionItemDTO` 与旧本地通知清理代码；候选读取增加逐条容错解码，即使老库残留未知类型也只跳过该条并重映射下标，不弄丢有效指标;
+  - **跨端解析器对齐与契约测试**：Python 规则解析器同步英文缩写定性行（`HPV 检出`、`HBsAg 阴性`）、加号/`检出` 异常判定（`observation_flag`）、诊断小数保留，以及备份跨成员同哈希隔离、已有看病一对一配对与精化指纹；新增 `shared/parser_cases.json`，由 Swift 与 Python 双端测试共同校验输出一致;
+  - **统一派生摘要层 `ArchiveSummary`**：收口两路费用/单据按 ID 去重、费用四维汇总与年度筛选、就诊异常计数、附件分类与类型统计，接入首页、「我的」、费用、统一搜索与看病详情;
+  - **巨石视图按职责拆分**：`EncountersView` 拆为 `Encounters/`（详情、编辑看病、编辑用药），`IndicatorsView` 拆为 `Indicators/`（总览、趋势图、别名管理、录入、编辑），`SettingsView` 拆为 `Settings/`（主页与成员、AI 设置、隐私与备份、成员编辑）;
+  - **文档导航与冗余清理**：移除死开关 `isDesktopBackupInteropEnabled`，新增 `docs/README.md` 区分当前双端规范与桌面历史里程碑；保留「免 Key 手机 AI 帮看」实验入口;
+  - **复查收口**：候选容错解码重构为纯只读快照 `DecodedCandidates`（渲染与 `init` 零副作用，仅核对页显式加载或写入事务内修复）；备份导出统一走容错快照，老单据含旧字段不再丢核对状态；契约样本随 `Fixtures/` 打包进测试 Bundle；修复 iOS ↔ 桌面端 `observedAt` 跨时区换算差一天及无时区时间戳解析兜底问题
+- 2026-12-12 本机验证（Xcode 27.2，iPhone 17 模拟器）：132 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 + 共享资源一致性校验通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 211 通过（含跨端解析契约与时区测试）。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

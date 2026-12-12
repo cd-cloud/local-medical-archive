@@ -42,14 +42,9 @@ struct HomeView: View {
         inboxDocs.reduce(0) { $1.member?.id == member?.id ? $0 + 1 : $0 }
     }
 
-    /// 单遍统计各就诊异常指标数（统一走 `ObservationAbnormality`，覆盖数值越界与定性阳性/加号/检出），避免按 O(就诊数 × 指标记录数) 反复过滤
+    /// 单遍统计各就诊异常指标数（统一收口至 `ArchiveSummary`）
     private var abnormalCountsByEncounter: [UUID: Int] {
-        var counts: [UUID: Int] = [:]
-        for obs in observations {
-            guard let encID = obs.encounter?.id, ObservationAbnormality.isAbnormal(obs) else { continue }
-            counts[encID, default: 0] += 1
-        }
-        return counts
+        ArchiveSummary.abnormalCountsByEncounter(observations)
     }
 
     var body: some View {

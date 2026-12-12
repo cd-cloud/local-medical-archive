@@ -36,7 +36,6 @@ struct CandidateRow: View {
         case .observation: "指标"
         case .expense: "费用"
         case .conditionLink: "诊断"
-        case .actionItem: "旧版条目"
         case .medication: "用药"
         }
     }
@@ -175,8 +174,6 @@ struct CandidateRow: View {
                 SmartSuggestField(placeholder: "如 2型糖尿病", text: binding(\.name), kind: .condition, history: suggestionHistory)
                     .appInputField()
             }
-        case .actionItem:
-            EmptyView()
         case .medication:
             labeledField("药品名称") {
                 TextField("如 盐酸二甲双胍缓释片", text: binding(\.name))

@@ -742,7 +742,6 @@ struct ArchiveRepositoryTests {
         let usCands = parser.parse(text: usOCR)
         #expect(usCands.contains { $0.kind == .conditionLink && ($0.name ?? "").contains("甲状腺右叶结节") })
         #expect(usCands.contains { $0.kind == .conditionLink && ($0.name ?? "").contains("脂肪肝") })
-        #expect(!usCands.contains { $0.kind == .actionItem })
 
         let inferOCR = """
         医保结算单
@@ -779,7 +778,6 @@ struct ArchiveRepositoryTests {
         #expect(disCands.contains { $0.kind == .observation && $0.name == "降钙素原" && $0.valueNumeric == 0.90 })
         #expect(disCands.contains { $0.kind == .observation && $0.name == "甲状腺球蛋白" && $0.valueNumeric == 12.5 })
         #expect(disCands.contains { $0.kind == .observation && $0.name == "甘油三酯" && $0.valueNumeric == 2.40 })
-        #expect(disCands.filter { $0.kind == .actionItem }.isEmpty)
     }
 
     @Test func seedIndicatorsUpgradeAddsMissingAndMergesAliasesIdempotently() throws {
@@ -1178,7 +1176,6 @@ struct UXWalkthroughRegressionTests {
         let cands = MedicalTextParser().parse(text: text)
         #expect(cands.first(where: { $0.kind == .documentType })?.documentType == DocumentKind.guidance.rawValue)
         #expect(cands.first(where: { $0.kind == .date })?.dateString == "2026-12-05")
-        #expect(!cands.contains { $0.kind == .actionItem })
     }
 
     @Test func prescriptionExtractsMedicationsDosageAndDrugFee() {
@@ -1656,38 +1653,43 @@ struct UXWalkthroughRegressionTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
     }
 
-    @Test func legacyActionItemCandidatesAreIgnoredWithoutBlockingReviewCompletion() throws {
+    @Test func unknownOrRetiredCandidateKindsAreSkippedWithoutLosingValidCandidates() throws {
         let (container, repo) = try makeRepo()
         defer { withExtendedLifetime(container) {} }
         let m = FamilyMember(displayName: "本人")
         repo.context.insert(m)
-        let doc = try repo.ingest(data: Data("legacy-todo-\(UUID().uuidString)".utf8), originalFileName: "old.jpg", mimeType: "image/jpeg", member: m)
-        try repo.saveCandidates([
-            ParsedCandidate(kind: .date, provider: "legacy", dateString: "2026-11-20"),
-            ParsedCandidate(kind: .actionItem, provider: "legacy", dateString: "2027-02-20", name: "3个月后复查", actionType: "exam"),
-            ParsedCandidate(kind: .observation, provider: "legacy", name: "肌酐", valueNumeric: 68.5, unit: "umol/L"),
-        ], on: doc)
+        let doc = try repo.ingest(data: Data("legacy-raw-\(UUID().uuidString)".utf8), originalFileName: "raw.jpg", mimeType: "image/jpeg", member: m)
         doc.isReady = true
-        #expect(repo.candidates(of: doc).count == 2, "写入网关应直接剥离旧版待办候选")
-        try repo.confirmCandidate(on: doc, at: 0)
-        #expect(!repo.isReviewComplete(doc), "真实指标未确认时仍应待核对")
-
-        try repo.confirmCandidate(on: doc, at: 1)
-        #expect(repo.isReviewComplete(doc), "待办剥离后确认完全部有效项即完成核对")
-        #expect(doc.confirmedIndices == [0, 1])
-        #expect(repo.confirmAll(on: doc).isEmpty)
-
-        // 兼容历史数据库中尚未重存的原始 candidatesData（含 action_item）：读取不崩、不阻塞核对，confirmAll 自动归入忽略
-        let oldDoc = try repo.ingest(data: Data("legacy-raw-\(UUID().uuidString)".utf8), originalFileName: "raw.jpg", mimeType: "image/jpeg", member: m)
-        oldDoc.isReady = true
-        oldDoc.candidatesData = try JSONEncoder().encode([
-            ParsedCandidate(kind: .date, provider: "legacy", dateString: "2026-11-20"),
-            ParsedCandidate(kind: .actionItem, provider: "legacy", dateString: "2027-02-20", name: "复查", actionType: "exam"),
-        ])
+        // 模拟老库中残留已下线的 action_item 候选类型：整包 JSONDecoder 会失败，但容错解码必须只跳过失效条目并准确重映射下标
+        let legacyJSON = """
+        [
+          {"kind":"action_item","provider":"legacy","name":"3个月后复查","dateString":"2027-02-20","actionType":"exam"},
+          {"kind":"observation","provider":"rules","name":"肌酐","valueNumeric":68.5,"unit":"umol/L"},
+          {"kind":"date","provider":"rules","dateString":"2026-11-20"}
+        ]
+        """
+        doc.candidatesData = Data(legacyJSON.utf8)
+        doc.confirmedIndices = [1]
         try repo.context.save()
-        #expect(repo.confirmAll(on: oldDoc).isEmpty)
-        #expect(oldDoc.rejectedIndices == [1], "历史原始数据中的待办候选自动归入忽略")
-        #expect(repo.isReviewComplete(oldDoc))
+
+        let list = repo.candidates(of: doc)
+        #expect(list.count == 2, "已下线类型的条目被安全跳过，有效指标与日期完整保留")
+        #expect(doc.confirmedIndices == [1], "纯只读快照不改写模型属性，避免渲染期副作用")
+        #expect(!repo.isReviewComplete(doc))
+        #expect(repo.confirmAll(on: doc).isEmpty)
+        #expect(doc.confirmedIndices == [0, 1], "写入事务内完成下标修复与落盘")
+        #expect(repo.isReviewComplete(doc))
+
+        // 未确认的老单据剥离失效条目后，confirmAll 正常为有效指标与日期建档
+        let doc2 = try repo.ingest(data: Data("legacy-raw2-\(UUID().uuidString)".utf8), originalFileName: "raw2.jpg", mimeType: "image/jpeg", member: m)
+        doc2.isReady = true
+        doc2.candidatesData = Data(legacyJSON.utf8)
+        try repo.context.save()
+        #expect(repo.confirmAll(on: doc2).isEmpty)
+        let obs = try #require(try repo.context.fetch(FetchDescriptor<ObservationRecord>()).first { $0.document?.id == doc2.id })
+        #expect(obs.valueNumeric == 68.5)
+        #expect(obs.observedAt.medicalDateString == "2026-11-20")
+        #expect(repo.isReviewComplete(doc2))
     }
 
     @Test func auditRound5MultilineRedactionAndVersionedSchema() throws {

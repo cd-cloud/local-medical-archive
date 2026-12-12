@@ -156,7 +156,7 @@ struct ArchitectureBaselineTests {
         #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).count == 1)
     }
 
-    @Test func reviewViewModelStripsLegacyActionItemsWithoutShiftingConfirmedIndices() throws {
+    @Test func reviewViewModelSkipsRetiredCandidateKindsWithoutShiftingConfirmedIndices() throws {
         let container = try makeMemoryContainer()
         let ctx = container.mainContext
         let member = FamilyMember(displayName: "本人")
@@ -166,21 +166,80 @@ struct ArchitectureBaselineTests {
         }.pngData()!
         let doc = try ArchiveRepository(context: ctx).ingest(data: png, originalFileName: "legacy.png", mimeType: "image/png", member: member)
         doc.isReady = true
-        let legacy: [ParsedCandidate] = [
-            ParsedCandidate(kind: .actionItem, provider: "legacy", name: "3个月后复查"),
-            ParsedCandidate(kind: .observation, provider: "rules", name: "肌酐", valueNumeric: 70, unit: "umol/L"),
-            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-09-01")
+        let legacyJSON = """
+        [
+          {"kind":"action_item","provider":"legacy","name":"3个月后复查"},
+          {"kind":"observation","provider":"rules","name":"肌酐","valueNumeric":70,"unit":"umol/L"},
+          {"kind":"date","provider":"rules","dateString":"2026-09-01"}
         ]
-        doc.candidatesData = try JSONEncoder().encode(legacy)
+        """
+        doc.candidatesData = Data(legacyJSON.utf8)
         doc.confirmedIndices = [1]
         try ctx.save()
 
+        // 只读路径（init / isReviewComplete / candidates / summarizeBatch）必须零副作用，绝不在渲染期修改模型
+        let idx = DocumentReviewViewModel.initialIndex(for: [doc])
+        #expect(idx == 0)
+        let repo = ArchiveRepository(context: ctx)
+        #expect(repo.candidates(of: doc).count == 2)
+        #expect(!repo.isReviewComplete(doc))
+        _ = repo.summarizeBatch([doc])
+        #expect(doc.confirmedIndices == [1], "纯读取不得改写模型下标")
+        #expect(doc.candidatesData == Data(legacyJSON.utf8), "纯读取不得改写原始 candidatesData")
+        #expect(!ctx.hasChanges, "纯读取不得弄脏 ModelContext")
+
+        // 核对页显式加载时才在事务中持久化修复
         let vm = DocumentReviewViewModel(session: ReviewSession(docs: [doc], isBatchImport: false))
-        #expect(vm.currentIndex == 0)
         vm.loadCandidates(context: ctx)
-        #expect(vm.candidates.count == 2, "旧版待办候选应被统一网关剥离")
-        #expect(doc.confirmedIndices == [0], "剥离待办后原确认下标必须准确重映射，不得错位")
+        #expect(vm.candidates.count == 2, "已下线候选类型应被容错跳过")
+        #expect(doc.confirmedIndices == [0], "显式加载后原确认下标准确重映射并落盘")
         #expect(vm.pendingIndices == [1])
+    }
+
+    @Test func backupRoundTripWithRetiredCandidateKindPreservesReviewStateAndDates() async throws {
+        let src = try makeMemoryContainer()
+        let srcCtx = src.mainContext
+        let repo = ArchiveRepository(context: srcCtx)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "本人")
+        srcCtx.insert(member)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { _ in
+            UIColor.systemTeal.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 30, height: 30))
+        }.pngData()!
+        let doc = try repo.ingest(data: png, originalFileName: "legacy-backup.png", mimeType: "image/png", member: member)
+        doc.isReady = true
+        doc.ocrText = "某医院检验报告单\n肌酐 68.5 umol/L"
+        doc.documentDate = ArchiveRepository.parseISODate("2026-11-20")
+        let legacyJSON = """
+        [
+          {"kind":"action_item","provider":"legacy","name":"3个月后复查"},
+          {"kind":"observation","provider":"rules","name":"肌酐","valueNumeric":68.5,"unit":"umol/L"},
+          {"kind":"date","provider":"rules","dateString":"2026-11-20"}
+        ]
+        """
+        doc.candidatesData = Data(legacyJSON.utf8)
+        doc.confirmedIndices = [1, 2]
+        let ind = try repo.findOrCreateIndicator(name: "肌酐")
+        let obsDate = try #require(ArchiveRepository.parseISODate("2026-11-20"))
+        srcCtx.insert(ObservationRecord(member: member, indicator: ind, observedAt: obsDate, valueNumeric: 68.5, unit: "umol/L", document: doc))
+        try srcCtx.save()
+
+        let url = try await BackupService(context: srcCtx).exportBackup(password: "pw-legacy")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+
+        let dst = try makeMemoryContainer()
+        let dstCtx = dst.mainContext
+        _ = try await BackupService(context: dstCtx).importBackup(archiveData: data, password: "pw-legacy")
+        let restoredDoc = try #require(dstCtx.fetch(FetchDescriptor<MedicalDocument>()).first)
+        let dstRepo = ArchiveRepository(context: dstCtx)
+        #expect(dstRepo.candidates(of: restoredDoc).count == 2, "备份导出不得因旧字段丢弃整张单据候选")
+        #expect(restoredDoc.confirmedIndices == [0, 1], "恢复后已确认下标必须完整保留")
+        #expect(dstRepo.isReviewComplete(restoredDoc), "恢复后已核对单据不得退回待核对")
+        let restoredObs = try #require(dstCtx.fetch(FetchDescriptor<ObservationRecord>()).first)
+        #expect(restoredObs.observedAt.medicalDateString == "2026-11-20", "指标检测日期往返后必须保持不变")
+        try? dstRepo.deleteMember(dstCtx.fetch(FetchDescriptor<FamilyMember>()).first!)
+        try? dstCtx.save()
     }
 
     @Test func bundledIndicatorCatalogMatchesGeneratedFallback() throws {
@@ -188,5 +247,56 @@ struct ArchitectureBaselineTests {
         let bundled = try JSONDecoder().decode([IndicatorSeed].self, from: Data(contentsOf: url))
         #expect(bundled.count == indicatorCatalogFallback.count)
         #expect(bundled.map(\.canonical) == indicatorCatalogFallback.map(\.canonical))
+    }
+
+    @Test func archiveSummaryUnifiesExpenseDedupAbnormalCountsAndDocumentGroups() throws {
+        let container = try makeMemoryContainer()
+        let ctx = container.mainContext
+        let member = FamilyMember(displayName: "本人")
+        ctx.insert(member)
+        let enc = Encounter(member: member, encounterDate: ArchiveRepository.parseISODate("2026-11-01"), hospital: "某医院")
+        ctx.insert(enc)
+        let ind = IndicatorDefinition(categoryName: "尿常规", canonicalName: "尿蛋白")
+        ctx.insert(ind)
+        let normalInd = IndicatorDefinition(categoryName: "尿常规", canonicalName: "尿潜血")
+        ctx.insert(normalInd)
+
+        // 同一费用同时出现在就诊与单据两路查询中时必须只计一次
+        let e1 = ExpenseRecord(encounter: enc, expenseDate: enc.encounterDate, totalCents: 10000, selfPayCents: 3000, insurancePaidCents: 7000, reimbursedCents: 1000)
+        let e2 = ExpenseRecord(encounter: enc, expenseDate: ArchiveRepository.parseISODate("2025-06-01"), totalCents: 5000)
+        ctx.insert(e1); ctx.insert(e2)
+        let dedup = ArchiveSummary.uniqueByID([e1, e2], [e1], id: \.id)
+        #expect(dedup.count == 2)
+        let totals = ArchiveSummary.expenseTotals(dedup)
+        #expect(totals.total == 15000 && totals.selfPay == 3000 && totals.insurancePaid == 7000 && totals.reimbursed == 1000)
+        #expect(ArchiveSummary.yearExpenseTotal(dedup, year: 2026) == 10000)
+        #expect(ArchiveSummary.availableExpenseYears(dedup) == [2026, 2025])
+
+        // 定性 ++ 计入异常，(-) 不计入
+        let abnObs = ObservationRecord(member: member, indicator: ind, observedAt: Date(), valueText: "++", encounter: enc)
+        let normObs = ObservationRecord(member: member, indicator: normalInd, observedAt: Date(), valueText: "(-)", encounter: enc)
+        ctx.insert(abnObs); ctx.insert(normObs)
+        #expect(ArchiveSummary.abnormalCountsByEncounter([abnObs, normObs]) == [enc.id: 1])
+
+        // 附件分类统计与分组阈值
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }.pngData()!
+        let repo = ArchiveRepository(context: ctx)
+        let d1 = try repo.ingest(data: png, originalFileName: "a.png", mimeType: "image/png", member: member)
+        d1.kind = .labReport
+        let d2 = try repo.ingest(data: png + Data([0x01]), originalFileName: "b.png", mimeType: "image/png", member: member)
+        d2.kind = .invoice
+        let d3 = try repo.ingest(data: png + Data([0x02]), originalFileName: "c.png", mimeType: "image/png", member: member)
+        d3.kind = .prescription
+        let small = ArchiveSummary.documentGroups([d1, d2, d3])
+        #expect(!small.shouldGroupByCategory, "不超过 3 份单据时不强制分组")
+        #expect(small.kindCounts.map(\.count) == [1, 1, 1])
+        let d4 = try repo.ingest(data: png + Data([0x03]), originalFileName: "d.png", mimeType: "image/png", member: member)
+        d4.kind = .labReport
+        let grouped = ArchiveSummary.documentGroups([d1, d2, d3, d4])
+        #expect(grouped.shouldGroupByCategory, "超过 3 份且跨大类时自动分组")
+        #expect(grouped.kindCounts.first { $0.kind == .labReport }?.count == 2)
+        try? repo.deleteMember(member)
     }
 }

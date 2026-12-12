@@ -24,12 +24,9 @@ struct MoreView: View {
 
     private var yearExpenseCents: Decimal {
         let year = Calendar.current.component(.year, from: Date())
-        var seen = Set<UUID>()
-        let included = (encounterExpenses + documentExpenses).filter { exp in
-            guard seen.insert(exp.id).inserted, let d = exp.expenseDate else { return false }
-            return Calendar.current.component(.year, from: d) == year
-        }
-        return MoneyParser.sumCents(included.map(\.totalCents))
+        return ArchiveSummary.yearExpenseTotal(
+            ArchiveSummary.uniqueByID(encounterExpenses, documentExpenses, id: \.id), year: year
+        )
     }
 
     var body: some View {

@@ -282,8 +282,12 @@ struct ArchiveRepository {
         let sourceStored = source.storedFileName
         let sourceID = source.id
 
+        let targetSnapshot = Self.decodeSnapshot(of: target)
+        let sourceSnapshot = Self.decodeSnapshot(of: source)
         do {
             try Persistence.transaction(context) {
+                try targetSnapshot.applyRepairIfNeeded(to: target)
+                try sourceSnapshot.applyRepairIfNeeded(to: source)
                 target.storedFileName = newStoredName
                 target.sha256 = newDigest
                 target.mimeType = "application/pdf"
@@ -299,8 +303,8 @@ struct ArchiveRepository {
                 target.recognitionError = nil
 
                 // 候选合并：相同指纹（如两页相同的医院/日期）只保留一行并继承确认/忽略状态，其余候选依序追加
-                let tList = candidates(of: target)
-                let sList = candidates(of: source)
+                let tList = targetSnapshot.items
+                let sList = sourceSnapshot.items
                 var mergedList = tList
                 var confirmed = target.confirmedIndices
                 var rejected = target.rejectedIndices

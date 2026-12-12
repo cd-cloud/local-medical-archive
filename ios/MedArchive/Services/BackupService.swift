@@ -20,9 +20,28 @@ struct BackupService {
     private static func dateString(_ date: Date?) -> String? {
         date?.medicalDateString
     }
+    private static let isoNoFraction: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let localNaiveFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return f
+    }()
     private static func parseDate(_ raw: String?) -> Date? {
         guard let raw else { return nil }
-        return iso.date(from: raw) ?? ArchiveRepository.parseISODate(raw)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let d = iso.date(from: trimmed) ?? isoNoFraction.date(from: trimmed) {
+            return d
+        }
+        // 无时区偏移的本地时间戳（如桌面端/旧工具导出的 2026-11-20T08:00:00[.000]）按本机时区解析，绝不失败兜底成今天
+        let withoutFraction = trimmed.replacingOccurrences(of: #"\.\d+$"#, with: "", options: .regularExpression)
+        return localNaiveFormatter.date(from: withoutFraction) ?? ArchiveRepository.parseISODate(trimmed)
     }
 
     // MARK: - 导出
@@ -55,14 +74,15 @@ struct BackupService {
                              sourceType: e.sourceType, createdAt: Self.iso.string(from: e.createdAt))
             },
             documents: documents.map { d in
-                let cands = d.candidatesData.flatMap { try? JSONDecoder().decode([ParsedCandidate].self, from: $0) }
+                // 统一走容错只读快照：即使老单据残留已下线候选类型，也导出有效候选与准确重映射的核对下标，绝不丢核对状态
+                let snapshot = ArchiveRepository.decodeSnapshot(of: d)
                 return .init(id: d.id.uuidString, memberId: d.member?.id.uuidString, encounterId: d.encounter?.id.uuidString,
                       title: d.title, documentType: d.kindRaw, documentDate: Self.dateString(d.documentDate),
                       hospital: d.hospital, archiveFile: "originals/\(d.storedFileName)",
                       originalFilename: d.originalFileName, mimeType: d.mimeType, sha256: d.sha256,
                       ocrText: d.ocrText, ocrEngine: d.ocrEngine, isReady: d.isReady,
-                      candidates: cands,
-                      confirmedIndices: d.confirmedIndices, rejectedIndices: d.rejectedIndices,
+                      candidates: d.candidatesData == nil ? nil : snapshot.items,
+                      confirmedIndices: snapshot.confirmedIndices, rejectedIndices: snapshot.rejectedIndices,
                       createdAt: Self.iso.string(from: d.createdAt))
             },
             conditions: conditions.map {
@@ -83,7 +103,6 @@ struct BackupService {
                              referenceText: o.referenceText, hospitalOrLab: o.hospitalOrLab,
                              sourceSnippet: o.sourceSnippet, sourceType: o.sourceType, isConfirmed: o.isConfirmed)
             },
-            actionItems: [],
             expenses: expenses.map { x in
                 .init(id: x.id.uuidString, encounterId: x.encounter?.id.uuidString, documentId: x.document?.id.uuidString,
                       expenseDate: Self.dateString(x.expenseDate), totalAmountCents: x.totalCents,
@@ -426,7 +445,6 @@ struct BackupService {
             imported += 1
         }
 
-        // 电脑端旧备份可能带有 actionItems，iOS 已移除待办功能，解码兼容但直接忽略
         for dto in backup.expenses {
             let id = uuid(dto.id)
             guard !expIDs.contains(id) else { continue }

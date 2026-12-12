@@ -53,16 +53,13 @@ struct ExpensesView: View {
     }
     /// 包含归属当前成员就诊的费用,也包含尚未归入就诊但发票归属当前成员的费用
     private var items: [ExpenseRecord] {
-        var seen = Set<UUID>()
-        return (encounterExpenses + documentExpenses)
-            .filter { seen.insert($0.id).inserted }
+        ArchiveSummary.uniqueByID(encounterExpenses, documentExpenses, id: \.id)
             .sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
     }
     private var confirmedItems: [ExpenseRecord] { items.filter(\.isConfirmed) }
 
     private var availableYears: [Int] {
-        let years = Set(confirmedItems.compactMap { $0.expenseDate }.map { Calendar(identifier: .gregorian).component(.year, from: $0) })
-        return years.sorted(by: >)
+        ArchiveSummary.availableExpenseYears(confirmedItems)
     }
 
     private var filteredItems: [ExpenseRecord] {
@@ -74,10 +71,11 @@ struct ExpensesView: View {
         }
     }
 
-    private var sumTotal: Decimal { MoneyParser.sumCents(filteredItems.map(\.totalCents)) }
-    private var sumSelf: Decimal { MoneyParser.sumCents(filteredItems.map(\.selfPayCents)) }
-    private var sumIns: Decimal { MoneyParser.sumCents(filteredItems.map(\.insurancePaidCents)) }
-    private var sumReimb: Decimal { MoneyParser.sumCents(filteredItems.map(\.reimbursedCents)) }
+    private var totals: ArchiveSummary.ExpenseTotals { ArchiveSummary.expenseTotals(filteredItems) }
+    private var sumTotal: Decimal { totals.total }
+    private var sumSelf: Decimal { totals.selfPay }
+    private var sumIns: Decimal { totals.insurancePaid }
+    private var sumReimb: Decimal { totals.reimbursed }
 
     var body: some View {
         List {

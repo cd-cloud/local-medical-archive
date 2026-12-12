@@ -280,7 +280,7 @@ struct BackupAndShareTests {
         )
         let backup = PortableBackup(
             createdAt: "2026-11-28T00:00:00Z", source: "desktop", members: [], encounters: [],
-            documents: [dto], conditions: [], indicators: [], observations: [], actionItems: [], expenses: []
+            documents: [dto], conditions: [], indicators: [], observations: [], expenses: []
         )
         let jsonData = try JSONEncoder().encode(backup)
         let manifest = try JSONEncoder().encode(BackupManifest(

@@ -54,9 +54,9 @@ final class DocumentReviewViewModel {
     static func initialIndex(for docs: [MedicalDocument]) -> Int {
         docs.firstIndex(where: { !$0.isReady })
             ?? docs.firstIndex(where: { doc in
-                let list = (try? JSONDecoder().decode([ParsedCandidate].self, from: doc.candidatesData ?? Data())) ?? []
-                return list.indices.contains {
-                    !list[$0].isLegacyActionItem && !doc.confirmedIndices.contains($0) && !doc.rejectedIndices.contains($0)
+                let snapshot = ArchiveRepository.decodeSnapshot(of: doc)
+                return snapshot.items.indices.contains {
+                    !snapshot.confirmedIndices.contains($0) && !snapshot.rejectedIndices.contains($0)
                 }
             }) ?? 0
     }
@@ -65,21 +65,16 @@ final class DocumentReviewViewModel {
 
     var pendingIndices: [Int] {
         candidates.indices.filter {
-            !candidates[$0].isLegacyActionItem
-                && !currentDoc.confirmedIndices.contains($0) && !currentDoc.rejectedIndices.contains($0)
+            !currentDoc.confirmedIndices.contains($0) && !currentDoc.rejectedIndices.contains($0)
         }
     }
 
     var visibleCandidateIndices: [Int] {
-        candidates.indices.filter {
-            !candidates[$0].isLegacyActionItem && !currentDoc.rejectedIndices.contains($0)
-        }
+        candidates.indices.filter { !currentDoc.rejectedIndices.contains($0) }
     }
 
     var visibleRejectedIndices: [Int] {
-        currentDoc.rejectedIndices.filter {
-            candidates.indices.contains($0) && !candidates[$0].isLegacyActionItem
-        }
+        currentDoc.rejectedIndices.filter { candidates.indices.contains($0) }
     }
 
     /// 手动补录或刚新增的条目必须固定在显眼位置展开，绝不吞进「正常指标」折叠区
@@ -184,14 +179,12 @@ final class DocumentReviewViewModel {
     // MARK: - 候选读写
 
     func loadCandidates(context: ModelContext) {
-        let repo = ArchiveRepository(context: context)
-        let loaded = repo.candidates(of: currentDoc)
-        if loaded.contains(where: \.isLegacyActionItem), currentDoc.isReady,
-           (try? repo.saveCandidateDrafts(loaded, on: currentDoc)) != nil {
-            candidates = repo.candidates(of: currentDoc)
-        } else {
-            candidates = loaded
+        let snapshot = ArchiveRepository.decodeSnapshot(of: currentDoc)
+        // 仅在核对页显式加载时通过事务持久化修复旧数据，绝不在列表渲染或 init 期间修改模型
+        if snapshot.droppedInvalidEntries {
+            guard Persistence.update(context, { try snapshot.applyRepairIfNeeded(to: currentDoc) }) else { return }
         }
+        candidates = snapshot.items
         confirmError = nil
         newlyAddedIndex = nil
         showIgnored = false
@@ -214,7 +207,7 @@ final class DocumentReviewViewModel {
     }
 
     func addCandidate(of kind: CandidateKind, context: ModelContext) {
-        guard !kind.isLegacyActionItem, saveDrafts(context: context) else { return }
+        guard saveDrafts(context: context) else { return }
         let fresh: ParsedCandidate
         switch kind {
         case .documentType:
@@ -231,8 +224,6 @@ final class DocumentReviewViewModel {
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", amountYuan: "")
         case .conditionLink:
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "")
-        case .actionItem:
-            return
         }
         candidates.append(fresh)
         guard saveDrafts(context: context) else { return }

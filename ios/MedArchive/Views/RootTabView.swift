@@ -62,7 +62,7 @@ struct RootTabView: View {
                                 case .familyMembers: FamilyMembersSettingsView()
                                 case .privacyAlerts: PrivacyAndAlertsSettingsView()
                                 case .backupSettings:
-                                    if AppConfig.isLocalBackupEnabled || AppConfig.isDesktopBackupInteropEnabled {
+                                    if AppConfig.isLocalBackupEnabled {
                                         BackupSettingsView()
                                     }
                                 case .externalAIHandoffGuide: ExternalAIHandoffGuideView()

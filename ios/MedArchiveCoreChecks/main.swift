@@ -69,7 +69,7 @@ let portable = PortableBackup(createdAt:manifest.createdAt, source:"ios",
         archiveFile:"originals/secret.pdf", originalFilename:"secret.pdf", mimeType:"application/pdf",
         sha256:originalHash, ocrText:nil, ocrEngine:"none", isReady:false,
         confirmedIndices:[], rejectedIndices:[], createdAt:manifest.createdAt)],
-    conditions:[], indicators:[], observations:[], actionItems:[], expenses:[])
+    conditions:[], indicators:[], observations:[], expenses:[])
 let payload = try JSONEncoder().encode(portable)
 let archive = try BackupArchiveCodec.encode(payload: payload, originals:["originals/secret.pdf":secret], password:"回归-pw", manifest:manifest)
 let outside = try ZipArchive.read(data: archive)

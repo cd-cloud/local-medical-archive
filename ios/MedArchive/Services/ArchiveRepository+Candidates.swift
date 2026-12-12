@@ -1,34 +1,42 @@
 import Foundation
 import SwiftData
 
-extension CandidateKind {
-    /// 旧版待办候选（仅兼容历史单据与桌面备份解码；读写网关自动剥离，不再生成记录）
-    var isLegacyActionItem: Bool { self == .actionItem }
-}
+/// 候选只读快照：零副作用，绝不在 SwiftUI 渲染或 `init` 期间修改 `@Model`。
+/// 若历史数据含已下线/损坏条目，提供重映射后的确认/忽略下标，供读取判断、备份导出或显式事务修复使用。
+@MainActor
+struct DecodedCandidates {
+    let items: [ParsedCandidate]
+    let confirmedIndices: [Int]
+    let rejectedIndices: [Int]
+    let droppedInvalidEntries: Bool
 
-extension ParsedCandidate {
-    var isLegacyActionItem: Bool { kind.isLegacyActionItem }
+    func applyRepairIfNeeded(to doc: MedicalDocument) throws {
+        guard droppedInvalidEntries else { return }
+        doc.confirmedIndices = confirmedIndices
+        doc.rejectedIndices = rejectedIndices
+        doc.candidatesData = try JSONEncoder().encode(items)
+    }
 }
 
 extension ArchiveRepository {
     /// 保存新解析出的候选;若该单据此前已核对过,按内容指纹继承已确认与已忽略状态,
     /// 避免「重新识别」把人工驳回的错误项或已确认项重新丢回待核对。
     func saveCandidates(_ candidates: [ParsedCandidate], on doc: MedicalDocument) throws {
-        let sanitized = candidates.filter { !$0.isLegacyActionItem }
+        let snapshot = Self.decodeSnapshot(of: doc)
         try Persistence.transaction(context) {
-            let previous = self.candidates(of: doc)
-            if !previous.isEmpty && (!doc.confirmedIndices.isEmpty || !doc.rejectedIndices.isEmpty) {
-                let confirmedFPs = Set(doc.confirmedIndices.compactMap { i in
-                    previous.indices.contains(i) && !previous[i].isLegacyActionItem ? previous[i].fingerprint : nil
+            let previous = snapshot.items
+            if !previous.isEmpty && (!snapshot.confirmedIndices.isEmpty || !snapshot.rejectedIndices.isEmpty) {
+                let confirmedFPs = Set(snapshot.confirmedIndices.compactMap { i in
+                    previous.indices.contains(i) ? previous[i].fingerprint : nil
                 })
-                let rejectedFPs = Set(doc.rejectedIndices.compactMap { i in
+                let rejectedFPs = Set(snapshot.rejectedIndices.compactMap { i in
                     previous.indices.contains(i) ? previous[i].fingerprint : nil
                 })
                 var usedConfirmed = Set<String>()
                 var usedRejected = Set<String>()
                 var newConfirmed: [Int] = []
                 var newRejected: [Int] = []
-                for (idx, cand) in sanitized.enumerated() {
+                for (idx, cand) in candidates.enumerated() {
                     let fp = cand.fingerprint
                     if confirmedFPs.contains(fp) && !usedConfirmed.contains(fp) {
                         newConfirmed.append(idx)
@@ -44,48 +52,75 @@ extension ArchiveRepository {
                 doc.confirmedIndices = []
                 doc.rejectedIndices = []
             }
-            doc.candidatesData = try JSONEncoder().encode(sanitized)
+            doc.candidatesData = try JSONEncoder().encode(candidates)
         }
     }
 
-    /// 仅保存用户在界面上手动修改后的候选草稿,不改变已确认/已忽略语义；同步剥离旧版待办并重映射下标
+    /// 仅保存用户在界面上手动修改后的候选草稿,不改变已确认/已忽略语义（若旧数据含失效条目则在同一事务内重映射下标）
     func saveCandidateDrafts(_ candidates: [ParsedCandidate], on doc: MedicalDocument) throws {
+        let snapshot = Self.decodeSnapshot(of: doc)
         try Persistence.transaction(context) {
-            var sanitized: [ParsedCandidate] = []
-            var indexMap: [Int: Int] = [:]
-            for (idx, cand) in candidates.enumerated() where !cand.isLegacyActionItem {
-                indexMap[idx] = sanitized.count
-                sanitized.append(cand)
+            if snapshot.droppedInvalidEntries {
+                doc.confirmedIndices = snapshot.confirmedIndices
+                doc.rejectedIndices = snapshot.rejectedIndices
             }
-            if sanitized.count != candidates.count {
-                doc.confirmedIndices = doc.confirmedIndices.compactMap { indexMap[$0] }.sorted()
-                doc.rejectedIndices = doc.rejectedIndices.compactMap { indexMap[$0] }.sorted()
-            }
-            doc.candidatesData = try JSONEncoder().encode(sanitized)
+            doc.candidatesData = try JSONEncoder().encode(candidates)
         }
     }
 
     func isReviewComplete(_ doc: MedicalDocument) -> Bool {
-        let list = candidates(of: doc)
-        guard !list.isEmpty else { return doc.isReady }
-        return list.indices.allSatisfy {
-            list[$0].isLegacyActionItem || doc.confirmedIndices.contains($0) || doc.rejectedIndices.contains($0)
+        let snapshot = Self.decodeSnapshot(of: doc)
+        guard !snapshot.items.isEmpty else { return doc.isReady }
+        return snapshot.items.indices.allSatisfy {
+            snapshot.confirmedIndices.contains($0) || snapshot.rejectedIndices.contains($0)
         }
     }
 
     func candidates(of doc: MedicalDocument) -> [ParsedCandidate] {
-        guard let data = doc.candidatesData else { return [] }
-        return (try? JSONDecoder().decode([ParsedCandidate].self, from: data)) ?? []
+        Self.decodeSnapshot(of: doc).items
+    }
+
+    /// 纯解码：常规走高速 `JSONDecoder`；若历史数据残留已下线的候选类型（如旧版 action_item）导致整包解码失败，
+    /// 逐条容错解码并计算下标映射，不修改任何模型属性。
+    static func decodeSnapshot(of doc: MedicalDocument) -> DecodedCandidates {
+        let rawConfirmed = doc.confirmedIndices
+        let rawRejected = doc.rejectedIndices
+        guard let data = doc.candidatesData else {
+            return DecodedCandidates(items: [], confirmedIndices: rawConfirmed, rejectedIndices: rawRejected, droppedInvalidEntries: false)
+        }
+        if let direct = try? JSONDecoder().decode([ParsedCandidate].self, from: data) {
+            return DecodedCandidates(items: direct, confirmedIndices: rawConfirmed, rejectedIndices: rawRejected, droppedInvalidEntries: false)
+        }
+        guard let rawArray = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
+            return DecodedCandidates(items: [], confirmedIndices: rawConfirmed, rejectedIndices: rawRejected, droppedInvalidEntries: false)
+        }
+        var valid: [ParsedCandidate] = []
+        var indexMap: [Int: Int] = [:]
+        for (oldIdx, item) in rawArray.enumerated() {
+            guard let dict = item as? [String: Any],
+                  let itemData = try? JSONSerialization.data(withJSONObject: dict),
+                  let cand = try? JSONDecoder().decode(ParsedCandidate.self, from: itemData) else { continue }
+            indexMap[oldIdx] = valid.count
+            valid.append(cand)
+        }
+        return DecodedCandidates(
+            items: valid,
+            confirmedIndices: rawConfirmed.compactMap { indexMap[$0] }.sorted(),
+            rejectedIndices: rawRejected.compactMap { indexMap[$0] }.sorted(),
+            droppedInvalidEntries: valid.count != rawArray.count
+        )
     }
 
     func confirmCandidate(on doc: MedicalDocument, at index: Int, override updated: ParsedCandidate? = nil) throws {
-        let list = candidates(of: doc)
+        let snapshot = Self.decodeSnapshot(of: doc)
+        let list = snapshot.items
         guard list.indices.contains(index) else { return }
-        if doc.confirmedIndices.contains(index) || doc.rejectedIndices.contains(index) { return }
+        if snapshot.confirmedIndices.contains(index) || snapshot.rejectedIndices.contains(index) { return }
         let docID = doc.id
         var workingList = list
         if let updated { workingList[index] = updated }
         try Persistence.transaction(context) {
+            try snapshot.applyRepairIfNeeded(to: doc)
             var docObs = try observations(forDocumentID: docID)
             var docExp = try expenses(forDocumentID: docID)
             var docMeds = try medications(forDocumentID: docID)
@@ -100,17 +135,19 @@ extension ArchiveRepository {
     /// 单项输入校验错误不影响其余有效项；数据库层异常则整体回滚，绝不留下半确认脏状态。
     @discardableResult
     func confirmAll(on doc: MedicalDocument, overrides: [Int: ParsedCandidate] = [:]) -> [Int: String] {
-        let list = candidates(of: doc)
+        let snapshot = Self.decodeSnapshot(of: doc)
+        let list = snapshot.items
         var errors: [Int: String] = [:]
         // 单据类型/日期/医院优先确认（手动补录的日期可能排在列表末尾），确保随后创建的记录直接继承正确元数据
-        let pending = list.indices.filter { !doc.confirmedIndices.contains($0) && !doc.rejectedIndices.contains($0) }
+        let pending = list.indices.filter {
+            !snapshot.confirmedIndices.contains($0) && !snapshot.rejectedIndices.contains($0)
+        }
         let metadataOrder: [CandidateKind] = [.documentType, .date, .hospital]
         let ordered = pending.sorted { lhs, rhs in
             let l = metadataOrder.firstIndex(of: list[lhs].kind) ?? metadataOrder.count
             let r = metadataOrder.firstIndex(of: list[rhs].kind) ?? metadataOrder.count
             return l == r ? lhs < rhs : l < r
         }
-        guard !ordered.isEmpty else { return errors }
         let docID = doc.id
         var workingList = list
         for (idx, override) in overrides where workingList.indices.contains(idx) {
@@ -118,6 +155,12 @@ extension ArchiveRepository {
         }
         do {
             try Persistence.transaction(context) {
+                if snapshot.droppedInvalidEntries {
+                    try snapshot.applyRepairIfNeeded(to: doc)
+                    if ordered.isEmpty { return }
+                } else if ordered.isEmpty {
+                    return
+                }
                 if !overrides.isEmpty {
                     doc.candidatesData = try JSONEncoder().encode(workingList)
                 }
@@ -125,10 +168,6 @@ extension ArchiveRepository {
                 var docExp = try expenses(forDocumentID: docID)
                 var docMeds = try medications(forDocumentID: docID)
                 for idx in ordered {
-                    if workingList[idx].isLegacyActionItem {
-                        doc.rejectedIndices.append(idx)
-                        continue
-                    }
                     do {
                         try applyCandidate(
                             on: doc, list: workingList, index: idx, override: overrides[idx],
@@ -160,7 +199,6 @@ extension ArchiveRepository {
         medications docMeds: inout [MedicationRecord]
     ) throws {
         let cand = updated ?? list[index]
-        if cand.isLegacyActionItem { return }
 
         switch cand.kind {
         case .documentType:
@@ -264,8 +302,6 @@ extension ArchiveRepository {
             if let encID = doc.encounter?.id, !tag.encounterIDs.contains(encID) {
                 tag.encounterIDs.append(encID)
             }
-        case .actionItem:
-            return
         case .medication:
             guard let member = doc.member else { throw RepositoryError.memberRequired }
             let name = (cand.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -55,6 +55,10 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
       drifted=1
     fi
   done
+  if ! cmp -s "$ROOT/shared/parser_cases.json" "$ROOT/ios/MedArchiveTests/Fixtures/parser_cases.json"; then
+    echo "DRIFT: ios/MedArchiveTests/Fixtures/parser_cases.json 与 shared/parser_cases.json 不一致" >&2
+    drifted=1
+  fi
   if ! cmp -s "$TMP/IndicatorCatalogFallback.swift" "$ROOT/ios/MedArchive/Services/IndicatorCatalogFallback.swift"; then
     echo "DRIFT: ios/MedArchive/Services/IndicatorCatalogFallback.swift 与 shared/indicators.json 不一致" >&2
     drifted=1
@@ -63,11 +67,13 @@ if [[ "$CHECK_ONLY" == "1" ]]; then
     echo "请运行 bash scripts/sync_shared_resources.sh 同步共享资源" >&2
     exit 1
   fi
-  echo "shared/ 与 iOS 资源及兜底词典完全一致"
+  echo "shared/ 与 iOS 资源、测试契约夹具及兜底词典完全一致"
 else
   for name in rules.json indicators.json ai_extraction_prompt.json; do
     cp "$ROOT/shared/$name" "$ROOT/ios/MedArchive/Resources/$name"
   done
+  mkdir -p "$ROOT/ios/MedArchiveTests/Fixtures"
+  cp "$ROOT/shared/parser_cases.json" "$ROOT/ios/MedArchiveTests/Fixtures/parser_cases.json"
   generate_fallback "$ROOT/shared/indicators.json" "$ROOT/ios/MedArchive/Services/IndicatorCatalogFallback.swift"
-  echo "已同步 shared/ -> ios/MedArchive/Resources 并重新生成 IndicatorCatalogFallback.swift"
+  echo "已同步 shared/ -> ios Resources & Test Fixtures，并重新生成 IndicatorCatalogFallback.swift"
 fi

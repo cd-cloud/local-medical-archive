@@ -2,7 +2,6 @@ import AVFoundation
 import SwiftData
 import SwiftUI
 import UIKit
-import UserNotifications
 
 /// 首个固化版本基线（v0.2.26 起）：后续模型变更请新增 SchemaV2+ 并在 MigrationPlan 中追加迁移阶段。
 enum MedArchiveSchemaV1: VersionedSchema {
@@ -111,14 +110,6 @@ struct MedArchiveApp: App {
         }
     }
 
-    /// 旧版（≤ v0.2.22）曾注册 todo-* 待办本地通知；待办功能下线后一次性清空，避免老用户收到无法查看或关闭的幽灵提醒。
-    private static func cleanupLegacyTodoNotificationsIfNeeded() {
-        let key = "lma_legacy_todo_notifications_cleared_v1"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
-        UserDefaults.standard.set(true, forKey: key)
-    }
-
     var body: some Scene {
         WindowGroup {
             RootTabView()
@@ -127,7 +118,6 @@ struct MedArchiveApp: App {
                 .environment(appState)
                 .tint(AppTheme.primary)
                 .task { @MainActor in
-                    Self.cleanupLegacyTodoNotificationsIfNeeded()
                     Persistence.update(container.mainContext) { try ArchiveRepository(context: container.mainContext).ensureSeedIndicators() }
                     Self.applyDatabaseFileProtection()
                     if !lockService.isLocked {
@@ -160,7 +150,7 @@ struct MedArchiveApp: App {
                     }
                 }
                 .onOpenURL { url in
-                    guard AppConfig.isLocalBackupEnabled || AppConfig.isDesktopBackupInteropEnabled else { return }
+                    guard AppConfig.isLocalBackupEnabled else { return }
                     appState.pendingBackupURL = url
                 }
                 .onChange(of: scenePhase) { _, newPhase in

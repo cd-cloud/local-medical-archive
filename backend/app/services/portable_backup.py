@@ -70,7 +70,12 @@ def _parse_dt(raw: str | None) -> datetime | None:
     if not raw:
         return None
     try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00")).replace(tzinfo=None)
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            # 医疗记录时间戳代表患者本地就诊时间：带时区偏移的时间戳先换算回本机时区再存为本地 naive datetime，
+            # 避免将中国时区 2026-11-20 00:00+08:00（UTC 2026-11-19T16:00Z）误截为 11-19。
+            return parsed.astimezone().replace(tzinfo=None)
+        return parsed
     except ValueError:
         return None
 
@@ -472,6 +477,21 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
     member_map = {m.id: m for m in db.query(FamilyMember).all()}
     member_by_name = {m.display_name.strip().lower(): m for m in member_map.values()}
     enc_map = {e.id: e for e in db.query(Encounter).all()}
+
+    def _enc_content_key(member_id: str | None, date_val, hospital: str | None, dept: str | None) -> tuple | None:
+        h = (hospital or "").strip().lower()
+        d = (dept or "").strip().lower()
+        day = _date(date_val)
+        if not member_id or not h or not day:
+            return None
+        return (member_id, day, h, d)
+
+    enc_by_content: dict[tuple, Encounter] = {}
+    for enc in enc_map.values():
+        key = _enc_content_key(enc.member_id, enc.encounter_date, enc.hospital, enc.department)
+        if key is not None and key not in enc_by_content:
+            enc_by_content[key] = enc
+
     doc_map = {d.id: d for d in db.query(DocumentRef).all()}
     doc_by_hash = {d.sha256: d for d in doc_map.values() if d.sha256}
     ind_map = {i.id: i for i in db.query(Indicator).all()}
@@ -485,16 +505,23 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
     todo_ids = {t.id for t in todo_rows}
     exp_ids = {x.id for x in exp_rows}
     med_ids = {m.id for m in med_rows}
+    # 指纹纳入映射后的单据 ID、就诊 ID、单位与费用构成：同日不同单据/不同看病的真实记录各自保留，与 iOS 口径一致
     obs_fp = {
-        (o.member_id, o.indicator_id, o.value_numeric, o.value_text, _date(o.observed_at))
+        (o.member_id, o.indicator_id, o.value_numeric, o.value_text, o.unit or "", _date(o.observed_at), o.document_id or "", o.encounter_id or "")
         for o in obs_rows
     }
     todo_fp = {(t.member_id, t.title.strip(), _date(t.due_at)) for t in todo_rows}
-    exp_fp = {(x.encounter_id, x.total_amount_cents, _date(x.expense_date)) for x in exp_rows}
+    exp_fp = {
+        (x.encounter_id or "", x.document_id or "", x.total_amount_cents if x.total_amount_cents is not None else -1,
+         x.self_pay_amount_cents if x.self_pay_amount_cents is not None else -1,
+         x.insurance_paid_amount_cents if x.insurance_paid_amount_cents is not None else -1, _date(x.expense_date) or "")
+        for x in exp_rows
+    }
     med_fp = {
-        (m.member_id, m.drug_name.strip(), m.dosage or "", m.frequency or "", _date(m.start_date))
+        (m.member_id, m.drug_name.strip(), m.dosage or "", m.frequency or "", _date(m.start_date) or "", m.document_id or "", m.encounter_id or "")
         for m in med_rows
     }
+    valid_reimbursement_statuses = {"not_submitted", "processing", "reimbursed", "partial", "not_required"}
 
     def _mid(raw: str | None) -> str | None:
         m = member_map.get(raw) if raw else None
@@ -555,17 +582,27 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
     for dto in backup.get("encounters", []):
         mapped_mid = _mid(dto.get("memberId"))
         if dto["id"] not in enc_map and mapped_mid is not None:
-            e = Encounter(
-                id=dto["id"], member_id=mapped_mid,
-                encounter_date=_parse_dt(dto.get("encounterDate")),
-                hospital=dto.get("hospital"), department=dto.get("department"),
-                encounter_type=dto.get("encounterType") or "outpatient",
-                diagnosis_text=dto.get("diagnosisText"), summary_text=dto.get("summaryText"),
-                source_type=dto.get("sourceType") or "manual",
-            )
-            db.add(e)
-            db.flush()
-            enc_map[e.id] = e
+            parsed_date = _parse_dt(dto.get("encounterDate"))
+            content_key = _enc_content_key(mapped_mid, parsed_date, dto.get("hospital"), dto.get("department"))
+            existing_enc = enc_by_content.pop(content_key, None) if content_key is not None else None
+            if existing_enc is not None:
+                if not existing_enc.diagnosis_text and dto.get("diagnosisText"):
+                    existing_enc.diagnosis_text = dto["diagnosisText"]
+                if not existing_enc.summary_text and dto.get("summaryText"):
+                    existing_enc.summary_text = dto["summaryText"]
+                enc_map[dto["id"]] = existing_enc
+            else:
+                e = Encounter(
+                    id=dto["id"], member_id=mapped_mid,
+                    encounter_date=parsed_date,
+                    hospital=dto.get("hospital"), department=dto.get("department"),
+                    encounter_type=dto.get("encounterType") or "outpatient",
+                    diagnosis_text=dto.get("diagnosisText"), summary_text=dto.get("summaryText"),
+                    source_type=dto.get("sourceType") or "manual",
+                )
+                db.add(e)
+                db.flush()
+                enc_map[e.id] = e
 
     imported_docs = 0
     for dto in backup.get("documents", []):
@@ -575,10 +612,18 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         sha = dto.get("sha256") or ""
         if sha and sha in doc_by_hash:
             existing_doc = doc_by_hash[sha]
+            target_mid = _mid(dto.get("memberId"))
+            if existing_doc.member_id is None and target_mid is not None:
+                existing_doc.member_id = target_mid
+            # 单一原件库按成员隔离：已有单据属于其他成员时，不错挂到当前成员看病或记录下
+            if existing_doc.member_id is not None and target_mid is not None and existing_doc.member_id != target_mid:
+                continue
             if existing_doc.encounter_id is None:
-                existing_doc.encounter_id = _eid(dto.get("encounterId"))
-            if existing_doc.member_id is None:
-                existing_doc.member_id = _mid(dto.get("memberId"))
+                mapped_eid = _eid(dto.get("encounterId"))
+                if mapped_eid is not None:
+                    enc = enc_map.get(mapped_eid)
+                    if enc is not None and enc.member_id == existing_doc.member_id:
+                        existing_doc.encounter_id = mapped_eid
             doc_map[did] = existing_doc
             continue
         rel = dto.get("archiveFile") or ""
@@ -676,13 +721,15 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         if dto["id"] in obs_ids or mapped_mid is None or ind is None:
             continue
         observed = _parse_dt(dto.get("observedAt")) or datetime.now()
-        fp = (mapped_mid, ind.id, dto.get("valueNumeric"), dto.get("valueText"), _date(observed))
+        mapped_did = _did(dto.get("documentId"))
+        mapped_eid = _eid(dto.get("encounterId"))
+        fp = (mapped_mid, ind.id, dto.get("valueNumeric"), dto.get("valueText"), dto.get("unit") or "", _date(observed), mapped_did or "", mapped_eid or "")
         if fp in obs_fp:
             continue
         obs_fp.add(fp)
         db.add(Observation(
-            id=dto["id"], member_id=mapped_mid, encounter_id=_eid(dto.get("encounterId")),
-            indicator_id=ind.id, document_id=_did(dto.get("documentId")),
+            id=dto["id"], member_id=mapped_mid, encounter_id=mapped_eid,
+            indicator_id=ind.id, document_id=mapped_did,
             observed_at=observed,
             value_numeric=dto.get("valueNumeric"), value_text=dto.get("valueText"),
             unit=dto.get("unit"), reference_low=dto.get("referenceLow"),
@@ -718,19 +765,27 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         if dto["id"] in exp_ids:
             continue
         mapped_eid = _eid(dto.get("encounterId"))
+        mapped_did = _did(dto.get("documentId"))
         exp_date = _parse_dt(dto.get("expenseDate"))
-        fp = (mapped_eid, dto.get("totalAmountCents"), _date(exp_date))
-        if mapped_eid is not None and fp in exp_fp:
+        fp = (
+            mapped_eid or "", mapped_did or "",
+            dto["totalAmountCents"] if dto.get("totalAmountCents") is not None else -1,
+            dto["selfPayAmountCents"] if dto.get("selfPayAmountCents") is not None else -1,
+            dto["insurancePaidAmountCents"] if dto.get("insurancePaidAmountCents") is not None else -1,
+            _date(exp_date) or "",
+        )
+        if fp in exp_fp:
             continue
         exp_fp.add(fp)
+        raw_status = dto.get("reimbursementStatus")
         db.add(Expense(
-            id=dto["id"], encounter_id=mapped_eid, document_id=_did(dto.get("documentId")),
+            id=dto["id"], encounter_id=mapped_eid, document_id=mapped_did,
             expense_date=exp_date,
             total_amount_cents=dto.get("totalAmountCents"),
             self_pay_amount_cents=dto.get("selfPayAmountCents"),
             insurance_paid_amount_cents=dto.get("insurancePaidAmountCents"),
             reimbursed_amount_cents=dto.get("reimbursedAmountCents"),
-            reimbursement_status=dto.get("reimbursementStatus") or "not_submitted",
+            reimbursement_status=raw_status if raw_status in valid_reimbursement_statuses else "not_required",
             notes=dto.get("notes"), source_type=dto.get("sourceType") or "ios_import",
             is_confirmed=dto.get("isConfirmed", True),
         ))
@@ -753,7 +808,7 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         dosage = (dto.get("dosage") or "").strip() or None
         frequency = (dto.get("frequency") or "").strip() or None
         start = _parse_dt(dto.get("startDate"))
-        fp = (mapped_mid, name, dosage or "", frequency or "", _date(start))
+        fp = (mapped_mid, name, dosage or "", frequency or "", _date(start) or "", mapped_did or "", mapped_eid or "")
         if fp in med_fp:
             continue
         med_fp.add(fp)

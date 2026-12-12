@@ -7,7 +7,6 @@ enum CandidateKind: String, Codable, Sendable {
     case observation
     case expense
     case conditionLink = "condition_link"
-    case actionItem = "action_item"
     case medication
 }
 
@@ -35,8 +34,6 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
     var selfPayYuan: String?
     var insurancePaidYuan: String?
 
-    var actionType: String?
-
     var dosage: String?
     var frequency: String?
     var durationText: String?
@@ -48,7 +45,7 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
          valueNumeric: Double? = nil, valueText: String? = nil, unit: String? = nil,
          referenceLow: Double? = nil, referenceHigh: Double? = nil, referenceText: String? = nil,
          loinc: String? = nil, flag: String? = nil, amountYuan: String? = nil,
-         selfPayYuan: String? = nil, insurancePaidYuan: String? = nil, actionType: String? = nil,
+         selfPayYuan: String? = nil, insurancePaidYuan: String? = nil,
          dosage: String? = nil, frequency: String? = nil, durationText: String? = nil,
          snippet: String? = nil) {
         self.id = id
@@ -70,7 +67,6 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
         self.amountYuan = amountYuan
         self.selfPayYuan = selfPayYuan
         self.insurancePaidYuan = insurancePaidYuan
-        self.actionType = actionType
         self.dosage = dosage
         self.frequency = frequency
         self.durationText = durationText
@@ -98,7 +94,6 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
         amountYuan = try c.decodeIfPresent(String.self, forKey: .amountYuan)
         selfPayYuan = try c.decodeIfPresent(String.self, forKey: .selfPayYuan)
         insurancePaidYuan = try c.decodeIfPresent(String.self, forKey: .insurancePaidYuan)
-        actionType = try c.decodeIfPresent(String.self, forKey: .actionType)
         dosage = try c.decodeIfPresent(String.self, forKey: .dosage)
         frequency = try c.decodeIfPresent(String.self, forKey: .frequency)
         durationText = try c.decodeIfPresent(String.self, forKey: .durationText)
@@ -135,9 +130,6 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
             return s
         case .conditionLink:
             return name ?? ""
-        case .actionItem:
-            let due = dateString.map { "（\($0)）" } ?? ""
-            return "\(name ?? "待办")\(due)"
         case .medication:
             let details = [dosage, frequency, durationText].compactMap { s in
                 guard let s, !s.isEmpty else { return nil }
@@ -159,7 +151,6 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
         case .expense:
             return "exp:\(amountYuan ?? "")|\(selfPayYuan ?? "")|\(insurancePaidYuan ?? "")"
         case .conditionLink: return "cond:\(name ?? "")"
-        case .actionItem: return "todo:\(name ?? "")|\(dateString ?? "")"
         case .medication: return "med:\(name ?? "")|\(dosage ?? "")|\(frequency ?? "")|\(durationText ?? "")"
         }
     }

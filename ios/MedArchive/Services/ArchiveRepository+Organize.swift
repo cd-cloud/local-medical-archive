@@ -108,10 +108,30 @@ extension ArchiveRepository {
     }
 
     func summarizeBatch(_ docs: [MedicalDocument]) -> BatchSummary {
-        Self.summarizeBatch(docs, candidatesOf: { candidates(of: $0) })
+        let snapshots = docs.map { Self.decodeSnapshot(of: $0) }
+        return Self.summarizeBatch(docs: docs, confirmedDiagnoses: {
+            docs.indices.flatMap { i in
+                let s = snapshots[i]
+                return s.confirmedIndices.compactMap { idx -> String? in
+                    guard s.items.indices.contains(idx), s.items[idx].kind == .conditionLink else { return nil }
+                    return s.items[idx].name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                }
+            }
+        }())
     }
 
     static func summarizeBatch(_ docs: [MedicalDocument], candidatesOf: (MedicalDocument) -> [ParsedCandidate]) -> BatchSummary {
+        let diagnoses = docs.flatMap { doc in
+            let list = candidatesOf(doc)
+            return doc.confirmedIndices.compactMap { idx -> String? in
+                guard list.indices.contains(idx), list[idx].kind == .conditionLink else { return nil }
+                return list[idx].name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            }
+        }
+        return summarizeBatch(docs: docs, confirmedDiagnoses: diagnoses)
+    }
+
+    private static func summarizeBatch(docs: [MedicalDocument], confirmedDiagnoses rawDiagnoses: [String]) -> BatchSummary {
         let dateStrs = docs.compactMap { $0.documentDate?.medicalDateString }
         let hospitals = docs.compactMap { $0.hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
         func majority(_ values: [String]) -> String? {
@@ -124,16 +144,8 @@ extension ArchiveRepository {
             }?.element
         }
         var diag: [String] = []
-        for doc in docs {
-            let list = candidatesOf(doc)
-            for idx in doc.confirmedIndices where list.indices.contains(idx) {
-                let cand = list[idx]
-                if cand.kind == .conditionLink,
-                   let name = cand.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                   !diag.contains(name) {
-                    diag.append(name)
-                }
-            }
+        for name in rawDiagnoses where !diag.contains(name) {
+            diag.append(name)
         }
         return BatchSummary(
             date: majority(dateStrs).flatMap(Self.parseISODate),
@@ -147,9 +159,9 @@ extension ArchiveRepository {
     func confirmedDiagnoses(in docs: [MedicalDocument]) -> [String] {
         var names: [String] = []
         for doc in docs {
-            let list = candidates(of: doc)
-            for idx in doc.confirmedIndices where list.indices.contains(idx) {
-                let cand = list[idx]
+            let snapshot = Self.decodeSnapshot(of: doc)
+            for idx in snapshot.confirmedIndices where snapshot.items.indices.contains(idx) {
+                let cand = snapshot.items[idx]
                 if cand.kind == .conditionLink,
                    let name = cand.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                    !names.contains(name) {
@@ -303,7 +315,9 @@ extension ArchiveRepository {
 
     /// 单独修改某一张单据的日期、医院或类型：同步更新候选快照，并联动仍沿用该单据原日期/医院的指标、费用与用药
     func updateDocumentMetadata(_ doc: MedicalDocument, date: Date?, hospital: String?, kind: DocumentKind?) throws {
+        let snapshot = Self.decodeSnapshot(of: doc)
         try Persistence.transaction(context) {
+            try snapshot.applyRepairIfNeeded(to: doc)
             let previousDate = doc.documentDate
             let previousHospital = doc.hospital
             let previousEffectiveDate = previousDate ?? doc.createdAt
@@ -315,7 +329,7 @@ extension ArchiveRepository {
             Self.refreshAutoTitleIfGeneric(doc)
 
             // 同步候选中的日期/医院/类型，避免下次打开核对页仍显示旧的误读内容
-            var list = candidates(of: doc)
+            var list = snapshot.items
             for idx in list.indices {
                 switch list[idx].kind {
                 case .date:

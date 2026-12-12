@@ -1,0 +1,68 @@
+{
+  "version": "1.0",
+  "description": "跨端（Swift MedicalTextParser / Python RuleBasedMedicalAnalysisAdapter）共享解析契约样本：两端必须产出一致的核心字段与异常判定。",
+  "cases": [
+    {
+      "id": "biochem_numeric_and_inequality",
+      "text": "北京大学第三医院 检验报告单\n报告日期：2026-11-20\n空腹血糖 6.80 ↑ mmol/L 3.9-6.1\nLDL-C 3.85 mmol/L <3.4\n降钙素原 <0.02 ng/mL <0.5\n肌酐 68.5 umol/L 41-81\n",
+      "expected_document_type": "lab_report",
+      "expected_date": "2026-11-20",
+      "expected_hospital": "北京大学第三医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "空腹血糖", "value_numeric": 6.8, "value_text": null, "unit": "mmol/L", "reference_low": 3.9, "reference_high": 6.1, "is_abnormal": true},
+        {"name": "低密度脂蛋白胆固醇", "value_numeric": 3.85, "value_text": null, "unit": "mmol/L", "reference_low": null, "reference_high": 3.4, "is_abnormal": true},
+        {"name": "降钙素原", "value_numeric": 0.02, "value_text": "<0.02", "unit": "ng/mL", "reference_low": null, "reference_high": 0.5, "is_abnormal": false},
+        {"name": "肌酐", "value_numeric": 68.5, "value_text": null, "unit": "umol/L", "reference_low": 41.0, "reference_high": 81.0, "is_abnormal": false}
+      ]
+    },
+    {
+      "id": "qualitative_symbols_and_pathogens",
+      "text": "某市第一医院 检验报告单\n检验日期：2026-12-05\n尿蛋白 ++ 阴性\n尿潜血 (-) 阴性\n尿白细胞 1+ 阴性\nHPV 检出 未检出\nHPV-16 阳性(+)\nHBsAg 阴性 (-)\n",
+      "expected_document_type": "lab_report",
+      "expected_date": "2026-12-05",
+      "expected_hospital": "某市第一医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "尿蛋白", "value_numeric": null, "value_text": "++", "unit": null, "reference_low": null, "reference_high": null, "is_abnormal": true},
+        {"name": "尿潜血", "value_numeric": null, "value_text": "(-)", "unit": null, "reference_low": null, "reference_high": null, "is_abnormal": false},
+        {"name": "尿白细胞", "value_numeric": null, "value_text": "1+", "unit": null, "reference_low": null, "reference_high": null, "is_abnormal": true},
+        {"name": "HPV", "value_numeric": null, "value_text": "检出", "unit": null, "reference_low": null, "reference_high": null, "is_abnormal": true},
+        {"name": "HPV-16", "value_numeric": null, "value_text": "阳性(+)", "unit": null, "reference_low": null, "reference_high": null, "is_abnormal": true},
+        {"name": "乙肝表面抗原", "value_numeric": null, "value_text": "阴性", "unit": null, "reference_low": null, "reference_high": null, "is_abnormal": false}
+      ]
+    },
+    {
+      "id": "invoice_amounts_and_date",
+      "text": "北京协和医院(东院) 医疗住院收费电子票据\n开票日期:2026-11-25\n金额合计(小写) ¥12,480.50 元\n医保统筹基金支付:9,200.00 元\n个人现金支付:3,280.50 元\n",
+      "expected_document_type": "invoice",
+      "expected_date": "2026-11-25",
+      "expected_hospital": "北京协和医院(东院)",
+      "expected_expense": {"total_yuan": "12480.50", "self_pay_yuan": "3280.50", "insurance_paid_yuan": "9200.00"},
+      "expected_conditions": [],
+      "expected_observations": []
+    },
+    {
+      "id": "guidance_priority_over_body_keywords",
+      "text": "某市人民医院 超声检查导引单\n检查日期：2026-12-05\n检查项目：甲状腺彩超、腹部B超\n1. 检查前需空腹8小时以上，禁食禁水。\n",
+      "expected_document_type": "guidance",
+      "expected_date": "2026-12-05",
+      "expected_hospital": "某市人民医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": []
+    },
+    {
+      "id": "birth_date_excluded_and_diagnosis_decimal_kept",
+      "text": "某市第一医院 超声检查报告\n出生日期:2018-05-01\n检查日期:2026-11-01\n超声提示：1. 甲状腺右叶结节1.2cm；2. 轻度脂肪肝。\n",
+      "expected_document_type": "imaging_report",
+      "expected_date": "2026-11-01",
+      "expected_hospital": "某市第一医院",
+      "expected_expense": null,
+      "expected_conditions": ["甲状腺右叶结节1.2cm", "轻度脂肪肝"],
+      "expected_observations": []
+    }
+  ]
+}

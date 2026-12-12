@@ -77,13 +77,68 @@ _SINGLE_CHAR_UNITS = {"s", "%"}
 # 血压专用正则(如 血压: 138/86 mmHg 或 BP 138/86mmHg)
 _BP_RE = re.compile(r"(?:血压|BP)\s*[:：]?\s*(\d{2,3})\s*/\s*(\d{2,3})\s*(?:mmHg)?", re.I)
 
-# 定性/文本检验结果行(尿常规、乙肝五项、病原体、便常规等)
+# 定性/文本检验结果行(尿常规、乙肝五项、病原体、便常规等；第一分支排除把「检出/未检出/阴性」误当中文名，第三分支支持 HPV/HBsAg 等纯英文缩写)
 _QUAL_OBS_RE = re.compile(
-    r"(?P<name>[A-Za-z][A-Za-z0-9\-]{1,10}\s+[一-龥]{2,14}|[一-龥][一-龥A-Za-z0-9\-()（）]{1,16}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?)\s*[:：]?\s+"
+    r"(?P<name>[A-Za-z][A-Za-z0-9\-]{1,10}\s+(?!(?:未检出|检出|阴性|阳性|弱阳性|可疑阳性|正常|异常|微量|少许)(?:\s|$|[（(]))[一-龥]{2,14}"
+    r"|[一-龥][一-龥A-Za-z0-9\-()（）]{1,16}(?:\s*[A-Za-z][A-Za-z0-9\-]{1,8})?"
+    r"|[A-Za-z][A-Za-z0-9\-]{1,15})\s*[:：]?\s+"
     r"(?P<val>阴性(?:\(\-\))?|阳性(?:\(\+\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\-]{1,4}|\(\-\)|\(\+\)|\+\-|[1-4]\+)"
     r"(?=\s|$)"
     r"(?:\s+(?P<ref>阴性(?:\(\-\))?|正常|未检出|\(-\)))?"
 )
+_PATHOGEN_PREFIXES = ("HPV", "HIV", "HBV", "HCV", "TPPA", "TRUST", "RPR", "TP", "TCT", "HSV", "EBV", "CMV", "MP", "CP", "NG", "UU", "MH", "TB", "T-SPOT", "COVID", "SARS")
+_CHINESE_QUAL_VALUES = {"阴性", "阴性(-)", "阳性", "阳性(+)", "弱阳性", "可疑阳性", "未检出", "检出"}
+_POSITIVE_SYMBOL_RE = re.compile(r"^(?:\([+＋]{1,4}\)|（[+＋]{1,4}）|[+＋]{1,4}|[1-4][+＋]|[+＋][-－]|±)$")
+_NORMAL_TEXT_PHRASES = ("未见明显异常", "未见异常", "无明显异常", "无异常", "正常", "阴性", "未检出", "未见阳性")
+
+
+def _matches_pathogen_abbrev(raw_name: str) -> bool:
+    upper = raw_name.upper()
+    for prefix in _PATHOGEN_PREFIXES:
+        if upper == prefix or upper.startswith(prefix + "-") or upper.startswith(prefix + "_"):
+            return True
+        rest = upper[len(prefix):]
+        if upper.startswith(prefix) and rest and rest.isdigit():
+            return True
+    return False
+
+
+def is_abnormal_text(raw: str | None) -> bool:
+    """与 iOS ObservationAbnormality.isAbnormalText 完全同口径的定性异常判定。"""
+    if not raw or not raw.strip():
+        return False
+    for clause_raw in re.split(r"[，,；;。\n]", raw.strip()):
+        clause = clause_raw.strip()
+        if not clause:
+            continue
+        for phrase in _NORMAL_TEXT_PHRASES:
+            clause = clause.replace(phrase, "")
+        clause = clause.strip()
+        if not clause:
+            continue
+        if any(k in clause for k in ("阳性", "异常", "检出", "偏高", "偏低", "增高", "降低")):
+            return True
+        if _POSITIVE_SYMBOL_RE.match(clause):
+            return True
+    return False
+
+
+def observation_flag(
+    value_numeric: float | None,
+    value_text: str | None,
+    reference_low: float | None = None,
+    reference_high: float | None = None,
+    explicit_flag: str | None = None,
+) -> str | None:
+    if explicit_flag in ("↑", "↓"):
+        return explicit_flag
+    if value_numeric is not None:
+        if reference_high is not None and value_numeric > reference_high:
+            return "↑"
+        if reference_low is not None and value_numeric < reference_low:
+            return "↓"
+        return None
+    return "!" if is_abnormal_text(value_text) else None
 
 # 诊断 / 影像印象 / 超声提示 / 体检结论
 _DIAGNOSIS_RE = re.compile(
@@ -665,7 +720,11 @@ class RuleBasedMedicalAnalysisAdapter:
                 ref = (qm.group("ref") or "").strip() or None
                 if name in _NOISE_NAMES or name.lower() in _VITAL_NAMES or is_noise_lab_name(name):
                     continue
-                seed = match_indicator_seed(None, name)
+                has_han = re.search(r"[一-龥]", name) is not None
+                seed = match_indicator_seed(None if has_han else name, name)
+                if not has_han and seed is None:
+                    if val not in _CHINESE_QUAL_VALUES or not _matches_pathogen_abbrev(name):
+                        continue
                 canonical_q = seed["canonical"] if seed else name
                 dedup_key = f"qual|{canonical_q}|{val}"
                 if dedup_key in seen_obs_keys:
@@ -710,7 +769,8 @@ class RuleBasedMedicalAnalysisAdapter:
         seen_conds: set[str] = set()
         for dm in _DIAGNOSIS_RE.finditer(text):
             body = dm.group(1)
-            cleaned = re.sub(r"\d+\s*[\.、]", ";", body)
+            # 仅剥离行首或空白/分号后的列表序号（如「1. 高血压」），避免把「甲状腺结节1.2cm」误拆成两段
+            cleaned = re.sub(r"(?m)(?:^|(?<=[\s；;，,、]))\d+\s*[\.、](?!\d)", ";", body)
             for part in re.split(r"[;；,，、。]", cleaned):
                 name = part.strip()
                 if 2 <= len(name) <= 28 and name not in seen_conds and not is_noise_lab_name(name):
