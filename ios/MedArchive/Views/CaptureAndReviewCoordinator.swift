@@ -36,20 +36,41 @@ struct CaptureAndReviewModifier: ViewModifier {
         case scan, photos, pdf, visit
     }
 
+    /// 同一视图层级只保留一个 `.fileImporter`，避免多个文档选择器在真机上互相覆盖导致点击无响应
+    private enum ActiveFileImporter {
+        case documents, restoreBackup
+    }
+
+    private struct LoadedImportFile: Sendable {
+        let name: String
+        let mime: String
+        let data: Data
+    }
+
+    private static let backupContentTypes: [UTType] = [
+        UTType(exportedAs: "com.cdcloud.localmedicalarchive.backup"), .zip, .data
+    ]
+
     @State private var showOnboarding = false
     @State private var didCheckInitialOnboarding = false
     @State private var pendingImportData: Data?
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
-    @State private var showRestoreImporter = false
+    @State private var activeFileImporter: ActiveFileImporter?
 
     @State private var pendingCaptureAction: PendingCaptureAction?
     @State private var showManualEncounter = false
     @State private var showScanner = false
-    @State private var showFileImporter = false
     @State private var showPhotoPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var reviewSession: ReviewSession?
+
+    private var isFileImporterPresented: Binding<Bool> {
+        Binding(
+            get: { activeFileImporter != nil },
+            set: { if !$0 { activeFileImporter = nil } }
+        )
+    }
 
     func body(content: Content) -> some View {
         @Bindable var state = state
@@ -57,19 +78,22 @@ struct CaptureAndReviewModifier: ViewModifier {
             .sheet(isPresented: $state.showCaptureSheet, onDismiss: {
                 guard let action = pendingCaptureAction else { return }
                 pendingCaptureAction = nil
-                switch action {
-                case .scan:
-                    if VNDocumentCameraViewController.isSupported {
-                        showScanner = true
-                    } else {
-                        showFileImporter = true
+                // 等待录入面板完全收起后再拉起扫描/相册/文件选择器，避免真机转场期间 UIKit 丢弃新弹窗
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    switch action {
+                    case .scan:
+                        if VNDocumentCameraViewController.isSupported {
+                            showScanner = true
+                        } else {
+                            activeFileImporter = .documents
+                        }
+                    case .photos:
+                        showPhotoPicker = true
+                    case .pdf:
+                        activeFileImporter = .documents
+                    case .visit:
+                        showManualEncounter = true
                     }
-                case .photos:
-                    showPhotoPicker = true
-                case .pdf:
-                    showFileImporter = true
-                case .visit:
-                    showManualEncounter = true
                 }
             }) {
                 QuickCaptureSheet(
@@ -120,10 +144,18 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onChange(of: photoItems) { _, items in
                 handlePickedPhotos(items)
             }
-            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pdf, .jpeg, .png], allowsMultipleSelection: true) { result in
-                handleImportedFiles(result)
+            .fileImporter(
+                isPresented: isFileImporterPresented,
+                allowedContentTypes: activeFileImporter == .restoreBackup ? Self.backupContentTypes : [.pdf, .jpeg, .png, .heic],
+                allowsMultipleSelection: activeFileImporter != .restoreBackup
+            ) { result in
+                if activeFileImporter == .restoreBackup {
+                    handleRestorePickedFile(result)
+                } else {
+                    handleImportedFiles(result)
+                }
             }
-            .onChange(of: showPhotoPicker || showScanner || showFileImporter) { _, active in
+            .onChange(of: showPhotoPicker || showScanner || activeFileImporter != nil) { _, active in
                 state.isCapturePickerActive = active
             }
             .sheet(item: $reviewSession) { session in
@@ -142,7 +174,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                     },
                     onRestoreFromFiles: {
                         guard state.guardWritableArchive() else { return }
-                        showRestoreImporter = true
+                        activeFileImporter = .restoreBackup
                     },
                     onCreated: { m in
                         state.selectedMemberID = m.id
@@ -151,21 +183,6 @@ struct CaptureAndReviewModifier: ViewModifier {
                     onDone: { showOnboarding = false }
                 )
                 .environment(\.modelContext, context)
-            }
-            .fileImporter(isPresented: $showRestoreImporter, allowedContentTypes: [
-                UTType(exportedAs: "com.cdcloud.localmedicalarchive.backup"), .zip, .data
-            ]) { result in
-                guard case .success(let url) = result else { return }
-                let accessing = url.startAccessingSecurityScopedResource()
-                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? Data(contentsOf: url) else {
-                    state.toastMessage = "无法读取备份文件"
-                    return
-                }
-                showOnboarding = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    beginBackupImport(data: data)
-                }
             }
             .sheet(isPresented: $state.showAddMember) {
                 OnboardingSheet(isInitial: false, onCreated: { m in
@@ -268,26 +285,71 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
     }
 
-    private func handleImportedFiles(_ result: Result<[URL], Error>) {
-        guard let member = currentMember, case .success(let urls) = result else { return }
-        var batch: [MedicalDocument] = []
-        for url in urls {
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url) {
-                let mime = url.pathExtension.lowercased() == "pdf" ? "application/pdf" : "image/jpeg"
-                DocumentIngestService.importAndRecognize(
-                    data: data, name: url.lastPathComponent, mime: mime,
-                    member: member, context: context,
-                    onIngested: { batch.append($0) },
-                    onReady: { _ in },
-                    onError: { state.toastMessage = $0 }
-                )
+    private func handleRestorePickedFile(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else {
+            if case .failure(let error) = result {
+                state.toastMessage = "无法打开备份文件：\(error.localizedDescription)"
             }
+            return
         }
-        if !batch.isEmpty {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                openBatchReview(batch)
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            state.toastMessage = "无法读取备份文件；若在 iCloud 云盘中，请先下载到本机"
+            return
+        }
+        showOnboarding = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            beginBackupImport(data: data)
+        }
+    }
+
+    private func handleImportedFiles(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            if (error as? CocoaError)?.code != .userCancelled {
+                state.toastMessage = "无法打开文件选择器：\(error.localizedDescription)"
+            }
+            return
+        case .success(let urls):
+            guard let member = currentMember, !urls.isEmpty else { return }
+            state.toastMessage = urls.count > 1 ? "正在读取 \(urls.count) 份文件…" : "正在读取文件…"
+            Task { @MainActor in
+                let loaded: [LoadedImportFile] = await Task.detached(priority: .userInitiated) {
+                    urls.compactMap { url in
+                        let accessing = url.startAccessingSecurityScopedResource()
+                        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                        guard let raw = try? Data(contentsOf: url) else { return nil }
+                        let ext = url.pathExtension.lowercased()
+                        if ext == "pdf" {
+                            return LoadedImportFile(name: url.lastPathComponent, mime: "application/pdf", data: raw)
+                        }
+                        let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
+                        let mime = (ext == "png" && jpeg == raw) ? "image/png" : "image/jpeg"
+                        return LoadedImportFile(name: url.lastPathComponent, mime: mime, data: jpeg)
+                    }
+                }.value
+                guard !loaded.isEmpty else {
+                    state.toastMessage = "未能读取文件内容；若文件在 iCloud 云盘中，请先在「文件」App 下载到本机后重试"
+                    return
+                }
+                var batch: [MedicalDocument] = []
+                for file in loaded {
+                    DocumentIngestService.importAndRecognize(
+                        data: file.data, name: file.name, mime: file.mime,
+                        member: member, context: context,
+                        onIngested: { batch.append($0) },
+                        onReady: { _ in },
+                        onError: { state.toastMessage = $0 }
+                    )
+                }
+                if loaded.count < urls.count {
+                    state.toastMessage = "有 \(urls.count - loaded.count) 份文件未能读取（可检查是否已下载到本机），其余正在识别"
+                }
+                if !batch.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    openBatchReview(batch)
+                }
             }
         }
     }

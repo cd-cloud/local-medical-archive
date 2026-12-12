@@ -75,11 +75,14 @@ struct CandidateRow: View {
                         .foregroundStyle(.green)
                 } else {
                     Button {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                         onReject()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.body)
-                            .foregroundStyle(.tertiary)
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 36, height: 26)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("忽略此项")
@@ -90,6 +93,13 @@ struct CandidateRow: View {
                 VStack(alignment: .leading, spacing: 8) {
                     editFields
                     HStack {
+                        Button(candidate.provider == "manual_add" ? "取消添加" : "忽略此项") {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            onReject()
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
                         Spacer()
                         Button("收起") {
                             onSaveDraft()
@@ -97,6 +107,7 @@ struct CandidateRow: View {
                         }
                         .font(.caption.weight(.medium))
                         .foregroundStyle(AppTheme.primary)
+                        .padding(.vertical, 6)
                     }
                 }
                 .padding(.top, 4)

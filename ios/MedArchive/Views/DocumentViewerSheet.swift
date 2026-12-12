@@ -197,7 +197,7 @@ struct DocumentMetaEditSheet: View {
                 Section {
                     if members.count > 1 {
                         Picker("归属家庭成员", selection: $ownerID) {
-                            ForEach(members) { m in Text(m.displayName).tag(UUID?.some(m.id)) }
+                            ForEach(members, id: \.id) { m in Text(m.displayName).tag(UUID?.some(m.id)) }
                         }
                         .accessibilityIdentifier("doc_meta_owner_picker")
                     }

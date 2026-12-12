@@ -131,7 +131,7 @@ struct IndicatorsView: View {
                     if memberIndicators.count > 1 && memberIndicators.count <= 3 {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                ForEach(memberIndicators) { ind in
+                                ForEach(memberIndicators, id: \.id) { ind in
                                     let active = selected?.id == ind.id
                                     Button {
                                         state.selectedIndicatorID = ind.id
@@ -187,7 +187,7 @@ struct IndicatorsView: View {
                                     } else {
                                         IndicatorUnitChart(unit: group.unit, points: group.points)
                                     }
-                                    ForEach(group.points.reversed()) { p in
+                                    ForEach(group.points.reversed(), id: \.id) { p in
                                         observationRow(p)
                                     }
                                 }
@@ -199,7 +199,7 @@ struct IndicatorsView: View {
                                     Text("文字结果（\(textRecords.count) 条）")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(AppTheme.secondary)
-                                    ForEach(textRecords.reversed()) { p in
+                                    ForEach(textRecords.reversed(), id: \.id) { p in
                                         observationRow(p)
                                     }
                                 }
@@ -234,7 +234,11 @@ struct IndicatorsView: View {
         }
         .sheet(isPresented: $showEntry) {
             if let member {
-                ObservationEntrySheet(member: member, indicators: indicators.filter(\.isActive)) {
+                ObservationEntrySheet(member: member, indicators: indicators.filter(\.isActive)) { ind, summary in
+                    initialIndicatorID = nil
+                    state.selectedIndicatorID = ind.id
+                    withAnimation { showChartDetail = true }
+                    state.toastMessage = summary.isEmpty ? "已记录「\(ind.canonicalName)」" : "已记录「\(ind.canonicalName) \(summary)」"
                     showEntry = false
                 }
             }

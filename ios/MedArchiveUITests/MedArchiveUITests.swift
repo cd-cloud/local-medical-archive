@@ -161,8 +161,14 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["导入 PDF"].exists)
         XCTAssertTrue(app.buttons["add_manual_visit"].exists)
         XCTAssertFalse(app.buttons["enable_screenshot_sense"].exists, "截图感知已移除,不再索取完整相册权限")
-        // 等待半屏卡片完全展开后再下滑关闭
-        dismissSheetIfNeeded(app, title: "添加就诊或单据")
+        // 1b. 点「导入 PDF」必须在录入面板收起后真正弹出系统文件选择器，不得静默无响应
+        app.buttons["导入 PDF"].tap()
+        let pickerCancel = app.buttons["取消"].firstMatch.waitForExistence(timeout: 5)
+            || app.buttons["Cancel"].firstMatch.waitForExistence(timeout: 1)
+        XCTAssertTrue(pickerCancel || app.navigationBars.element(boundBy: 0).waitForExistence(timeout: 2),
+                      "点击「导入 PDF」后必须弹出系统文件选择器")
+        if app.buttons["取消"].firstMatch.exists { app.buttons["取消"].firstMatch.tap() }
+        else if app.buttons["Cancel"].firstMatch.exists { app.buttons["Cancel"].firstMatch.tap() }
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
 
         // 2. 顶部轻切「指标」查看趋势
@@ -496,8 +502,10 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["补一条检验指标"].tap()
         XCTAssertTrue(app.textFields["如 空腹血糖 / HbA1c"].waitForExistence(timeout: 3),
                       "手动补一条指标后应立即展开输入框")
-        // 忽略这条空白手动项，避免影响后续确认
-        _ = app.buttons.matching(NSPredicate(format: "label == '忽略此项'")).allElementsBoundByIndex.last?.tap()
+        // 忽略这条空白手动项，输入框必须立即消失，避免影响后续确认
+        let rejectButtons = app.buttons.matching(NSPredicate(format: "label == '忽略此项'"))
+        rejectButtons.allElementsBoundByIndex.last?.tap()
+        XCTAssertTrue(app.textFields["如 空腹血糖 / HbA1c"].waitForNonExistence(timeout: 3), "点叉叉忽略后该行必须消失")
 
         // 2b. 手动补「用药 / 诊断」：nonObservations 与置顶段互斥，新增编辑行只能出现 1 次
         app.buttons["manual_add_candidate"].tap()
@@ -505,14 +513,17 @@ final class MedArchiveUITests: XCTestCase {
         let medField = app.textFields.matching(NSPredicate(format: "placeholderValue == '如 盐酸二甲双胍缓释片'"))
         XCTAssertTrue(medField.firstMatch.waitForExistence(timeout: 3))
         XCTAssertEqual(medField.count, 1, "手动补用药不应因分段交集渲染出重复行")
-        _ = app.buttons.matching(NSPredicate(format: "label == '忽略此项'")).allElementsBoundByIndex.last?.tap()
+        // 展开编辑区底部的「取消添加」同样可一键移除
+        app.buttons["取消添加"].firstMatch.tap()
+        XCTAssertTrue(medField.firstMatch.waitForNonExistence(timeout: 3), "点「取消添加」后用药编辑行必须消失")
 
         app.buttons["manual_add_candidate"].tap()
         app.buttons["补一条诊断 / 疾病"].tap()
         let condField = app.textFields.matching(NSPredicate(format: "placeholderValue == '如 2型糖尿病'"))
         XCTAssertTrue(condField.firstMatch.waitForExistence(timeout: 3))
         XCTAssertEqual(condField.count, 1, "手动补诊断不应因分段交集渲染出重复行")
-        _ = app.buttons.matching(NSPredicate(format: "label == '忽略此项'")).allElementsBoundByIndex.last?.tap()
+        rejectButtons.allElementsBoundByIndex.last?.tap()
+        XCTAssertTrue(condField.firstMatch.waitForNonExistence(timeout: 3), "点叉叉忽略后诊断编辑行必须消失")
 
         // 3. 点「保存到 → 修改日期 / 医院后归档…」必须先确认当前候选，再弹出归档表单
         target.tap()
@@ -530,23 +541,26 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(addObs.waitForExistence(timeout: 4))
         addObs.tap()
         XCTAssertTrue(app.navigationBars["录入指标"].waitForExistence(timeout: 3))
-        let picker = app.buttons.matching(NSPredicate(format: "label CONTAINS '请选择'")).firstMatch
+        let picker = app.buttons["obs_indicator_selector"]
         XCTAssertTrue(picker.waitForExistence(timeout: 2))
         picker.tap()
-        let cPeptideOption = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'C肽'")).firstMatch
-        if !cPeptideOption.waitForExistence(timeout: 3) {
-            let attachment = XCTAttachment(string: app.debugDescription)
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
-        XCTAssertTrue(cPeptideOption.waitForExistence(timeout: 2))
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 2))
+        searchField.tap()
+        searchField.typeText("C肽")
+        let cPeptideOption = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'C肽'")).firstMatch
+        XCTAssertTrue(cPeptideOption.waitForExistence(timeout: 3))
         cPeptideOption.tap()
         let valueField = app.textFields["数值或文本结果（如 7.2 / <0.01 / 阴性）"]
         XCTAssertTrue(valueField.waitForExistence(timeout: 2))
         typeTextReliably("5.2", into: valueField)
         app.navigationBars["录入指标"].tap()
-        app.buttons["保存"].firstMatch.tap()
+        app.buttons["save_manual_observation"].tap()
         XCTAssertTrue(app.navigationBars["录入指标"].waitForNonExistence(timeout: 3))
+        // 保存后必须直接跳转到刚录入的 C肽 详情并可见 5.2，而不是无声回到旧页面
+        XCTAssertTrue(app.staticTexts["C肽 趋势"].waitForExistence(timeout: 3), "保存手动指标后应立即跳转到该指标详情")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '5.2'")).firstMatch.waitForExistence(timeout: 2))
+        app.buttons["back_to_indicator_list"].tap()
         XCTAssertTrue(app.staticTexts["全部指标（8 项）"].waitForExistence(timeout: 3))
 
         // 2. 从就诊详情点某项指标进入趋势页后，「‹ 全部指标」应能真正返回总览列表

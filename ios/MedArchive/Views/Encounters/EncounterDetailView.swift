@@ -87,7 +87,7 @@ struct EncounterDetailView: View {
                 if !encConditions.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
-                            ForEach(encConditions) { tag in
+                            ForEach(encConditions, id: \.id) { tag in
                                 NavigationLink {
                                     ConditionDetailView(tag: tag, member: encounter.member)
                                 } label: {
@@ -111,7 +111,7 @@ struct EncounterDetailView: View {
 
             if !encObs.isEmpty {
                 Section("检验指标(\(encObs.count))") {
-                    ForEach(encObs) { obs in
+                    ForEach(encObs, id: \.id) { obs in
                         let flag = Self.abnormalFlag(for: obs)
                         NavigationLink {
                             IndicatorsView(member: encounter.member, initialIndicatorID: obs.indicator?.id)
@@ -134,7 +134,7 @@ struct EncounterDetailView: View {
 
             if !encMeds.isEmpty {
                 Section("用药记录(\(encMeds.count))") {
-                    ForEach(encMeds) { med in
+                    ForEach(encMeds, id: \.id) { med in
                         Button { editingMed = med } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -191,7 +191,7 @@ struct EncounterDetailView: View {
                         if encExpenses.count == 1 { editingExp = encExpenses[0] }
                     }
                     if encExpenses.count > 1 {
-                        ForEach(encExpenses) { exp in
+                        ForEach(encExpenses, id: \.id) { exp in
                             Button { editingExp = exp } label: {
                                 HStack {
                                     Text(exp.expenseDate?.medicalDateString ?? "未定日期")
@@ -230,12 +230,12 @@ struct EncounterDetailView: View {
                                 .foregroundStyle(AppTheme.secondary)
                                 .padding(.top, 4)
                                 .listRowSeparator(.hidden)
-                            ForEach(groupDocs) { doc in
+                            ForEach(groupDocs, id: \.id) { doc in
                                 encounterDocumentRow(doc, in: sortedDocs)
                             }
                         }
                     } else {
-                        ForEach(sortedDocs) { doc in
+                        ForEach(sortedDocs, id: \.id) { doc in
                             encounterDocumentRow(doc, in: sortedDocs)
                         }
                     }
@@ -351,16 +351,28 @@ struct EncounterDetailView: View {
             .onAppear { state.isScannerActive = true }
             .onDisappear { state.isScannerActive = false }
         }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pdf, .jpeg, .png], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pdf, .jpeg, .png, .heic], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
             var batch: [MedicalDocument] = []
+            var failedCount = 0
             for url in urls {
                 let accessing = url.startAccessingSecurityScopedResource()
                 defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) {
-                    let mime = url.pathExtension.lowercased() == "pdf" ? "application/pdf" : "image/jpeg"
-                    importDirect(data: data, name: url.lastPathComponent, mime: mime) { batch.append($0) }
+                if let raw = try? Data(contentsOf: url) {
+                    let ext = url.pathExtension.lowercased()
+                    if ext == "pdf" {
+                        importDirect(data: raw, name: url.lastPathComponent, mime: "application/pdf") { batch.append($0) }
+                    } else {
+                        let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
+                        let mime = (ext == "png" && jpeg == raw) ? "image/png" : "image/jpeg"
+                        importDirect(data: jpeg, name: url.lastPathComponent, mime: mime) { batch.append($0) }
+                    }
+                } else {
+                    failedCount += 1
                 }
+            }
+            if failedCount > 0 {
+                state.toastMessage = "有 \(failedCount) 份文件未能读取；若在 iCloud 云盘中，请先下载到本机后重试"
             }
             if !batch.isEmpty {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
@@ -375,7 +387,8 @@ struct EncounterDetailView: View {
         }
         .sheet(isPresented: $showAddObs) {
             if let m = encounter.member {
-                ObservationEntrySheet(member: m, indicators: allIndicators.filter(\.isActive), encounter: encounter) {
+                ObservationEntrySheet(member: m, indicators: allIndicators.filter(\.isActive), encounter: encounter) { ind, summary in
+                    state.toastMessage = summary.isEmpty ? "已记录「\(ind.canonicalName)」" : "已记录「\(ind.canonicalName) \(summary)」"
                     showAddObs = false
                 }
             }

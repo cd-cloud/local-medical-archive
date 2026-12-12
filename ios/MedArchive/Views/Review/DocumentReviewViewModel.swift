@@ -230,15 +230,18 @@ final class DocumentReviewViewModel {
         newlyAddedIndex = candidates.count - 1
     }
 
-    func setIgnored(_ idx: Int, _ ignored: Bool, context: ModelContext) {
-        guard saveDrafts(context: context) else { return }
+    @discardableResult
+    func setIgnored(_ idx: Int, _ ignored: Bool, context: ModelContext) -> Bool {
+        guard saveDrafts(context: context) else { return false }
         guard Persistence.update(context, {
             if ignored {
                 if !currentDoc.rejectedIndices.contains(idx) { currentDoc.rejectedIndices.append(idx) }
             } else {
                 currentDoc.rejectedIndices.removeAll { $0 == idx }
             }
-        }) else { return }
+        }) else { return false }
+        if ignored && newlyAddedIndex == idx { newlyAddedIndex = nil }
+        return true
     }
 
     func enterManualEntry(context: ModelContext) {

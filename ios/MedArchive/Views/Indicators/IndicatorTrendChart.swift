@@ -85,7 +85,7 @@ struct IndicatorUnitChart: View {
                             .foregroundStyle(AppTheme.primary.opacity(0.55))
                     }
                 }
-                ForEach(points) { p in
+                ForEach(points, id: \.id) { p in
                     LineMark(
                         x: .value("日期", p.observedAt),
                         y: .value("数值", p.valueNumeric ?? 0)

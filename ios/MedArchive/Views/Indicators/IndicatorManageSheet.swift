@@ -97,7 +97,7 @@ struct IndicatorManageSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondary)
                         } else {
-                            ForEach(suggestedTargets) { target in
+                            ForEach(suggestedTargets, id: \.id) { target in
                                 Button {
                                     pendingTarget = target
                                 } label: {

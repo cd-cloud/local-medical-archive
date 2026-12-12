@@ -355,4 +355,42 @@ struct ArchitectureBaselineTests {
         #expect(grouped.kindCounts.first { $0.kind == .labReport }?.count == 2)
         try? repo.deleteMember(member)
     }
+
+    @Test func memberScopedSummaryFiltersPreserveCrossMemberIsolation() throws {
+        let c = try makeMemoryContainer()
+        let ctx = c.mainContext
+        let m1 = FamilyMember(displayName: "本人")
+        let m2 = FamilyMember(displayName: "家人")
+        ctx.insert(m1); ctx.insert(m2)
+        let enc1 = Encounter(member: m1, encounterDate: ArchiveRepository.parseISODate("2026-11-01"), hospital: "甲医院")
+        let enc2 = Encounter(member: m2, encounterDate: ArchiveRepository.parseISODate("2026-11-02"), hospital: "乙医院")
+        ctx.insert(enc1); ctx.insert(enc2)
+
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).image { _ in
+            UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        }.pngData()!
+        let repo = ArchiveRepository(context: ctx)
+        let inboxDoc1 = try repo.ingest(data: png, originalFileName: "m1.png", mimeType: "image/png", member: m1)
+        let legacyDoc1 = try repo.ingest(data: png + Data([1]), originalFileName: "m1-legacy.png", mimeType: "image/png", member: m1)
+        legacyDoc1.member = nil
+        legacyDoc1.encounter = enc1
+        let doc2 = try repo.ingest(data: png + Data([2]), originalFileName: "m2.png", mimeType: "image/png", member: m2)
+
+        let expEnc1 = ExpenseRecord(encounter: enc1, expenseDate: enc1.encounterDate, totalCents: 12000)
+        let expDoc1 = ExpenseRecord(encounter: nil, expenseDate: enc1.encounterDate, totalCents: 3000, document: inboxDoc1)
+        let expBoth1 = ExpenseRecord(encounter: enc1, expenseDate: enc1.encounterDate, totalCents: 5000, document: legacyDoc1)
+        let expOther = ExpenseRecord(encounter: enc2, expenseDate: enc2.encounterDate, totalCents: 99000, document: doc2)
+        ctx.insert(expEnc1); ctx.insert(expDoc1); ctx.insert(expBoth1); ctx.insert(expOther)
+
+        let encIDs1 = Set([enc1.id])
+        let scopedExp = ArchiveSummary.memberExpenses([expEnc1, expDoc1, expBoth1, expOther], memberID: m1.id, memberEncounterIDs: encIDs1)
+        #expect(Set(scopedExp.map { $0.id }) == Set([expEnc1.id, expDoc1.id, expBoth1.id]), "就诊费用与待整理发票费用都应归入本人，且排除其他成员")
+        #expect(ArchiveSummary.memberExpenses([expEnc1], memberID: nil, memberEncounterIDs: []).isEmpty)
+
+        let scopedDocs = ArchiveSummary.memberDocuments([inboxDoc1, legacyDoc1, doc2], memberID: m1.id, memberEncounterIDs: encIDs1)
+        #expect(Set(scopedDocs.map { $0.id }) == Set([inboxDoc1.id, legacyDoc1.id]), "直接归属成员或挂在成员就诊下的单据都应可见")
+        #expect(ArchiveSummary.memberDocuments([inboxDoc1], memberID: nil, memberEncounterIDs: []).isEmpty)
+        try? repo.deleteMember(m1)
+        try? repo.deleteMember(m2)
+    }
 }

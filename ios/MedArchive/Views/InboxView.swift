@@ -76,7 +76,7 @@ struct InboxView: View {
                                     .font(.caption.weight(.medium))
                                 }
                             }
-                            ForEach(group.docs) { doc in
+                            ForEach(group.docs, id: \.id) { doc in
                                 inboxCard(doc, reviewed: repo.isReviewComplete(doc), groupDate: group.key.date)
                             }
                         }
@@ -175,7 +175,7 @@ struct InboxView: View {
                     }
                     if !memberEncounters.isEmpty {
                         Divider()
-                        ForEach(memberEncounters.prefix(8)) { enc in
+                        ForEach(memberEncounters.prefix(8), id: \.id) { enc in
                             Button("放入 \(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")") {
                                 assign(doc, to: enc.id)
                             }
@@ -288,7 +288,7 @@ struct OrganizeSheet: View {
                     Section("或并入已有看病记录（可选）") {
                         Picker("已有看病记录", selection: $selectedExistingID) {
                             Text("不并入，新建一次看病").tag(UUID?.none)
-                            ForEach(memberEncounters.prefix(10)) { enc in
+                            ForEach(memberEncounters.prefix(10), id: \.id) { enc in
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")").tag(UUID?.some(enc.id))
                             }
                         }

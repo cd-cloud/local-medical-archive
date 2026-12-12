@@ -278,7 +278,7 @@ struct HomeView: View {
                                     .padding(.leading, 4)
                                     .padding(.top, 4)
 
-                                ForEach(group.items) { enc in
+                                ForEach(group.items, id: \.id) { enc in
                                     NavigationLink(value: RecordsDestination.encounter(enc.id)) {
                                         encounterCard(enc, abnormalCount: abnormalCounts[enc.id] ?? 0)
                                     }

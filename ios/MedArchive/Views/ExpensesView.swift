@@ -6,8 +6,8 @@ struct ExpensesView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query private var encounters: [Encounter]
-    @Query private var encounterExpenses: [ExpenseRecord]
-    @Query private var documentExpenses: [ExpenseRecord]
+    @Query(sort: \ExpenseRecord.expenseDate, order: .reverse)
+    private var allExpenses: [ExpenseRecord]
     @State private var showNew = false
     @State private var editingExpense: ExpenseRecord?
     @State private var selectedYear: Int? = nil
@@ -37,24 +37,16 @@ struct ExpensesView: View {
         self.member = member
         let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
-        // 拆成两条单链查询按 id 合并，规避 iOS 17 CoreData 对双跳可选关系 OR 生成 INNER JOIN 漏查单边为空的记录
-        _encounterExpenses = Query(
-            filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid },
-            sort: \ExpenseRecord.expenseDate, order: .reverse
-        )
-        _documentExpenses = Query(
-            filter: #Predicate<ExpenseRecord> { $0.document?.member?.id == mid },
-            sort: \ExpenseRecord.expenseDate, order: .reverse
-        )
     }
 
     private var memberEncounters: [Encounter] {
         encounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
-    /// 包含归属当前成员就诊的费用,也包含尚未归入就诊但发票归属当前成员的费用
+    /// 包含归属当前成员就诊的费用,也包含尚未归入就诊但发票归属当前成员的费用（内存过滤规避双跳可选关系谓词真机崩溃）
     private var items: [ExpenseRecord] {
-        ArchiveSummary.uniqueByID(encounterExpenses, documentExpenses, id: \.id)
-            .sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
+        ArchiveSummary.memberExpenses(
+            allExpenses, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
+        ).sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
     }
     private var confirmedItems: [ExpenseRecord] { items.filter(\.isConfirmed) }
 
@@ -143,7 +135,7 @@ struct ExpensesView: View {
                 }
             } else {
                 Section("明细(\(filteredItems.count)) · 点击可编辑") {
-                    ForEach(filteredItems) { x in
+                    ForEach(filteredItems, id: \.id) { x in
                         let place = x.encounter?.hospital ?? x.document?.hospital ?? "手动记录"
                         let diag = x.encounter?.diagnosisText?.nilIfEmpty?.medicalDiagnosisDisplay
                         Button { editingExpense = x } label: {
@@ -263,7 +255,7 @@ struct NewExpenseSheet: View {
                     Section("关联看病与金额") {
                         Picker("关联看病", selection: $encounterID) {
                             Text("请选择一次看病").tag(UUID?.none)
-                            ForEach(encounters) { enc in
+                            ForEach(encounters, id: \.id) { enc in
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")").tag(UUID?.some(enc.id))
                             }
                         }

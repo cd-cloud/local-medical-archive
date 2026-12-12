@@ -4,11 +4,9 @@ import SwiftUI
 struct GlobalSearchView: View {
     let member: FamilyMember?
     @Query private var encounters: [Encounter]
-    @Query private var memberDocuments: [MedicalDocument]
-    @Query private var encounterDocuments: [MedicalDocument]
+    @Query private var allDocuments: [MedicalDocument]
     @Query private var observations: [ObservationRecord]
-    @Query private var encounterExpenses: [ExpenseRecord]
-    @Query private var documentExpenses: [ExpenseRecord]
+    @Query private var allExpenses: [ExpenseRecord]
     @Query private var medications: [MedicationRecord]
     @Query private var allConditions: [ConditionTag]
     @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
@@ -28,20 +26,20 @@ struct GlobalSearchView: View {
         self.member = member
         let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
-        _memberDocuments = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
-        _encounterDocuments = Query(filter: #Predicate<MedicalDocument> { $0.encounter?.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
-        _encounterExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid })
-        _documentExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.document?.member?.id == mid })
         _medications = Query(filter: #Predicate<MedicationRecord> { $0.member?.id == mid && $0.isConfirmed })
     }
 
     private var documents: [MedicalDocument] {
-        ArchiveSummary.uniqueByID(memberDocuments, encounterDocuments, id: \.id)
+        ArchiveSummary.memberDocuments(
+            allDocuments, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
+        )
     }
 
     private var expenses: [ExpenseRecord] {
-        ArchiveSummary.uniqueByID(encounterExpenses, documentExpenses, id: \.id)
+        ArchiveSummary.memberExpenses(
+            allExpenses, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
+        )
     }
 
     private struct SearchTrigger: Hashable {
@@ -130,7 +128,7 @@ struct GlobalSearchView: View {
         List {
             if !matchedMembers.isEmpty {
                 Section("家庭成员(\(matchedMembers.count))") {
-                    ForEach(matchedMembers) { m in
+                    ForEach(matchedMembers, id: \.id) { m in
                         Button {
                             state.selectedMemberID = m.id
                             dismiss()
@@ -158,7 +156,7 @@ struct GlobalSearchView: View {
             }
             if !matchedEncounters.isEmpty {
                 Section("就诊(\(matchedEncounters.count))") {
-                    ForEach(matchedEncounters) { enc in
+                    ForEach(matchedEncounters, id: \.id) { enc in
                         NavigationLink(destination: EncounterDetailView(encounter: enc)) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")")
@@ -173,7 +171,7 @@ struct GlobalSearchView: View {
             }
             if !matchedDocs.isEmpty {
                 Section("单据全文(\(matchedDocs.count))") {
-                    ForEach(matchedDocs) { doc in
+                    ForEach(matchedDocs, id: \.id) { doc in
                         Button { reviewDoc = doc } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
@@ -192,7 +190,7 @@ struct GlobalSearchView: View {
             }
             if !matchedObs.isEmpty {
                 Section("指标记录(\(matchedObs.count))") {
-                    ForEach(matchedObs) { obs in
+                    ForEach(matchedObs, id: \.id) { obs in
                         let flag = ObservationAbnormality.flag(
                             valueNumeric: obs.valueNumeric, valueText: obs.valueText,
                             referenceLow: obs.referenceLow, referenceHigh: obs.referenceHigh
@@ -214,7 +212,7 @@ struct GlobalSearchView: View {
             }
             if !matchedMeds.isEmpty {
                 Section("用药记录(\(matchedMeds.count))") {
-                    ForEach(matchedMeds) { med in
+                    ForEach(matchedMeds, id: \.id) { med in
                         Button { editingMed = med } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
@@ -234,7 +232,7 @@ struct GlobalSearchView: View {
             }
             if !matchedExps.isEmpty {
                 Section("费用与报销(\(matchedExps.count))") {
-                    ForEach(matchedExps) { x in
+                    ForEach(matchedExps, id: \.id) { x in
                         Button { editingExp = x } label: {
                             HStack {
                                 Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)

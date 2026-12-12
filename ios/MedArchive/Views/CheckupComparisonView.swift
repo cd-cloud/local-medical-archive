@@ -106,7 +106,7 @@ struct CheckupComparisonView: View {
                                 if previousID == newID { previousID = nil }
                             }
                         )) {
-                            ForEach(candidates) { enc in
+                            ForEach(candidates, id: \.id) { enc in
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")").tag(enc.id)
                             }
                         }
@@ -115,7 +115,7 @@ struct CheckupComparisonView: View {
                             get: { prev.id },
                             set: { previousID = $0 }
                         )) {
-                            ForEach(otherCandidates) { enc in
+                            ForEach(otherCandidates, id: \.id) { enc in
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")").tag(enc.id)
                             }
                         }

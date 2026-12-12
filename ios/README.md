@@ -207,7 +207,13 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - **排版与图表细节**：就诊详情导航标题改为「门诊 · 科室」；待整理卡片补充原件缩略图并去掉与分组头重复的日期前缀；指标趋势图 Y 轴按数值与参考范围收紧留白；多项诊断展示统一使用「 · 」间隔;
   - **欢迎页价值预览**：首屏新增纯 SwiftUI「化验单 → 指标趋势卡」预览插画，去掉重复的本机存储文案，3 秒讲清产品价值;
   - **演示档案扩充**：升级为 3 次内分泌门诊（初诊 → 复查 → 调药）+ 2 次年度体检 + 1 张待整理复查单，首页时间线更丰满，「体检对比」开箱即可体验「已恢复正常 / 新出现异常 / 基本稳定」
-- 2026-12-12 本机验证（Xcode 27.2，iPhone 17 模拟器）：134 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 + 共享资源一致性校验通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 211 通过（含跨端解析契约与时区测试）。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.53 真机稳定性与跨版本 Xcode 编译兼容修复**:
+  - **修复真机点击「我的」闪退**：排查并移除 `MoreView`、`ExpensesView`、`GlobalSearchView`、`EncounterEditSheet`、`AIBatchOrganizeView` 中全部 9 处双跳可选关系 `#Predicate`（`encounter?.member?.id` / `document?.member?.id`）；旧版 iOS 真机 CoreData 对双跳可选链生成 SQL 会直接崩溃，现统一收口至 `ArchiveSummary.memberExpenses` / `memberDocuments`，存储层仅做单跳安全查询、成员归属在内存中判定;
+  - **SwiftData `@Model` 显式列表 ID**：全部 18 个视图文件中遍历 `@Model`（含 `IndicatorDefinition`、`Encounter`、`MedicalDocument`、`ObservationRecord` 等）的 39 处 `ForEach` 统一改为显式 `id: \.id`，避免旧版 Xcode / iOS 18 SDK 下 `PersistentModel.id`（`PersistentIdentifier`）与自定义 `@Attribute(.unique) var id: UUID` 发生 `Identifiable` 推导冲突;
+  - **核对页「忽略」按钮真机易点性修复**：未确认行右侧「×」热区由 17×17pt 加宽至 36×26pt（不撑高列表行、不使用越界负边距），深色模式下图标提亮；展开编辑区底部新增「取消添加 / 忽略此项」按钮，忽略后自动收起键盘并弹出轻提示（可在「已忽略」中恢复）;
+  - **修复真机点击「导入 PDF」无响应**：合并 `CaptureAndReviewCoordinator` 同一视图层级上的两个 `.fileImporter`（单据与备份恢复共用一个由 `ActiveFileImporter` 驱动的选择器，避免真机互相覆盖）；录入半屏面板关闭后延迟 0.3s 再拉起扫描/相册/文件选择器，防止 UIKit 转场期间丢弃弹窗；支持从「文件」导入 HEIC 图片，后台读取文件并在 iCloud 未下载/读取失败时给出明确提示;
+  - **手动记指标体验与反馈修复**：`ObservationEntrySheet` 改为可搜索指标选择器（优先列出本人最近记录的指标，支持名称/别名搜索，词典未收录可一键新建）；选中已有指标自动带出最近一次的单位与参考上下限，避免漏填单位被孤立到「(无单位)」分组；保存失败改为表单内直接显示原因；保存成功后自动跳转到刚录入的指标详情并弹出「已记录…」轻提示
+- 2026-12-12 本机验证（Xcode 27.2，iPhone 17 模拟器）：135 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 + 共享资源一致性校验通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 211 通过（含跨端解析契约与时区测试）。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

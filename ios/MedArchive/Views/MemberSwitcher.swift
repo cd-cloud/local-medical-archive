@@ -11,7 +11,7 @@ struct MemberSwitcher: View {
 
     var body: some View {
         Menu {
-            ForEach(members) { m in
+            ForEach(members, id: \.id) { m in
                 Button {
                     state.selectedMemberID = m.id
                 } label: {

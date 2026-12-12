@@ -5,8 +5,9 @@ import SwiftUI
 struct MoreView: View {
     let member: FamilyMember?
     @Environment(AppState.self) private var state
-    @Query private var encounterExpenses: [ExpenseRecord]
-    @Query private var documentExpenses: [ExpenseRecord]
+    @Query private var encounters: [Encounter]
+    @Query(filter: #Predicate<ExpenseRecord> { $0.isConfirmed })
+    private var confirmedExpenses: [ExpenseRecord]
     @State private var showGuide = false
     @State private var showReplayIntro = false
     @State private var pendingReplayIntro = false
@@ -14,19 +15,15 @@ struct MoreView: View {
     init(member: FamilyMember?) {
         self.member = member
         let mid: UUID = (member?.id).orUnmatchable
-        _encounterExpenses = Query(filter: #Predicate<ExpenseRecord> {
-            $0.isConfirmed && $0.encounter?.member?.id == mid
-        })
-        _documentExpenses = Query(filter: #Predicate<ExpenseRecord> {
-            $0.isConfirmed && $0.document?.member?.id == mid
-        })
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
     }
 
     private var yearExpenseCents: Decimal {
         let year = Calendar.current.component(.year, from: Date())
-        return ArchiveSummary.yearExpenseTotal(
-            ArchiveSummary.uniqueByID(encounterExpenses, documentExpenses, id: \.id), year: year
+        let scoped = ArchiveSummary.memberExpenses(
+            confirmedExpenses, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
         )
+        return ArchiveSummary.yearExpenseTotal(scoped, year: year)
     }
 
     var body: some View {

@@ -27,7 +27,7 @@ struct EncounterPickerSheet: View {
                 if filtered.isEmpty {
                     ContentUnavailableView.search(text: query)
                 } else {
-                    ForEach(filtered) { enc in
+                    ForEach(filtered, id: \.id) { enc in
                         Button {
                             onPick(enc)
                         } label: {

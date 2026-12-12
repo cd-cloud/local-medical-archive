@@ -96,7 +96,7 @@ struct FamilyMembersSettingsView: View {
     var body: some View {
         Form {
             Section("点击成员可编辑或删除") {
-                ForEach(members) { m in
+                ForEach(members, id: \.id) { m in
                     Button { editingMember = m } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {

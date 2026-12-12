@@ -55,7 +55,7 @@ struct ConditionsView: View {
                     .listRowInsets(EdgeInsets())
                 }
             } else {
-                ForEach(activeConditions) { tag in
+                ForEach(activeConditions, id: \.id) { tag in
                     let encCount = member == nil ? tag.encounterIDs.count : tag.encounterIDs.filter { memberEncounterIDs.contains($0) }.count
                     let docCount = member == nil ? tag.documentIDs.count : tag.documentIDs.filter { memberDocumentIDs.contains($0) }.count
                     NavigationLink(destination: ConditionDetailView(tag: tag, member: member)) {
@@ -148,7 +148,7 @@ struct ConditionDetailView: View {
                 if linkedEncounters.isEmpty {
                     Text("在一次看病详情页点右上角「··· → 编辑看病记录 → 关联疾病标签」，即可将这次看病归入此疾病").font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(linkedEncounters) { enc in
+                ForEach(linkedEncounters, id: \.id) { enc in
                     NavigationLink(destination: EncounterDetailView(encounter: enc)) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
@@ -160,7 +160,7 @@ struct ConditionDetailView: View {
                 }
             }
             Section("关联单据(\(linkedDocs.count))") {
-                ForEach(linkedDocs) { doc in
+                ForEach(linkedDocs, id: \.id) { doc in
                     Button { reviewDoc = doc } label: {
                         HStack {
                             Text(doc.title).font(.subheadline).foregroundStyle(AppTheme.ink)

@@ -22,7 +22,8 @@ struct AIBatchOrganizeView: View {
     @Environment(AppState.self) private var state
     @Query private var allEncounters: [Encounter]
     @Query private var allObservations: [ObservationRecord]
-    @Query private var allExpenses: [ExpenseRecord]
+    @Query(filter: #Predicate<ExpenseRecord> { $0.isConfirmed })
+    private var confirmedExpenses: [ExpenseRecord]
     @Query private var allMedications: [MedicationRecord]
 
     @State private var selectedIDs: Set<UUID> = []
@@ -41,8 +42,13 @@ struct AIBatchOrganizeView: View {
         let mid: UUID = (member?.id).orUnmatchable
         _allEncounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _allObservations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
-        _allExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.encounter?.member?.id == mid && $0.isConfirmed })
         _allMedications = Query(filter: #Predicate<MedicationRecord> { $0.member?.id == mid && $0.isConfirmed })
+    }
+
+    private var allExpenses: [ExpenseRecord] {
+        ArchiveSummary.memberExpenses(
+            confirmedExpenses, memberID: member?.id, memberEncounterIDs: Set(allEncounters.map(\.id))
+        )
     }
 
     private var scopedEncounters: [Encounter] {
@@ -140,7 +146,7 @@ struct AIBatchOrganizeView: View {
                 if visibleEncounters.isEmpty {
                     Text("没有需要补全的看病记录").font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(visibleEncounters) { enc in
+                ForEach(visibleEncounters, id: \.id) { enc in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {
                             if AISettingsStore.shared.isAPIReady {

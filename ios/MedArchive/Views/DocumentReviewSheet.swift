@@ -571,7 +571,12 @@ struct DocumentReviewSheet: View {
             isRejected: false,
             startEditing: vm.newlyAddedIndex == idx,
             onSaveDraft: { _ = vm.saveDrafts(context: context) },
-            onReject: { vm.setIgnored(idx, true, context: context) },
+            onReject: {
+                let wasManual = vm.candidates[idx].provider == "manual_add"
+                if vm.setIgnored(idx, true, context: context) {
+                    showToast(wasManual ? "已取消补录（可在下方「已忽略」中恢复）" : "已忽略该项（可在下方「已忽略」中恢复）")
+                }
+            },
             onTapConfirmed: { kind in
                 switch kind {
                 case .observation:
@@ -615,7 +620,7 @@ struct DocumentReviewSheet: View {
                     }
                     if !memberEncounters.isEmpty {
                         Divider()
-                        ForEach(memberEncounters.prefix(5)) { enc in
+                        ForEach(memberEncounters.prefix(5), id: \.id) { enc in
                             Button { vm.archiveChoice = .existingEncounter(enc.id) } label: {
                                 Label(
                                     "\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")",

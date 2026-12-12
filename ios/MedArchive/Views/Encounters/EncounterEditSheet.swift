@@ -10,7 +10,8 @@ struct EncounterEditSheet: View {
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @Query private var observations: [ObservationRecord]
-    @Query private var memberExpenses: [ExpenseRecord]
+    @Query(filter: #Predicate<ExpenseRecord> { $0.isConfirmed })
+    private var confirmedExpenses: [ExpenseRecord]
     @Query private var memberMedications: [MedicationRecord]
     @Query private var conditions: [ConditionTag]
     @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
@@ -41,8 +42,13 @@ struct EncounterEditSheet: View {
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
-        _memberExpenses = Query(filter: #Predicate<ExpenseRecord> { $0.isConfirmed && $0.encounter?.member?.id == mid })
         _memberMedications = Query(filter: #Predicate<MedicationRecord> { $0.isConfirmed && $0.member?.id == mid })
+    }
+
+    private var memberExpenses: [ExpenseRecord] {
+        ArchiveSummary.memberExpenses(
+            confirmedExpenses, memberID: member.id, memberEncounterIDs: Set(encounters.map(\.id))
+        )
     }
 
     private var activeConditions: [ConditionTag] {
@@ -86,7 +92,7 @@ struct EncounterEditSheet: View {
                         if !activeConditions.isEmpty {
                             let linkedCount = activeConditions.filter { $0.encounterIDs.contains(existing.id) }.count
                             Menu {
-                                ForEach(activeConditions) { tag in
+                                ForEach(activeConditions, id: \.id) { tag in
                                     Button {
                                         toggleCondition(tag, in: existing)
                                     } label: {
@@ -104,7 +110,7 @@ struct EncounterEditSheet: View {
                         }
                         if !mergeableEncounters.isEmpty {
                             Menu {
-                                ForEach(mergeableEncounters.prefix(10)) { other in
+                                ForEach(mergeableEncounters.prefix(10), id: \.id) { other in
                                     Button("\(other.encounterDate?.medicalDateString ?? "未定") \(other.hospital ?? "未知医院")") {
                                         guard validateExtras() else { return }
                                         mergingSource = other
@@ -125,7 +131,7 @@ struct EncounterEditSheet: View {
                         }
                         if !otherMembers.isEmpty {
                             Menu {
-                                ForEach(otherMembers) { m in
+                                ForEach(otherMembers, id: \.id) { m in
                                     Button("转到「\(m.displayName)」名下") {
                                         pendingNewOwner = m
                                     }

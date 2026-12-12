@@ -10,6 +10,28 @@ enum ArchiveSummary {
         return (primary + secondary).filter { seen.insert($0[keyPath: id]).inserted }
     }
 
+    /// 规避旧版 iOS 真机上 SwiftData `#Predicate` 双跳可选关系（`encounter?.member?.id`）生成 SQL 时崩溃：
+    /// 存储层仅做单表/单跳安全查询，跨层成员归属统一在内存中按成员就诊 ID 与单据成员 ID 判定。
+    static func memberExpenses(
+        _ expenses: [ExpenseRecord], memberID: UUID?, memberEncounterIDs: Set<UUID>
+    ) -> [ExpenseRecord] {
+        guard let memberID else { return [] }
+        return expenses.filter {
+            $0.encounter.map { memberEncounterIDs.contains($0.id) } == true
+                || $0.document?.member?.id == memberID
+        }
+    }
+
+    static func memberDocuments(
+        _ documents: [MedicalDocument], memberID: UUID?, memberEncounterIDs: Set<UUID>
+    ) -> [MedicalDocument] {
+        guard let memberID else { return [] }
+        return documents.filter {
+            $0.member?.id == memberID
+                || $0.encounter.map { memberEncounterIDs.contains($0.id) } == true
+        }
+    }
+
     struct ExpenseTotals: Equatable, Sendable {
         var total: Decimal = .zero
         var selfPay: Decimal = .zero
