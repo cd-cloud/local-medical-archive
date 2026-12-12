@@ -57,6 +57,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var importPassword = ""
     @State private var showImportPasswordAlert = false
     @State private var activeFileImporter: ActiveFileImporter?
+    @State private var lastFileImporterMode: ActiveFileImporter = .documents
 
     @State private var pendingCaptureAction: PendingCaptureAction?
     @State private var showManualEncounter = false
@@ -72,6 +73,11 @@ struct CaptureAndReviewModifier: ViewModifier {
         )
     }
 
+    private func openFileImporter(_ mode: ActiveFileImporter) {
+        lastFileImporterMode = mode
+        activeFileImporter = mode
+    }
+
     func body(content: Content) -> some View {
         @Bindable var state = state
         content
@@ -85,12 +91,12 @@ struct CaptureAndReviewModifier: ViewModifier {
                         if VNDocumentCameraViewController.isSupported {
                             showScanner = true
                         } else {
-                            activeFileImporter = .documents
+                            openFileImporter(.documents)
                         }
                     case .photos:
                         showPhotoPicker = true
                     case .pdf:
-                        activeFileImporter = .documents
+                        openFileImporter(.documents)
                     case .visit:
                         showManualEncounter = true
                     }
@@ -146,10 +152,11 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .fileImporter(
                 isPresented: isFileImporterPresented,
-                allowedContentTypes: activeFileImporter == .restoreBackup ? Self.backupContentTypes : [.pdf, .jpeg, .png, .heic],
-                allowsMultipleSelection: activeFileImporter != .restoreBackup
+                allowedContentTypes: (activeFileImporter ?? lastFileImporterMode) == .restoreBackup ? Self.backupContentTypes : [.pdf, .jpeg, .png, .heic],
+                allowsMultipleSelection: (activeFileImporter ?? lastFileImporterMode) != .restoreBackup
             ) { result in
-                if activeFileImporter == .restoreBackup {
+                // 关闭选择器时 activeFileImporter 可能已被置空，按打开时锁定的模式路由，避免备份包误入单据导入
+                if lastFileImporterMode == .restoreBackup {
                     handleRestorePickedFile(result)
                 } else {
                     handleImportedFiles(result)
@@ -174,7 +181,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                     },
                     onRestoreFromFiles: {
                         guard state.guardWritableArchive() else { return }
-                        activeFileImporter = .restoreBackup
+                        showOnboarding = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            openFileImporter(.restoreBackup)
+                        }
                     },
                     onCreated: { m in
                         state.selectedMemberID = m.id
@@ -333,6 +343,9 @@ struct CaptureAndReviewModifier: ViewModifier {
                     state.toastMessage = "未能读取文件内容；若文件在 iCloud 云盘中，请先在「文件」App 下载到本机后重试"
                     return
                 }
+                if loaded.count < urls.count {
+                    state.toastMessage = "有 \(urls.count - loaded.count) 份文件未能读取（可检查是否已下载到本机），其余正在识别"
+                }
                 var batch: [MedicalDocument] = []
                 for file in loaded {
                     DocumentIngestService.importAndRecognize(
@@ -342,9 +355,6 @@ struct CaptureAndReviewModifier: ViewModifier {
                         onReady: { _ in },
                         onError: { state.toastMessage = $0 }
                     )
-                }
-                if loaded.count < urls.count {
-                    state.toastMessage = "有 \(urls.count - loaded.count) 份文件未能读取（可检查是否已下载到本机），其余正在识别"
                 }
                 if !batch.isEmpty {
                     try? await Task.sleep(for: .milliseconds(250))

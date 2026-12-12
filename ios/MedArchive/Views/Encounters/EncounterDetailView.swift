@@ -352,30 +352,29 @@ struct EncounterDetailView: View {
             .onDisappear { state.isScannerActive = false }
         }
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.pdf, .jpeg, .png, .heic], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            var batch: [MedicalDocument] = []
-            var failedCount = 0
-            for url in urls {
-                let accessing = url.startAccessingSecurityScopedResource()
-                defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                if let raw = try? Data(contentsOf: url) {
-                    let ext = url.pathExtension.lowercased()
-                    if ext == "pdf" {
-                        importDirect(data: raw, name: url.lastPathComponent, mime: "application/pdf") { batch.append($0) }
-                    } else {
+            guard case .success(let urls) = result, !urls.isEmpty else { return }
+            Task { @MainActor in
+                let loaded: [(name: String, mime: String, data: Data)] = await Task.detached(priority: .userInitiated) {
+                    urls.compactMap { url in
+                        let accessing = url.startAccessingSecurityScopedResource()
+                        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+                        guard let raw = try? Data(contentsOf: url) else { return nil }
+                        let ext = url.pathExtension.lowercased()
+                        if ext == "pdf" { return (url.lastPathComponent, "application/pdf", raw) }
                         let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
                         let mime = (ext == "png" && jpeg == raw) ? "image/png" : "image/jpeg"
-                        importDirect(data: jpeg, name: url.lastPathComponent, mime: mime) { batch.append($0) }
+                        return (url.lastPathComponent, mime, jpeg)
                     }
-                } else {
-                    failedCount += 1
+                }.value
+                if loaded.count < urls.count {
+                    state.toastMessage = "有 \(urls.count - loaded.count) 份文件未能读取；若在 iCloud 云盘中，请先下载到本机后重试"
                 }
-            }
-            if failedCount > 0 {
-                state.toastMessage = "有 \(failedCount) 份文件未能读取；若在 iCloud 云盘中，请先下载到本机后重试"
-            }
-            if !batch.isEmpty {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                var batch: [MedicalDocument] = []
+                for file in loaded {
+                    importDirect(data: file.data, name: file.name, mime: file.mime) { batch.append($0) }
+                }
+                if !batch.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(250))
                     if reviewSession == nil {
                         reviewSession = ReviewSession(docs: batch, isBatchImport: false)
                     }

@@ -563,6 +563,48 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["back_to_indicator_list"].tap()
         XCTAssertTrue(app.staticTexts["全部指标（8 项）"].waitForExistence(timeout: 3))
 
+        // 1c. 连续切换指标：未手动编辑的单位/参考范围必须随新指标更新，新建自定义指标时不得残留旧参考范围
+        addObs.tap()
+        XCTAssertTrue(app.buttons["obs_indicator_selector"].waitForExistence(timeout: 2))
+        app.buttons["obs_indicator_selector"].tap()
+        XCTAssertTrue(app.navigationBars["选择指标"].waitForExistence(timeout: 2))
+        let gluSearch = app.searchFields.firstMatch
+        XCTAssertTrue(gluSearch.waitForExistence(timeout: 2))
+        gluSearch.tap()
+        gluSearch.typeText("空腹血糖")
+        let gluOption = app.buttons["空腹血糖"].firstMatch
+        XCTAssertTrue(gluOption.waitForExistence(timeout: 2))
+        gluOption.tap()
+        XCTAssertEqual(app.textFields["obs_unit_field"].value as? String, "mmol/L")
+        XCTAssertEqual(app.textFields["obs_ref_low_field"].value as? String, "3.9")
+        XCTAssertEqual(app.textFields["obs_ref_high_field"].value as? String, "6.1")
+
+        app.buttons["obs_indicator_selector"].tap()
+        XCTAssertTrue(app.navigationBars["选择指标"].waitForExistence(timeout: 2))
+        let hba1cSearch = app.searchFields.firstMatch
+        XCTAssertTrue(hba1cSearch.waitForExistence(timeout: 2))
+        hba1cSearch.tap()
+        hba1cSearch.typeText("糖化血红蛋白")
+        let hba1cOption = app.buttons["糖化血红蛋白"].firstMatch
+        XCTAssertTrue(hba1cOption.waitForExistence(timeout: 2))
+        hba1cOption.tap()
+        XCTAssertEqual(app.textFields["obs_unit_field"].value as? String, "%", "切换指标后未手动改过的单位必须同步更新")
+        XCTAssertEqual(app.textFields["obs_ref_low_field"].value as? String, "4")
+        XCTAssertEqual(app.textFields["obs_ref_high_field"].value as? String, "6")
+
+        app.buttons["obs_indicator_selector"].tap()
+        let customSearch = app.searchFields.firstMatch
+        XCTAssertTrue(customSearch.waitForExistence(timeout: 2))
+        customSearch.tap()
+        customSearch.typeText("自定义测试指标XYZ")
+        let createCustom = app.buttons["create_custom_indicator"]
+        XCTAssertTrue(createCustom.waitForExistence(timeout: 2))
+        createCustom.tap()
+        XCTAssertNotEqual(app.textFields["obs_unit_field"].value as? String, "%", "新建指标不得残留上一项单位")
+        XCTAssertNotEqual(app.textFields["obs_ref_low_field"].value as? String, "4", "新建指标不得残留上一项参考范围")
+        app.buttons["cancel_manual_observation"].tap()
+        XCTAssertTrue(app.navigationBars["录入指标"].waitForNonExistence(timeout: 3))
+
         // 2. 从就诊详情点某项指标进入趋势页后，「‹ 全部指标」应能真正返回总览列表
         app.buttons["看病"].tap()
         let archivedCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch

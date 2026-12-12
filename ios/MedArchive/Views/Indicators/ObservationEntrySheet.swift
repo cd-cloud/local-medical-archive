@@ -18,6 +18,9 @@ struct ObservationEntrySheet: View {
     @State private var unit = ""
     @State private var refLow = ""
     @State private var refHigh = ""
+    @State private var autoUnit: String?
+    @State private var autoLow: String?
+    @State private var autoHigh: String?
     @State private var validationError: String?
 
     init(member: FamilyMember, indicators: [IndicatorDefinition], encounter: Encounter? = nil,
@@ -72,14 +75,21 @@ struct ObservationEntrySheet: View {
 
                 Section {
                     TextField("数值或文本结果（如 7.2 / <0.01 / 阴性）", text: $value)
-                    TextField("单位（如 mmol/L）", text: $unit)
+                    TextField("单位（如 mmol/L）", text: manualBinding($unit, clearing: $autoUnit))
+                        .accessibilityIdentifier("obs_unit_field")
                     HStack(spacing: 12) {
-                        TextField("参考下限", text: $refLow).keyboardType(.decimalPad)
-                        TextField("参考上限", text: $refHigh).keyboardType(.decimalPad)
+                        TextField("参考下限", text: manualBinding($refLow, clearing: $autoLow))
+                            .keyboardType(.decimalPad)
+                            .accessibilityIdentifier("obs_ref_low_field")
+                        TextField("参考上限", text: manualBinding($refHigh, clearing: $autoHigh))
+                            .keyboardType(.decimalPad)
+                            .accessibilityIdentifier("obs_ref_high_field")
                     }
                 } footer: {
                     if selectedIndicator != nil {
                         Text("已自动带出该指标常用单位与参考范围，可按本次报告修改。")
+                    } else if customIndicatorName != nil {
+                        Text("保存时将自动建立该指标档案，可按报告补充单位与参考范围。")
                     }
                 }
 
@@ -115,6 +125,7 @@ struct ObservationEntrySheet: View {
                     onCreateCustom: { name in
                         indicatorID = nil
                         customIndicatorName = name
+                        applyAutoDefaults(unit: "", low: "", high: "")
                         showPicker = false
                     },
                     onCancel: { showPicker = false }
@@ -137,20 +148,42 @@ struct ObservationEntrySheet: View {
         return result
     }
 
+    private func manualBinding(_ value: Binding<String>, clearing auto: Binding<String?>) -> Binding<String> {
+        Binding(
+            get: { value.wrappedValue },
+            set: { newValue in
+                value.wrappedValue = newValue
+                if newValue != auto.wrappedValue { auto.wrappedValue = nil }
+            }
+        )
+    }
+
     private func pickIndicator(_ ind: IndicatorDefinition) {
         indicatorID = ind.id
         customIndicatorName = nil
         let latest = memberObservations.first { $0.indicator?.id == ind.id }
-        if unit.trimmingCharacters(in: .whitespaces).isEmpty {
-            unit = latest?.unit ?? ind.commonUnits.first ?? ""
-        }
-        if refLow.trimmingCharacters(in: .whitespaces).isEmpty, let lo = latest?.referenceLow {
-            refLow = lo.cleanNumberString
-        }
-        if refHigh.trimmingCharacters(in: .whitespaces).isEmpty, let hi = latest?.referenceHigh {
-            refHigh = hi.cleanNumberString
-        }
+        applyAutoDefaults(
+            unit: latest?.unit ?? ind.commonUnits.first ?? "",
+            low: latest?.referenceLow?.cleanNumberString ?? "",
+            high: latest?.referenceHigh?.cleanNumberString ?? ""
+        )
         showPicker = false
+    }
+
+    /// 仅当当前值为空或仍是上一次自动带出的值（用户未手动修改）时才随指标切换更新，避免串用上一条指标的单位/参考范围
+    private func applyAutoDefaults(unit newUnit: String, low newLow: String, high newHigh: String) {
+        if unit.isEmpty || unit == autoUnit {
+            unit = newUnit
+            autoUnit = newUnit.isEmpty ? nil : newUnit
+        }
+        if refLow.isEmpty || refLow == autoLow {
+            refLow = newLow
+            autoLow = newLow.isEmpty ? nil : newLow
+        }
+        if refHigh.isEmpty || refHigh == autoHigh {
+            refHigh = newHigh
+            autoHigh = newHigh.isEmpty ? nil : newHigh
+        }
     }
 
     private func save() {
@@ -284,5 +317,9 @@ private struct IndicatorPickerSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ind.canonicalName)
+        .accessibilityHint(ind.commonUnits.first.map { "常用单位：\($0)" } ?? "")
+        .accessibilityAddTraits(.isButton)
     }
 }
