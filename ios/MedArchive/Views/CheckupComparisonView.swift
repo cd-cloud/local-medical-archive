@@ -244,7 +244,7 @@ struct CheckupComparisonView: View {
                     Text("本次").font(.caption2).foregroundStyle(AppTheme.secondary)
                     Text(row.current.map { $0.displayValue + (row.currentFlag ?? "") } ?? "未查")
                         .font(.caption.weight(row.currentFlag != nil ? .semibold : .regular))
-                        .foregroundStyle(row.current == nil ? AppTheme.secondary : (row.currentFlag != nil ? .red : AppTheme.ink))
+                        .foregroundStyle(row.current == nil ? AppTheme.secondary : (row.currentFlag != nil ? AppTheme.abnormal : AppTheme.ink))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -264,11 +264,11 @@ struct CheckupComparisonView: View {
         }
         switch row.changeKind {
         case .newlyAbnormal:
-            return (row.previous == nil ? "本次新增异常" : "新出现异常", .red)
+            return (row.previous == nil ? "本次新增异常" : "新出现异常", AppTheme.abnormal)
         case .resolvedAbnormal:
             return ("已恢复正常", .green)
         case .abnormalChanged:
-            return (row.deltaDescription ?? "持续异常", .red)
+            return (row.deltaDescription ?? "持续异常", AppTheme.abnormal)
         case .changed:
             if let d = row.deltaDescription {
                 return (d, d == "结论有变化" ? .orange : AppTheme.primary)

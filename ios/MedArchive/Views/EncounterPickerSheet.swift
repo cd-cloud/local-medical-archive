@@ -42,7 +42,7 @@ struct EncounterPickerSheet: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(AppTheme.ink)
                                 if let diag = enc.diagnosisText, !diag.isEmpty {
-                                    Text(diag).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                                    Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
                                 }
                             }
                             .padding(.vertical, 2)

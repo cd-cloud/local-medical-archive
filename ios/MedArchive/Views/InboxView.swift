@@ -77,7 +77,7 @@ struct InboxView: View {
                                 }
                             }
                             ForEach(group.docs) { doc in
-                                inboxCard(doc, reviewed: repo.isReviewComplete(doc))
+                                inboxCard(doc, reviewed: repo.isReviewComplete(doc), groupDate: group.key.date)
                             }
                         }
                     }
@@ -123,22 +123,38 @@ struct InboxView: View {
         }
     }
 
-    private func inboxCard(_ doc: MedicalDocument, reviewed: Bool) -> some View {
+    /// 分组头已展示日期时，去掉标题开头重复的日期前缀，让待整理卡片更干净
+    private func displayTitle(for doc: MedicalDocument, groupDate: String) -> String {
+        let title = doc.title
+        for prefix in ["\(groupDate)-", "\(groupDate) · ", "\(groupDate) "] where title.hasPrefix(prefix) {
+            let rest = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { return rest }
+        }
+        return title
+    }
+
+    private func inboxCard(_ doc: MedicalDocument, reviewed: Bool, groupDate: String) -> some View {
         HStack(spacing: 10) {
             Button {
                 // 未核对单据无论点卡片还是点「去核对」，确认后都进入内嵌归档流程；已核对单据仅复查
                 reviewSession = ReviewSession(docs: [doc], isBatchImport: !reviewed)
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(doc.title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.ink)
-                        .lineLimit(1)
-                    Text("\(doc.kind?.label ?? "未分类") · \(reviewed ? "已核对" : (doc.recognitionError != nil ? "识别未完成，点此处理" : (doc.isReady ? "待核对" : "识别中…")))")
-                        .font(.caption)
-                        .foregroundStyle(reviewed ? .green : .orange)
+                HStack(spacing: 12) {
+                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                        .frame(width: 42, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(displayTitle(for: doc, groupDate: groupDate))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                            .lineLimit(1)
+                        Text("\(doc.kind?.label ?? "未分类") · \(reviewed ? "已核对" : (doc.recognitionError != nil ? "识别未完成，点此处理" : (doc.isReady ? "待核对" : "识别中…")))")
+                            .font(.caption)
+                            .foregroundStyle(reviewed ? .green : .orange)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

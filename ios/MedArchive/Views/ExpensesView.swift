@@ -145,7 +145,7 @@ struct ExpensesView: View {
                 Section("明细(\(filteredItems.count)) · 点击可编辑") {
                     ForEach(filteredItems) { x in
                         let place = x.encounter?.hospital ?? x.document?.hospital ?? "手动记录"
-                        let diag = x.encounter?.diagnosisText?.nilIfEmpty
+                        let diag = x.encounter?.diagnosisText?.nilIfEmpty?.medicalDiagnosisDisplay
                         Button { editingExpense = x } label: {
                             HStack(alignment: .top, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 3) {

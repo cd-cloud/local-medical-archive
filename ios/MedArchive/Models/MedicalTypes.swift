@@ -113,3 +113,14 @@ enum ReimbursementStatus: String, Codable, CaseIterable, Identifiable {
         }
     }
 }
+
+extension String {
+    /// 展示层统一将中英文分号分隔的多项诊断整理为「 · 」间隔，不改动原始存储内容
+    var medicalDiagnosisDisplay: String {
+        guard contains(";") || contains("；") else { return self }
+        return components(separatedBy: CharacterSet(charactersIn: ";；"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+}

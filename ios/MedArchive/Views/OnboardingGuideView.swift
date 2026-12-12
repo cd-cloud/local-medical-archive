@@ -36,7 +36,7 @@ struct OnboardingIntroPager: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
                     .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.onPrimary)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("onboarding_next")
@@ -61,28 +61,22 @@ struct OnboardingIntroPager: View {
 
     private var welcomePage: some View {
         ScrollView {
-            VStack(spacing: 20) {
-                ZStack {
-                    Circle()
-                        .fill(AppTheme.primarySoft)
-                        .frame(width: 108, height: 108)
-                    Image(systemName: "doc.viewfinder")
-                        .font(.system(size: 50, weight: .medium))
-                        .foregroundStyle(AppTheme.primary)
-                }
-                .padding(.top, 16)
-
+            VStack(spacing: 18) {
                 VStack(spacing: 8) {
                     Text("拍一张，自动整理病历")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(AppTheme.ink)
-                    Text("化验单、门诊病历、发票拍照即存\n自动提取指标、费用和用药")
+                    Text("化验单、门诊病历、发票拍照即存\n一眼看清指标变化与每次看病记录")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
                         .multilineTextAlignment(.center)
                 }
+                .padding(.top, 14)
 
-                VStack(spacing: 12) {
+                welcomePreviewCard
+                    .padding(.horizontal, 24)
+
+                VStack(spacing: 10) {
                     featureRow(
                         icon: "checkmark.shield.fill",
                         title: "100% 开源 · 零数据收集",
@@ -95,15 +89,118 @@ struct OnboardingIntroPager: View {
                     )
                     featureRow(
                         icon: "faceid",
-                        title: "面容锁保护隐私",
-                        detail: "可开启面容锁保护隐私，全部数据仅存当前 iPhone"
+                        title: "面容锁与后台防偷窥",
+                        detail: "可开启面容锁，切出 App 自动遮挡，保护家人隐私"
                     )
                 }
                 .padding(.horizontal, 24)
-                .padding(.top, 4)
             }
             .padding(.bottom, 16)
         }
+    }
+
+    /// 首屏价值预览：左边一张化验单，右边自动生成清晰的指标趋势卡，3 秒讲清「整理后能得到什么」
+    private var welcomePreviewCard: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: "doc.text.fill")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.primary)
+                    Text("检验报告单")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.secondary)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("糖化血红蛋白")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.ink)
+                    HStack(spacing: 4) {
+                        Text("7.4 % ↑")
+                            .font(.subheadline.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(AppTheme.abnormal)
+                        Text("参考 4–6")
+                            .font(.system(size: 9))
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                }
+                Divider().opacity(0.5)
+                HStack {
+                    Text("总胆固醇").font(.caption2).foregroundStyle(AppTheme.ink)
+                    Spacer()
+                    Text("4.9").font(.caption2.weight(.medium)).monospacedDigit().foregroundStyle(AppTheme.ink)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.4)))
+
+            Image(systemName: "arrow.right.circle.fill")
+                .font(.title3)
+                .foregroundStyle(AppTheme.primary)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("糖化血红蛋白")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.ink)
+                    Spacer()
+                    Text("↓ 0.7")
+                        .font(.system(size: 10, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.primary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(AppTheme.primarySoft, in: Capsule())
+                }
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    let h = geo.size.height
+                    let pts = [
+                        CGPoint(x: w * 0.08, y: h * 0.18),
+                        CGPoint(x: w * 0.50, y: h * 0.38),
+                        CGPoint(x: w * 0.92, y: h * 0.66),
+                    ]
+                    ZStack {
+                        Path { p in
+                            p.move(to: CGPoint(x: 0, y: h * 0.86))
+                            p.addLine(to: CGPoint(x: w, y: h * 0.86))
+                        }
+                        .stroke(AppTheme.primary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                        Path { p in
+                            p.move(to: pts[0])
+                            p.addLine(to: pts[1])
+                            p.addLine(to: pts[2])
+                        }
+                        .stroke(AppTheme.primary, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        ForEach(0..<pts.count, id: \.self) { i in
+                            Circle()
+                                .fill(i == pts.count - 1 ? AppTheme.primary : AppTheme.abnormal)
+                                .frame(width: 6, height: 6)
+                                .position(pts[i])
+                        }
+                    }
+                }
+                .frame(height: 38)
+                HStack {
+                    Text("5月 8.4").font(.system(size: 9)).foregroundStyle(AppTheme.secondary)
+                    Spacer()
+                    Text("11月 7.4 ↑").font(.system(size: 9, weight: .medium)).monospacedDigit().foregroundStyle(AppTheme.abnormal)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .padding(12)
+            .frame(maxWidth: .infinity)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.primary.opacity(0.28)))
+        }
+        .padding(8)
+        .background(AppTheme.primarySoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var captureGuidePage: some View {

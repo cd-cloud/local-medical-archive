@@ -102,21 +102,56 @@ extension ArchiveRepository {
             pending.candidatesData = try JSONEncoder().encode(cands)
         }
 
-        // 3. 三个时间点的连续指标记录,让趋势图一眼可见变化
+        // 3. 三次内分泌科门诊（初诊 → 复查 → 调药）形成完整看病时间线与连续趋势
         let hba1c = try findOrCreateIndicator(name: "糖化血红蛋白")
         let glu = try findOrCreateIndicator(name: "空腹血糖")
         let cr = try findOrCreateIndicator(name: "肌酐")
-        for (dateStr, a1c, glucose) in [("2026-05-12", 8.4, 9.6), ("2026-08-15", 8.1, 9.1)] {
-            let d = Self.parseISODate(dateStr)!
+        let t1 = try findOrCreateCondition(name: "2型糖尿病")
+        let t2 = try findOrCreateCondition(name: "高血压")
+        let t3 = try findOrCreateCondition(name: "高脂血症")
+
+        let initialVisit = Encounter(
+            member: m, encounterDate: Self.parseISODate("2026-05-12"),
+            hospital: "虚构市协和第一医院", department: "内分泌科",
+            diagnosisText: "2型糖尿病; 高血压2级",
+            summaryText: "体检发现血糖偏高，首次来内分泌科就诊，开始规律服药并记录饮食。"
+        )
+        context.insert(initialVisit)
+        t1.encounterIDs.append(initialVisit.id)
+        t2.encounterIDs.append(initialVisit.id)
+        context.insert(ExpenseRecord(
+            encounter: initialVisit, expenseDate: initialVisit.encounterDate,
+            totalCents: 21600, selfPayCents: 6800, insurancePaidCents: 14800, status: .notSubmitted
+        ))
+
+        let followUp = Encounter(
+            member: m, encounterDate: Self.parseISODate("2026-08-15"),
+            hospital: "虚构市协和第一医院", department: "内分泌科",
+            diagnosisText: "2型糖尿病",
+            summaryText: "规律服药 3 个月，空腹血糖较初诊下降，继续当前方案。"
+        )
+        context.insert(followUp)
+        t1.encounterIDs.append(followUp.id)
+
+        for (visit, a1c, glucose, creatinine) in [
+            (initialVisit, 8.4, 9.6, 70.2),
+            (followUp, 8.1, 9.1, 69.4),
+        ] {
+            let d = visit.encounterDate!
             context.insert(ObservationRecord(
                 member: m, indicator: hba1c, observedAt: d,
                 valueNumeric: a1c, unit: "%", referenceLow: 4.0, referenceHigh: 6.0,
-                hospitalOrLab: "虚构市协和第一医院"
+                hospitalOrLab: "虚构市协和第一医院", encounter: visit
             ))
             context.insert(ObservationRecord(
                 member: m, indicator: glu, observedAt: d,
                 valueNumeric: glucose, unit: "mmol/L", referenceLow: 3.9, referenceHigh: 6.1,
-                hospitalOrLab: "虚构市协和第一医院"
+                hospitalOrLab: "虚构市协和第一医院", encounter: visit
+            ))
+            context.insert(ObservationRecord(
+                member: m, indicator: cr, observedAt: d,
+                valueNumeric: creatinine, unit: "umol/L", referenceLow: 41, referenceHigh: 81,
+                hospitalOrLab: "虚构市协和第一医院", encounter: visit
             ))
         }
         let latest = Self.parseISODate("2026-11-20")!
@@ -141,14 +176,55 @@ extension ArchiveRepository {
             totalCents: 48650, selfPayCents: 17450, insurancePaidCents: 31200,
             reimbursedCents: 8000, status: .reimbursed
         ))
-        let t1 = try findOrCreateCondition(name: "2型糖尿病")
-        let t2 = try findOrCreateCondition(name: "高血压")
         t1.encounterIDs.append(enc.id)
         t2.encounterIDs.append(enc.id)
         if let archivedDoc {
             t1.documentIDs.append(archivedDoc.id)
             t2.documentIDs.append(archivedDoc.id)
         }
+
+        // 4. 两次年度健康体检：让「我的 → 体检对比」开箱即可看到「已恢复正常 / 新出现异常 / 基本稳定」
+        let tc = try findOrCreateIndicator(name: "总胆固醇")
+        let ldl = try findOrCreateIndicator(name: "低密度脂蛋白胆固醇")
+        let tg = try findOrCreateIndicator(name: "甘油三酯")
+        let ua = try findOrCreateIndicator(name: "尿酸")
+
+        let checkupPrev = Encounter(
+            member: m, encounterDate: Self.parseISODate("2025-11-18"),
+            hospital: "虚构市美年健康体检中心", department: "健康管理中心", kind: .checkup,
+            diagnosisText: "高脂血症",
+            summaryText: "总胆固醇、低密度脂蛋白偏高，建议控制饮食并加强运动。"
+        )
+        let checkupCurr = Encounter(
+            member: m, encounterDate: Self.parseISODate("2026-11-15"),
+            hospital: "虚构市美年健康体检中心", department: "健康管理中心", kind: .checkup,
+            summaryText: "血脂较前明显改善，已恢复至参考范围；尿酸轻度偏高，注意多饮水。"
+        )
+        context.insert(checkupPrev)
+        context.insert(checkupCurr)
+        t3.encounterIDs.append(checkupPrev.id)
+
+        for (ind, prevVal, prevLo, prevHi, prevText, currVal, currLo, currHi, currText, unit) in [
+            (tc, 6.20, 2.8 as Double?, 5.2 as Double?, nil as String?, 4.85, 2.8 as Double?, 5.2 as Double?, nil as String?, "mmol/L"),
+            (ldl, 3.95, nil as Double?, 3.4 as Double?, "<3.4" as String?, 3.12, nil as Double?, 3.4 as Double?, "<3.4" as String?, "mmol/L"),
+            (tg, 1.65, 0.45 as Double?, 1.70 as Double?, nil as String?, 1.52, 0.45 as Double?, 1.70 as Double?, nil as String?, "mmol/L"),
+            (ua, 308.0, 155.0 as Double?, 357.0 as Double?, nil as String?, 428.0, 155.0 as Double?, 357.0 as Double?, nil as String?, "umol/L"),
+        ] {
+            context.insert(ObservationRecord(
+                member: m, indicator: ind, observedAt: checkupPrev.encounterDate!,
+                valueNumeric: prevVal, unit: unit, referenceLow: prevLo, referenceHigh: prevHi, referenceText: prevText,
+                hospitalOrLab: "虚构市美年健康体检中心", encounter: checkupPrev
+            ))
+            context.insert(ObservationRecord(
+                member: m, indicator: ind, observedAt: checkupCurr.encounterDate!,
+                valueNumeric: currVal, unit: unit, referenceLow: currLo, referenceHigh: currHi, referenceText: currText,
+                hospitalOrLab: "虚构市美年健康体检中心", encounter: checkupCurr
+            ))
+        }
+        context.insert(ExpenseRecord(
+            encounter: checkupCurr, expenseDate: checkupCurr.encounterDate,
+            totalCents: 128000, selfPayCents: 128000, status: .notRequired
+        ))
         return m
     }
 

@@ -58,11 +58,11 @@ struct CandidateRow: View {
                     HStack(spacing: 8) {
                         BadgeView(
                             text: kindLabel,
-                            tint: isAbnormal ? .red : (candidate.kind == .observation ? .blue : AppTheme.primary)
+                            tint: isAbnormal ? AppTheme.abnormal : (candidate.kind == .observation ? .blue : AppTheme.primary)
                         )
                         Text(candidate.displaySummary.isEmpty ? "点击填写内容" : candidate.displaySummary)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(candidate.displaySummary.isEmpty ? AppTheme.secondary : (isAbnormal ? .red : AppTheme.ink))
+                            .foregroundStyle(candidate.displaySummary.isEmpty ? AppTheme.secondary : (isAbnormal ? AppTheme.abnormal : AppTheme.ink))
                             .multilineTextAlignment(.leading)
                         Spacer(minLength: 4)
                     }

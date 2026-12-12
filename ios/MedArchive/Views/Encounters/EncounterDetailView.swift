@@ -57,12 +57,20 @@ struct EncounterDetailView: View {
         )
     }
 
+    private var navigationTitleText: String {
+        let kindLabel = encounter.kind.label
+        if let dept = encounter.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            return dept == kindLabel ? dept : "\(kindLabel) · \(dept)"
+        }
+        return kindLabel
+    }
+
     var body: some View {
         let placeLine = [encounter.hospital, encounter.department].compactMap { $0?.nilIfEmpty }.joined(separator: " · ")
         List {
             Section(placeLine.isEmpty ? "就诊摘要" : placeLine) {
                 if let diag = encounter.diagnosisText, !diag.isEmpty {
-                    Text(diag)
+                    Text(diag.medicalDiagnosisDisplay)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.ink)
                 }
@@ -113,11 +121,11 @@ struct EncounterDetailView: View {
                             HStack(spacing: 8) {
                                 Text(obs.indicator?.canonicalName ?? "指标")
                                     .font(.subheadline)
-                                    .foregroundStyle(flag == nil ? AppTheme.ink : .red)
+                                    .foregroundStyle(flag == nil ? AppTheme.ink : AppTheme.abnormal)
                                 Spacer()
                                 Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")\(flag.map { " \($0)" } ?? "")")
                                     .font(.subheadline.weight(.semibold)).monospacedDigit()
-                                    .foregroundStyle(flag == nil ? AppTheme.ink : .red)
+                                    .foregroundStyle(flag == nil ? AppTheme.ink : AppTheme.abnormal)
                             }
                         }
                     }
@@ -237,7 +245,7 @@ struct EncounterDetailView: View {
             }
         }
         .appListBackground()
-        .navigationTitle(encounter.encounterDate?.medicalDateString ?? "看病记录")
+        .navigationTitle(navigationTitleText)
         .navigationBarHidden(false)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

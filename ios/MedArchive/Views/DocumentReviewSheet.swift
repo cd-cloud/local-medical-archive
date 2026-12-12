@@ -191,7 +191,7 @@ struct DocumentReviewSheet: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 14)
                                     .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(AppTheme.onPrimary)
                             }
                             .buttonStyle(.plain)
                             .disabled(vm.analyzing || vm.aiExtracting)

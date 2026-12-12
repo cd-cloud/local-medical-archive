@@ -100,9 +100,12 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         shot(app, "16-就诊详情")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // 指标趋势
+        // 指标总览 → 点进空腹血糖查看收紧 Y 轴后的趋势图
         app.buttons["指标"].tap()
-        XCTAssertTrue(app.buttons["选择指标"].waitForExistence(timeout: 5) || app.staticTexts.matching(NSPredicate(format: "label CONTAINS '趋势'")).firstMatch.waitForExistence(timeout: 5))
+        if app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '全部指标'")).firstMatch.waitForExistence(timeout: 3) {
+            app.staticTexts["空腹血糖"].firstMatch.tap()
+        }
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '趋势'")).firstMatch.waitForExistence(timeout: 5))
         shot(app, "17-指标趋势")
 
         // 全局搜索
@@ -129,6 +132,13 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
         // 独立「在服药清单」已下架，聚焦单据收集与看病记录；处方用药仍在对应看病详情中展示
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '在服药清单'")).firstMatch.exists)
+
+        // 体检对比（演示档案含两次年度体检，开箱即可看到前后变化）
+        app.buttons["体检对比"].tap()
+        XCTAssertTrue(app.navigationBars["体检对比"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '已恢复正常'")).firstMatch.waitForExistence(timeout: 3))
+        shot(app, "20b-体检对比")
+        app.navigationBars.buttons["我的"].tap()
 
         // 疾病档案 + 疾病详情
         app.buttons["疾病档案"].tap()
@@ -195,6 +205,9 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["指标"].tap()
+        if app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '全部指标'")).firstMatch.waitForExistence(timeout: 3) {
+            app.staticTexts["空腹血糖"].firstMatch.tap()
+        }
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '趋势'")).firstMatch.waitForExistence(timeout: 5))
         shot(app, "33-深色-指标趋势")
 

@@ -305,7 +305,7 @@ private struct DocumentOriginalPage: View {
                             }
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(AppTheme.onPrimary)
                         }
                         .buttonStyle(.plain)
                         .disabled(unlockPassword.isEmpty || isUnlocking)

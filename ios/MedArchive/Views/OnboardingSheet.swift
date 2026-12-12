@@ -118,7 +118,7 @@ struct OnboardingSheet: View {
                                     : AppTheme.primary,
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                             )
-                            .foregroundStyle(.white)
+                            .foregroundStyle(AppTheme.onPrimary)
                     }
                     .buttonStyle(.plain)
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)

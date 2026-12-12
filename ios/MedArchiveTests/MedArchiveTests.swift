@@ -1554,7 +1554,7 @@ struct UXWalkthroughRegressionTests {
         try repo.loadDemoIfNeeded()
         let demoMember = try ctx.fetch(FetchDescriptor<FamilyMember>()).first { $0.isDemo }
         demoMember?.notes = "用户改过的备注"
-        #expect(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).count == 1)
+        #expect(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).count == 3)
         try repo.clearDemoData()
         #expect(try ctx.fetch(FetchDescriptor<FamilyMember>()).allSatisfy { !$0.isDemo && $0.displayName != "妈妈(演示)" })
         #expect(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).isEmpty)

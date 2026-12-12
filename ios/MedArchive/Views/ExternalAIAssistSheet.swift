@@ -156,7 +156,7 @@ struct ExternalAIAssistSheet: View {
             HStack(spacing: 8) {
                 Text(number)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.onPrimary)
                     .frame(width: 22, height: 22)
                     .background(AppTheme.primary, in: Circle())
                 Text(title).font(.subheadline.weight(.semibold))

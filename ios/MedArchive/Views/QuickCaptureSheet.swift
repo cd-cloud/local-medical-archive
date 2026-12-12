@@ -53,7 +53,7 @@ struct QuickCaptureSheet: View {
                     Image(systemName: "chevron.right")
                         .font(.subheadline.weight(.semibold))
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(AppTheme.onPrimary)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 16)
                 .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))

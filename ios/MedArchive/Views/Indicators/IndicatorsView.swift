@@ -263,7 +263,7 @@ struct IndicatorsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("需要关注（\(abnormal.count) 项异常）")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(AppTheme.abnormal)
                 VStack(spacing: 0) {
                     ForEach(Array(abnormal.enumerated()), id: \.element.id) { idx, ind in
                         indicatorOverviewRow(ind, records: byIndicator[ind.id] ?? [])
@@ -304,7 +304,7 @@ struct IndicatorsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(ind.canonicalName)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(abnormal ? .red : AppTheme.ink)
+                        .foregroundStyle(abnormal ? AppTheme.abnormal : AppTheme.ink)
                     Text("\(ind.categoryName) · \(records.count) 次记录\(latest.map { " · 最近 \($0.observedAt.medicalDateString)" } ?? "")")
                         .font(.caption2)
                         .foregroundStyle(AppTheme.secondary)
@@ -362,7 +362,7 @@ struct IndicatorsView: View {
         var tint: Color {
             switch self {
             case .normal: AppTheme.ink
-            case .high, .text: .red
+            case .high, .text: AppTheme.abnormal
             case .low: .orange
             }
         }

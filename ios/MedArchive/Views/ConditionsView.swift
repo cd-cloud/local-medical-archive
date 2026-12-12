@@ -153,7 +153,7 @@ struct ConditionDetailView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
                                 .font(.subheadline.weight(.medium))
-                            Text("\(enc.member?.displayName ?? "") \(enc.diagnosisText ?? "")")
+                            Text("\(enc.member?.displayName ?? "") \((enc.diagnosisText ?? "").medicalDiagnosisDisplay)")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }

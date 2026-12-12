@@ -156,14 +156,23 @@ enum GlobalSearchEngine {
         return result
     }
 
+    /// 按完整行截取命中行：避免跨行硬切把上一条指标的数值截断后拼到当前指标前；超长单行才在命中处附近省略
     nonisolated static func snippet(for text: String?, matching q: String) -> String? {
         guard let text, !text.isEmpty, !q.isEmpty,
               let range = text.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) else { return nil }
-        let start = text.index(range.lowerBound, offsetBy: -18, limitedBy: text.startIndex) ?? text.startIndex
-        let end = text.index(range.upperBound, offsetBy: 36, limitedBy: text.endIndex) ?? text.endIndex
-        let prefix = start > text.startIndex ? "…" : ""
-        let suffix = end < text.endIndex ? "…" : ""
-        let slice = text[start..<end].replacingOccurrences(of: "\n", with: " ")
-        return "\(prefix)\(slice)\(suffix)"
+        let lineStart = text[..<range.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+        let lineEnd = text[range.upperBound...].firstIndex(of: "\n") ?? text.endIndex
+        let rawLine = String(text[lineStart..<lineEnd])
+        let line = rawLine.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return nil }
+        if line.count <= 110 { return line }
+        let matchInLine = rawLine.range(of: q, options: [.caseInsensitive, .diacriticInsensitive])?.lowerBound ?? rawLine.startIndex
+        let offsetInRaw = rawLine.distance(from: rawLine.startIndex, to: matchInLine)
+        let startOffset = max(0, offsetInRaw - 24)
+        let start = rawLine.index(rawLine.startIndex, offsetBy: startOffset, limitedBy: rawLine.endIndex) ?? rawLine.startIndex
+        let end = rawLine.index(start, offsetBy: 110, limitedBy: rawLine.endIndex) ?? rawLine.endIndex
+        let prefix = start > rawLine.startIndex ? "…" : ""
+        let suffix = end < rawLine.endIndex ? "…" : ""
+        return "\(prefix)\(rawLine[start..<end].trimmingCharacters(in: .whitespaces))\(suffix)"
     }
 }

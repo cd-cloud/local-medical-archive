@@ -327,7 +327,7 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(AppTheme.onPrimary)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("拍第一张单据或传报告")
@@ -356,7 +356,7 @@ struct HomeView: View {
                     HStack(spacing: 8) {
                         BadgeView(text: enc.kind.label)
                         if abnormal > 0 {
-                            BadgeView(text: "\(abnormal) 项异常", tint: .red)
+                            BadgeView(text: "\(abnormal) 项异常", tint: AppTheme.abnormal)
                         }
                     }
                 }
@@ -366,7 +366,7 @@ struct HomeView: View {
                         encounterDateText(enc)
                         BadgeView(text: enc.kind.label)
                         if abnormal > 0 {
-                            BadgeView(text: "\(abnormal) 项异常", tint: .red)
+                            BadgeView(text: "\(abnormal) 项异常", tint: AppTheme.abnormal)
                         }
                         Spacer(minLength: 4)
                         encounterHeaderDocCount(enc)
@@ -380,7 +380,7 @@ struct HomeView: View {
                         HStack(spacing: 8) {
                             BadgeView(text: enc.kind.label)
                             if abnormal > 0 {
-                                BadgeView(text: "\(abnormal) 项异常", tint: .red)
+                                BadgeView(text: "\(abnormal) 项异常", tint: AppTheme.abnormal)
                             }
                         }
                     }
@@ -392,7 +392,7 @@ struct HomeView: View {
                 .foregroundStyle(AppTheme.ink)
 
             if let diag = enc.diagnosisText, !diag.isEmpty {
-                Text(diag)
+                Text(diag.medicalDiagnosisDisplay)
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                     .lineLimit(2)
@@ -426,7 +426,11 @@ struct HomeView: View {
 
     @ViewBuilder
     private func encounterHeaderDocCount(_ enc: Encounter) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if enc.documents.isEmpty {
+            Image(systemName: "chevron.right")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+        } else if dynamicTypeSize.isAccessibilitySize {
             HStack(spacing: 6) {
                 Text("\(enc.documents.count) 份单据")
                     .font(.caption2)

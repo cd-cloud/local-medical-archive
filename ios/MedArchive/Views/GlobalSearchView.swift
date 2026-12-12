@@ -115,10 +115,15 @@ struct GlobalSearchView: View {
         let medByID = Dictionary(medications.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let expByID = Dictionary(expenses.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let matchedEncounters = searchResult.encounterIDs.compactMap { encByID[$0] }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
         let matchedDocs = searchResult.documentIDs.compactMap { docByID[$0] }
+            .sorted { ($0.documentDate ?? $0.createdAt) > ($1.documentDate ?? $1.createdAt) }
         let matchedObs = searchResult.observationIDs.compactMap { obsByID[$0] }
+            .sorted { $0.observedAt > $1.observedAt }
         let matchedMeds = searchResult.medicationIDs.compactMap { medByID[$0] }
+            .sorted { ($0.startDate ?? $0.createdAt) > ($1.startDate ?? $1.createdAt) }
         let matchedExps = searchResult.expenseIDs.compactMap { expByID[$0] }
+            .sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
         let memberByID = Dictionary(allMembers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let matchedMembers = searchResult.memberIDs.compactMap { memberByID[$0] }
 
@@ -159,7 +164,7 @@ struct GlobalSearchView: View {
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")")
                                     .font(.subheadline.weight(.medium))
                                 if let diag = enc.diagnosisText, !diag.isEmpty {
-                                    Text(diag).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
                             }
                         }
@@ -192,7 +197,7 @@ struct GlobalSearchView: View {
                             valueNumeric: obs.valueNumeric, valueText: obs.valueText,
                             referenceLow: obs.referenceLow, referenceHigh: obs.referenceHigh
                         )
-                        let tint: Color = flag == "↓" ? .orange : (flag != nil ? .red : AppTheme.ink)
+                        let tint: Color = flag == "↓" ? .orange : (flag != nil ? AppTheme.abnormal : AppTheme.ink)
                         Button { editingObs = obs } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {

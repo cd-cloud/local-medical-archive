@@ -21,6 +21,24 @@ struct IndicatorUnitChart: View {
         return (latest.referenceLow, latest.referenceHigh)
     }
 
+    /// 按数值与参考界限的实际范围收紧 Y 轴（留 14% 呼吸边距），避免底部大片留白把指标改善趋势压成平线
+    static func yAxisDomain(
+        values: [Double], reference: (low: Double?, high: Double?)?
+    ) -> ClosedRange<Double>? {
+        var nums = values.filter(\.isFinite)
+        if let l = reference?.low, l.isFinite { nums.append(l) }
+        if let h = reference?.high, h.isFinite { nums.append(h) }
+        guard let lo = nums.min(), let hi = nums.max() else { return nil }
+        let span = hi - lo
+        let pad = span > 1e-6 ? max(span * 0.14, 0.3) : max(abs(hi) * 0.1, 1.0)
+        let lower = lo >= 0 ? max(0, lo - pad) : lo - pad
+        return lower...(hi + pad)
+    }
+
+    private var yDomain: ClosedRange<Double>? {
+        Self.yAxisDomain(values: points.compactMap(\.valueNumeric), reference: uniformReference)
+    }
+
     private var selectedPoint: ObservationRecord? {
         guard let selectedDate else { return nil }
         return points.min { abs($0.observedAt.timeIntervalSince(selectedDate)) < abs($1.observedAt.timeIntervalSince(selectedDate)) }
@@ -28,7 +46,7 @@ struct IndicatorUnitChart: View {
 
     private func pointColor(_ p: ObservationRecord) -> Color {
         guard let v = p.valueNumeric else { return AppTheme.primary }
-        if let h = p.referenceHigh, v > h { return .red }
+        if let h = p.referenceHigh, v > h { return AppTheme.abnormal }
         if let l = p.referenceLow, v < l { return .orange }
         return AppTheme.primary
     }
@@ -88,7 +106,6 @@ struct IndicatorUnitChart: View {
                 }
             }
             .chartYAxisLabel(unit == "(无单位)" ? "" : unit)
-            .chartYScale(domain: .automatic(includesZero: false))
             .chartXAxis {
                 if points.count <= 4 {
                     AxisMarks(values: points.map(\.observedAt)) { value in
@@ -108,6 +125,7 @@ struct IndicatorUnitChart: View {
                     }
                 }
             }
+            .chartYScale(domain: yDomain ?? 0...1)
             .chartXSelection(value: $selectedDate)
             .frame(height: 210)
         }

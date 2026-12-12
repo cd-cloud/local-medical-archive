@@ -141,8 +141,10 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '没带单据'")).firstMatch.exists,
                        "时间线底部不再长期重复展示手动记一次看病按钮")
 
-        // 指标页默认选中记录最多的指标(糖化血红蛋白/空腹血糖均为 3 条),直接呈现三点趋势而非单点
+        // 指标总览点进空腹血糖，呈现三点趋势而非单点
         app.buttons["指标"].tap()
+        XCTAssertTrue(app.staticTexts["空腹血糖"].firstMatch.waitForExistence(timeout: 3))
+        app.staticTexts["空腹血糖"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '（3 条）'")).firstMatch.waitForExistence(timeout: 3))
     }
 
@@ -236,7 +238,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["疾病档案"].waitForExistence(timeout: 3))
         app.buttons.matching(NSPredicate(format: "label CONTAINS '2型糖尿病'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["2型糖尿病"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["关联就诊(1)"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["关联就诊(3)"].waitForExistence(timeout: 3))
         app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院'")).firstMatch.tap()
         XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3)
                       || app.staticTexts["医保支付"].exists)
@@ -545,7 +547,7 @@ final class MedArchiveUITests: XCTestCase {
         app.navigationBars["录入指标"].tap()
         app.buttons["保存"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["录入指标"].waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["全部指标（4 项）"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["全部指标（8 项）"].waitForExistence(timeout: 3))
 
         // 2. 从就诊详情点某项指标进入趋势页后，「‹ 全部指标」应能真正返回总览列表
         app.buttons["看病"].tap()
@@ -557,7 +559,7 @@ final class MedArchiveUITests: XCTestCase {
         let backToList = app.buttons["back_to_indicator_list"]
         XCTAssertTrue(backToList.waitForExistence(timeout: 3))
         backToList.tap()
-        XCTAssertTrue(app.staticTexts["全部指标（4 项）"].waitForExistence(timeout: 3),
+        XCTAssertTrue(app.staticTexts["全部指标（8 项）"].waitForExistence(timeout: 3),
                       "从就诊详情进入指标页后，点「‹ 全部指标」必须能切回总览列表")
 
         // 2b. 指标趋势页右上角「···」菜单可打开指标管理，且不会把完全不相关的指标平铺出来误合并
@@ -618,7 +620,7 @@ final class MedArchiveUITests: XCTestCase {
         let condTag = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '高血压'")).firstMatch
         XCTAssertTrue(condTag.waitForExistence(timeout: 2))
         condTag.tap()
-        XCTAssertTrue(app.staticTexts["关联就诊(1)"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["关联就诊(2)"].waitForExistence(timeout: 3))
         app.navigationBars.buttons.firstMatch.tap()
         app.navigationBars.buttons.firstMatch.tap()
 

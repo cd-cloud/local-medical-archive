@@ -110,8 +110,7 @@ struct BackupAndShareTests {
         let exp = try c2.mainContext.fetch(FetchDescriptor<ExpenseRecord>())
         #expect(members.contains { $0.displayName == "妈妈(演示)" })
         #expect(obs.contains { $0.indicator?.canonicalName == "糖化血红蛋白" && $0.valueNumeric == 7.8 })
-        #expect(exp.first?.totalCents == 48650)
-        #expect(exp.first?.selfPayCents == 17450)
+        #expect(exp.contains { $0.totalCents == 48650 && $0.selfPayCents == 17450 })
 
         // 再次导入同一备份包应幂等,不重复记录
         let again = try await service2.importBackup(archiveData: archiveData, password: "secret-pw-123")

@@ -242,6 +242,62 @@ struct ArchitectureBaselineTests {
         try? dstCtx.save()
     }
 
+    @Test func searchSnippetKeepsWholeMatchingLineAndChartDomainTightens() throws {
+        let ocr = """
+        糖化血红蛋白 7.8 ↑ % 4.0-6.0
+        空腹血糖 8.72 ↑ mmol/L 3.9-6.1
+        肌酐 68.5 umol/L 41-81
+        """
+        let snip = try #require(GlobalSearchEngine.snippet(for: ocr, matching: "血糖"))
+        #expect(snip == "空腹血糖 8.72 ↑ mmol/L 3.9-6.1", "摘要应保留完整命中行，不得把上一行的 7.8 截断拼进来")
+        #expect("2型糖尿病; 高血压2级".medicalDiagnosisDisplay == "2型糖尿病 · 高血压2级")
+
+        let longLine = String(repeating: "门诊病历主诉内容", count: 10)
+            + "空腹血糖 7.2 mmol/L"
+            + String(repeating: "后续随访记录内容", count: 20)
+        let longOCR = "第一行：一般检查未见明显异常\n" + longLine
+        let longSnip = try #require(GlobalSearchEngine.snippet(for: longOCR, matching: "血糖"))
+        #expect(longSnip.hasPrefix("…") && longSnip.hasSuffix("…"))
+        #expect(longSnip.contains("空腹血糖 7.2 mmol/L"))
+        #expect(!longSnip.contains("第一行"), "超长单行截取不得跨行混入上一行，也不得因跨字符串索引崩溃")
+
+        let domain = try #require(IndicatorUnitChart.yAxisDomain(
+            values: [9.6, 9.1, 8.72], reference: (3.9, 6.1)
+        ))
+        #expect(domain.lowerBound > 2.5 && domain.lowerBound < 3.9, "Y 轴下限应贴近参考范围而非留大片空白")
+        #expect(domain.upperBound > 9.6 && domain.upperBound < 10.8)
+    }
+
+    @Test func demoArchiveProvidesRichTimelineAndCheckupComparison() throws {
+        let c = try makeMemoryContainer()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        try repo.ensureSeedIndicators()
+        let demo = try repo.loadDemoIfNeeded()
+        let encounters = try ctx.fetch(FetchDescriptor<Encounter>()).filter { $0.member?.id == demo.id }
+        #expect(encounters.count == 5, "演示档案应包含 3 次门诊 + 2 次体检，时间线更丰满")
+        let checkups = encounters.filter { $0.kind == .checkup }.sorted { ($0.encounterDate ?? .distantPast) < ($1.encounterDate ?? .distantPast) }
+        #expect(checkups.count == 2)
+        let obs = try ctx.fetch(FetchDescriptor<ObservationRecord>())
+        func snapshot(_ enc: Encounter) -> CheckupSideSnapshot {
+            let items = obs.filter { $0.encounter?.id == enc.id }.map {
+                CheckupSideSnapshot.Item(
+                    indicatorID: $0.indicator!.id, indicatorName: $0.indicator!.canonicalName,
+                    valueNumeric: $0.valueNumeric, valueText: $0.valueText, unit: $0.unit,
+                    referenceLow: $0.referenceLow, referenceHigh: $0.referenceHigh,
+                    referenceText: $0.referenceText, observedAt: $0.observedAt
+                )
+            }
+            return CheckupSideSnapshot(encounterID: enc.id, date: enc.encounterDate, hospital: enc.hospital,
+                                       diagnosisText: enc.diagnosisText, summaryText: enc.summaryText, items: items)
+        }
+        let result = CheckupComparisonEngine.compare(previous: snapshot(checkups[0]), current: snapshot(checkups[1]))
+        #expect(result.highlighted.contains { $0.changeKind == .resolvedAbnormal }, "演示体检对比应包含已恢复正常项")
+        #expect(result.highlighted.contains { $0.changeKind == .newlyAbnormal }, "演示体检对比应包含新出现异常项")
+        #expect(!result.stable.isEmpty, "演示体检对比应包含稳定项")
+        try? repo.deleteMember(demo)
+    }
+
     @Test func bundledIndicatorCatalogMatchesGeneratedFallback() throws {
         let url = try #require(Bundle.main.url(forResource: "indicators", withExtension: "json"))
         let bundled = try JSONDecoder().decode([IndicatorSeed].self, from: Data(contentsOf: url))

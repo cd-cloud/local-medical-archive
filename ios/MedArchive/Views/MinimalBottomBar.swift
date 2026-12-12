@@ -46,7 +46,7 @@ struct MinimalBottomBar: View {
                             .shadow(color: AppTheme.primary.opacity(0.28), radius: 6, y: 3)
                         Image(systemName: "plus")
                             .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(AppTheme.onPrimary)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)

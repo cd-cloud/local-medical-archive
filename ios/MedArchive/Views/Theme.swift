@@ -16,6 +16,16 @@ enum AppTheme {
         light: UIColor(red: 0.941, green: 0.992, blue: 0.980, alpha: 1),
         dark: UIColor(red: 0.059, green: 0.463, blue: 0.412, alpha: 0.24)
     )
+    /// 实心主按钮上的文字/图标色：浅色纯白，深色亮薄荷绿底配深墨绿，避免深色模式白字发虚
+    static let onPrimary = Color.adaptive(
+        light: .white,
+        dark: UIColor(red: 0.024, green: 0.141, blue: 0.125, alpha: 1)
+    )
+    /// 医疗异常专用红：浅色稳重深红，深色高对比珊瑚红，保证深灰卡片上清晰易读
+    static let abnormal = Color.adaptive(
+        light: UIColor(red: 0.780, green: 0.157, blue: 0.157, alpha: 1),
+        dark: UIColor(red: 1.000, green: 0.460, blue: 0.410, alpha: 1)
+    )
     static let bg = Color(UIColor.systemGroupedBackground)
     static let surface = Color(UIColor.secondarySystemGroupedBackground)
     static let ink = Color(UIColor.label)
