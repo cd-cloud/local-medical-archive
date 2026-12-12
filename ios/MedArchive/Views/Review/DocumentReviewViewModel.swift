@@ -1,0 +1,505 @@
+import Foundation
+import Observation
+import SwiftData
+
+struct ReviewSession: Identifiable {
+    let id = UUID()
+    let docs: [MedicalDocument]
+    /// 本次刚导入的一批单据:核对完最后一张后由用户选择如何归档;手动点开单张复查则不弹归档
+    let isBatchImport: Bool
+}
+
+/// 单据核对页状态机：集中管理候选加载/草稿、确认入库、整批归档、多页合并、加密 PDF 解锁与 AI 重读。
+/// 与 SwiftUI 弹窗生命周期解耦，可在单元测试中直接驱动完整核对归档流程。
+@MainActor
+@Observable
+final class DocumentReviewViewModel {
+    enum ArchiveTarget: Hashable {
+        case newEncounter
+        case existingEncounter(UUID)
+        case leaveInInbox
+    }
+
+    let session: ReviewSession
+    var currentIndex: Int
+    var deletedIDs = Set<UUID>()
+    var closingAfterDeletingCurrent = false
+    var analyzing = false
+    var candidates: [ParsedCandidate] = []
+    var showIgnored = false
+    var confirmError: String?
+    var showDeleteConfirm = false
+    var newlyAddedIndex: Int?
+    var aiExtracting = false
+    var autoAIAttempted = Set<UUID>()
+    var previewTab: PreviewTab?
+    var showInlineOriginal = false
+    var inlineOriginalData: Data?
+    var showNormalObs = false
+    var archiveChoice: ArchiveTarget = .newEncounter
+    var showCustomOrganize = false
+    var showDocMetaEdit = false
+    var showEncounterPicker = false
+    var isDocEncryptedPDF = false
+    var pdfPassword = ""
+    var pdfUnlocking = false
+    var pdfUnlockError: String?
+    var showPDFUnlockAlert = false
+
+    init(session: ReviewSession) {
+        self.session = session
+        self.currentIndex = Self.initialIndex(for: session.docs)
+    }
+
+    static func initialIndex(for docs: [MedicalDocument]) -> Int {
+        docs.firstIndex(where: { !$0.isReady })
+            ?? docs.firstIndex(where: { doc in
+                let list = (try? JSONDecoder().decode([ParsedCandidate].self, from: doc.candidatesData ?? Data())) ?? []
+                return list.indices.contains {
+                    !list[$0].isLegacyActionItem && !doc.confirmedIndices.contains($0) && !doc.rejectedIndices.contains($0)
+                }
+            }) ?? 0
+    }
+
+    var currentDoc: MedicalDocument { session.docs[currentIndex] }
+
+    var pendingIndices: [Int] {
+        candidates.indices.filter {
+            !candidates[$0].isLegacyActionItem
+                && !currentDoc.confirmedIndices.contains($0) && !currentDoc.rejectedIndices.contains($0)
+        }
+    }
+
+    var visibleCandidateIndices: [Int] {
+        candidates.indices.filter {
+            !candidates[$0].isLegacyActionItem && !currentDoc.rejectedIndices.contains($0)
+        }
+    }
+
+    var visibleRejectedIndices: [Int] {
+        currentDoc.rejectedIndices.filter {
+            candidates.indices.contains($0) && !candidates[$0].isLegacyActionItem
+        }
+    }
+
+    /// 手动补录或刚新增的条目必须固定在显眼位置展开，绝不吞进「正常指标」折叠区
+    func shouldPin(_ idx: Int) -> Bool {
+        idx == newlyAddedIndex || candidates[idx].provider == "manual_add"
+    }
+
+    /// 关键信息（类型/日期/医院/费用）、手动新增、异常指标、用药与诊断优先展示；各段严格互斥，避免 ForEach ID 冲突
+    var prioritizedIndices: [Int] {
+        let keyKinds: [CandidateKind] = [.documentType, .date, .hospital, .expense]
+        var out: [Int] = []
+        for kind in keyKinds {
+            out.append(contentsOf: visibleCandidateIndices.filter { candidates[$0].kind == kind })
+        }
+        out.append(contentsOf: visibleCandidateIndices.filter {
+            candidates[$0].kind == .observation && (shouldPin($0) || ObservationAbnormality.isAbnormal(candidates[$0]))
+        })
+        let nonObservations = visibleCandidateIndices.filter {
+            !keyKinds.contains(candidates[$0].kind) && candidates[$0].kind != .observation
+        }
+        out.append(contentsOf: nonObservations.filter { shouldPin($0) })
+        out.append(contentsOf: nonObservations.filter { !shouldPin($0) })
+        return out
+    }
+
+    var normalObservationIndices: [Int] {
+        visibleCandidateIndices.filter {
+            candidates[$0].kind == .observation && !shouldPin($0) && !ObservationAbnormality.isAbnormal(candidates[$0])
+        }
+    }
+
+    var unfiledSessionDocs: [MedicalDocument] {
+        session.docs.filter { !deletedIDs.contains($0.id) && $0.encounter == nil }
+    }
+
+    var currentCandidateDate: Date? {
+        if let d = currentDoc.documentDate { return d }
+        return candidates.indices
+            .first(where: { !currentDoc.rejectedIndices.contains($0) && candidates[$0].kind == .date })
+            .flatMap { candidates[$0].dateString }
+            .flatMap(ArchiveRepository.parseISODate)
+    }
+
+    var currentCandidateHospital: String? {
+        if let h = currentDoc.hospital, !h.isEmpty { return h }
+        return candidates.indices
+            .first(where: { !currentDoc.rejectedIndices.contains($0) && candidates[$0].kind == .hospital })
+            .flatMap { candidates[$0].hospital?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    func archiveTargetTitle(summary: ArchiveRepository.BatchSummary, encounters: [Encounter]) -> String {
+        switch archiveChoice {
+        case .newEncounter:
+            let dateStr = (summary.date ?? currentCandidateDate)?.medicalDateString
+            let hospital = summary.hospital ?? currentCandidateHospital
+            let parts = [dateStr, hospital].compactMap { $0 }
+            return parts.isEmpty ? "新建一次看病" : "新建看病 · \(parts.joined(separator: " · "))"
+        case .existingEncounter(let id):
+            guard let enc = encounters.first(where: { $0.id == id }) else { return "选择已有看病记录" }
+            return "并入：\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")"
+        case .leaveInInbox:
+            return "留在待整理（稍后归档）"
+        }
+    }
+
+    func remainingBatchCount(context: ModelContext) -> Int {
+        let repo = ArchiveRepository(context: context)
+        return session.docs.indices.filter {
+            $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        }.count
+    }
+
+    func primaryActionTitle(context: ModelContext) -> String {
+        if analyzing { return "正在识别…" }
+        if aiExtracting { return "AI 正在重读…" }
+        let remaining = remainingBatchCount(context: context)
+        if !pendingIndices.isEmpty {
+            if remaining > 0 { return "确认本张（还剩 \(remaining) 张）" }
+            if session.isBatchImport {
+                switch archiveChoice {
+                case .newEncounter: return "确认并记为一次看病"
+                case .existingEncounter: return "确认并并入看病记录"
+                case .leaveInInbox: return "确认保存（留在待整理）"
+                }
+            }
+            return "确认保存"
+        }
+        if remaining > 0 { return "前往下一张 →" }
+        return session.isBatchImport ? "完成核对并归档" : "完成核对 ✓"
+    }
+
+    var canMergeWithPrevious: Bool {
+        guard session.docs.count > 1, currentIndex > 0, !analyzing, !aiExtracting, currentDoc.isReady else { return false }
+        let prevDoc = session.docs[currentIndex - 1]
+        guard prevDoc.isReady && !deletedIDs.contains(prevDoc.id) && !deletedIDs.contains(currentDoc.id) else { return false }
+        if let pm = prevDoc.member, let cm = currentDoc.member, pm.id != cm.id { return false }
+        if let pe = prevDoc.encounter, let ce = currentDoc.encounter, pe.id != ce.id { return false }
+        return true
+    }
+
+    // MARK: - 候选读写
+
+    func loadCandidates(context: ModelContext) {
+        let repo = ArchiveRepository(context: context)
+        let loaded = repo.candidates(of: currentDoc)
+        if loaded.contains(where: \.isLegacyActionItem), currentDoc.isReady,
+           (try? repo.saveCandidateDrafts(loaded, on: currentDoc)) != nil {
+            candidates = repo.candidates(of: currentDoc)
+        } else {
+            candidates = loaded
+        }
+        confirmError = nil
+        newlyAddedIndex = nil
+        showIgnored = false
+        showNormalObs = false
+    }
+
+    @discardableResult
+    func saveDrafts(context: ModelContext) -> Bool {
+        guard currentDoc.isReady else { return true }
+        return Persistence.update(context) {
+            try ArchiveRepository(context: context).saveCandidateDrafts(candidates, on: currentDoc)
+        }
+    }
+
+    func saveDraftsOnDisappear(context: ModelContext) {
+        guard !closingAfterDeletingCurrent, session.docs.indices.contains(currentIndex) else { return }
+        let doc = session.docs[currentIndex]
+        guard !deletedIDs.contains(doc.id), doc.modelContext != nil else { return }
+        _ = saveDrafts(context: context)
+    }
+
+    func addCandidate(of kind: CandidateKind, context: ModelContext) {
+        guard !kind.isLegacyActionItem, saveDrafts(context: context) else { return }
+        let fresh: ParsedCandidate
+        switch kind {
+        case .documentType:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", documentType: currentDoc.kindRaw ?? DocumentKind.other.rawValue)
+        case .date:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", dateString: (currentDoc.documentDate ?? Date()).medicalDateString)
+        case .hospital:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", hospital: currentDoc.hospital ?? "")
+        case .observation:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "", valueText: "")
+        case .medication:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "")
+        case .expense:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", amountYuan: "")
+        case .conditionLink:
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "")
+        case .actionItem:
+            return
+        }
+        candidates.append(fresh)
+        guard saveDrafts(context: context) else { return }
+        newlyAddedIndex = candidates.count - 1
+    }
+
+    func setIgnored(_ idx: Int, _ ignored: Bool, context: ModelContext) {
+        guard saveDrafts(context: context) else { return }
+        guard Persistence.update(context, {
+            if ignored {
+                if !currentDoc.rejectedIndices.contains(idx) { currentDoc.rejectedIndices.append(idx) }
+            } else {
+                currentDoc.rejectedIndices.removeAll { $0 == idx }
+            }
+        }) else { return }
+    }
+
+    func enterManualEntry(context: ModelContext) {
+        guard Persistence.update(context, {
+            currentDoc.isReady = true
+            currentDoc.recognitionError = nil
+        }) else { return }
+        loadCandidates(context: context)
+    }
+
+    func updateInlineMetadata(date: Date?, hospital: String?, kind: DocumentKind?, context: ModelContext) {
+        _ = Persistence.update(context) {
+            try ArchiveRepository(context: context).updateDocumentMetadata(
+                currentDoc, date: date, hospital: hospital, kind: kind
+            )
+        }
+    }
+
+    // MARK: - 原件加载与加密 PDF 解锁
+
+    func loadOriginalAndCheckEncryption() async {
+        let stored = currentDoc.storedFileName
+        let mime = currentDoc.mimeType
+        inlineOriginalData = nil
+        pdfPassword = ""
+        pdfUnlockError = nil
+        let loaded = await Task.detached(priority: .userInitiated) {
+            DocumentStore().data(for: stored)
+        }.value
+        guard !Task.isCancelled else { return }
+        inlineOriginalData = loaded
+        if let loaded, mime == "application/pdf" {
+            isDocEncryptedPDF = OCRService.isLockedPDF(data: loaded)
+        } else {
+            isDocEncryptedPDF = false
+        }
+    }
+
+    func unlockCurrentPDF(context: ModelContext, onToast: @escaping (String) -> Void) {
+        guard !pdfPassword.isEmpty, !pdfUnlocking else { return }
+        pdfUnlocking = true
+        pdfUnlockError = nil
+        let target = currentDoc
+        let targetID = target.id
+        let password = pdfPassword
+        DocumentIngestService.unlockAndRecognize(
+            target, password: password, context: context,
+            onResult: { [weak self] ok, err in
+                guard let self else { return }
+                self.pdfUnlocking = false
+                if !ok, self.currentDoc.id == targetID {
+                    self.pdfUnlockError = err
+                }
+            },
+            onReady: { _ in onToast("PDF 已解锁并完成识别") }
+        )
+    }
+
+    // MARK: - OCR 与 AI
+
+    func runAnalysis(context: ModelContext, onToast: @escaping (String) -> Void) {
+        guard saveDrafts(context: context) else { return }
+        analyzing = true
+        confirmError = nil
+        let target = currentDoc
+        DocumentIngestService.recognizeExisting(target, context: context, onFinish: { [weak self] in
+            guard let self else { return }
+            self.analyzing = false
+            if self.currentDoc.id == target.id { self.loadCandidates(context: context) }
+        }, onReady: { _ in
+            onToast("识别完成，请核对结果")
+        })
+    }
+
+    func maybeAutoRunAI(context: ModelContext, onToast: @escaping (String) -> Void) {
+        let s = AISettingsStore.shared
+        guard s.isAPIReady, s.autoExtractOnScan, currentDoc.isReady,
+              !(currentDoc.ocrText ?? "").isEmpty,
+              !autoAIAttempted.contains(currentDoc.id) else { return }
+        autoAIAttempted.insert(currentDoc.id)
+        runAIExtraction(context: context, onToast: onToast)
+    }
+
+    func runAIExtraction(context: ModelContext, onToast: @escaping (String) -> Void) {
+        let text = currentDoc.ocrText ?? ""
+        guard !text.isEmpty, !aiExtracting else { return }
+        guard saveDrafts(context: context) else { return }
+        aiExtracting = true
+        confirmError = nil
+        let targetID = currentDoc.id
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.aiExtracting = false }
+            do {
+                let result = try await AIService().extractDocument(ocrText: text)
+                guard self.currentDoc.id == targetID else { return }
+                let aiCands = AIService.candidates(from: result, provider: "ai:\(AISettingsStore.shared.model)")
+                let merged = AIService.mergeCandidates(rule: self.candidates, ai: aiCands)
+                try ArchiveRepository(context: context).saveCandidates(merged, on: self.currentDoc)
+                self.candidates = merged
+                self.newlyAddedIndex = nil
+                onToast("AI 已补充提取 \(aiCands.count) 项")
+            } catch {
+                self.confirmError = "AI 提取失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - 确认、合并与归档流转
+
+    private func allOverrides() -> [Int: ParsedCandidate] {
+        Dictionary(uniqueKeysWithValues: candidates.indices.map { ($0, candidates[$0]) })
+    }
+
+    func confirmAll(context: ModelContext, onAdvance: @escaping () -> Void) {
+        guard saveDrafts(context: context) else { return }
+        let errors = ArchiveRepository(context: context).confirmAll(on: currentDoc, overrides: allOverrides())
+        if errors.isEmpty {
+            confirmError = nil
+            newlyAddedIndex = nil
+            onAdvance()
+        } else {
+            confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 忽略")"
+        }
+    }
+
+    func openCustomOrganize(context: ModelContext) {
+        let repo = ArchiveRepository(context: context)
+        if !pendingIndices.isEmpty {
+            guard saveDrafts(context: context) else { return }
+            let errors = repo.confirmAll(on: currentDoc, overrides: allOverrides())
+            if !errors.isEmpty {
+                confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 忽略")"
+                return
+            }
+            confirmError = nil
+            newlyAddedIndex = nil
+        }
+        let otherUnreviewed = unfiledSessionDocs.filter { $0.id != currentDoc.id && !repo.isReviewComplete($0) }
+        guard otherUnreviewed.isEmpty else {
+            confirmError = "本批还有 \(otherUnreviewed.count) 张未核对单据，请先逐张确认后再修改日期/医院归档"
+            return
+        }
+        showCustomOrganize = true
+    }
+
+    func mergeWithPrevious(context: ModelContext, onToast: (String) -> Void) {
+        guard canMergeWithPrevious, saveDrafts(context: context) else { return }
+        let source = currentDoc
+        let target = session.docs[currentIndex - 1]
+        let sourceID = source.id
+        let targetID = target.id
+        let targetIndex = currentIndex - 1
+        if Persistence.update(context, {
+            try ArchiveRepository(context: context).mergeDocument(source, into: target)
+        }) {
+            deletedIDs.insert(sourceID)
+            autoAIAttempted.remove(targetID)
+            currentIndex = targetIndex
+            loadCandidates(context: context)
+            onToast("已与上一张合并为同一份单据")
+        }
+    }
+
+    func deleteCurrentDocument(context: ModelContext, onToast: (String) -> Void, onDismiss: () -> Void) {
+        let removedID = currentDoc.id
+        guard Persistence.update(context, { try ArchiveRepository(context: context).deleteDocument(currentDoc) }) else { return }
+        deletedIDs.insert(removedID)
+        let repo = ArchiveRepository(context: context)
+        if let nextIdx = nextUnreviewedIndex(repo: repo) {
+            currentIndex = nextIdx
+            onToast("已删除，继续核对第 \(nextIdx + 1) / \(session.docs.count) 张")
+            return
+        }
+        closingAfterDeletingCurrent = true
+        let remaining = unfiledSessionDocs
+        if session.isBatchImport && !remaining.isEmpty {
+            finishBatchArchive(unfiled: remaining, deletedLastDoc: true, context: context, onToast: onToast, onDismiss: onDismiss)
+        } else {
+            onToast("单据已删除")
+            onDismiss()
+        }
+    }
+
+    private func nextUnreviewedIndex(repo: ArchiveRepository) -> Int? {
+        session.docs.indices.first(where: {
+            $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        }) ?? session.docs.indices.first(where: {
+            !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        })
+    }
+
+    func handleCurrentDocCompleted(
+        context: ModelContext,
+        onToast: (String) -> Void,
+        onDismiss: () -> Void,
+        onSingleFinished: (() -> Void)?
+    ) {
+        let repo = ArchiveRepository(context: context)
+        if let nextIdx = session.docs.indices.first(where: {
+            $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        }) {
+            let finishedNo = currentIndex + 1
+            currentIndex = nextIdx
+            onToast("第 \(finishedNo) 张已保存，请核对第 \(nextIdx + 1) / \(session.docs.count) 张")
+            return
+        }
+        let unfiled = unfiledSessionDocs
+        guard session.isBatchImport, !unfiled.isEmpty else {
+            onDismiss()
+            if !session.isBatchImport {
+                onToast("单据已保存")
+                onSingleFinished?()
+            }
+            return
+        }
+        finishBatchArchive(unfiled: unfiled, deletedLastDoc: false, context: context, onToast: onToast, onDismiss: onDismiss)
+    }
+
+    func finishBatchArchive(
+        unfiled: [MedicalDocument],
+        deletedLastDoc: Bool,
+        context: ModelContext,
+        onToast: (String) -> Void,
+        onDismiss: () -> Void
+    ) {
+        let repo = ArchiveRepository(context: context)
+        guard let member = unfiled.first?.member else {
+            onDismiss()
+            return
+        }
+        let summary = repo.summarizeBatch(unfiled)
+        let prefix = deletedLastDoc ? "单据已删除，其余已核对单据" : "已确认并"
+        switch archiveChoice {
+        case .newEncounter:
+            let draft = OrganizeDraft(
+                date: summary.date ?? unfiled.compactMap(\.documentDate).first ?? Date(),
+                hospital: summary.hospital ?? unfiled.compactMap(\.hospital).first,
+                diagnosis: summary.diagnosis
+            )
+            if Persistence.update(context, { _ = try repo.organize(documents: unfiled, member: member, draft: draft) }) {
+                onToast("\(prefix)记为一次看病")
+                onDismiss()
+            }
+        case .existingEncounter(let encID):
+            if Persistence.update(context, { _ = try repo.organize(documents: unfiled, member: member, draft: OrganizeDraft(encounterID: encID)) }) {
+                onToast("\(prefix)并入看病记录")
+                onDismiss()
+            }
+        case .leaveInInbox:
+            onToast(deletedLastDoc ? "单据已删除，其余已核对单据留在待整理" : "已保存，留在待整理可随时归档")
+            onDismiss()
+        }
+    }
+}

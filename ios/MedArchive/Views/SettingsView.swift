@@ -53,7 +53,7 @@ struct SettingsView: View {
                     }
                     guard state.guardWritableArchive() else { return }
                     var demoMember: FamilyMember?
-                    guard Persistence.perform(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
+                    guard Persistence.update(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
                     if let demoMember {
                         state.selectedMemberID = demoMember.id
                         state.morePath = []
@@ -80,7 +80,7 @@ struct SettingsView: View {
         .confirmationDialog("确定清除示例档案吗？你自己的家庭成员与记录不受影响。",
                             isPresented: $showClearDemoConfirm, titleVisibility: .visible) {
             Button("清除示例档案", role: .destructive) {
-                guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
+                guard Persistence.update(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
                 state.toastMessage = "示例档案已清除"
             }
             Button("取消", role: .cancel) {}
@@ -658,7 +658,7 @@ struct MemberEditSheet: View {
                 isPresented: $showDeleteConfirm, titleVisibility: .visible
             ) {
                 Button("删除成员及名下记录", role: .destructive) {
-                    guard Persistence.perform(context, { try ArchiveRepository(context: context).deleteMember(member) }) else { return }
+                    guard Persistence.update(context, { try ArchiveRepository(context: context).deleteMember(member) }) else { return }
                     if state.selectedMemberID == member.id {
                         state.selectedMemberID = allMembers.first(where: { $0.id != member.id })?.id
                     }

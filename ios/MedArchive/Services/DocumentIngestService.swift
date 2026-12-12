@@ -21,14 +21,15 @@ enum DocumentIngestService {
         onError: @escaping (String) -> Void
     ) {
         let repo = ArchiveRepository(context: context)
-        let guardState = ContextChangeGuard(context)
         do {
-            let doc = try repo.ingest(data: data, originalFileName: name, mimeType: mime, member: member)
-            if let encounter {
-                doc.encounter = encounter
-                if doc.documentDate == nil { doc.documentDate = encounter.encounterDate }
-                if doc.hospital == nil { doc.hospital = encounter.hospital }
-                try Persistence.commit(context)
+            let doc = try Persistence.transaction(context) {
+                let doc = try repo.ingest(data: data, originalFileName: name, mimeType: mime, member: member)
+                if let encounter {
+                    doc.encounter = encounter
+                    if doc.documentDate == nil { doc.documentDate = encounter.encounterDate }
+                    if doc.hospital == nil { doc.hospital = encounter.hospital }
+                }
+                return doc
             }
             onIngested?(doc)
             onStart?()
@@ -36,7 +37,6 @@ enum DocumentIngestService {
         } catch RepositoryError.duplicateDocument {
             onError("相同内容的原件已存在，已跳过")
         } catch {
-            guardState.undo(on: context)
             onError(error.localizedDescription)
         }
     }
@@ -47,16 +47,11 @@ enum DocumentIngestService {
             let documents = try context.fetch(FetchDescriptor<MedicalDocument>())
             let oldFailures = documents.filter { $0.ocrEngine == "failed" && $0.recognitionError == nil }
             if !oldFailures.isEmpty {
-                let guardState = ContextChangeGuard(context)
-                do {
+                try Persistence.transaction(context) {
                     for doc in oldFailures {
                         doc.isReady = false
                         doc.recognitionError = "上次识别未完成，可重新识别或查看原件后手动补录。"
                     }
-                    try Persistence.commit(context)
-                } catch {
-                    guardState.undo(on: context)
-                    throw error
                 }
             }
             for doc in documents where !doc.isReady && doc.recognitionError == nil {
@@ -104,18 +99,17 @@ enum DocumentIngestService {
         guard repo.findDocumentBySHA256(digest) == nil else {
             return UnlockedPDFPayload(data: unlocked, replacedOriginal: false)
         }
-        let guardState = ContextChangeGuard(context)
         let oldDigest = liveDoc.sha256
         let oldStored = liveDoc.storedFileName
         var newStoredName: String?
         do {
             let saved = try store.save(data: unlocked, originalFileName: liveDoc.originalFileName)
             newStoredName = saved.storedFileName
-            liveDoc.storedFileName = saved.storedFileName
-            liveDoc.sha256 = saved.sha256
-            try Persistence.commit(context)
+            try Persistence.transaction(context) {
+                liveDoc.storedFileName = saved.storedFileName
+                liveDoc.sha256 = saved.sha256
+            }
         } catch {
-            guardState.undo(on: context)
             if !liveDoc.isDeleted {
                 liveDoc.storedFileName = oldStored
                 liveDoc.sha256 = oldDigest
@@ -176,11 +170,15 @@ enum DocumentIngestService {
         func deferForLock() {
             inFlight.remove(id)
             guard !doc.isDeleted else { onFinish?(); return }
-            doc.isReady = false
-            doc.recognitionError = nil
-            if doc.ocrEngine == "failed" { doc.ocrEngine = "none" }
+            let resetPending = {
+                doc.isReady = false
+                doc.recognitionError = nil
+                if doc.ocrEngine == "failed" { doc.ocrEngine = "none" }
+            }
             if UIApplication.shared.isProtectedDataAvailable {
-                _ = Persistence.save(context)
+                _ = Persistence.update(context, resetPending)
+            } else {
+                resetPending()
             }
             onFinish?()
         }
@@ -255,16 +253,12 @@ enum DocumentIngestService {
                     deferForLock()
                     return
                 }
-                let guardState = ContextChangeGuard(context)
-                do {
+                try Persistence.transaction(context) {
                     liveDoc.ocrText = result.0
                     liveDoc.ocrEngine = result.1
                     liveDoc.isReady = true
                     liveDoc.recognitionError = nil
                     try ArchiveRepository(context: context).saveCandidates(result.2, on: liveDoc)
-                } catch {
-                    guardState.undo(on: context)
-                    throw error
                 }
                 onFinish?()
                 onReady?(liveDoc)

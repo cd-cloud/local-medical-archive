@@ -260,7 +260,7 @@ struct AIBatchOrganizeView: View {
             HStack {
                 Button("采用并写入") {
                     var added = 0
-                    guard Persistence.perform(context, {
+                    guard Persistence.update(context, {
                         added = try ArchiveRepository(context: context).applyEncounterDraft(d, to: item.encounter)
                     }) else { return }
                     reviewItems.removeAll { $0.id == item.id }

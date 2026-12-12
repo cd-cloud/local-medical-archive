@@ -26,7 +26,7 @@ struct MemberSwitcher: View {
                 Divider()
                 Button {
                     guard state.guardWritableArchive() else { return }
-                    guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
+                    guard Persistence.update(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
                     state.showAddMember = true
                 } label: {
                     Label("建我自己的档案（退出演示）", systemImage: "person.crop.circle.badge.checkmark")

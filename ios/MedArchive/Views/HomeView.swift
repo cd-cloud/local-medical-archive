@@ -42,16 +42,12 @@ struct HomeView: View {
         inboxDocs.reduce(0) { $1.member?.id == member?.id ? $0 + 1 : $0 }
     }
 
-    /// 单遍统计各就诊异常指标数，避免卡片列表按 O(就诊数 × 指标记录数) 反复过滤
+    /// 单遍统计各就诊异常指标数（统一走 `ObservationAbnormality`，覆盖数值越界与定性阳性/加号/检出），避免按 O(就诊数 × 指标记录数) 反复过滤
     private var abnormalCountsByEncounter: [UUID: Int] {
         var counts: [UUID: Int] = [:]
         for obs in observations {
-            guard let encID = obs.encounter?.id, let v = obs.valueNumeric else { continue }
-            if let hi = obs.referenceHigh, v > hi {
-                counts[encID, default: 0] += 1
-            } else if let lo = obs.referenceLow, v < lo {
-                counts[encID, default: 0] += 1
-            }
+            guard let encID = obs.encounter?.id, ObservationAbnormality.isAbnormal(obs) else { continue }
+            counts[encID, default: 0] += 1
         }
         return counts
     }
@@ -190,7 +186,7 @@ struct HomeView: View {
                 if member?.isDemo == true {
                     Button {
                         guard state.guardWritableArchive() else { return }
-                        guard Persistence.perform(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
+                        guard Persistence.update(context, { try ArchiveRepository(context: context).clearDemoData() }) else { return }
                         state.showAddMember = true
                     } label: {
                         HStack(spacing: 8) {

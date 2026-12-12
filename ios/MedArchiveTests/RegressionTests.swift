@@ -79,7 +79,7 @@ struct RegressionTests {
     @Test func failedActionRollsBackAndDoesNotLeaveAnAutosavePending() throws {
         let container = try container()
         let context = container.mainContext
-        let success = Persistence.perform(context) {
+        let success = Persistence.update(context) {
             context.insert(FamilyMember(displayName: "不可保存"))
             throw CocoaError(.fileWriteOutOfSpace)
         }
@@ -833,9 +833,10 @@ struct RegressionTests {
             ]
         )
         #expect(extras.validationError() == nil)
-        let result = try repo.attachManualExtras(extras, to: enc, member: member)
+        let result = try Persistence.transaction(context) {
+            try repo.attachManualExtras(extras, to: enc, member: member)
+        }
         #expect(result.expenseAdded && result.medicationsAdded == 1)
-        try Persistence.commit(context)
 
         let exp = try #require(context.fetch(FetchDescriptor<ExpenseRecord>()).first)
         #expect(exp.encounter?.id == enc.id)
@@ -1306,7 +1307,7 @@ struct RegressionTests {
             context.insert(foregroundDraft)
             #expect(context.hasChanges)
 
-            let ok = Persistence.perform(context) {
+            let ok = Persistence.update(context) {
                 context.insert(FamilyMember(displayName: "后台失败插入"))
                 throw RepositoryError.invalidInput("模拟保存失败")
             }

@@ -396,6 +396,8 @@ struct IndicatorsView: View {
         if let l = p.referenceLow, let h = p.referenceHigh {
             return "参考 \(l.cleanNumberString)–\(h.cleanNumberString)"
         }
+        if let h = p.referenceHigh { return "参考 <\(h.cleanNumberString)" }
+        if let l = p.referenceLow { return "参考 >\(l.cleanNumberString)" }
         if let t = p.referenceText, !t.isEmpty { return "参考 \(t)" }
         return ""
     }
@@ -406,17 +408,18 @@ private struct IndicatorUnitChart: View {
     let points: [ObservationRecord]
     @State private var selectedDate: Date?
 
-    private var uniformReference: (low: Double, high: Double)? {
-        // 允许部分历史记录未填参考区间：只要已填写的口径一致即展示参考带；若历史口径变化则取最近一次有效参考区间
-        let withRef = points.filter { $0.referenceLow != nil && $0.referenceHigh != nil }
-        guard let first = withRef.first,
-              let l = first.referenceLow, let h = first.referenceHigh, l < h else { return nil }
+    private var uniformReference: (low: Double?, high: Double?)? {
+        // 支持单侧参考界限（如 肌钙蛋白 <0.04、HBV-DNA <100）：已填写口径一致即展示；历史口径变化则取最近一次有效界限
+        let withRef = points.filter { $0.referenceLow != nil || $0.referenceHigh != nil }
+        guard let first = withRef.first else { return nil }
+        let l = first.referenceLow, h = first.referenceHigh
+        if let l, let h, l >= h { return nil }
         if withRef.allSatisfy({ $0.referenceLow == l && $0.referenceHigh == h }) {
             return (l, h)
         }
-        guard let latest = withRef.max(by: { $0.observedAt < $1.observedAt }),
-              let rl = latest.referenceLow, let rh = latest.referenceHigh, rl < rh else { return nil }
-        return (rl, rh)
+        guard let latest = withRef.max(by: { $0.observedAt < $1.observedAt }) else { return nil }
+        if let rl = latest.referenceLow, let rh = latest.referenceHigh, rl >= rh { return nil }
+        return (latest.referenceLow, latest.referenceHigh)
     }
 
     private var selectedPoint: ObservationRecord? {
@@ -449,11 +452,21 @@ private struct IndicatorUnitChart: View {
             }
             Chart {
                 if let ref = uniformReference {
-                    RectangleMark(
-                        xStart: nil, xEnd: nil,
-                        yStart: .value("下限", ref.low), yEnd: .value("上限", ref.high)
-                    )
-                    .foregroundStyle(AppTheme.primary.opacity(0.14))
+                    if let low = ref.low, let high = ref.high {
+                        RectangleMark(
+                            xStart: nil, xEnd: nil,
+                            yStart: .value("下限", low), yEnd: .value("上限", high)
+                        )
+                        .foregroundStyle(AppTheme.primary.opacity(0.14))
+                    } else if let high = ref.high {
+                        RuleMark(y: .value("参考上限", high))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .foregroundStyle(AppTheme.primary.opacity(0.55))
+                    } else if let low = ref.low {
+                        RuleMark(y: .value("参考下限", low))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .foregroundStyle(AppTheme.primary.opacity(0.55))
+                    }
                 }
                 ForEach(points) { p in
                     LineMark(
@@ -632,7 +645,7 @@ struct IndicatorManageSheet: View {
                 Button("取消", role: .cancel) { pendingTarget = nil }
                 if let target = pendingTarget {
                     Button("合并到「\(target.canonicalName)」") {
-                        let ok = Persistence.perform(context) {
+                        let ok = Persistence.update(context) {
                             let moved = try ArchiveRepository(context: context).mergeIndicator(source, into: target)
                             state.toastMessage = "已合并到「\(target.canonicalName)」（迁移 \(moved) 条记录）"
                         }
@@ -701,7 +714,7 @@ struct ObservationEntrySheet: View {
                         return
                     }
                     validationError = nil
-                    guard Persistence.perform(context, {
+                    guard Persistence.update(context, {
                         context.insert(ObservationRecord(
                             member: member, indicator: ind, observedAt: date,
                             valueNumeric: parsed.numeric, valueText: parsed.text,
@@ -709,7 +722,6 @@ struct ObservationEntrySheet: View {
                             referenceLow: parsed.low, referenceHigh: parsed.high,
                             encounter: encounter
                         ))
-                        try Persistence.commit(context)
                     }) else { return }
                     saved = true
                     onDone()
@@ -795,14 +807,13 @@ struct ObservationEditSheet: View {
                             return
                         }
                         validationError = nil
-                        guard Persistence.perform(context, {
+                        guard Persistence.update(context, {
                             obs.valueNumeric = parsed.numeric
                             obs.valueText = parsed.text
                             obs.observedAt = date
                             obs.unit = unit.trimmingCharacters(in: .whitespaces).isEmpty ? nil : unit.trimmingCharacters(in: .whitespaces)
                             obs.referenceLow = parsed.low
                             obs.referenceHigh = parsed.high
-                            try Persistence.commit(context)
                         }) else { return }
                         state.toastMessage = "指标记录已更新"
                         onDone()

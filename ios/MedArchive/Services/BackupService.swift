@@ -478,7 +478,7 @@ struct BackupService {
             imported += 1
         }
 
-        try Persistence.commit(context)
+        try context.save()
         completed = true
         return imported
     }

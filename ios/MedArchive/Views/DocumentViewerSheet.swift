@@ -225,7 +225,7 @@ struct DocumentMetaEditSheet: View {
                         guard !saved else { return }
                         let newOwner = members.first { $0.id == ownerID }
                         let ownerChanged = newOwner != nil && newOwner?.id != doc.member?.id
-                        let ok = Persistence.perform(context) {
+                        let ok = Persistence.update(context) {
                             let repo = ArchiveRepository(context: context)
                             if let newOwner, ownerChanged {
                                 try repo.reassignDocument(doc, to: newOwner)

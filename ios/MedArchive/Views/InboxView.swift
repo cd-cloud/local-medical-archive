@@ -184,7 +184,7 @@ struct InboxView: View {
 
     private func assign(_ doc: MedicalDocument, to encounterID: UUID) {
         guard let member else { return }
-        guard Persistence.perform(context, {
+        guard Persistence.update(context, {
             _ = try ArchiveRepository(context: context).organize(
                 documents: [doc], member: member, draft: OrganizeDraft(encounterID: encounterID)
             )
@@ -321,7 +321,7 @@ struct OrganizeSheet: View {
     }
 
     private func save() {
-        guard Persistence.perform(context, {
+        guard Persistence.update(context, {
             _ = try ArchiveRepository(context: context).organize(
                 documents: docs, member: member,
                 draft: OrganizeDraft(

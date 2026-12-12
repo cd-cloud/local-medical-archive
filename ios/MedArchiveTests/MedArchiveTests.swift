@@ -1541,7 +1541,7 @@ struct UXWalkthroughRegressionTests {
         let ind = try repo.findOrCreateIndicator(name: "肌酐")
         let manualObs = ObservationRecord(member: m, indicator: ind, observedAt: Date(), valueNumeric: 70, document: nil, encounter: enc)
         ctx.insert(manualObs)
-        try Persistence.commit(ctx)
+        try Persistence.transaction(ctx) {}
 
         try repo.deleteDocument(doc)
         #expect(!tag.documentIDs.contains(doc.id))
@@ -1668,17 +1668,26 @@ struct UXWalkthroughRegressionTests {
             ParsedCandidate(kind: .observation, provider: "legacy", name: "肌酐", valueNumeric: 68.5, unit: "umol/L"),
         ], on: doc)
         doc.isReady = true
+        #expect(repo.candidates(of: doc).count == 2, "写入网关应直接剥离旧版待办候选")
         try repo.confirmCandidate(on: doc, at: 0)
         #expect(!repo.isReviewComplete(doc), "真实指标未确认时仍应待核对")
 
-        try repo.confirmCandidate(on: doc, at: 2)
-        #expect(repo.isReviewComplete(doc), "仅剩旧版待办候选时不应阻塞核对完成")
+        try repo.confirmCandidate(on: doc, at: 1)
+        #expect(repo.isReviewComplete(doc), "待办剥离后确认完全部有效项即完成核对")
+        #expect(doc.confirmedIndices == [0, 1])
+        #expect(repo.confirmAll(on: doc).isEmpty)
 
-        let errors = repo.confirmAll(on: doc)
-        #expect(errors.isEmpty)
-        #expect(doc.rejectedIndices == [1], "旧版待办候选应被自动归入已忽略")
-        #expect(doc.confirmedIndices == [0, 2])
-        #expect(repo.isReviewComplete(doc))
+        // 兼容历史数据库中尚未重存的原始 candidatesData（含 action_item）：读取不崩、不阻塞核对，confirmAll 自动归入忽略
+        let oldDoc = try repo.ingest(data: Data("legacy-raw-\(UUID().uuidString)".utf8), originalFileName: "raw.jpg", mimeType: "image/jpeg", member: m)
+        oldDoc.isReady = true
+        oldDoc.candidatesData = try JSONEncoder().encode([
+            ParsedCandidate(kind: .date, provider: "legacy", dateString: "2026-11-20"),
+            ParsedCandidate(kind: .actionItem, provider: "legacy", dateString: "2027-02-20", name: "复查", actionType: "exam"),
+        ])
+        try repo.context.save()
+        #expect(repo.confirmAll(on: oldDoc).isEmpty)
+        #expect(oldDoc.rejectedIndices == [1], "历史原始数据中的待办候选自动归入忽略")
+        #expect(repo.isReviewComplete(oldDoc))
     }
 
     @Test func auditRound5MultilineRedactionAndVersionedSchema() throws {

@@ -54,19 +54,22 @@ def test_shared_rules_and_indicators_match_ios_bundle():
     assert (repo_root / "shared" / "indicators.json").read_text(encoding="utf-8") == (
         repo_root / "ios" / "MedArchive" / "Resources" / "indicators.json"
     ).read_text(encoding="utf-8")
-    # AI 提示词按平台拆分：电脑端保留待办提取，iOS 独立版已下线待办功能，不再提取 action_items
-    desktop_prompt = load_ai_prompt_pack()
-    ios_prompt = json.loads(
-        (repo_root / "ios" / "MedArchive" / "Resources" / "ai_extraction_prompt.json").read_text(encoding="utf-8")
-    )
-    for pack in (desktop_prompt, ios_prompt):
-        assert pack["system"]
-        assert "{{OCR_TEXT}}" in pack["document_prompt_template"]
-        assert "{{OCR_TEXT}}" in pack["encounter_prompt_template"]
-    assert '"action_items"' in desktop_prompt["document_prompt_template"]
-    assert '"action_items"' in desktop_prompt["encounter_prompt_template"]
-    assert '"action_items"' not in ios_prompt["document_prompt_template"]
-    assert '"action_items"' not in ios_prompt["encounter_prompt_template"]
+    # AI 提示词单一数据源：shared/ 与 iOS 字节级一致（不含已下线的待办）；桌面端待办提取由后端显式扩展追加
+    from app.services.ai import _append_desktop_action_items_schema
+
+    shared_prompt_text = (repo_root / "shared" / "ai_extraction_prompt.json").read_text(encoding="utf-8")
+    ios_prompt_text = (repo_root / "ios" / "MedArchive" / "Resources" / "ai_extraction_prompt.json").read_text(encoding="utf-8")
+    assert shared_prompt_text == ios_prompt_text
+    shared_prompt = load_ai_prompt_pack()
+    assert shared_prompt["system"]
+    assert "{{OCR_TEXT}}" in shared_prompt["document_prompt_template"]
+    assert "{{OCR_TEXT}}" in shared_prompt["encounter_prompt_template"]
+    assert '"action_items"' not in shared_prompt["document_prompt_template"]
+    assert '"action_items"' not in shared_prompt["encounter_prompt_template"]
+    desktop_doc_prompt = _append_desktop_action_items_schema(shared_prompt["document_prompt_template"], replace_expense_note=True)
+    desktop_enc_prompt = _append_desktop_action_items_schema(shared_prompt["encounter_prompt_template"])
+    assert '"action_items"' in desktop_doc_prompt
+    assert '"action_items"' in desktop_enc_prompt
     assert len(load_shared_rules()["doc_type_rules"]) >= 9
     assert len(load_shared_indicators()) >= 30
 

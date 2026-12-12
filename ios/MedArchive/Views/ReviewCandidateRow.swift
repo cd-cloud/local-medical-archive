@@ -36,7 +36,7 @@ struct CandidateRow: View {
         case .observation: "指标"
         case .expense: "费用"
         case .conditionLink: "诊断"
-        case .actionItem: "待办"
+        case .actionItem: "旧版条目"
         case .medication: "用药"
         }
     }

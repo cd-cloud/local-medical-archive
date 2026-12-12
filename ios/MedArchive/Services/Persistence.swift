@@ -33,34 +33,32 @@ struct ContextChangeGuard {
     }
 }
 
-/// Roll back a failed transaction so a later autosave cannot commit a failed action.
+/// 唯一持久化写入通道（不再对外暴露裸 `commit` / `save`，从结构上杜绝“先改后存”漏回滚）：
+/// - `transaction`：在保护块内完成“修改 + 保存”，任一步抛错即撤回本次修改并继续抛出（供仓库/服务层使用）；
+/// - `update`：供界面动作调用，失败时撤回修改并统一弹出错误提示。
 @MainActor
 enum Persistence {
-    static func commit(_ context: ModelContext) throws {
-        try context.save()
-    }
-
     @discardableResult
-    static func perform(_ context: ModelContext, _ action: () throws -> Void) -> Bool {
+    static func transaction<T>(_ context: ModelContext, _ action: () throws -> T) throws -> T {
         let guardState = ContextChangeGuard(context)
-        do { try action(); return true }
-        catch {
+        do {
+            let result = try action()
+            try context.save()
+            return result
+        } catch {
             guardState.undo(on: context)
-            PersistenceErrors.shared.message = "操作未完成，未保存的修改已撤回。请检查输入或手机剩余空间后重试。\n\(error.localizedDescription)"
-            return false
+            throw error
         }
     }
 
-    static func save(_ context: ModelContext) -> Bool {
-        perform(context) { try commit(context) }
-    }
-
-    /// 将模型修改与提交放在同一个保护块内：若提交失败，能正确回到操作前状态，而不是把进入保护块前就已修改的对象误判为“前台既有修改”。
     @discardableResult
     static func update(_ context: ModelContext, _ action: () throws -> Void) -> Bool {
-        perform(context) {
-            try action()
-            try commit(context)
+        do {
+            try transaction(context, action)
+            return true
+        } catch {
+            PersistenceErrors.shared.message = "操作未完成，未保存的修改已撤回。请检查输入或手机剩余空间后重试。\n\(error.localizedDescription)"
+            return false
         }
     }
 }

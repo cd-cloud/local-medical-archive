@@ -148,7 +148,7 @@ struct OnboardingSheet: View {
                     Button("先看看演示效果") {
                         guard state.guardWritableArchive() else { return }
                         var demoMember: FamilyMember?
-                        guard Persistence.perform(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
+                        guard Persistence.update(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
                         if let demoMember {
                             onCreated(demoMember)
                         } else {

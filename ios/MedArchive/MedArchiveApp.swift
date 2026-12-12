@@ -78,7 +78,7 @@ struct MedArchiveApp: App {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-DemoMode") {
                 Task { @MainActor in
-                    Persistence.perform(container.mainContext) { try ArchiveRepository(context: container.mainContext).loadDemoIfNeeded() }
+                    Persistence.update(container.mainContext) { try ArchiveRepository(context: container.mainContext).loadDemoIfNeeded() }
                     applyDatabaseFileProtection()
                 }
             }
@@ -128,7 +128,7 @@ struct MedArchiveApp: App {
                 .tint(AppTheme.primary)
                 .task { @MainActor in
                     Self.cleanupLegacyTodoNotificationsIfNeeded()
-                    Persistence.perform(container.mainContext) { try ArchiveRepository(context: container.mainContext).ensureSeedIndicators() }
+                    Persistence.update(container.mainContext) { try ArchiveRepository(context: container.mainContext).ensureSeedIndicators() }
                     Self.applyDatabaseFileProtection()
                     if !lockService.isLocked {
                         DocumentIngestService.resumePending(context: container.mainContext)

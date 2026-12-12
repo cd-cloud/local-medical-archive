@@ -298,7 +298,7 @@ struct EncounterDetailView: View {
             isPresented: $showDeleteConfirm, titleVisibility: .visible
         ) {
             Button("删除就诊", role: .destructive) {
-                guard Persistence.perform(context, { try ArchiveRepository(context: context).deleteEncounter(encounter) }) else { return }
+                guard Persistence.update(context, { try ArchiveRepository(context: context).deleteEncounter(encounter) }) else { return }
                 state.toastMessage = "就诊已删除，单据已回到待整理"
                 dismiss()
             }
@@ -504,7 +504,7 @@ struct EncounterDetailView: View {
         .buttonStyle(.plain)
         .swipeActions(edge: .trailing) {
             Button("从这次看病移出") {
-                guard Persistence.perform(context, { try ArchiveRepository(context: context).detachDocumentFromEncounter(doc) }) else { return }
+                guard Persistence.update(context, { try ArchiveRepository(context: context).detachDocumentFromEncounter(doc) }) else { return }
                 state.toastMessage = "已从这次看病移出，可在待整理中重新归档"
             }
             .tint(.orange)
@@ -740,7 +740,7 @@ struct EncounterEditSheet: View {
                             pendingNewOwner = nil
                             return
                         }
-                        let ok = Persistence.perform(context) {
+                        let ok = Persistence.update(context) {
                             try ArchiveRepository(context: context).reassignEncounter(existing, to: owner)
                         }
                         if ok {
@@ -867,7 +867,7 @@ struct EncounterEditSheet: View {
         let dateChanged = existing != nil &&
             (previousDate?.medicalDateString != (hasDate ? date : nil)?.medicalDateString || previousHospital != (hospital.isEmpty ? nil : hospital))
         let currentExtras = extras
-        let succeeded = Persistence.perform(context) {
+        let succeeded = Persistence.update(context) {
             if insertIfNew { context.insert(enc) }
             enc.encounterDate = hasDate ? date : nil
             enc.hospital = hospital.isEmpty ? nil : hospital
@@ -880,7 +880,6 @@ struct EncounterEditSheet: View {
                 try repo.propagateEncounterMetadata(enc, previousDate: previousDate, previousHospital: previousHospital)
             }
             try repo.attachManualExtras(currentExtras, to: enc, member: member)
-            try Persistence.commit(context)
         }
         if succeeded {
             extras = ManualEncounterExtras()

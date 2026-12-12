@@ -187,7 +187,14 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - 定性检验异常判定补齐 `+ / ++ / (+) / （++） / 1+～4+ / +- / ±` 与「检出」（剔除「未检出 / 阴性 / (-)」后判定），尿蛋白加号、HPV/支原体检出等均正确标红置顶;
   - 适配 iOS 锁屏加密（`NSFileProtectionComplete`）：批量 OCR 与备份导入/导出加入后台任务保护与 `isProtectedDataAvailable` 检查，锁屏时暂停排队、不误标识别失败、不清理分享投递箱，解锁后自动续跑;
   - 补齐收件箱单个归档与批量整理弹窗的 `Persistence.perform` 回滚保护；合并单据增加跨成员/跨就诊防御，合并加密 PDF 时明确提示先解锁
-- 2026-12-12 本机验证（Xcode 27.2，iPhone 17 模拟器）：125 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 205 通过。后续结果以实际 `.xcresult` 为准。
+- [x] **v0.2.50 架构地基收敛与双端门面重整**:
+  - **持久化层收口**：废弃裸 `Persistence.commit / save / perform`，仅保留 `transaction`（仓库/服务自保护）与 `update`（视图统一报错）两个入口，从结构上杜绝“先改后存”漏回滚；核对页内嵌日期/医院/类型选择器同步走 `updateDocumentMetadata` 联动指标;
+  - **单事务批量确认与精准查询**：`confirmAll` 改为单事务提交 + 按单据一次性预取派生记录；仓库层关联读写全面改用 `#Predicate` 按单据/就诊 ID 过滤，消除随档案增长的全表扫描与逐条提交卡顿;
+  - **异常与参考界限口径统一**：首页看病卡片异常计数统一走 `ObservationAbnormality`（覆盖定性加号/检出与显式箭头）；指标趋势图与参考文案支持单侧参考界限（如 `<0.04`、`>100`）;
+  - **共享资源防漂移**：新增 `scripts/sync_shared_resources.sh`（含 `--check` 并接入 `verify_ios_core.sh` 与 CI），`IndicatorCatalogFallback.swift` 由 `shared/indicators.json` 自动生成；桌面端待办提示词作为后端显式扩展追加;
+  - **清理幽灵代码与门面**：旧版 `actionItem` 在读写网关集中剥离并重映射下标，移除无入口的 `MedicationsView` 死路由；重写根目录 `README.md`，以 iOS 独立版为第一主角、桌面 Docker 版为可选附加端;
+  - **核对页状态机拆解与迁移基线**：抽取 `DocumentReviewViewModel` 承载核对/归档/合并/解锁状态机，`DocumentReviewSheet` 回归纯视图；新增真实磁盘 SwiftData `SchemaV1` 重开/迁移与状态机单元测试基线
+- 2026-12-12 本机验证（Xcode 27.2，iPhone 17 模拟器）：129 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 47/47 + 共享资源一致性校验通过；Release 真机目标编译（不签名）与静态分析通过（零 Swift 警告）；后端 Pytest 205 通过。后续结果以实际 `.xcresult` 为准。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

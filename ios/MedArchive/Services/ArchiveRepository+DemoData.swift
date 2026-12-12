@@ -4,6 +4,12 @@ import SwiftData
 extension ArchiveRepository {
     @discardableResult
     func loadDemoIfNeeded() throws -> FamilyMember {
+        try Persistence.transaction(context) {
+            try loadDemoContent()
+        }
+    }
+
+    private func loadDemoContent() throws -> FamilyMember {
         let members = try context.fetch(FetchDescriptor<FamilyMember>())
         if let existing = members.first(where: { $0.isDemo || $0.notes == "虚构演示数据" }) {
             return existing
@@ -143,7 +149,6 @@ extension ArchiveRepository {
             t1.documentIDs.append(archivedDoc.id)
             t2.documentIDs.append(archivedDoc.id)
         }
-        try Persistence.commit(context)
         return m
     }
 
@@ -151,26 +156,26 @@ extension ArchiveRepository {
         let members = try context.fetch(FetchDescriptor<FamilyMember>())
         let demoMembers = members.filter { $0.isDemo || $0.notes == "虚构演示数据" }
         guard !demoMembers.isEmpty else { return }
-        let demoEncIDs = Set(demoMembers.flatMap { $0.encounters.map(\.id) })
         let demoDocs = demoMembers.flatMap { $0.documents }
-        let demoDocIDs = Set(demoDocs.map(\.id))
-        let store = DocumentStore()
         let originals = demoDocs.map { ($0.sha256, $0.storedFileName) }
-        let allExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
-        for exp in allExpenses where exp.encounter.map({ demoEncIDs.contains($0.id) }) == true
-            || exp.document.map({ demoDocIDs.contains($0.id) }) == true {
-            context.delete(exp)
+        try Persistence.transaction(context) {
+            let demoEncIDs = Set(demoMembers.flatMap { $0.encounters.map(\.id) })
+            let demoDocIDs = Set(demoDocs.map(\.id))
+            let allExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+            for exp in allExpenses where exp.encounter.map({ demoEncIDs.contains($0.id) }) == true
+                || exp.document.map({ demoDocIDs.contains($0.id) }) == true {
+                context.delete(exp)
+            }
+            for doc in demoDocs { context.delete(doc) }
+            for m in demoMembers { context.delete(m) }
+            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in tags {
+                tag.encounterIDs.removeAll { demoEncIDs.contains($0) }
+                tag.documentIDs.removeAll { demoDocIDs.contains($0) }
+            }
         }
-        for doc in demoDocs { context.delete(doc) }
-        for m in demoMembers { context.delete(m) }
-        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
-        for tag in tags {
-            tag.encounterIDs.removeAll { demoEncIDs.contains($0) }
-            tag.documentIDs.removeAll { demoDocIDs.contains($0) }
-        }
-        try Persistence.commit(context)
         for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
-            store.delete(storedFileName: stored)
+            DocumentStore().delete(storedFileName: stored)
         }
     }
 }

@@ -100,6 +100,20 @@ def _clean_medication_item(item: object) -> tuple[str, str | None, str | None, s
     return name, dosage, _part(item.get("frequency")), _part(item.get("duration_text"))
 
 
+def _append_desktop_action_items_schema(prompt: str, replace_expense_note: bool = False) -> str:
+    """共享提示词聚焦核心单据字段；桌面端保留复查待办提取，作为端侧显式扩展追加，避免 iOS 浪费输出 token。"""
+    if replace_expense_note:
+        prompt = prompt.replace("没有费用的单据 expense 填 null,没有用药填 []。", "没有费用的单据 expense 填 null,没有待办或用药填 []。")
+    schema = '  "action_items": [{"title": "3个月后复查糖化血红蛋白", "action_type": "followup|exam|document|reimbursement|other", "due_date": "YYYY-MM-DD 或 null"}]'
+    idx = prompt.rfind("}")
+    if idx != -1 and '"medications"' in prompt:
+        prompt = prompt[:idx].rstrip()
+        if not prompt.endswith(","):
+            prompt += ","
+        prompt += "\n" + schema + "\n}" + prompt[idx + 1:]
+    return prompt
+
+
 def extract_document_candidates(provider: AIProvider, ocr_text: str) -> list[dict]:
     """调用 LLM 将单据 OCR 文本提取为与规则解析器一致的候选结构(仅候选,须人工确认)。"""
     from ..adapters.analysis.rules import match_indicator_seed
@@ -108,6 +122,7 @@ def extract_document_candidates(provider: AIProvider, ocr_text: str) -> list[dic
 
     pack = load_ai_prompt_pack()
     prompt = pack["document_prompt_template"].replace("{{OCR_TEXT}}", ocr_text[:8000])
+    prompt = _append_desktop_action_items_schema(prompt, replace_expense_note=True)
     draft = provider.propose(
         "document_structured_extraction",
         {"prompt": prompt, "system": pack["system"]},
@@ -265,8 +280,9 @@ def build_prompt(task_type: str, context: dict) -> tuple[str, dict]:
         from ..shared_rules import load_ai_prompt_pack
 
         pack = load_ai_prompt_pack()
+        encounter_prompt = pack["encounter_prompt_template"].replace("{{OCR_TEXT}}", (context.get("ocr_text") or "")[:12000])
         return (
-            pack["encounter_prompt_template"].replace("{{OCR_TEXT}}", (context.get("ocr_text") or "")[:12000]),
+            _append_desktop_action_items_schema(encounter_prompt),
             {"type": "object"},
         )
     if task_type == "document_classification":

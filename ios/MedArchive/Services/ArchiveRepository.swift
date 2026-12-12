@@ -28,8 +28,8 @@ struct OrganizeDraft: Sendable {
     var diagnosis: String?
 }
 
-/// 核心业务仓库：本文件保留字典种子、原件入库与级联删除/合并；
-/// 批量整理见 `ArchiveRepository+Organize.swift`，候选确认见 `+Candidates.swift`，演示数据见 `+DemoData.swift`。
+/// 核心业务仓库：所有公开写方法均通过 `Persistence.transaction` 自保护提交，失败自动撤回本次修改；
+/// 关联派生记录按单据/就诊 ID 使用 `#Predicate` 精准查询，避免随档案增长退化为全表扫描。
 @MainActor
 struct ArchiveRepository {
     let context: ModelContext
@@ -39,41 +39,62 @@ struct ArchiveRepository {
         self.context = context
     }
 
+    func observations(forDocumentID id: UUID) throws -> [ObservationRecord] {
+        try context.fetch(FetchDescriptor<ObservationRecord>(predicate: #Predicate { $0.document?.id == id }))
+    }
+
+    func expenses(forDocumentID id: UUID) throws -> [ExpenseRecord] {
+        try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.document?.id == id }))
+    }
+
+    func medications(forDocumentID id: UUID) throws -> [MedicationRecord] {
+        try context.fetch(FetchDescriptor<MedicationRecord>(predicate: #Predicate { $0.document?.id == id }))
+    }
+
+    func observations(forEncounterID id: UUID) throws -> [ObservationRecord] {
+        try context.fetch(FetchDescriptor<ObservationRecord>(predicate: #Predicate { $0.encounter?.id == id }))
+    }
+
+    func expenses(forEncounterID id: UUID) throws -> [ExpenseRecord] {
+        try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.encounter?.id == id }))
+    }
+
+    func medications(forEncounterID id: UUID) throws -> [MedicationRecord] {
+        try context.fetch(FetchDescriptor<MedicationRecord>(predicate: #Predicate { $0.encounter?.id == id }))
+    }
+
     // MARK: - 字典
 
     func ensureSeedIndicators() throws {
-        let existing = try context.fetch(FetchDescriptor<IndicatorDefinition>())
-        let existingNames = Set(existing.map { $0.canonicalName.lowercased() })
-        var inserted = 0
-        for seed in IndicatorCatalog.defaults {
-            let key = seed.canonical.lowercased()
-            if existingNames.contains(key) {
-                // 老库升级时补全已有种子指标的新增别名与单位(不覆盖用户自建指标)
-                if let current = existing.first(where: { $0.canonicalName.lowercased() == key }) {
-                    let mergedAliases = Array(Set(current.aliases + seed.aliases)).sorted()
-                    let mergedUnits = Array(Set(current.commonUnits + seed.units)).sorted()
-                    if mergedAliases != current.aliases { current.aliases = mergedAliases }
-                    if mergedUnits != current.commonUnits { current.commonUnits = mergedUnits }
-                    if current.loinc == nil, let loinc = seed.loinc { current.loinc = loinc }
+        try Persistence.transaction(context) {
+            let existing = try context.fetch(FetchDescriptor<IndicatorDefinition>())
+            let existingNames = Set(existing.map { $0.canonicalName.lowercased() })
+            for seed in IndicatorCatalog.defaults {
+                let key = seed.canonical.lowercased()
+                if existingNames.contains(key) {
+                    // 老库升级时补全已有种子指标的新增别名与单位(不覆盖用户自建指标)
+                    if let current = existing.first(where: { $0.canonicalName.lowercased() == key }) {
+                        let mergedAliases = Array(Set(current.aliases + seed.aliases)).sorted()
+                        let mergedUnits = Array(Set(current.commonUnits + seed.units)).sorted()
+                        if mergedAliases != current.aliases { current.aliases = mergedAliases }
+                        if mergedUnits != current.commonUnits { current.commonUnits = mergedUnits }
+                        if current.loinc == nil, let loinc = seed.loinc { current.loinc = loinc }
+                    }
+                    continue
                 }
-                continue
+                // 若该标准名已被用户合并为其他指标的别名，则补全到合并目标上，不再重新创建导致曲线再次分裂
+                if let mergedTarget = existing.first(where: { $0.aliases.contains(where: { $0.lowercased() == key }) }) {
+                    let mergedAliases = Array(Set(mergedTarget.aliases + seed.aliases)).sorted()
+                    let mergedUnits = Array(Set(mergedTarget.commonUnits + seed.units)).sorted()
+                    if mergedAliases != mergedTarget.aliases { mergedTarget.aliases = mergedAliases }
+                    if mergedUnits != mergedTarget.commonUnits { mergedTarget.commonUnits = mergedUnits }
+                    continue
+                }
+                context.insert(IndicatorDefinition(
+                    categoryName: seed.category, canonicalName: seed.canonical,
+                    aliases: seed.aliases, commonUnits: seed.units, loinc: seed.loinc
+                ))
             }
-            // 若该标准名已被用户合并为其他指标的别名，则补全到合并目标上，不再重新创建导致曲线再次分裂
-            if let mergedTarget = existing.first(where: { $0.aliases.contains(where: { $0.lowercased() == key }) }) {
-                let mergedAliases = Array(Set(mergedTarget.aliases + seed.aliases)).sorted()
-                let mergedUnits = Array(Set(mergedTarget.commonUnits + seed.units)).sorted()
-                if mergedAliases != mergedTarget.aliases { mergedTarget.aliases = mergedAliases }
-                if mergedUnits != mergedTarget.commonUnits { mergedTarget.commonUnits = mergedUnits }
-                continue
-            }
-            context.insert(IndicatorDefinition(
-                categoryName: seed.category, canonicalName: seed.canonical,
-                aliases: seed.aliases, commonUnits: seed.units, loinc: seed.loinc
-            ))
-            inserted += 1
-        }
-        if inserted > 0 || !existing.isEmpty {
-            try Persistence.commit(context)
         }
     }
 
@@ -110,25 +131,27 @@ struct ArchiveRepository {
     func mergeIndicator(_ source: IndicatorDefinition, into target: IndicatorDefinition) throws -> Int {
         guard source.id != target.id else { return 0 }
         let sourceID = source.id
-        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
-        var moved = 0
-        for obs in observations where obs.indicator?.id == sourceID {
-            obs.indicator = target
-            moved += 1
+        return try Persistence.transaction(context) {
+            let observations = try context.fetch(FetchDescriptor<ObservationRecord>(
+                predicate: #Predicate { $0.indicator?.id == sourceID }
+            ))
+            for obs in observations {
+                obs.indicator = target
+            }
+            let moved = observations.count
+            let newAliases = [source.canonicalName] + source.aliases
+            let existingFolded = Set((target.aliases + [target.canonicalName]).map { $0.lowercased() })
+            for alias in newAliases {
+                let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, !existingFolded.contains(trimmed.lowercased()) else { continue }
+                target.aliases.append(trimmed)
+            }
+            target.aliases.sort()
+            target.commonUnits = Array(Set(target.commonUnits + source.commonUnits)).sorted()
+            if target.loinc == nil { target.loinc = source.loinc }
+            context.delete(source)
+            return moved
         }
-        let newAliases = [source.canonicalName] + source.aliases
-        let existingFolded = Set((target.aliases + [target.canonicalName]).map { $0.lowercased() })
-        for alias in newAliases {
-            let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !existingFolded.contains(trimmed.lowercased()) else { continue }
-            target.aliases.append(trimmed)
-        }
-        target.aliases.sort()
-        target.commonUnits = Array(Set(target.commonUnits + source.commonUnits)).sorted()
-        if target.loinc == nil { target.loinc = source.loinc }
-        context.delete(source)
-        try Persistence.commit(context)
-        return moved
     }
 
     /// 给指标添加一个其他医院的叫法；若已有同名指标存在，则自动把它合并进来并返回迁移的记录数
@@ -144,10 +167,11 @@ struct ArchiveRepository {
         if let existing = all.first(where: { $0.id != target.id && $0.canonicalName.lowercased() == folded }) {
             return try mergeIndicator(existing, into: target)
         }
-        target.aliases.append(alias)
-        target.aliases.sort()
-        try Persistence.commit(context)
-        return 0
+        return try Persistence.transaction(context) {
+            target.aliases.append(alias)
+            target.aliases.sort()
+            return 0
+        }
     }
 
     func findOrCreateCondition(name rawName: String) throws -> ConditionTag {
@@ -179,13 +203,12 @@ struct ArchiveRepository {
             member: member, title: title, storedFileName: storedName,
             originalFileName: originalFileName, mimeType: mimeType, sha256: digest
         )
-        let guardState = ContextChangeGuard(context)
         do {
-            context.insert(doc)
-            try Persistence.commit(context)
-            return doc
+            return try Persistence.transaction(context) {
+                context.insert(doc)
+                return doc
+            }
         } catch {
-            guardState.undo(on: context)
             if findDocumentBySHA256(digest) == nil {
                 store.delete(storedFileName: storedName)
             }
@@ -199,24 +222,22 @@ struct ArchiveRepository {
         let digest = doc.sha256
         let stored = doc.storedFileName
         let docID = doc.id
-        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
-        for tag in tags where tag.documentIDs.contains(docID) {
-            tag.documentIDs.removeAll { $0 == docID }
+        try Persistence.transaction(context) {
+            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in tags where tag.documentIDs.contains(docID) {
+                tag.documentIDs.removeAll { $0 == docID }
+            }
+            for obs in try observations(forDocumentID: docID) {
+                if obs.encounter == nil { context.delete(obs) } else { obs.document = nil }
+            }
+            for exp in try expenses(forDocumentID: docID) {
+                if exp.encounter == nil { context.delete(exp) } else { exp.document = nil }
+            }
+            for med in try medications(forDocumentID: docID) {
+                if med.encounter == nil { context.delete(med) } else { med.document = nil }
+            }
+            context.delete(doc)
         }
-        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
-        for obs in allObs where obs.document?.id == docID {
-            if obs.encounter == nil { context.delete(obs) } else { obs.document = nil }
-        }
-        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
-        for exp in allExp where exp.document?.id == docID {
-            if exp.encounter == nil { context.delete(exp) } else { exp.document = nil }
-        }
-        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
-        for med in allMeds where med.document?.id == docID {
-            if med.encounter == nil { context.delete(med) } else { med.document = nil }
-        }
-        context.delete(doc)
-        try Persistence.commit(context)
         if findDocumentBySHA256(digest) == nil {
             store.delete(storedFileName: stored)
         }
@@ -260,98 +281,94 @@ struct ArchiveRepository {
         let sourceDigest = source.sha256
         let sourceStored = source.storedFileName
         let sourceID = source.id
-        let guardState = ContextChangeGuard(context)
 
         do {
-            target.storedFileName = newStoredName
-            target.sha256 = newDigest
-            target.mimeType = "application/pdf"
-            target.originalFileName = mergedFileName
+            try Persistence.transaction(context) {
+                target.storedFileName = newStoredName
+                target.sha256 = newDigest
+                target.mimeType = "application/pdf"
+                target.originalFileName = mergedFileName
 
-            let tText = target.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let sText = source.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !sText.isEmpty {
-                target.ocrText = tText.isEmpty ? sText : "\(tText)\n\n\(sText)"
-            }
-            if source.isReady { target.isReady = true }
-            if target.ocrEngine == "none" || target.ocrEngine == "failed" { target.ocrEngine = source.ocrEngine }
-            target.recognitionError = nil
-
-            // 候选合并：相同指纹（如两页相同的医院/日期）只保留一行并继承确认/忽略状态，其余候选依序追加
-            let tList = candidates(of: target)
-            let sList = candidates(of: source)
-            var mergedList = tList
-            var confirmed = target.confirmedIndices
-            var rejected = target.rejectedIndices
-            var seenConfirmed = Set(confirmed.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
-            var seenRejected = Set(rejected.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
-            var indexByFingerprint: [String: Int] = [:]
-            let singletonKinds: Set<CandidateKind> = [.date, .hospital, .documentType]
-            var activeSingletonKinds = Set<CandidateKind>()
-            for (i, cand) in tList.enumerated() {
-                if indexByFingerprint[cand.fingerprint] == nil {
-                    indexByFingerprint[cand.fingerprint] = i
+                let tText = target.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let sText = source.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !sText.isEmpty {
+                    target.ocrText = tText.isEmpty ? sText : "\(tText)\n\n\(sText)"
                 }
-                if !rejected.contains(i) && singletonKinds.contains(cand.kind) {
-                    activeSingletonKinds.insert(cand.kind)
-                }
-            }
+                if source.isReady { target.isReady = true }
+                if target.ocrEngine == "none" || target.ocrEngine == "failed" { target.ocrEngine = source.ocrEngine }
+                target.recognitionError = nil
 
-            for (idx, cand) in sList.enumerated() {
-                let fp = cand.fingerprint
-                let isSourceConfirmed = source.confirmedIndices.contains(idx)
-                let isSourceRejected = source.rejectedIndices.contains(idx)
-                if let existingIdx = indexByFingerprint[fp] {
-                    if isSourceConfirmed && !rejected.contains(existingIdx) {
-                        if !confirmed.contains(existingIdx) { confirmed.append(existingIdx) }
-                    } else if isSourceRejected && !confirmed.contains(existingIdx) && !rejected.contains(existingIdx) {
-                        rejected.append(existingIdx)
+                // 候选合并：相同指纹（如两页相同的医院/日期）只保留一行并继承确认/忽略状态，其余候选依序追加
+                let tList = candidates(of: target)
+                let sList = candidates(of: source)
+                var mergedList = tList
+                var confirmed = target.confirmedIndices
+                var rejected = target.rejectedIndices
+                var seenConfirmed = Set(confirmed.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
+                var seenRejected = Set(rejected.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
+                var indexByFingerprint: [String: Int] = [:]
+                let singletonKinds: Set<CandidateKind> = [.date, .hospital, .documentType]
+                var activeSingletonKinds = Set<CandidateKind>()
+                for (i, cand) in tList.enumerated() {
+                    if indexByFingerprint[cand.fingerprint] == nil {
+                        indexByFingerprint[cand.fingerprint] = i
                     }
-                    continue
+                    if !rejected.contains(i) && singletonKinds.contains(cand.kind) {
+                        activeSingletonKinds.insert(cand.kind)
+                    }
                 }
-                // 日期、医院、单据类型属于单据级单值字段：以第一张的有效候选为准，不并列第二行导致确认时静默覆盖
-                if singletonKinds.contains(cand.kind) && activeSingletonKinds.contains(cand.kind) && !isSourceRejected {
-                    continue
+
+                for (idx, cand) in sList.enumerated() {
+                    let fp = cand.fingerprint
+                    let isSourceConfirmed = source.confirmedIndices.contains(idx)
+                    let isSourceRejected = source.rejectedIndices.contains(idx)
+                    if let existingIdx = indexByFingerprint[fp] {
+                        if isSourceConfirmed && !rejected.contains(existingIdx) {
+                            if !confirmed.contains(existingIdx) { confirmed.append(existingIdx) }
+                        } else if isSourceRejected && !confirmed.contains(existingIdx) && !rejected.contains(existingIdx) {
+                            rejected.append(existingIdx)
+                        }
+                        continue
+                    }
+                    // 日期、医院、单据类型属于单据级单值字段：以第一张的有效候选为准，不并列第二行导致确认时静默覆盖
+                    if singletonKinds.contains(cand.kind) && activeSingletonKinds.contains(cand.kind) && !isSourceRejected {
+                        continue
+                    }
+                    let newIdx = mergedList.count
+                    mergedList.append(cand)
+                    indexByFingerprint[fp] = newIdx
+                    if singletonKinds.contains(cand.kind) && !isSourceRejected {
+                        activeSingletonKinds.insert(cand.kind)
+                    }
+                    if isSourceConfirmed && !seenRejected.contains(fp) {
+                        confirmed.append(newIdx)
+                        seenConfirmed.insert(fp)
+                    } else if isSourceRejected && !seenConfirmed.contains(fp) {
+                        rejected.append(newIdx)
+                        seenRejected.insert(fp)
+                    }
                 }
-                let newIdx = mergedList.count
-                mergedList.append(cand)
-                indexByFingerprint[fp] = newIdx
-                if singletonKinds.contains(cand.kind) && !isSourceRejected {
-                    activeSingletonKinds.insert(cand.kind)
+                target.candidatesData = try JSONEncoder().encode(mergedList)
+                target.confirmedIndices = confirmed.sorted()
+                target.rejectedIndices = rejected.sorted()
+
+                if target.member == nil { target.member = source.member }
+                if target.encounter == nil { target.encounter = source.encounter }
+                if target.documentDate == nil { target.documentDate = source.documentDate }
+                if target.hospital == nil { target.hospital = source.hospital }
+
+                for obs in try observations(forDocumentID: sourceID) { obs.document = target }
+                for exp in try expenses(forDocumentID: sourceID) { exp.document = target }
+                for med in try medications(forDocumentID: sourceID) { med.document = target }
+                let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+                for tag in tags where tag.documentIDs.contains(sourceID) {
+                    tag.documentIDs.removeAll { $0 == sourceID }
+                    if !tag.documentIDs.contains(target.id) { tag.documentIDs.append(target.id) }
                 }
-                if isSourceConfirmed && !seenRejected.contains(fp) {
-                    confirmed.append(newIdx)
-                    seenConfirmed.insert(fp)
-                } else if isSourceRejected && !seenConfirmed.contains(fp) {
-                    rejected.append(newIdx)
-                    seenRejected.insert(fp)
-                }
+
+                context.delete(source)
             }
-            target.candidatesData = try JSONEncoder().encode(mergedList)
-            target.confirmedIndices = confirmed.sorted()
-            target.rejectedIndices = rejected.sorted()
-
-            if target.member == nil { target.member = source.member }
-            if target.encounter == nil { target.encounter = source.encounter }
-            if target.documentDate == nil { target.documentDate = source.documentDate }
-            if target.hospital == nil { target.hospital = source.hospital }
-
-            let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
-            for obs in allObs where obs.document?.id == sourceID { obs.document = target }
-            let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
-            for exp in allExp where exp.document?.id == sourceID { exp.document = target }
-            let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
-            for med in allMeds where med.document?.id == sourceID { med.document = target }
-            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
-            for tag in tags where tag.documentIDs.contains(sourceID) {
-                tag.documentIDs.removeAll { $0 == sourceID }
-                if !tag.documentIDs.contains(target.id) { tag.documentIDs.append(target.id) }
-            }
-
-            context.delete(source)
-            try Persistence.commit(context)
         } catch {
-            guardState.undo(on: context)
             if !target.isDeleted {
                 target.storedFileName = oldTargetStored
                 target.sha256 = oldTargetDigest
@@ -376,58 +393,55 @@ struct ArchiveRepository {
     /// 无单据来源的手工补录记录随就诊一并删除，避免成为按成员过滤后永久不可见的孤儿数据。
     func deleteEncounter(_ encounter: Encounter) throws {
         let encID = encounter.id
-        for doc in encounter.documents { doc.encounter = nil }
-        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
-        for obs in allObs where obs.encounter?.id == encID {
-            if obs.document != nil { obs.encounter = nil } else { context.delete(obs) }
+        try Persistence.transaction(context) {
+            for doc in encounter.documents { doc.encounter = nil }
+            for obs in try observations(forEncounterID: encID) {
+                if obs.document != nil { obs.encounter = nil } else { context.delete(obs) }
+            }
+            for exp in try expenses(forEncounterID: encID) {
+                if exp.document != nil { exp.encounter = nil } else { context.delete(exp) }
+            }
+            for med in try medications(forEncounterID: encID) {
+                if med.document != nil { med.encounter = nil } else { context.delete(med) }
+            }
+            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in tags where tag.encounterIDs.contains(encID) {
+                tag.encounterIDs.removeAll { $0 == encID }
+            }
+            context.delete(encounter)
         }
-        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
-        for exp in allExp where exp.encounter?.id == encID {
-            if exp.document != nil { exp.encounter = nil } else { context.delete(exp) }
-        }
-        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
-        for med in allMeds where med.encounter?.id == encID {
-            if med.document != nil { med.encounter = nil } else { context.delete(med) }
-        }
-        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
-        for tag in tags where tag.encounterIDs.contains(encID) {
-            tag.encounterIDs.removeAll { $0 == encID }
-        }
-        context.delete(encounter)
-        try Persistence.commit(context)
     }
 
     /// 删除家庭成员并级联清理其单据、就诊、指标、费用与用药(单一原件库中仍被引用的原件保留)
     func deleteMember(_ member: FamilyMember) throws {
-        let encIDs = Set(member.encounters.map(\.id))
-        let docIDs = Set(member.documents.map(\.id))
-        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
-        for obs in allObs where obs.member?.id == member.id || obs.encounter.map({ encIDs.contains($0.id) }) == true {
-            context.delete(obs)
-        }
-        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
-        for exp in allExp where exp.encounter.map({ encIDs.contains($0.id) }) == true
-            || exp.document.map({ docIDs.contains($0.id) }) == true {
-            context.delete(exp)
-        }
-        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
-        for med in allMeds where med.member?.id == member.id
-            || med.encounter.map({ encIDs.contains($0.id) }) == true
-            || med.document.map({ docIDs.contains($0.id) }) == true {
-            context.delete(med)
-        }
         let originals = member.documents.map { ($0.sha256, $0.storedFileName) }
-        for doc in member.documents { context.delete(doc) }
-        for enc in member.encounters {
-            context.delete(enc)
+        try Persistence.transaction(context) {
+            let encIDs = Set(member.encounters.map(\.id))
+            let docIDs = Set(member.documents.map(\.id))
+            let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
+            for obs in allObs where obs.member?.id == member.id || obs.encounter.map({ encIDs.contains($0.id) }) == true {
+                context.delete(obs)
+            }
+            let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
+            for exp in allExp where exp.encounter.map({ encIDs.contains($0.id) }) == true
+                || exp.document.map({ docIDs.contains($0.id) }) == true {
+                context.delete(exp)
+            }
+            let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
+            for med in allMeds where med.member?.id == member.id
+                || med.encounter.map({ encIDs.contains($0.id) }) == true
+                || med.document.map({ docIDs.contains($0.id) }) == true {
+                context.delete(med)
+            }
+            for doc in member.documents { context.delete(doc) }
+            for enc in member.encounters { context.delete(enc) }
+            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in tags {
+                tag.encounterIDs.removeAll { encIDs.contains($0) }
+                tag.documentIDs.removeAll { docIDs.contains($0) }
+            }
+            context.delete(member)
         }
-        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
-        for tag in tags {
-            tag.encounterIDs.removeAll { encIDs.contains($0) }
-            tag.documentIDs.removeAll { docIDs.contains($0) }
-        }
-        context.delete(member)
-        try Persistence.commit(context)
         for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
             store.delete(storedFileName: stored)
         }
@@ -435,15 +449,13 @@ struct ArchiveRepository {
 
     /// 将单据移回收件箱,并同步剥离其派生指标与费用的就诊关联(与 Web 端行为一致)
     func detachDocumentFromEncounter(_ doc: MedicalDocument) throws {
-        doc.encounter = nil
         let docID = doc.id
-        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
-        for obs in allObs where obs.document?.id == docID { obs.encounter = nil }
-        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
-        for exp in allExp where exp.document?.id == docID { exp.encounter = nil }
-        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
-        for med in allMeds where med.document?.id == docID { med.encounter = nil }
-        try Persistence.commit(context)
+        try Persistence.transaction(context) {
+            doc.encounter = nil
+            for obs in try observations(forDocumentID: docID) { obs.encounter = nil }
+            for exp in try expenses(forDocumentID: docID) { exp.encounter = nil }
+            for med in try medications(forDocumentID: docID) { med.encounter = nil }
+        }
     }
 
     /// 合并两个属于同一成员的就诊:将 source 下所有单据、指标、费用、用药和疾病关联转移到 target 并删除 source
@@ -451,59 +463,52 @@ struct ArchiveRepository {
         guard source.id != target.id, source.member?.id == target.member?.id else {
             throw RepositoryError.memberRequired
         }
-        for doc in source.documents {
-            doc.encounter = target
-        }
         let sourceID = source.id
-        let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
-        for obs in allObs where obs.encounter?.id == sourceID { obs.encounter = target }
-        let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
-        for exp in allExp where exp.encounter?.id == sourceID { exp.encounter = target }
-        let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
-        for med in allMeds where med.encounter?.id == sourceID { med.encounter = target }
-        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
-        for tag in tags where tag.encounterIDs.contains(sourceID) {
-            tag.encounterIDs.removeAll { $0 == sourceID }
-            if !tag.encounterIDs.contains(target.id) { tag.encounterIDs.append(target.id) }
+        try Persistence.transaction(context) {
+            for doc in source.documents { doc.encounter = target }
+            for obs in try observations(forEncounterID: sourceID) { obs.encounter = target }
+            for exp in try expenses(forEncounterID: sourceID) { exp.encounter = target }
+            for med in try medications(forEncounterID: sourceID) { med.encounter = target }
+            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in tags where tag.encounterIDs.contains(sourceID) {
+                tag.encounterIDs.removeAll { $0 == sourceID }
+                if !tag.encounterIDs.contains(target.id) { tag.encounterIDs.append(target.id) }
+            }
+            context.delete(source)
         }
-        context.delete(source)
-        try Persistence.commit(context)
     }
 
     /// 将单据转到另一位家庭成员名下：派生的指标/用药/费用一并转移；原已归入看病的解除原看病关联，移入新成员的待整理
     func reassignDocument(_ doc: MedicalDocument, to newMember: FamilyMember) throws {
         guard doc.member?.id != newMember.id else { return }
         let docID = doc.id
-        doc.member = newMember
-        doc.encounter = nil
-        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
-        for obs in observations where obs.document?.id == docID {
-            obs.member = newMember
-            obs.encounter = nil
+        try Persistence.transaction(context) {
+            doc.member = newMember
+            doc.encounter = nil
+            for obs in try observations(forDocumentID: docID) {
+                obs.member = newMember
+                obs.encounter = nil
+            }
+            for med in try medications(forDocumentID: docID) {
+                med.member = newMember
+                med.encounter = nil
+            }
+            for exp in try expenses(forDocumentID: docID) {
+                exp.encounter = nil
+            }
         }
-        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
-        for med in meds where med.document?.id == docID {
-            med.member = newMember
-            med.encounter = nil
-        }
-        let expenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
-        for exp in expenses where exp.document?.id == docID {
-            exp.encounter = nil
-        }
-        try Persistence.commit(context)
     }
 
     /// 将整次看病（含其下单据、指标、用药、费用）转到另一位家庭成员名下
     func reassignEncounter(_ encounter: Encounter, to newMember: FamilyMember) throws {
         guard encounter.member?.id != newMember.id else { return }
         let encID = encounter.id
-        encounter.member = newMember
-        for doc in encounter.documents { doc.member = newMember }
-        let observations = try context.fetch(FetchDescriptor<ObservationRecord>())
-        for obs in observations where obs.encounter?.id == encID { obs.member = newMember }
-        let meds = try context.fetch(FetchDescriptor<MedicationRecord>())
-        for med in meds where med.encounter?.id == encID { med.member = newMember }
-        try Persistence.commit(context)
+        try Persistence.transaction(context) {
+            encounter.member = newMember
+            for doc in encounter.documents { doc.member = newMember }
+            for obs in try observations(forEncounterID: encID) { obs.member = newMember }
+            for med in try medications(forEncounterID: encID) { med.member = newMember }
+        }
     }
 }
 
