@@ -87,7 +87,7 @@ struct BackupSettingsView: View {
                 LabeledContent("当前本机档案", value: "\(members.count) 位成员 · \(encounters.count) 次看病 · \(documents.count) 份单据")
                     .font(.subheadline)
                 if lastExportTimestamp > 0 {
-                    LabeledContent("上次导出备份", value: Date(timeIntervalSince1970: lastExportTimestamp).medicalDateString)
+                    LabeledContent("上次完成分享", value: Date(timeIntervalSince1970: lastExportTimestamp).medicalDateString)
                         .font(.subheadline)
                 } else {
                     Text("还没有导出过备份，建议导出一份加密备份保存到「文件」或 iCloud 云盘，防止换机或误删丢失。")
@@ -179,7 +179,18 @@ struct BackupSettingsView: View {
         .sheet(item: $exportURL, onDismiss: {
             cleanupExportedTempFile()
         }) { url in
-            ShareSheet(items: [url])
+            ShareSheet(items: [url]) { completed, error in
+                let previous = lastExportTimestamp
+                let updated = BackupExportShareTracker.updatedTimestamp(
+                    previous: previous, completed: completed, error: error
+                )
+                if updated != previous {
+                    lastExportTimestamp = updated
+                    state.toastMessage = "备份分享已完成，请确认已存储到「文件」或安全位置"
+                } else if let error {
+                    state.toastMessage = "备份分享未完成：\(error.localizedDescription)"
+                }
+            }
         }
         .onDisappear {
             cleanupExportedTempFile()
@@ -217,7 +228,6 @@ struct BackupSettingsView: View {
             defer { isExporting = false }
             do {
                 let url = try await BackupService(context: context).exportBackup(password: password)
-                lastExportTimestamp = Date().timeIntervalSince1970
                 exportedTempFile = url
                 exportURL = url
             } catch {

@@ -308,7 +308,7 @@ def test_medications_crud_search_lifecycle_and_encrypted_roundtrip(ctx):
 def test_ios_medication_and_action_candidates_roundtrip_and_invalid_backup_rollback(ctx):
     from datetime import datetime
 
-    from app.models import AnalysisRun, DocumentRef, FamilyMember
+    from app.models import AnalysisRun
     from app.services.analysis import confirm_candidate
 
     member = ctx.post("/api/members", json={"display_name": "候选用药"}).json()
@@ -462,3 +462,152 @@ def test_unconfirmed_medication_import_counts_pending_and_can_be_confirmed(ctx):
     assert home_after["pending_confirmations"]["medications"] == 0
     assert home_after["pending_confirmations"]["total"] == 0
     assert ctx.get("/api/medications", params={"confirmed": "false"}).json() == []
+
+
+def _make_plain_backup(payload: dict, files: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("data.json", json.dumps(payload, ensure_ascii=False))
+        for k, v in files.items():
+            zf.writestr(k, v)
+    return buf.getvalue()
+
+
+def _fresh_session():
+    engine = make_engine("sqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+
+
+def test_import_same_name_members_stay_independent_and_conflicting_birth_year_not_merged():
+    base = _plain_payload()
+    for by1, by2 in ((1950, 1980), (1958, 1958), (None, None)):
+        payload = {
+            **base,
+            "members": [
+                {"id": f"m1-{by1}-{by2}", "displayName": "妈妈", "birthYear": by1, "notes": None, "createdAt": "2026-12-01T00:00:00Z"},
+                {"id": f"m2-{by1}-{by2}", "displayName": "妈妈", "birthYear": by2, "notes": None, "createdAt": "2026-12-01T00:00:00Z"},
+            ],
+        }
+        db = _fresh_session()
+        try:
+            pb.import_portable(db, FakeAdapter(), _make_plain_backup(payload, {}))
+            members = db.query(pb.FamilyMember).all()
+            assert len(members) == 2, f"同包同名成员({by1},{by2})不得合并"
+            assert len({m.id for m in members}) == 2
+            pb.import_portable(db, FakeAdapter(), _make_plain_backup(payload, {}))
+            assert db.query(pb.FamilyMember).count() == 2, "重复导入必须幂等"
+        finally:
+            db.close()
+
+    db = _fresh_session()
+    try:
+        db.add(pb.FamilyMember(id="local-mom", display_name="妈妈", birth_year=1950))
+        db.commit()
+        conflict = {
+            **base,
+            "members": [{"id": "other-mom", "displayName": " 妈妈 ", "birthYear": 1980, "notes": None, "createdAt": "2026-12-01T00:00:00Z"}],
+        }
+        pb.import_portable(db, FakeAdapter(), _make_plain_backup(conflict, {}))
+        assert db.query(pb.FamilyMember).count() == 2, "出生年份冲突禁止自动合并"
+    finally:
+        db.close()
+
+
+def test_observation_same_day_distinct_times_and_local_tz_roundtrip(monkeypatch):
+    import time
+    from datetime import datetime
+
+    monkeypatch.setenv("TZ", "Asia/Shanghai")
+    if hasattr(time, "tzset"):
+        time.tzset()
+    db = _fresh_session()
+    try:
+        db.add(pb.FamilyMember(id="m-1", display_name="本人", birth_year=1990))
+        db.add(pb.IndicatorCategory(id="cat-1", name="血常规"))
+        db.flush()
+        db.add(pb.Indicator(id="ind-1", category_id="cat-1", canonical_name="空腹血糖", aliases=[], common_units=["mmol/L"], is_active=True))
+        db.flush()
+        db.add_all([
+            pb.Observation(id="obs-08", member_id="m-1", indicator_id="ind-1", observed_at=datetime(2026, 12, 5, 8, 0), value_numeric=5.6, unit="mmol/L", is_confirmed=True),
+            pb.Observation(id="obs-10", member_id="m-1", indicator_id="ind-1", observed_at=datetime(2026, 12, 5, 10, 0), value_numeric=5.6, unit="mmol/L", is_confirmed=True),
+        ])
+        db.commit()
+        blob = pb.export_portable(db, FakeAdapter(), password="")
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            exported = json.loads(zf.read("data.json"))
+        stamps = {o["id"]: o["observedAt"] for o in exported["observations"]}
+        assert stamps["obs-08"].startswith("2026-12-05T08:00:00") and "+08:00" in stamps["obs-08"]
+        assert stamps["obs-10"].startswith("2026-12-05T10:00:00") and "+08:00" in stamps["obs-10"]
+
+        db2 = _fresh_session()
+        try:
+            res = pb.import_portable(db2, FakeAdapter(), blob)
+            assert res["records_imported"] == 2, "同日 08:00 与 10:00 同值记录必须全部保留"
+            times = sorted(o.observed_at.strftime("%H:%M") for o in db2.query(pb.Observation).all())
+            assert times == ["08:00", "10:00"]
+            again = pb.import_portable(db2, FakeAdapter(), blob)
+            assert again["records_imported"] == 0
+        finally:
+            db2.close()
+
+        bad = {
+            **_plain_payload(),
+            "members": [{"id": "m-1", "displayName": "本人", "birthYear": 1990, "notes": None, "createdAt": "2026-12-01T00:00:00Z"}],
+            "indicators": [{"id": "ind-1", "categoryName": "血常规", "canonicalName": "空腹血糖", "aliases": [], "commonUnits": ["mmol/L"], "loinc": None, "isActive": True}],
+            "observations": [{"id": "bad-obs", "memberId": "m-1", "indicatorId": "ind-1", "observedAt": "not-a-date", "valueNumeric": 5.6, "unit": "mmol/L", "isConfirmed": True}],
+        }
+        db3 = _fresh_session()
+        try:
+            with pytest.raises(pb.PortableBackupError):
+                pb.import_portable(db3, FakeAdapter(), _make_plain_backup(bad, {}))
+            assert db3.query(pb.Observation).count() == 0
+        finally:
+            db3.close()
+    finally:
+        db.close()
+
+
+def test_import_legacy_android_documents_prefix_bare_name_and_rejects_ambiguous():
+    pdf = b"%PDF-android-legacy"
+    sha = hashlib.sha256(pdf).hexdigest()
+    for arc_file, entry_name in (("documents/demo.pdf", "documents/demo.pdf"), ("bare.pdf", "originals/bare.pdf")):
+        payload = {
+            **_plain_payload(),
+            "members": [{"id": "m-1", "displayName": "本人", "birthYear": 1990, "notes": None, "createdAt": "2026-12-01T00:00:00Z"}],
+            "documents": [{
+                "id": f"doc-{arc_file}", "memberId": "m-1", "encounterId": None, "title": "单据",
+                "documentType": "lab_report", "documentDate": "2026-12-01", "hospital": None,
+                "archiveFile": arc_file, "originalFilename": "demo.pdf", "mimeType": "application/pdf",
+                "sha256": sha, "ocrText": None, "ocrEngine": "none", "isReady": False,
+                "confirmedIndices": [], "rejectedIndices": [], "createdAt": "2026-12-01T00:00:00Z",
+            }],
+        }
+        db = _fresh_session()
+        fake = FakeAdapter()
+        try:
+            res = pb.import_portable(db, fake, _make_plain_backup(payload, {entry_name: pdf}))
+            assert res["documents_imported"] == 1
+        finally:
+            db.close()
+
+    ambiguous = {
+        **_plain_payload(),
+        "members": [{"id": "m-1", "displayName": "本人", "birthYear": 1990, "notes": None, "createdAt": "2026-12-01T00:00:00Z"}],
+        "documents": [{
+            "id": "doc-amb", "memberId": "m-1", "encounterId": None, "title": "单据",
+            "documentType": "lab_report", "documentDate": "2026-12-01", "hospital": None,
+            "archiveFile": "documents/demo.pdf", "originalFilename": "demo.pdf", "mimeType": "application/pdf",
+            "sha256": sha, "ocrText": None, "ocrEngine": "none", "isReady": False,
+            "confirmedIndices": [], "rejectedIndices": [], "createdAt": "2026-12-01T00:00:00Z",
+        }],
+    }
+    db = _fresh_session()
+    try:
+        with pytest.raises(pb.PortableBackupError):
+            pb.import_portable(db, FakeAdapter(), _make_plain_backup(ambiguous, {"documents/demo.pdf": pdf, "originals/demo.pdf": b"%PDF-different"}))
+        assert db.query(pb.DocumentRef).count() == 0
+        ok = pb.import_portable(db, FakeAdapter(), _make_plain_backup(ambiguous, {"documents/demo.pdf": pdf, "originals/demo.pdf": pdf}))
+        assert ok["documents_imported"] == 1
+    finally:
+        db.close()

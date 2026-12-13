@@ -10,6 +10,124 @@ enum CandidateKind: String, Codable, Sendable {
     case medication
 }
 
+/// 无损保留 JSON 结构的中间表示，供跨端备份在单条候选级别识别未知类型并区分字段损坏。
+enum RawJSON: Decodable, Sendable {
+    case null
+    case bool(Bool)
+    case number(Double)
+    case string(String)
+    case array([RawJSON])
+    case object([String: RawJSON])
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null }
+        else if let b = try? container.decode(Bool.self) { self = .bool(b) }
+        else if let n = try? container.decode(Double.self) { self = .number(n) }
+        else if let s = try? container.decode(String.self) { self = .string(s) }
+        else if let a = try? container.decode([RawJSON].self) { self = .array(a) }
+        else { self = .object(try container.decode([String: RawJSON].self)) }
+    }
+
+    var objectValue: [String: RawJSON]? {
+        if case .object(let dict) = self { return dict }
+        return nil
+    }
+
+    var stringValue: String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    func jsonData() throws -> Data {
+        func unwrap(_ value: RawJSON) -> Any {
+            switch value {
+            case .null: NSNull()
+            case .bool(let b): b
+            case .number(let n): n
+            case .string(let s): s
+            case .array(let a): a.map(unwrap)
+            case .object(let o): o.mapValues(unwrap)
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: unwrap(self))
+    }
+}
+
+struct CandidateListSnapshot: Sendable, Equatable {
+    let items: [ParsedCandidate]
+    let confirmedIndices: [Int]
+    let rejectedIndices: [Int]
+    let droppedUnsupportedEntries: Bool
+}
+
+enum CandidateSnapshotError: Error, Equatable, LocalizedError {
+    case corruptedRoot
+    case corruptedEntry(index: Int, kind: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .corruptedRoot: "候选列表结构损坏"
+        case .corruptedEntry(let index, let kind): "第 \(index + 1) 条候选(\(kind))字段损坏"
+        }
+    }
+}
+
+/// 单据候选共用解码器：未知/已下线类型(如桌面端 action_item)安全跳过并精确重映射核对下标；
+/// 已知类型的字段损坏明确报错，绝不静默丢弃已确认数据。
+enum CandidateSnapshotDecoder {
+    static func decode(
+        rawItems: [RawJSON], confirmedIndices: [Int], rejectedIndices: [Int]
+    ) throws -> CandidateListSnapshot {
+        var valid: [ParsedCandidate] = []
+        var indexMap: [Int: Int] = [:]
+        var dropped = false
+        for (oldIdx, item) in rawItems.enumerated() {
+            guard let dict = item.objectValue, let rawKind = dict["kind"]?.stringValue else {
+                throw CandidateSnapshotError.corruptedEntry(index: oldIdx, kind: "unknown")
+            }
+            guard CandidateKind(rawValue: rawKind) != nil else {
+                dropped = true
+                continue
+            }
+            do {
+                let cand = try JSONDecoder().decode(ParsedCandidate.self, from: item.jsonData())
+                indexMap[oldIdx] = valid.count
+                valid.append(cand)
+            } catch {
+                throw CandidateSnapshotError.corruptedEntry(index: oldIdx, kind: rawKind)
+            }
+        }
+        return CandidateListSnapshot(
+            items: valid,
+            confirmedIndices: confirmedIndices.compactMap { indexMap[$0] }.sorted(),
+            rejectedIndices: rejectedIndices.compactMap { indexMap[$0] }.sorted(),
+            droppedUnsupportedEntries: dropped
+        )
+    }
+
+    static func decode(
+        data: Data, confirmedIndices: [Int], rejectedIndices: [Int]
+    ) throws -> CandidateListSnapshot {
+        if let direct = try? JSONDecoder().decode([ParsedCandidate].self, from: data) {
+            return CandidateListSnapshot(
+                items: direct,
+                confirmedIndices: confirmedIndices.filter { direct.indices.contains($0) }.sorted(),
+                rejectedIndices: rejectedIndices.filter { direct.indices.contains($0) }.sorted(),
+                droppedUnsupportedEntries: false
+            )
+        }
+        do {
+            let rawItems = try JSONDecoder().decode([RawJSON].self, from: data)
+            return try decode(rawItems: rawItems, confirmedIndices: confirmedIndices, rejectedIndices: rejectedIndices)
+        } catch let error as CandidateSnapshotError {
+            throw error
+        } catch {
+            throw CandidateSnapshotError.corruptedRoot
+        }
+    }
+}
+
 struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
     var id = UUID()
     var kind: CandidateKind

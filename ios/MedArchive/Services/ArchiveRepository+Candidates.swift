@@ -81,7 +81,7 @@ extension ArchiveRepository {
     }
 
     /// 纯解码：常规走高速 `JSONDecoder`；若历史数据残留已下线的候选类型（如旧版 action_item）导致整包解码失败，
-    /// 逐条容错解码并计算下标映射，不修改任何模型属性。
+    /// 复用共用逐条容错解码器重映射下标，不修改任何模型属性。
     static func decodeSnapshot(of doc: MedicalDocument) -> DecodedCandidates {
         let rawConfirmed = doc.confirmedIndices
         let rawRejected = doc.rejectedIndices
@@ -91,23 +91,16 @@ extension ArchiveRepository {
         if let direct = try? JSONDecoder().decode([ParsedCandidate].self, from: data) {
             return DecodedCandidates(items: direct, confirmedIndices: rawConfirmed, rejectedIndices: rawRejected, droppedInvalidEntries: false)
         }
-        guard let rawArray = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
+        guard let snapshot = try? CandidateSnapshotDecoder.decode(
+            data: data, confirmedIndices: rawConfirmed, rejectedIndices: rawRejected
+        ) else {
             return DecodedCandidates(items: [], confirmedIndices: rawConfirmed, rejectedIndices: rawRejected, droppedInvalidEntries: false)
         }
-        var valid: [ParsedCandidate] = []
-        var indexMap: [Int: Int] = [:]
-        for (oldIdx, item) in rawArray.enumerated() {
-            guard let dict = item as? [String: Any],
-                  let itemData = try? JSONSerialization.data(withJSONObject: dict),
-                  let cand = try? JSONDecoder().decode(ParsedCandidate.self, from: itemData) else { continue }
-            indexMap[oldIdx] = valid.count
-            valid.append(cand)
-        }
         return DecodedCandidates(
-            items: valid,
-            confirmedIndices: rawConfirmed.compactMap { indexMap[$0] }.sorted(),
-            rejectedIndices: rawRejected.compactMap { indexMap[$0] }.sorted(),
-            droppedInvalidEntries: valid.count != rawArray.count
+            items: snapshot.items,
+            confirmedIndices: snapshot.confirmedIndices,
+            rejectedIndices: snapshot.rejectedIndices,
+            droppedInvalidEntries: snapshot.droppedUnsupportedEntries
         )
     }
 

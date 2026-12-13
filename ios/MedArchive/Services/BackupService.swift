@@ -125,27 +125,35 @@ struct BackupService {
         encoder.outputFormatting = [.sortedKeys]
         let jsonData = try encoder.encode(payload)
 
-        var originals: [String: Data] = [:]
-        for doc in documents {
-            guard let data = store.data(for: doc.storedFileName),
-                  store.sha256(of: data) == doc.sha256 else { throw BackupError.missingOriginal }
-            originals["originals/\(doc.storedFileName)"] = data
-        }
-        let manifest = BackupManifest(
-            format: PortableBackup.currentFormat, createdAt: now,
-            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.15",
-            encrypted: !password.isEmpty, documentsCount: documents.count
-        )
-        let zipData = try await Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            return try BackupArchiveCodec.encode(payload: jsonData, originals: originals,
-                                                 password: password, manifest: manifest)
-        }.value
-        try Task.checkCancellation()
+        let docRefs = documents.map { (storedFileName: $0.storedFileName, sha256: $0.sha256) }
+        let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.61"
         let stamp = CachedDateFormatters.formatBackupStamp(Date())
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("就诊档案备份-\(stamp).lma-backup")
-        try zipData.write(to: dest, options: [.atomic, .completeFileProtection])
-        return dest
+        // 追加短 UUID 防止同一秒内并发/重复导出互相覆盖同一临时文件
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("就诊档案备份-\(stamp)-\(UUID().uuidString.prefix(8)).lma-backup")
+        let store = self.store
+        // 原件读取、SHA-256 校验、AES-GCM 加密、目录复核与临时文件写盘全部在后台执行，大包导出也不阻塞主线程
+        return try await Task.detached(priority: .userInitiated) { () throws -> URL in
+            var originals: [String: Data] = [:]
+            originals.reserveCapacity(docRefs.count)
+            for ref in docRefs {
+                try Task.checkCancellation()
+                guard let data = store.data(for: ref.storedFileName),
+                      store.sha256(of: data) == ref.sha256 else { throw BackupError.missingOriginal }
+                originals["originals/\(ref.storedFileName)"] = data
+            }
+            let manifest = BackupManifest(
+                format: PortableBackup.currentFormat, createdAt: now,
+                appVersion: appVersion, encrypted: !password.isEmpty, documentsCount: docRefs.count
+            )
+            let zipData = try BackupArchiveCodec.encode(
+                payload: jsonData, originals: originals, password: password, manifest: manifest
+            )
+            originals.removeAll(keepingCapacity: false)
+            try Task.checkCancellation()
+            try zipData.write(to: dest, options: [.atomic, .completeFileProtection])
+            return dest
+        }.value
     }
 
     // MARK: - 导入(幂等合并)
@@ -158,6 +166,38 @@ struct BackupService {
         BackupArchiveCodec.legacyPrivacyWarning(for: data)
     }
 
+    /// 跨端原件路径兼容：标准 `originals/`、旧 Android `documents/` 与旧裸文件名均可读取；
+    /// 若同一原件在包内出现多份且字节不一致，立即中止导入，绝不静默选一份。
+    nonisolated static func resolveOriginal(archiveFile: String, in files: [String: Data]) throws -> (key: String, data: Data) {
+        guard !archiveFile.hasPrefix("/") else { throw BackupError.missingOriginal }
+        let clean = archiveFile.trimmingCharacters(in: .whitespaces)
+        guard !clean.isEmpty, !clean.contains(".."), !clean.contains("\\"), !clean.hasPrefix("originals/documents/") else {
+            throw BackupError.missingOriginal
+        }
+        var candidates: [String] = []
+        func add(_ path: String) { if !candidates.contains(path) { candidates.append(path) } }
+        if clean.hasPrefix("originals/") {
+            let bare = String(clean.dropFirst("originals/".count))
+            add(clean); add("documents/\(bare)"); if !bare.contains("/") { add(bare) }
+        } else if clean.hasPrefix("documents/") {
+            let bare = String(clean.dropFirst("documents/".count))
+            add(clean); add("originals/\(bare)"); if !bare.contains("/") { add(bare) }
+        } else if !clean.contains("/") {
+            add("originals/\(clean)"); add("documents/\(clean)"); add(clean)
+        } else {
+            throw BackupError.missingOriginal
+        }
+        var matchedKey: String?
+        var matchedData: Data?
+        for key in candidates {
+            guard let data = files[key] else { continue }
+            if let existing = matchedData, existing != data { throw BackupError.ambiguousOriginal }
+            if matchedData == nil { matchedKey = key; matchedData = data }
+        }
+        guard let key = matchedKey, let data = matchedData else { throw BackupError.missingOriginal }
+        return (key, data)
+    }
+
     @discardableResult
     func importBackup(archiveData: Data, password: String) async throws -> Int {
         guard UIApplication.shared.isProtectedDataAvailable else { throw BackupError.protectedDataUnavailable }
@@ -168,11 +208,17 @@ struct BackupService {
         let (backup, files) = try await Task.detached(priority: .userInitiated) { () throws -> (PortableBackup, [String: Data]) in
             try Task.checkCancellation()
             let opened = try BackupArchiveCodec.decode(archiveData, password: password)
-            let decoded = try JSONDecoder().decode(PortableBackup.self, from: opened.payload)
+            let decoded: PortableBackup
+            do {
+                decoded = try JSONDecoder().decode(PortableBackup.self, from: opened.payload)
+            } catch let error as CandidateSnapshotError {
+                throw BackupError.invalidBackupData(error.localizedDescription)
+            } catch {
+                throw BackupError.invalidBackupData("档案 JSON 结构损坏")
+            }
             guard decoded.format == PortableBackup.currentFormat else { throw BackupError.unsupportedFormat }
             for dto in decoded.documents {
-                let name = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
-                guard let data = opened.files[name] else { throw BackupError.missingOriginal }
+                let (_, data) = try Self.resolveOriginal(archiveFile: dto.archiveFile, in: opened.files)
                 if !dto.sha256.isEmpty && store.sha256(of: data) != dto.sha256 { throw BackupError.checksumMismatch }
             }
             return (decoded, opened.files)
@@ -180,6 +226,9 @@ struct BackupService {
         try Task.checkCancellation()
 
         for dto in backup.observations {
+            guard Self.parseDate(dto.observedAt) != nil else {
+                throw BackupError.invalidBackupData("指标检测时间缺失或无效")
+            }
             try ObservationValueParser.validate(numeric: dto.valueNumeric, text: dto.valueText,
                                                 low: dto.referenceLow, high: dto.referenceHigh)
         }
@@ -223,8 +272,10 @@ struct BackupService {
         let existingMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
 
         var memberMap: [UUID: FamilyMember] = Dictionary(uniqueKeysWithValues: existingMembers.map { ($0.id, $0) })
-        var memberByName: [String: FamilyMember] = existingMembers.reduce(into: [:]) {
-            $0[$1.displayName.trimmingCharacters(in: .whitespaces).lowercased()] = $1
+        var memberByName: [String: [FamilyMember]] = [:]
+        for m in existingMembers {
+            let key = m.displayName.trimmingCharacters(in: .whitespaces).lowercased()
+            if !key.isEmpty { memberByName[key, default: []].append(m) }
         }
         var encMap: [UUID: Encounter] = Dictionary(uniqueKeysWithValues: existingEncounters.map { ($0.id, $0) })
         func encContentKey(_ memberID: UUID, _ date: Date?, _ hospital: String?, _ dept: String?) -> String? {
@@ -234,25 +285,41 @@ struct BackupService {
             guard !h.isEmpty, !day.isEmpty else { return nil }
             return "\(memberID.uuidString)|\(day)|\(h.lowercased())|\(d.lowercased())"
         }
-        var encByContent: [String: Encounter] = [:]
+        var encByContent: [String: [Encounter]] = [:]
         for enc in existingEncounters {
-            if let mid = enc.member?.id, let key = encContentKey(mid, enc.encounterDate, enc.hospital, enc.department), encByContent[key] == nil {
-                encByContent[key] = enc
+            if let mid = enc.member?.id, let key = encContentKey(mid, enc.encounterDate, enc.hospital, enc.department) {
+                encByContent[key, default: []].append(enc)
             }
         }
         var docMap: [UUID: MedicalDocument] = Dictionary(uniqueKeysWithValues: existingDocs.map { ($0.id, $0) })
         var docByHash: [String: MedicalDocument] = existingDocs.reduce(into: [:]) {
-            if $0[$1.sha256] == nil { $0[$1.sha256] = $1 }
+            if !$1.sha256.isEmpty, $0[$1.sha256] == nil { $0[$1.sha256] = $1 }
         }
+        // 跨设备配对必须有可靠原件来源关联(共享 SHA-256)，绝不凭同名或同日同院同科盲合
+        var localHashesByMember: [UUID: Set<String>] = [:]
+        var localHashesByEnc: [UUID: Set<String>] = [:]
+        for doc in existingDocs where !doc.sha256.isEmpty {
+            if let mid = doc.member?.id { localHashesByMember[mid, default: []].insert(doc.sha256) }
+            if let eid = doc.encounter?.id { localHashesByEnc[eid, default: []].insert(doc.sha256) }
+        }
+        var backupHashesByMember: [UUID: Set<String>] = [:]
+        var backupHashesByEnc: [UUID: Set<String>] = [:]
+        for dto in backup.documents {
+            if !dto.sha256.isEmpty {
+                if let mid = dto.memberId { backupHashesByMember[Self.deterministicUUID(for: mid), default: []].insert(dto.sha256) }
+                if let eid = dto.encounterId { backupHashesByEnc[Self.deterministicUUID(for: eid), default: []].insert(dto.sha256) }
+            }
+        }
+        var pairedLocalMembers = Set<UUID>()
+
         var indMap: [UUID: IndicatorDefinition] = Dictionary(uniqueKeysWithValues: existingIndicators.map { ($0.id, $0) })
         var condMap: [UUID: ConditionTag] = Dictionary(uniqueKeysWithValues: existingConditions.map { ($0.id, $0) })
         let obsIDs = Set(existingObs.map(\.id))
         let expIDs = Set(existingExpenses.map(\.id))
         let medIDs = Set(existingMeds.map(\.id))
-        // 指纹包含映射后的单据 ID 与就诊 ID：跨设备/部分恢复同一份记录仍能去重，
-        // 但同一天不同单据或不同看病下的同值指标、同额票据、同药医嘱各自完整保留，绝不误吞。
+        // 指纹保留完整检测时间(精确到秒)及映射后的单据/就诊 ID：同日 08:00 与 10:00 等不同时间测量各自完整保留
         var obsFP = Set(existingObs.map {
-            "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.unit ?? "")|\($0.observedAt.medicalDateString)|\($0.document?.id.uuidString ?? "")|\($0.encounter?.id.uuidString ?? "")"
+            "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.unit ?? "")|\(Int64($0.observedAt.timeIntervalSince1970))|\($0.document?.id.uuidString ?? "")|\($0.encounter?.id.uuidString ?? "")"
         })
         var expFP = Set(existingExpenses.map { x in
             "\(x.encounter?.id.uuidString ?? "")|\(x.document?.id.uuidString ?? "")|\(x.totalCents ?? -1)|\(x.selfPayCents ?? -1)|\(x.insurancePaidCents ?? -1)|\(x.expenseDate?.medicalDateString ?? "")"
@@ -283,7 +350,18 @@ struct BackupService {
         for dto in backup.members {
             let id = uuid(dto.id)
             let nameKey = dto.displayName.trimmingCharacters(in: .whitespaces).lowercased()
-            if let existing = memberMap[id] ?? (nameKey.isEmpty ? nil : memberByName[nameKey]) {
+            var matched = memberMap[id]
+            if matched == nil, !nameKey.isEmpty, let sharedHashes = backupHashesByMember[id], !sharedHashes.isEmpty {
+                // 不同 ID 默认独立：仅同名、出生年不冲突且共享相同 SHA-256 原件时，才与导入前本地未配对成员做一次配对；
+                // 同包内新导入的成员绝不进入候选池，同名不同年/同年/空年均保留独立 ID
+                matched = memberByName[nameKey]?.first { cand in
+                    !pairedLocalMembers.contains(cand.id)
+                        && (cand.birthYear == nil || dto.birthYear == nil || cand.birthYear == dto.birthYear)
+                        && !(localHashesByMember[cand.id] ?? []).isDisjoint(with: sharedHashes)
+                }
+            }
+            if let existing = matched {
+                pairedLocalMembers.insert(existing.id)
                 if existing.birthYear == nil { existing.birthYear = dto.birthYear }
                 if existing.notes?.isEmpty != false { existing.notes = dto.notes }
                 memberMap[id] = existing
@@ -293,7 +371,6 @@ struct BackupService {
                 m.createdAt = Self.parseDate(dto.createdAt) ?? Date()
                 context.insert(m)
                 memberMap[id] = m
-                if !nameKey.isEmpty { memberByName[nameKey] = m }
             }
         }
 
@@ -302,9 +379,14 @@ struct BackupService {
             if encMap[id] == nil, let member = memberMap[uuid(dto.memberId)] {
                 let parsedDate = Self.parseDate(dto.encounterDate)
                 let key = encContentKey(member.id, parsedDate, dto.hospital, dto.department)
-                if let key, let existing = encByContent.removeValue(forKey: key) {
-                    // 仅与导入前本地已有的一条看病做一次配对，避免同哈希单据已存在时生成空壳重复看病；
-                    // 备份包内同天同医院同科室的多次独立看病各自保留，绝不互相合并
+                let sharedHashes = backupHashesByEnc[id] ?? []
+                var pairedEnc: Encounter?
+                if let key, !sharedHashes.isEmpty, var candidates = encByContent[key],
+                   let matchIdx = candidates.firstIndex(where: { !(localHashesByEnc[$0.id] ?? []).isDisjoint(with: sharedHashes) }) {
+                    pairedEnc = candidates.remove(at: matchIdx)
+                    encByContent[key] = candidates
+                }
+                if let existing = pairedEnc {
                     if existing.diagnosisText?.isEmpty != false, let diag = dto.diagnosisText { existing.diagnosisText = diag }
                     if existing.summaryText?.isEmpty != false, let sum = dto.summaryText { existing.summaryText = sum }
                     encMap[id] = existing
@@ -350,8 +432,7 @@ struct BackupService {
                 linkExisting(sameHash)
                 continue
             }
-            let fileKey = dto.archiveFile.hasPrefix("originals/") ? dto.archiveFile : "originals/\(dto.archiveFile)"
-            guard let fileData = files[fileKey] else { throw BackupError.missingOriginal }
+            let (fileKey, fileData) = try Self.resolveOriginal(archiveFile: dto.archiveFile, in: files)
             let digest = dto.sha256.isEmpty ? store.sha256(of: fileData) : dto.sha256
             // 旧备份可能未填写 sha256：先算出实际摘要再查重，避免空哈希绕过单一原件库
             if let sameHash = docByHash[digest] {
@@ -374,11 +455,16 @@ struct BackupService {
             doc.documentDate = Self.parseDate(dto.documentDate)
             doc.hospital = dto.hospital
             doc.ocrText = dto.ocrText
-            if let cands = dto.candidates {
+            if let cands = dto.candidates, !cands.isEmpty {
                 doc.candidatesData = try? JSONEncoder().encode(cands)
                 doc.isReady = dto.isReady
                 doc.confirmedIndices = dto.confirmedIndices
                 doc.rejectedIndices = dto.rejectedIndices
+            } else if dto.candidates != nil, !dto.droppedUnsupportedCandidates {
+                doc.candidatesData = try? JSONEncoder().encode([ParsedCandidate]())
+                doc.isReady = dto.isReady
+                doc.confirmedIndices = []
+                doc.rejectedIndices = []
             } else if let text = dto.ocrText, !text.isEmpty {
                 // 旧版桌面备份只带 OCR 文本时,在本地重新解析出候选供核对
                 let cands = parser.parse(text: text)
@@ -420,15 +506,49 @@ struct BackupService {
             }
         }
 
+        // 写入记录前统一验证单据、指标、费用、用药与就诊的成员归属，冲突时整体回滚中止
+        for dto in backup.documents {
+            if let mid = dto.memberId, let member = memberMap[uuid(mid)],
+               let eid = dto.encounterId, let enc = encMap[uuid(eid)],
+               enc.member?.id != member.id {
+                throw BackupError.crossMemberReference
+            }
+        }
+        for dto in backup.observations {
+            guard let member = memberMap[uuid(dto.memberId)] else { continue }
+            if let enc = dto.encounterId.flatMap({ encMap[uuid($0)] }), enc.member?.id != member.id {
+                throw BackupError.crossMemberReference
+            }
+            if let doc = dto.documentId.flatMap({ docMap[uuid($0)] }), let owner = doc.member, owner.id != member.id {
+                throw BackupError.crossMemberReference
+            }
+        }
+        for dto in backup.expenses {
+            if let enc = dto.encounterId.flatMap({ encMap[uuid($0)] }),
+               let doc = dto.documentId.flatMap({ docMap[uuid($0)] }),
+               let encOwner = enc.member, let docOwner = doc.member, encOwner.id != docOwner.id {
+                throw BackupError.crossMemberReference
+            }
+        }
+        for dto in backup.medications {
+            guard let member = memberMap[uuid(dto.memberId)] else { continue }
+            if let enc = dto.encounterId.flatMap({ encMap[uuid($0)] }), enc.member?.id != member.id {
+                throw BackupError.crossMemberReference
+            }
+            if let doc = dto.documentId.flatMap({ docMap[uuid($0)] }), let owner = doc.member, owner.id != member.id {
+                throw BackupError.crossMemberReference
+            }
+        }
+
         var imported = 0
         for dto in backup.observations {
             let id = uuid(dto.id)
             guard !obsIDs.contains(id), let member = memberMap[uuid(dto.memberId)],
-                  let ind = indMap[uuid(dto.indicatorId)] else { continue }
-            let observedAt = Self.parseDate(dto.observedAt) ?? Date()
+                  let ind = indMap[uuid(dto.indicatorId)],
+                  let observedAt = Self.parseDate(dto.observedAt) else { continue }
             let linkedDoc = dto.documentId.flatMap { docMap[uuid($0)] }
             let linkedEnc = dto.encounterId.flatMap { encMap[uuid($0)] }
-            let fp = "\(member.id.uuidString)|\(ind.id.uuidString)|\(dto.valueNumeric?.cleanNumberString ?? dto.valueText ?? "")|\(dto.unit ?? "")|\(observedAt.medicalDateString)|\(linkedDoc?.id.uuidString ?? "")|\(linkedEnc?.id.uuidString ?? "")"
+            let fp = "\(member.id.uuidString)|\(ind.id.uuidString)|\(dto.valueNumeric?.cleanNumberString ?? dto.valueText ?? "")|\(dto.unit ?? "")|\(Int64(observedAt.timeIntervalSince1970))|\(linkedDoc?.id.uuidString ?? "")|\(linkedEnc?.id.uuidString ?? "")"
             if obsFP.contains(fp) { continue }
             obsFP.insert(fp)
             let obs = ObservationRecord(

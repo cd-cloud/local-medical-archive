@@ -32,6 +32,26 @@ struct ZipArchiveTests {
         }
     }
 
+    @Test func resolvesOriginalPathsAcrossPlatformsAndRejectsAmbiguousCopies() throws {
+        let pdf = Data([0x25, 0x50, 0x44, 0x46, 0x42])
+        let legacyAndroid = ["documents/abc.pdf": pdf]
+        #expect(try BackupService.resolveOriginal(archiveFile: "documents/abc.pdf", in: legacyAndroid).data == pdf)
+        #expect(try BackupService.resolveOriginal(archiveFile: "originals/abc.pdf", in: legacyAndroid).data == pdf)
+        let bare = ["abc.pdf": pdf]
+        #expect(try BackupService.resolveOriginal(archiveFile: "abc.pdf", in: bare).data == pdf)
+        let standard = ["originals/abc.pdf": pdf]
+        #expect(try BackupService.resolveOriginal(archiveFile: "abc.pdf", in: standard).data == pdf)
+        let sameCopies = ["originals/abc.pdf": pdf, "documents/abc.pdf": pdf]
+        #expect(try BackupService.resolveOriginal(archiveFile: "originals/abc.pdf", in: sameCopies).data == pdf)
+        let conflicting = ["originals/abc.pdf": pdf, "documents/abc.pdf": Data([0x00, 0x01])]
+        #expect(throws: BackupError.self) {
+            _ = try BackupService.resolveOriginal(archiveFile: "originals/abc.pdf", in: conflicting)
+        }
+        #expect(throws: BackupError.self) {
+            _ = try BackupService.resolveOriginal(archiveFile: "originals/missing.pdf", in: standard)
+        }
+    }
+
     @Test func readsStandardDeflateCompressedZip() throws {
         // 用 Python zipfile(ZIP_DEFLATED) 生成标准压缩 ZIP 的极简合法二进制夹具(单条目 hello.txt = "hello world")
         // 通过内置 Process 之外的方式:直接构造带 method=8 的 ZIP 数据(使用 Apple Compression 压缩 raw deflate)
@@ -68,6 +88,74 @@ struct ZipArchiveTests {
 
         let files = try ZipArchive.read(data: out)
         #expect(files["hello.txt"] == plain)
+    }
+
+    @Test func largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips() throws {
+        var rng = SystemRandomNumberGenerator()
+        let chunk = Data((0..<(8 * 1024 * 1024)).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
+        var originals: [String: Data] = [:]
+        var expectedSHA: [String: String] = [:]
+        for idx in 0..<32 {
+            let name = "originals/report-\(idx).jpg"
+            originals[name] = chunk
+            expectedSHA[name] = DocumentStore().sha256(of: chunk)
+        }
+        let payload = Data("{\"format\":\"lma-portable-v1\"}".utf8)
+        let manifest = BackupManifest(
+            format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.60",
+            encrypted: true, documentsCount: 32
+        )
+        let archive = try BackupArchiveCodec.encode(payload: payload, originals: originals, password: "pw-large-32", manifest: manifest)
+        #expect(archive.count > 256 * 1024 * 1024)
+        #expect(BackupArchiveCodec.needsPassword(archive), "大型 v2 加密包必须仍被识别为需要密码")
+        let opened = try BackupArchiveCodec.decode(archive, password: "pw-large-32")
+        #expect(opened.payload == payload)
+        for (name, sha) in expectedSHA {
+            let restored = try #require(opened.files[name])
+            #expect(DocumentStore().sha256(of: restored) == sha, "\(name) SHA-256 必须一致")
+        }
+    }
+
+    @Test func configurableCapacityLimitsDistinguishOversizeFromCorruptionAndKeepLegacyReadable() throws {
+        let tight = BackupArchiveLimits(
+            maxArchiveBytes: 64 * 1024, maxOriginalBytes: 32 * 1024,
+            maxMetadataBytes: 16 * 1024, maxEntries: 16, overheadReserve: 4 * 1024
+        )
+        let payload = Data("{\"format\":\"lma-portable-v1\"}".utf8)
+        let manifest = BackupManifest(
+            format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.60",
+            encrypted: true, documentsCount: 2
+        )
+        let small = try BackupArchiveCodec.encode(
+            payload: payload,
+            originals: ["originals/a.jpg": Data(repeating: 0x11, count: 12 * 1024),
+                        "originals/b.jpg": Data(repeating: 0x22, count: 12 * 1024)],
+            password: "pw-tight", manifest: manifest, limits: tight
+        )
+        #expect(BackupArchiveCodec.needsPassword(small, limits: tight))
+        let opened = try BackupArchiveCodec.decode(small, password: "pw-tight", limits: tight)
+        #expect(opened.files["originals/a.jpg"]?.count == 12 * 1024)
+
+        // 超过上限时在导出前即明确报 archiveTooLarge，而非模糊的 invalidArchive
+        #expect(throws: BackupError.archiveTooLarge) {
+            _ = try BackupArchiveCodec.encode(
+                payload: payload,
+                originals: ["originals/big.jpg": Data(repeating: 0x33, count: 40 * 1024)],
+                password: "pw-tight", manifest: manifest, limits: tight
+            )
+        }
+
+        // 历史上已生成的超限包：仍能识别为需要密码，并在超限时给出 archiveTooLarge 而非损坏报错
+        let generous = BackupArchiveLimits(maxArchiveBytes: 256 * 1024, maxOriginalBytes: 128 * 1024, overheadReserve: 8 * 1024)
+        let legacyBig = try BackupArchiveCodec.encode(
+            payload: payload,
+            originals: ["originals/big.jpg": Data(repeating: 0x44, count: 80 * 1024)],
+            password: "pw-legacy-big", manifest: manifest, limits: generous
+        )
+        #expect(BackupArchiveCodec.needsPassword(legacyBig, limits: tight), "超限历史包仍应识别为加密包")
+        #expect(throws: BackupError.archiveTooLarge) {
+            _ = try BackupArchiveCodec.decode(legacyBig, password: "pw-legacy-big", limits: tight)
+        }
     }
 }
 
@@ -295,6 +383,170 @@ struct BackupAndShareTests {
         #expect(docs.count == 1)
         #expect(repo.candidates(of: docs[0]).count == 1)
         #expect(!repo.isReviewComplete(docs[0]))
+    }
+
+    @Test func desktopEncryptedBackupWithActionItemCandidateDecodesAndRemapsIndices() async throws {
+        let docPayload = Data("desktop-action-item-\(UUID().uuidString)".utf8)
+        let digest = DocumentStore().sha256(of: docPayload)
+        let json = """
+        {
+          "format": "lma-portable-v1", "createdAt": "2026-12-13T00:00:00Z", "source": "desktop",
+          "members": [{"id": "m-desk", "displayName": "桌面成员", "birthYear": 1960, "notes": null, "createdAt": "2026-12-01T00:00:00Z"}],
+          "encounters": [], "conditions": [], "indicators": [], "observations": [], "expenses": [], "medications": [],
+          "documents": [{
+            "id": "doc-desk", "memberId": "m-desk", "encounterId": null, "title": "门诊病历",
+            "documentType": "outpatient_record", "documentDate": "2026-12-01", "hospital": "某医院",
+            "archiveFile": "originals/\(digest).pdf", "originalFilename": "visit.pdf", "mimeType": "application/pdf",
+            "sha256": "\(digest)", "ocrText": "某医院门诊病历\\n1周后复查血常规", "ocrEngine": "paperless", "isReady": true,
+            "candidates": [
+              {"kind": "observation", "provider": "rule", "name": "肌酐", "valueNumeric": 68.5, "unit": "umol/L"},
+              {"kind": "action_item", "provider": "rule", "name": "1周后复查血常规", "dateString": "2026-12-08", "actionType": "followup"},
+              {"kind": "expense", "provider": "rule", "amountYuan": "120.00"}
+            ],
+            "confirmedIndices": [0], "rejectedIndices": [2], "createdAt": "2026-12-01T00:00:00Z"
+          }]
+        }
+        """
+        let manifest = BackupManifest(
+            format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.60",
+            encrypted: true, documentsCount: 1
+        )
+        let archive = try BackupArchiveCodec.encode(
+            payload: Data(json.utf8), originals: ["originals/\(digest).pdf": docPayload],
+            password: "desk-pw", manifest: manifest
+        )
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        _ = try await BackupService(context: ctx).importBackup(archiveData: archive, password: "desk-pw")
+        let doc = try #require(ctx.fetch(FetchDescriptor<MedicalDocument>()).first)
+        let repo = ArchiveRepository(context: ctx)
+        let cands = repo.candidates(of: doc)
+        #expect(cands.count == 2)
+        #expect(doc.confirmedIndices == [0], "移除中间未知候选后，确认下标应保持为 0")
+        #expect(doc.rejectedIndices == [1], "移除中间未知候选后，拒绝下标应重映射为 1")
+        #expect(repo.isReviewComplete(doc))
+        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).isEmpty, "恢复备份不得自动确认生成指标")
+        #expect(try ctx.fetch(FetchDescriptor<ExpenseRecord>()).isEmpty)
+
+        // 已知候选类型字段损坏应明确报错，而非静默吞掉
+        let corruptJSON = json.replacingOccurrences(of: "\"valueNumeric\": 68.5", with: "\"valueNumeric\": \"bad\"")
+        let corruptArchive = try BackupArchiveCodec.encode(
+            payload: Data(corruptJSON.utf8), originals: ["originals/\(digest).pdf": docPayload],
+            password: "desk-pw", manifest: manifest
+        )
+        let c2 = try makeContainer()
+        await #expect(throws: Error.self) {
+            _ = try await BackupService(context: c2.mainContext).importBackup(archiveData: corruptArchive, password: "desk-pw")
+        }
+        #expect(try c2.mainContext.fetch(FetchDescriptor<MedicalDocument>()).isEmpty)
+    }
+
+    @Test func sameNameMembersAndUnlinkedSameDayEncountersNeverAutoMerge() async throws {
+        func memberPayload(_ by1: Int?, _ by2: Int?) -> Data {
+            let b1 = by1.map(String.init) ?? "null"
+            let b2 = by2.map(String.init) ?? "null"
+            return Data("""
+            {"format":"lma-portable-v1","createdAt":"2026-12-13T00:00:00Z","source":"ios",
+             "members":[
+               {"id":"\(UUID().uuidString)","displayName":"妈妈","birthYear":\(b1),"notes":null,"createdAt":"2026-12-01T00:00:00Z"},
+               {"id":"\(UUID().uuidString)","displayName":"妈妈","birthYear":\(b2),"notes":null,"createdAt":"2026-12-01T00:00:00Z"}
+             ],
+             "encounters":[],"documents":[],"conditions":[],"indicators":[],"observations":[],"expenses":[],"medications":[]}
+            """.utf8)
+        }
+        for (by1, by2) in [(1950, 1980), (1958, 1958), (nil, nil)] as [(Int?, Int?)] {
+            let manifest = BackupManifest(format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.60", encrypted: false, documentsCount: 0)
+            let zip = try ZipArchive.write(entries: [("manifest.json", try JSONEncoder().encode(manifest)), ("data.json", memberPayload(by1, by2))])
+            let c = try makeContainer()
+            _ = try await BackupService(context: c.mainContext).importBackup(archiveData: zip, password: "")
+            let members = try c.mainContext.fetch(FetchDescriptor<FamilyMember>())
+            #expect(members.count == 2, "同名(\(by1 ?? -1),\(by2 ?? -1))必须保留两个独立 ID")
+            #expect(Set(members.map(\.id)).count == 2)
+            _ = try await BackupService(context: c.mainContext).importBackup(archiveData: zip, password: "")
+            #expect(try c.mainContext.fetch(FetchDescriptor<FamilyMember>()).count == 2, "重复导入必须幂等")
+        }
+
+        // 本地已有同名成员但无共享原件或出生年冲突时，不得合并
+        let existing = try makeContainer()
+        let localMom = FamilyMember(displayName: "妈妈", birthYear: 1950)
+        existing.mainContext.insert(localMom)
+        let day = ArchiveRepository.parseISODate("2026-12-05")
+        existing.mainContext.insert(Encounter(member: localMom, encounterDate: day, hospital: "某三甲医院", department: "内分泌科", diagnosisText: "本地空壳"))
+        try existing.mainContext.save()
+
+        let src = try makeContainer()
+        let srcMom = FamilyMember(displayName: " 妈妈 ", birthYear: 1980)
+        src.mainContext.insert(srcMom)
+        src.mainContext.insert(Encounter(member: srcMom, encounterDate: day, hospital: "某三甲医院", department: "内分泌科", diagnosisText: "上午抽血"))
+        src.mainContext.insert(Encounter(member: srcMom, encounterDate: day, hospital: "某三甲医院", department: "内分泌科", diagnosisText: "下午复诊"))
+        try src.mainContext.save()
+        let url = try await BackupService(context: src.mainContext).exportBackup(password: "pw")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+        _ = try await BackupService(context: existing.mainContext).importBackup(archiveData: data, password: "pw")
+        #expect(try existing.mainContext.fetch(FetchDescriptor<FamilyMember>()).count == 2, "出生年冲突不得合并")
+        let encs = try existing.mainContext.fetch(FetchDescriptor<Encounter>())
+        #expect(encs.count == 3, "缺乏共享原件来源关联时，同日同院同科就诊不得自动配对合并")
+    }
+
+    @Test func sameDayDistinctTimeObservationsPreservedAndInvalidOrCrossMemberRejected() async throws {
+        let src = try makeContainer()
+        let srcCtx = src.mainContext
+        let repo = ArchiveRepository(context: srcCtx)
+        try repo.ensureSeedIndicators()
+        let m = FamilyMember(displayName: "本人")
+        srcCtx.insert(m)
+        let ind = try repo.findOrCreateIndicator(name: "空腹血糖")
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        let t08 = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 8, minute: 0)))
+        let t10 = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 5, hour: 10, minute: 0)))
+        srcCtx.insert(ObservationRecord(member: m, indicator: ind, observedAt: t08, valueNumeric: 5.6, unit: "mmol/L"))
+        srcCtx.insert(ObservationRecord(member: m, indicator: ind, observedAt: t10, valueNumeric: 5.6, unit: "mmol/L"))
+        let other = FamilyMember(displayName: "爸爸")
+        srcCtx.insert(other)
+        let dadEnc = Encounter(member: other, encounterDate: t08, hospital: "某医院")
+        srcCtx.insert(dadEnc)
+        try srcCtx.save()
+
+        let url = try await BackupService(context: srcCtx).exportBackup(password: "pw-time")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+        let dst = try makeContainer()
+        let added = try await BackupService(context: dst.mainContext).importBackup(archiveData: data, password: "pw-time")
+        #expect(added == 2, "同日 08:00 与 10:00 的同值手工测量必须全部保留")
+        let hours = try dst.mainContext.fetch(FetchDescriptor<ObservationRecord>()).map { cal.component(.hour, from: $0.observedAt) }.sorted()
+        #expect(hours == [8, 10])
+        #expect(try await BackupService(context: dst.mainContext).importBackup(archiveData: data, password: "pw-time") == 0)
+
+        // 非法时间禁止兜底成今天；跨成员关联必须回滚
+        let badTimeJSON = """
+        {"format":"lma-portable-v1","createdAt":"2026-12-13T00:00:00Z","source":"desktop",
+         "members":[{"id":"m1","displayName":"本人","birthYear":1990,"notes":null,"createdAt":"2026-12-01T00:00:00Z"}],
+         "encounters":[],"documents":[],"conditions":[],
+         "indicators":[{"id":"i1","categoryName":"血常规","canonicalName":"空腹血糖","aliases":[],"commonUnits":["mmol/L"],"loinc":null,"isActive":true}],
+         "observations":[{"id":"o1","memberId":"m1","indicatorId":"i1","observedAt":"not-a-date","valueNumeric":5.6,"unit":"mmol/L","isConfirmed":true}],
+         "expenses":[],"medications":[]}
+        """
+        let crossJSON = """
+        {"format":"lma-portable-v1","createdAt":"2026-12-13T00:00:00Z","source":"desktop",
+         "members":[{"id":"m1","displayName":"妈妈","birthYear":1960,"notes":null,"createdAt":"2026-12-01T00:00:00Z"},
+                    {"id":"m2","displayName":"爸爸","birthYear":1958,"notes":null,"createdAt":"2026-12-01T00:00:00Z"}],
+         "encounters":[{"id":"e2","memberId":"m2","encounterDate":"2026-12-05","hospital":"某医院","department":null,"encounterType":"outpatient","diagnosisText":null,"summaryText":null,"sourceType":"manual","createdAt":"2026-12-01T00:00:00Z"}],
+         "documents":[],"conditions":[],
+         "indicators":[{"id":"i1","categoryName":"血常规","canonicalName":"空腹血糖","aliases":[],"commonUnits":["mmol/L"],"loinc":null,"isActive":true}],
+         "observations":[{"id":"o1","memberId":"m1","encounterId":"e2","indicatorId":"i1","observedAt":"2026-12-05T08:00:00+08:00","valueNumeric":5.6,"unit":"mmol/L","isConfirmed":true}],
+         "expenses":[],"medications":[]}
+        """
+        let manifest = try JSONEncoder().encode(BackupManifest(format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.60", encrypted: false, documentsCount: 0))
+        for raw in [badTimeJSON, crossJSON] {
+            let zip = try ZipArchive.write(entries: [("manifest.json", manifest), ("data.json", Data(raw.utf8))])
+            let c = try makeContainer()
+            await #expect(throws: BackupError.self) {
+                _ = try await BackupService(context: c.mainContext).importBackup(archiveData: zip, password: "")
+            }
+            #expect(try c.mainContext.fetch(FetchDescriptor<ObservationRecord>()).isEmpty)
+        }
     }
 
     @Test func medicationRecordsSurviveEncryptedBackupRoundTrip() async throws {

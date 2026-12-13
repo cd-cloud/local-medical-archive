@@ -58,7 +58,9 @@ def _iso(dt: datetime | None) -> str | None:
     if dt is None:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        # 数据库 naive datetime 代表患者本地就诊墙钟时间：附带本机时区偏移导出，
+        # 避免误标 UTC(Z) 导致 iOS 导入时额外偏移（如东八区 +8 小时）
+        dt = dt.astimezone()
     return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
@@ -93,6 +95,41 @@ def _safe_name(name: str) -> str:
 
 def _opt_str(v) -> str | None:
     return None if v is None else str(v)
+
+
+def _original_path_candidates(archive_file: str) -> list[str]:
+    rel = (archive_file or "").strip()
+    if not rel or rel.startswith("/") or "\\" in rel or ".." in rel or rel.startswith("originals/documents/"):
+        raise PortableBackupError("备份包内原件路径非法")
+    if rel.startswith("originals/"):
+        bare = rel[len("originals/"):]
+        if not bare:
+            raise PortableBackupError("备份包内原件路径非法")
+        cands = [rel, f"documents/{bare}"]
+        if "/" not in bare:
+            cands.append(bare)
+        return cands
+    if rel.startswith("documents/"):
+        bare = rel[len("documents/"):]
+        if not bare:
+            raise PortableBackupError("备份包内原件路径非法")
+        cands = [rel, f"originals/{bare}"]
+        if "/" not in bare:
+            cands.append(bare)
+        return cands
+    if "/" in rel:
+        raise PortableBackupError("备份包内原件路径非法")
+    return [f"originals/{rel}", f"documents/{rel}", rel]
+
+
+def _resolve_original_path(archive_file: str, files: dict[str, bytes]) -> tuple[str, bytes]:
+    matches = [name for name in _original_path_candidates(archive_file) if name in files]
+    if not matches:
+        raise PortableBackupError("备份缺少原始单据，未导入任何档案")
+    first = files[matches[0]]
+    if any(files[name] != first for name in matches[1:]):
+        raise PortableBackupError("备份包内原件路径存在歧义")
+    return matches[0], first
 
 
 def _from_portable_candidate(cand: dict) -> dict:
@@ -438,16 +475,37 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             raise PortableBackupError("备份档案条目格式无效")
     # Validate every original before touching any database row or external archive.
     for dto in backup.get("documents", []):
-        rel = dto.get("archiveFile") or ""
-        if not rel.startswith("originals/"):
-            rel = f"originals/{rel}"
-        blob = files.get(rel)
-        if blob is None:
-            raise PortableBackupError("备份缺少原始单据，未导入任何档案")
+        _, blob = _resolve_original_path(dto.get("archiveFile") or "", files)
         if dto.get("sha256") and hashlib.sha256(blob).hexdigest() != dto["sha256"]:
             raise PortableBackupError("原始单据与档案哈希不一致")
 
+    # 写入前统一校验跨实体成员归属，防止不同家人的记录串联
+    member_dtos = {m["id"]: m for m in backup.get("members", [])}
+    enc_dtos = {e["id"]: e for e in backup.get("encounters", [])}
+    doc_dtos = {d["id"]: d for d in backup.get("documents", [])}
+    for dto in doc_dtos.values():
+        if dto.get("memberId") and dto.get("encounterId") in enc_dtos:
+            if enc_dtos[dto["encounterId"]].get("memberId") != dto["memberId"]:
+                raise PortableBackupError("备份中单据与就诊的成员归属不一致")
+    for coll in ("observations", "medications"):
+        for dto in backup.get(coll, []):
+            mid = dto.get("memberId")
+            if dto.get("encounterId") in enc_dtos and enc_dtos[dto["encounterId"]].get("memberId") != mid:
+                raise PortableBackupError("备份中记录与关联就诊的成员不一致")
+            if dto.get("documentId") in doc_dtos:
+                doc_mid = doc_dtos[dto["documentId"]].get("memberId")
+                if doc_mid and doc_mid != mid:
+                    raise PortableBackupError("备份中记录与关联单据的成员不一致")
+    for dto in backup.get("expenses", []):
+        if dto.get("encounterId") in enc_dtos and dto.get("documentId") in doc_dtos:
+            enc_mid = enc_dtos[dto["encounterId"]].get("memberId")
+            doc_mid = doc_dtos[dto["documentId"]].get("memberId")
+            if enc_mid and doc_mid and enc_mid != doc_mid:
+                raise PortableBackupError("备份中费用关联的就诊与单据成员不一致")
+
     for dto in backup.get("observations", []):
+        if not isinstance(dto.get("observedAt"), str) or _parse_dt(dto.get("observedAt")) is None:
+            raise PortableBackupError("备份中指标检测时间缺失或无效")
         try:
             validate_observation_values(dto.get("valueNumeric"), dto.get("valueText"),
                                         dto.get("referenceLow"), dto.get("referenceHigh"))
@@ -475,7 +533,9 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
                 raise PortableBackupError("备份中用药开始日期无效")
 
     member_map = {m.id: m for m in db.query(FamilyMember).all()}
-    member_by_name = {m.display_name.strip().lower(): m for m in member_map.values()}
+    member_by_name: dict[str, list[FamilyMember]] = {}
+    for m in member_map.values():
+        member_by_name.setdefault(m.display_name.strip().lower(), []).append(m)
     enc_map = {e.id: e for e in db.query(Encounter).all()}
 
     def _enc_content_key(member_id: str | None, date_val, hospital: str | None, dept: str | None) -> tuple | None:
@@ -486,14 +546,33 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             return None
         return (member_id, day, h, d)
 
-    enc_by_content: dict[tuple, Encounter] = {}
+    enc_by_content: dict[tuple, list[Encounter]] = {}
     for enc in enc_map.values():
         key = _enc_content_key(enc.member_id, enc.encounter_date, enc.hospital, enc.department)
-        if key is not None and key not in enc_by_content:
-            enc_by_content[key] = enc
+        if key is not None:
+            enc_by_content.setdefault(key, []).append(enc)
 
     doc_map = {d.id: d for d in db.query(DocumentRef).all()}
     doc_by_hash = {d.sha256: d for d in doc_map.values() if d.sha256}
+    local_hashes_by_member: dict[str, set[str]] = {}
+    local_hashes_by_enc: dict[str, set[str]] = {}
+    for d in doc_map.values():
+        if d.sha256 and d.member_id:
+            local_hashes_by_member.setdefault(d.member_id, set()).add(d.sha256)
+        if d.sha256 and d.encounter_id:
+            local_hashes_by_enc.setdefault(d.encounter_id, set()).add(d.sha256)
+    backup_hashes_by_member: dict[str, set[str]] = {}
+    backup_hashes_by_enc: dict[str, set[str]] = {}
+    for d in backup.get("documents", []):
+        sha = d.get("sha256") or ""
+        if not sha:
+            _, blob = _resolve_original_path(d.get("archiveFile") or "", files)
+            sha = hashlib.sha256(blob).hexdigest()
+        if d.get("memberId"):
+            backup_hashes_by_member.setdefault(d["memberId"], set()).add(sha)
+        if d.get("encounterId"):
+            backup_hashes_by_enc.setdefault(d["encounterId"], set()).add(sha)
+    paired_local_members: set[str] = set()
     ind_map = {i.id: i for i in db.query(Indicator).all()}
     cond_map = {c.id: c for c in db.query(Condition).all()}
     cat_by_name = {c.name: c for c in db.query(IndicatorCategory).all()}
@@ -505,9 +584,11 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
     todo_ids = {t.id for t in todo_rows}
     exp_ids = {x.id for x in exp_rows}
     med_ids = {m.id for m in med_rows}
-    # 指纹纳入映射后的单据 ID、就诊 ID、单位与费用构成：同日不同单据/不同看病的真实记录各自保留，与 iOS 口径一致
+    # 指纹纳入完整检测时间(精确到秒)与映射后的单据/就诊 ID：同日 08:00 与 10:00 等不同时间测量各自完整保留
     obs_fp = {
-        (o.member_id, o.indicator_id, o.value_numeric, o.value_text, o.unit or "", _date(o.observed_at), o.document_id or "", o.encounter_id or "")
+        (o.member_id, o.indicator_id, o.value_numeric, o.value_text, o.unit or "",
+         o.observed_at.replace(microsecond=0).isoformat() if o.observed_at else "",
+         o.document_id or "", o.encounter_id or "")
         for o in obs_rows
     }
     todo_fp = {(t.member_id, t.title.strip(), _date(t.due_at)) for t in todo_rows}
@@ -562,29 +643,49 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
     for dto in backup.get("members", []):
         mid = dto["id"]
         name_key = (dto.get("displayName") or "").strip().lower()
-        existing = member_map.get(mid) or (member_by_name.get(name_key) if name_key else None)
+        incoming_by = dto.get("birthYear")
+        existing = member_map.get(mid)
+        if existing is None and name_key:
+            # 不同 ID 默认独立：仅当同名、出生年不冲突、且共享相同 SHA-256 原件(跨设备扫同一张单据)时才与导入前本地成员配对；
+            # 同包内新导入的成员绝不进入候选池，避免两位同名家人被合并
+            shared_hashes = backup_hashes_by_member.get(mid, set())
+            if shared_hashes:
+                existing = next(
+                    (
+                        cand for cand in member_by_name.get(name_key, [])
+                        if cand.id not in paired_local_members
+                        and (cand.birth_year is None or incoming_by is None or cand.birth_year == incoming_by)
+                        and (local_hashes_by_member.get(cand.id, set()) & shared_hashes)
+                    ),
+                    None,
+                )
         if existing is None:
             existing = FamilyMember(
                 id=mid, display_name=dto["displayName"],
-                birth_year=dto.get("birthYear"), notes=dto.get("notes"),
+                birth_year=incoming_by, notes=dto.get("notes"),
             )
             db.add(existing)
             db.flush()
         else:
-            if existing.birth_year is None and dto.get("birthYear") is not None:
-                existing.birth_year = dto["birthYear"]
+            paired_local_members.add(existing.id)
+            if existing.birth_year is None and incoming_by is not None:
+                existing.birth_year = incoming_by
             if not existing.notes and dto.get("notes"):
                 existing.notes = dto["notes"]
         member_map[mid] = existing
-        if name_key:
-            member_by_name[name_key] = existing
 
     for dto in backup.get("encounters", []):
         mapped_mid = _mid(dto.get("memberId"))
         if dto["id"] not in enc_map and mapped_mid is not None:
             parsed_date = _parse_dt(dto.get("encounterDate"))
             content_key = _enc_content_key(mapped_mid, parsed_date, dto.get("hospital"), dto.get("department"))
-            existing_enc = enc_by_content.pop(content_key, None) if content_key is not None else None
+            shared_hashes = backup_hashes_by_enc.get(dto["id"], set())
+            candidates = enc_by_content.get(content_key, []) if (content_key is not None and shared_hashes) else []
+            match_idx = next(
+                (i for i, enc in enumerate(candidates) if local_hashes_by_enc.get(enc.id, set()) & shared_hashes),
+                None,
+            )
+            existing_enc = candidates.pop(match_idx) if match_idx is not None else None
             if existing_enc is not None:
                 if not existing_enc.diagnosis_text and dto.get("diagnosisText"):
                     existing_enc.diagnosis_text = dto["diagnosisText"]
@@ -626,12 +727,7 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
                         existing_doc.encounter_id = mapped_eid
             doc_map[did] = existing_doc
             continue
-        rel = dto.get("archiveFile") or ""
-        if rel and not rel.startswith("originals/"):
-            rel = f"originals/{rel}"
-        blob = files.get(rel)
-        if blob is None:
-            raise PortableBackupError("备份缺少原始单据")
+        _, blob = _resolve_original_path(dto.get("archiveFile") or "", files)
         if not sha:
             sha = hashlib.sha256(blob).hexdigest()
         receipt = adapter.upload_document(
@@ -720,10 +816,13 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         ind = ind_map.get(dto.get("indicatorId") or "")
         if dto["id"] in obs_ids or mapped_mid is None or ind is None:
             continue
-        observed = _parse_dt(dto.get("observedAt")) or datetime.now()
+        observed = _parse_dt(dto.get("observedAt"))
+        if observed is None:
+            raise PortableBackupError("备份中指标检测时间缺失或无效")
         mapped_did = _did(dto.get("documentId"))
         mapped_eid = _eid(dto.get("encounterId"))
-        fp = (mapped_mid, ind.id, dto.get("valueNumeric"), dto.get("valueText"), dto.get("unit") or "", _date(observed), mapped_did or "", mapped_eid or "")
+        fp = (mapped_mid, ind.id, dto.get("valueNumeric"), dto.get("valueText"), dto.get("unit") or "",
+              observed.replace(microsecond=0).isoformat(), mapped_did or "", mapped_eid or "")
         if fp in obs_fp:
             continue
         obs_fp.add(fp)

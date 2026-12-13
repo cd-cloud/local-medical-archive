@@ -91,6 +91,75 @@ struct PortableBackup: Codable, Sendable {
         var confirmedIndices: [Int]
         var rejectedIndices: [Int]
         var createdAt: String
+        var droppedUnsupportedCandidates: Bool = false
+
+        private enum CodingKeys: String, CodingKey {
+            case id, memberId, encounterId, title, documentType, documentDate, hospital
+            case archiveFile, originalFilename, mimeType, sha256, ocrText, ocrEngine, isReady
+            case candidates, confirmedIndices, rejectedIndices, createdAt
+        }
+
+        init(id: String, memberId: String?, encounterId: String?, title: String,
+             documentType: String?, documentDate: String?, hospital: String?,
+             archiveFile: String, originalFilename: String, mimeType: String, sha256: String,
+             ocrText: String?, ocrEngine: String, isReady: Bool,
+             candidates: [ParsedCandidate]? = nil, confirmedIndices: [Int], rejectedIndices: [Int],
+             createdAt: String, droppedUnsupportedCandidates: Bool = false) {
+            self.id = id
+            self.memberId = memberId
+            self.encounterId = encounterId
+            self.title = title
+            self.documentType = documentType
+            self.documentDate = documentDate
+            self.hospital = hospital
+            self.archiveFile = archiveFile
+            self.originalFilename = originalFilename
+            self.mimeType = mimeType
+            self.sha256 = sha256
+            self.ocrText = ocrText
+            self.ocrEngine = ocrEngine
+            self.isReady = isReady
+            self.candidates = candidates
+            self.confirmedIndices = confirmedIndices
+            self.rejectedIndices = rejectedIndices
+            self.createdAt = createdAt
+            self.droppedUnsupportedCandidates = droppedUnsupportedCandidates
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            memberId = try c.decodeIfPresent(String.self, forKey: .memberId)
+            encounterId = try c.decodeIfPresent(String.self, forKey: .encounterId)
+            title = try c.decode(String.self, forKey: .title)
+            documentType = try c.decodeIfPresent(String.self, forKey: .documentType)
+            documentDate = try c.decodeIfPresent(String.self, forKey: .documentDate)
+            hospital = try c.decodeIfPresent(String.self, forKey: .hospital)
+            archiveFile = try c.decode(String.self, forKey: .archiveFile)
+            originalFilename = try c.decode(String.self, forKey: .originalFilename)
+            mimeType = try c.decode(String.self, forKey: .mimeType)
+            sha256 = try c.decode(String.self, forKey: .sha256)
+            ocrText = try c.decodeIfPresent(String.self, forKey: .ocrText)
+            ocrEngine = try c.decodeIfPresent(String.self, forKey: .ocrEngine) ?? "none"
+            isReady = try c.decodeIfPresent(Bool.self, forKey: .isReady) ?? false
+            let rawConfirmed = try c.decodeIfPresent([Int].self, forKey: .confirmedIndices) ?? []
+            let rawRejected = try c.decodeIfPresent([Int].self, forKey: .rejectedIndices) ?? []
+            createdAt = try c.decode(String.self, forKey: .createdAt)
+            if let rawItems = try c.decodeIfPresent([RawJSON].self, forKey: .candidates) {
+                let snapshot = try CandidateSnapshotDecoder.decode(
+                    rawItems: rawItems, confirmedIndices: rawConfirmed, rejectedIndices: rawRejected
+                )
+                candidates = snapshot.items
+                confirmedIndices = snapshot.confirmedIndices
+                rejectedIndices = snapshot.rejectedIndices
+                droppedUnsupportedCandidates = snapshot.droppedUnsupportedEntries
+            } else {
+                candidates = nil
+                confirmedIndices = rawConfirmed
+                rejectedIndices = rawRejected
+                droppedUnsupportedCandidates = false
+            }
+        }
     }
 
     struct ConditionDTO: Codable, Sendable {

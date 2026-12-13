@@ -95,6 +95,38 @@ if let desktop = ProcessInfo.processInfo.environment["LMA_CORE_IMPORT"] {
  let originalPath = dto.documents.first?.archiveFile ?? ""
  check("CROSS-PLATFORM","Python新版备份可由Swift解密",opened.files[originalPath] == Data("desktop-original".utf8),"desktop→Swift")
 }
+let tightLimits = BackupArchiveLimits(maxArchiveBytes: 64 * 1024, maxOriginalBytes: 32 * 1024, maxMetadataBytes: 16 * 1024, maxEntries: 16, overheadReserve: 4 * 1024)
+let tightPack = try BackupArchiveCodec.encode(
+    payload: payload, originals: ["originals/a.jpg": Data(repeating: 1, count: 10 * 1024)],
+    password: "回归-pw", manifest: manifest, limits: tightLimits
+)
+let tightOpened = try BackupArchiveCodec.decode(tightPack, password: "回归-pw", limits: tightLimits)
+check("BACKUP-05", "读写共用可配置容量边界", tightOpened.files["originals/a.jpg"]?.count == 10 * 1024 && BackupArchiveCodec.needsPassword(tightPack, limits: tightLimits), "tight roundtrip")
+var oversizeRejected = false
+do {
+    _ = try BackupArchiveCodec.encode(
+        payload: payload, originals: ["originals/big.jpg": Data(repeating: 2, count: 40 * 1024)],
+        password: "回归-pw", manifest: manifest, limits: tightLimits
+    )
+} catch BackupError.archiveTooLarge { oversizeRejected = true } catch {}
+let generousLimits = BackupArchiveLimits(maxArchiveBytes: 256 * 1024, maxOriginalBytes: 128 * 1024, overheadReserve: 8 * 1024)
+let legacyBig = try BackupArchiveCodec.encode(
+    payload: payload, originals: ["originals/big.jpg": Data(repeating: 3, count: 80 * 1024)],
+    password: "回归-pw", manifest: manifest, limits: generousLimits
+)
+check("BACKUP-06", "超限明确报错且历史大包仍识别加密", oversizeRejected && BackupArchiveCodec.needsPassword(legacyBig, limits: tightLimits), "oversize=\(oversizeRejected)")
+let deskCandJSON = """
+[{"kind":"observation","provider":"rule","name":"肌酐","valueNumeric":68.5,"unit":"umol/L"},
+ {"kind":"action_item","provider":"rule","name":"1周后复查"},
+ {"kind":"expense","provider":"rule","amountYuan":"120.00"}]
+"""
+let remapped = try CandidateSnapshotDecoder.decode(data: Data(deskCandJSON.utf8), confirmedIndices: [0], rejectedIndices: [2])
+check("BACKUP-07", "未知候选跳过且核对下标重映射", remapped.items.count == 2 && remapped.confirmedIndices == [0] && remapped.rejectedIndices == [1], "confirmed=\(remapped.confirmedIndices), rejected=\(remapped.rejectedIndices)")
+var corruptRejected = false
+do {
+    _ = try CandidateSnapshotDecoder.decode(data: Data(#"[{"kind":"observation","valueNumeric":"bad"}]"#.utf8), confirmedIndices: [], rejectedIndices: [])
+} catch is CandidateSnapshotError { corruptRejected = true } catch {}
+check("BACKUP-08", "已知候选字段损坏明确拒绝", corruptRejected, "rejected=\(corruptRejected)")
 let hugeSum = MoneyParser.sumCents([Int.max, Int.max])
 check("MONEY-SUM", "历史大额加总不溢出且保留分精度", MoneyParser.formatYuan(hugeSum) == "¥184467440737095516.14", MoneyParser.formatYuan(hugeSum))
 let json = try JSONSerialization.data(withJSONObject: results,options:[.prettyPrinted,.sortedKeys])

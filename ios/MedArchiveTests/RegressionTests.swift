@@ -1037,6 +1037,15 @@ struct RegressionTests {
         }
         #expect(trackedTempFile == nil)
         #expect(!FileManager.default.fileExists(atPath: url.path), "临时备份包应在分享面板关闭后被删除")
+
+        // I-06: 取消分享、分享失败均保留旧时间戳；仅系统确认完成时更新时间戳
+        let oldTimestamp: Double = 1_700_000_000
+        let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(BackupExportShareTracker.updatedTimestamp(previous: oldTimestamp, completed: false, error: nil, now: fixedNow) == oldTimestamp)
+        #expect(BackupExportShareTracker.updatedTimestamp(previous: oldTimestamp, completed: false, error: BackupError.wrongPassword, now: fixedNow) == oldTimestamp)
+        #expect(BackupExportShareTracker.updatedTimestamp(previous: oldTimestamp, completed: true, error: BackupError.wrongPassword, now: fixedNow) == oldTimestamp)
+        #expect(BackupExportShareTracker.updatedTimestamp(previous: 0, completed: false, error: nil, now: fixedNow) == 0)
+        #expect(BackupExportShareTracker.updatedTimestamp(previous: oldTimestamp, completed: true, error: nil, now: fixedNow) == fixedNow.timeIntervalSince1970)
     }
 
     @Test func globalSearchExpandsCommonMedicalSynonyms() {
@@ -1352,18 +1361,45 @@ struct RegressionTests {
         #expect(freshEncs.count == 2, "备份包内同天同医院同科室的独立看病不得被合并")
         #expect(Set(freshEncs.compactMap(\.diagnosisText)) == ["上午抽血复查", "下午复诊调药"])
 
-        // 2. 本地已有一条同天同院同科室空壳看病：仅配对其中一条，第二条仍独立恢复
+        // 2. 本地已有一条同天同院同科室但无任何共享原件关联的空壳看病：保持独立，绝不凭日期医院科室盲合
         let partial = try container()
         let partialCtx = partial.mainContext
         let localMember = FamilyMember(displayName: "本人")
         partialCtx.insert(localMember)
-        let shell = Encounter(member: localMember, encounterDate: day, hospital: "某三甲医院", department: "内分泌科")
+        let shell = Encounter(member: localMember, encounterDate: day, hospital: "某三甲医院", department: "内分泌科", diagnosisText: "本地独立记录")
         partialCtx.insert(shell)
         try partialCtx.save()
         _ = try await BackupService(context: partialCtx).importBackup(archiveData: archiveData, password: "pw-enc")
         let partialEncs = try partialCtx.fetch(FetchDescriptor<Encounter>())
-        #expect(partialEncs.count == 2, "已有看病只能一对一配对一次，不能把备份里的两次独立看病都吸进去")
-        #expect(Set(partialEncs.compactMap(\.diagnosisText)) == ["上午抽血复查", "下午复诊调药"])
+        #expect(partialEncs.count == 3, "缺乏共享原件关联时，同日同院同科看病不得自动合并")
+        #expect(Set(partialEncs.compactMap(\.diagnosisText)) == ["本地独立记录", "上午抽血复查", "下午复诊调药"])
+
+        // 3. 若本地看病已挂有同 SHA-256 原件，则具备可靠来源关联，1:1 安全配对不生成重复看病
+        let linked = try container()
+        let linkedCtx = linked.mainContext
+        let linkedRepo = ArchiveRepository(context: linkedCtx)
+        let linkedMember = FamilyMember(displayName: "本人")
+        linkedCtx.insert(linkedMember)
+        let linkedEnc = Encounter(member: linkedMember, encounterDate: day, hospital: "某三甲医院", department: "内分泌科")
+        linkedCtx.insert(linkedEnc)
+        let sharedBytes = Data("shared-encounter-doc-\(UUID().uuidString)".utf8)
+        let localDoc = try linkedRepo.ingest(data: sharedBytes, originalFileName: "same.pdf", mimeType: "application/pdf", member: linkedMember)
+        localDoc.encounter = linkedEnc
+        let remoteStored = try DocumentStore().save(data: sharedBytes, originalFileName: "same.pdf")
+        let remoteDoc = MedicalDocument(
+            member: member, title: "same.pdf", storedFileName: remoteStored.storedFileName,
+            originalFileName: "same.pdf", mimeType: "application/pdf", sha256: remoteStored.sha256
+        )
+        remoteDoc.encounter = morning
+        srcCtx.insert(remoteDoc)
+        try srcCtx.save()
+        try linkedCtx.save()
+        let linkedURL = try await BackupService(context: srcCtx).exportBackup(password: "pw-enc")
+        defer { try? FileManager.default.removeItem(at: linkedURL) }
+        _ = try await BackupService(context: linkedCtx).importBackup(archiveData: Data(contentsOf: linkedURL), password: "pw-enc")
+        let linkedEncs = try linkedCtx.fetch(FetchDescriptor<Encounter>())
+        #expect(linkedEncs.count == 2, "有同哈希原件关联的一对看病安全配对，另一条独立看病仍独立保留")
+        #expect(linkedEnc.diagnosisText == "上午抽血复查")
     }
 
     @Test func encryptedRotatedPDFWithOwnerPasswordPreservesGeometryRotationAndTextLayer() throws {
