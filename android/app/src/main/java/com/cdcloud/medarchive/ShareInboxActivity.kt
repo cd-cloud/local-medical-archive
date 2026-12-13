@@ -62,16 +62,9 @@ class ShareInboxActivity : ComponentActivity() {
                 ingested.add(doc.id to file)
             }
             val ids = ingested.map { it.first }
-            // 挂在 Application 作用域：分享页 finish() 或切后台不会中断 OCR
+            // 挂在 Application 作用域并去重：分享页 finish() 或拉起主界面不会中断或重复 OCR
             for ((docId, file) in ingested) {
-                app.appScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        val (text, engine) = DocumentPipeline.recognizeBytes(file.bytes, file.mime, app)
-                        app.repository.saveRecognition(docId, text, engine, null)
-                    }.onFailure {
-                        app.repository.saveRecognition(docId, null, "failed", it.message)
-                    }
-                }
+                app.recognizeDocumentInBackground(docId, file.bytes, file.mime)
             }
             if (ids.isEmpty()) {
                 Toast.makeText(this@ShareInboxActivity, "分享的原件已存在或无法读取", Toast.LENGTH_SHORT).show()

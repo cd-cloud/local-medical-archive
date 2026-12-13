@@ -47,8 +47,9 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
+    var activeIds by remember(docIds) { mutableStateOf(docIds) }
     var index by remember(docIds) { mutableIntStateOf(0) }
-    val doc = documents.firstOrNull { it.id == docIds.getOrNull(index) }
+    val doc = documents.firstOrNull { it.id == activeIds.getOrNull(index) }
     var candidates by remember(doc?.id, doc?.candidatesJson) { mutableStateOf(doc?.let { vm.repo.decodeCandidates(it) } ?: emptyList()) }
     var editingId by remember(doc?.id) { mutableStateOf<String?>(null) }
     var confirmError by remember(doc?.id) { mutableStateOf<String?>(null) }
@@ -97,13 +98,20 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
         }
     }
 
-    // A-06：切后台触发锁屏前先把当前未确认草稿落盘，解锁后可无损恢复核对进度
+    // A-06：切后台触发锁屏前先把当前未确认草稿落盘，解锁后可无损恢复核对进度。
+    // 锁屏会立即卸载本 Dialog，因此草稿保存必须挂在 appScope 上，避免随 rememberCoroutineScope 一起被取消。
     val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     DisposableEffect(lifecycleOwner, doc?.id, candidates) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-                doc?.let { d -> scope.launch { vm.repo.saveDrafts(d.id, candidates) } }
+                val d = doc
+                if (d != null && d.isReady && candidates.isNotEmpty()) {
+                    (appContext as com.cdcloud.medarchive.MedArchiveApp).appScope.launch(Dispatchers.IO) {
+                        runCatching { vm.repo.saveDrafts(d.id, candidates) }
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -180,44 +188,48 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                     val d = doc
                                     scope.launch {
                                         confirmError = null
-                                        val err = vm.repo.confirmAll(d.id, candidates)
-                                        if (err != null) {
-                                            confirmError = err
-                                            val badIdx = candidates.indexOfFirst { c ->
-                                                val lo = c.referenceLow
-                                                val hi = c.referenceHigh
-                                                c.kind == CandidateKind.OBSERVATION && lo != null && hi != null && lo > hi
+                                        runCatching {
+                                            val err = vm.repo.confirmAll(d.id, candidates)
+                                            if (err != null) {
+                                                confirmError = err
+                                                val badIdx = candidates.indexOfFirst { c ->
+                                                    val lo = c.referenceLow
+                                                    val hi = c.referenceHigh
+                                                    c.kind == CandidateKind.OBSERVATION && lo != null && hi != null && lo > hi
+                                                }
+                                                if (badIdx >= 0) errorCandidateId = candidates[badIdx].id
+                                                return@runCatching
                                             }
-                                            if (badIdx >= 0) errorCandidateId = candidates[badIdx].id
-                                            return@launch
-                                        }
-                                        if (index < docIds.size - 1) {
-                                            index++
-                                            confirmError = null
-                                            errorCandidateId = null
-                                            editingId = null
-                                        } else {
-                                            val mid = member?.id ?: return@launch
-                                            if (archiveTarget != "inbox") {
-                                                val diag = candidates.firstOrNull { it.kind == CandidateKind.CONDITION_LINK }?.name
-                                                vm.repo.organizeDocuments(
-                                                    docIds, mid,
-                                                    dateCand?.dateString?.let { ArchiveRepository.parseIsoMillis(it) } ?: System.currentTimeMillis(),
-                                                    hospCand?.hospital, diag,
-                                                    existingEncounterId = archiveTarget.takeIf { it != "new" }
-                                                )
-                                                vm.toast(if (archiveTarget == "new") "已确认并记为一次看病" else "已并入看病记录")
+                                            if (index < activeIds.size - 1) {
+                                                index++
+                                                confirmError = null
+                                                errorCandidateId = null
+                                                editingId = null
                                             } else {
-                                                vm.toast("已保存，留在待整理")
+                                                val mid = member?.id ?: return@runCatching
+                                                if (archiveTarget != "inbox") {
+                                                    val diag = candidates.firstOrNull { it.kind == CandidateKind.CONDITION_LINK }?.name
+                                                    vm.repo.organizeDocuments(
+                                                        activeIds, mid,
+                                                        dateCand?.dateString?.let { ArchiveRepository.parseIsoMillis(it) } ?: System.currentTimeMillis(),
+                                                        hospCand?.hospital, diag,
+                                                        existingEncounterId = archiveTarget.takeIf { it != "new" }
+                                                    )
+                                                    vm.toast(if (archiveTarget == "new") "已确认并记为一次看病" else "已并入看病记录")
+                                                } else {
+                                                    vm.toast("已保存，留在待整理")
+                                                }
+                                                onClose()
                                             }
-                                            onClose()
+                                        }.onFailure {
+                                            vm.toast("保存失败：${it.message ?: "请稍后重试"}")
                                         }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
                                 shape = MaterialTheme.shapes.large
                             ) {
-                                Text(if (index < docIds.size - 1) "确认本张（还剩 ${docIds.size - 1 - index} 张）" else "确认并保存")
+                                Text(if (index < activeIds.size - 1) "确认本张（还剩 ${activeIds.size - 1 - index} 张）" else "确认并保存")
                             }
                         }
                     }
@@ -229,25 +241,30 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                 return@Scaffold
             }
             Column(Modifier.fillMaxSize().padding(padding)) {
-                if (docIds.size > 1) {
+                if (activeIds.size > 1) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("第 ${index + 1} / ${docIds.size} 张", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text("第 ${index + 1} / ${activeIds.size} 张", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
-                        LinearProgressIndicator(progress = { (index + 1).toFloat() / docIds.size }, modifier = Modifier.weight(1f))
+                        LinearProgressIndicator(progress = { (index + 1).toFloat() / activeIds.size }, modifier = Modifier.weight(1f))
                         if (index > 0) {
                             TextButton(onClick = {
-                                val sourceId = docIds[index]
-                                val targetId = docIds[index - 1]
+                                val sourceId = activeIds[index]
+                                val targetId = activeIds[index - 1]
                                 scope.launch {
-                                    val merged = vm.repo.mergeDocument(sourceId, targetId)
-                                    if (merged != null) {
-                                        index--
-                                        candidates = vm.repo.decodeCandidates(merged)
-                                        editingId = null
-                                        vm.toast("已与上一张合并为同一份单据")
-                                    } else {
-                                        vm.toast("合并失败")
-                                    }
+                                    runCatching { vm.repo.mergeDocument(sourceId, targetId) }
+                                        .onSuccess { merged ->
+                                            if (merged != null) {
+                                                // 被合并的 sourceId 已从库中删除，必须同步移出核对队列，否则下一张会卡在加载页
+                                                activeIds = activeIds.toMutableList().apply { removeAt(index) }
+                                                index = (index - 1).coerceAtLeast(0)
+                                                candidates = vm.repo.decodeCandidates(merged)
+                                                editingId = null
+                                                vm.toast("已与上一张合并为同一份单据")
+                                            } else {
+                                                vm.toast("合并失败：单据不存在")
+                                            }
+                                        }
+                                        .onFailure { vm.toast("合并失败：${it.message ?: "文件无法读取"}") }
                                 }
                             }) { Text("与上一张合并", style = MaterialTheme.typography.labelMedium) }
                         }

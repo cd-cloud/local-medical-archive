@@ -79,4 +79,36 @@ class ReviewRegressionTest {
         assertEquals(1800, h2)
         assertArrayEquals(expected, out2)
     }
+
+    @Test
+    fun reimportAfterFilingIntoEncounterDoesNotAbortButCrossMemberStillAborts() {
+        val policy = com.cdcloud.medarchive.core.backup.BackupImportPolicy
+        // 本机已归入 E1，备份里同一张单据还在待整理（null）：幂等复用，不报错
+        assertEquals(
+            com.cdcloud.medarchive.core.backup.BackupImportPolicy.ExistingDocAction.REUSE_AS_IS,
+            policy.resolveExistingDocument("mom", "enc-1", "mom", null, null, "化验单")
+        )
+        // 本机还在待整理，备份里已归入 E1：补全看病关联
+        assertEquals(
+            com.cdcloud.medarchive.core.backup.BackupImportPolicy.ExistingDocAction.LINK_ENCOUNTER,
+            policy.resolveExistingDocument("mom", null, "mom", "enc-1", "mom", "化验单")
+        )
+        // 同一成员在两端归入了不同看病：保留本机归档，不整包中止
+        assertEquals(
+            com.cdcloud.medarchive.core.backup.BackupImportPolicy.ExistingDocAction.REUSE_AS_IS,
+            policy.resolveExistingDocument("mom", "enc-1", "mom", "enc-2", "mom", "化验单")
+        )
+        // 跨成员同哈希原件：必须中止
+        try {
+            policy.resolveExistingDocument("mom", "enc-1", "dad", "enc-9", "dad", "化验单")
+            fail("跨成员同哈希原件必须中止导入")
+        } catch (_: BackupArchiveCodec.BackupException) {}
+
+        // 指标/用药/费用引用的看病或单据属于其他成员时必须中止
+        try {
+            policy.requireConsistentOwnership("指标", "mom", encounterOwnerId = "dad", documentOwnerId = "mom")
+            fail("跨成员看病引用必须中止")
+        } catch (_: BackupArchiveCodec.BackupException) {}
+        policy.requireConsistentOwnership("指标", "mom", encounterOwnerId = "mom", documentOwnerId = "mom")
+    }
 }

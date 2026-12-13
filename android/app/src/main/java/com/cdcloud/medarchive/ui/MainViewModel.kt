@@ -67,13 +67,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             for (doc in pending) {
                 val file = repo.originalFile(doc)
                 if (!file.exists()) continue
-                runCatching {
-                    val bytes = file.readBytes()
-                    val (text, engine) = DocumentPipeline.recognizeBytes(bytes, doc.mimeType, getApplication())
-                    repo.saveRecognition(doc.id, text, engine, null)
-                }.onFailure {
-                    repo.saveRecognition(doc.id, null, "failed", it.message)
-                }
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
+                application.recognizeDocumentInBackground(doc.id, bytes, doc.mimeType)
             }
         }
     }
@@ -86,13 +81,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         application.appScope.launch {
             val prepared = withContext(Dispatchers.IO) {
                 val raw = files.mapNotNull { f ->
-                    val bytes = f.readBytes()
                     val mime = if (f.extension == "pdf") "application/pdf" else "image/jpeg"
-                    if (mime == "application/pdf") DocumentPipeline.PreparedFile(bytes, "分享报告.pdf", mime)
-                    else {
-                        val bmp = DocumentPipeline.decodeDownsampled(bytes) ?: return@mapNotNull null
-                        DocumentPipeline.PreparedFile(DocumentPipeline.toJpeg(bmp), "分享照片.jpg", mime)
-                    }
+                    val name = if (mime == "application/pdf") "分享报告.pdf" else "分享照片.jpg"
+                    DocumentPipeline.readStagedFileDownsampled(f, name, mime)
                 }
                 DocumentPipeline.stitchConsecutiveImages(raw)
             }
@@ -100,14 +91,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             for (p in prepared) {
                 val doc = repo.ingestBytes(p.bytes, p.name, p.mime, memberId) ?: continue
                 ids.add(doc.id)
-                launch(Dispatchers.IO) {
-                    runCatching {
-                        val (text, engine) = DocumentPipeline.recognizeBytes(p.bytes, p.mime, getApplication())
-                        repo.saveRecognition(doc.id, text, engine, null)
-                    }.onFailure {
-                        repo.saveRecognition(doc.id, null, "failed", it.message)
-                    }
-                }
+                application.recognizeDocumentInBackground(doc.id, p.bytes, p.mime)
             }
             dir.deleteRecursively()
             if (ids.isNotEmpty()) enqueueReview(ids)
@@ -183,14 +167,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             for (f in prepared) {
                 val doc = repo.ingestBytes(f.bytes, f.name, f.mime, memberId) ?: continue
                 ids.add(doc.id)
-                launch(Dispatchers.IO) {
-                    runCatching {
-                        val (text, engine) = DocumentPipeline.recognizeBytes(f.bytes, f.mime, getApplication())
-                        repo.saveRecognition(doc.id, text, engine, null)
-                    }.onFailure {
-                        repo.saveRecognition(doc.id, null, "failed", it.message)
-                    }
-                }
+                application.recognizeDocumentInBackground(doc.id, f.bytes, f.mime)
             }
             if (ids.isNotEmpty()) {
                 if (stitched > 0) toast("已自动拼接 $stitched 张重叠截图为长报告")
@@ -216,14 +193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 file.delete()
                 val doc = repo.ingestBytes(bytes, "扫描单据-${idx + 1}.jpg", "image/jpeg", memberId) ?: continue
                 ids.add(doc.id)
-                launch(Dispatchers.IO) {
-                    runCatching {
-                        val (text, engine) = DocumentPipeline.recognizeBytes(bytes, "image/jpeg", getApplication())
-                        repo.saveRecognition(doc.id, text, engine, null)
-                    }.onFailure {
-                        repo.saveRecognition(doc.id, null, "failed", it.message)
-                    }
-                }
+                application.recognizeDocumentInBackground(doc.id, bytes, "image/jpeg")
             }
             if (ids.isNotEmpty()) enqueueReview(ids)
         }

@@ -62,7 +62,17 @@ object DocumentPipeline {
 
     fun toJpeg(bitmap: Bitmap, quality: Int = 88): ByteArray {
         val bos = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+        // JPEG 不支持透明通道：直接压缩会把 PNG 截图的透明区域变成黑底，先铺白底再压缩
+        if (bitmap.hasAlpha()) {
+            val flattened = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(flattened)
+            canvas.drawColor(Color.WHITE)
+            canvas.drawBitmap(bitmap, 0f, 0f, null)
+            flattened.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+            flattened.recycle()
+        } else {
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+        }
         return bos.toByteArray()
     }
 
@@ -74,21 +84,28 @@ object DocumentPipeline {
         }
         val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
         val bmp = decodeDownsampled(raw) ?: return null
-        val oriented = applyExif(context, uri, bmp)
+        val oriented = applyExif(raw, bmp)
         val name = queryDisplayName(context, uri) ?: "相册照片.jpg"
         return PreparedFile(toJpeg(oriented), name, "image/jpeg")
     }
 
-    private fun applyExif(context: Context, uri: Uri, src: Bitmap): Bitmap {
+    /** 读取已暂存到应用私有目录的分享文件（保留 EXIF 方向与白底） */
+    fun readStagedFileDownsampled(file: File, displayName: String, mime: String): PreparedFile? {
+        val raw = runCatching { file.readBytes() }.getOrNull() ?: return null
+        if (mime == "application/pdf") return PreparedFile(raw, displayName, mime)
+        val bmp = decodeDownsampled(raw) ?: return null
+        return PreparedFile(toJpeg(applyExif(raw, bmp)), displayName, "image/jpeg")
+    }
+
+    private fun applyExif(raw: ByteArray, src: Bitmap): Bitmap {
         val rotation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                    else -> 0f
-                }
-            } ?: 0f
+            val input = java.io.ByteArrayInputStream(raw)
+            when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
         }.getOrDefault(0f)
         if (rotation == 0f) return src
         val m = Matrix().apply { postRotate(rotation) }

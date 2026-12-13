@@ -491,14 +491,16 @@ class ArchiveRepository(private val context: Context) {
             }
         }
 
-        // 2. PDF 直接原生拼接保留文字层；图片作为新页追加
+        // 2. PDF 直接原生拼接保留文字层；图片作为新页追加。
+        // 注意：源 PDDocument 必须保持打开直到 out.save() 写完，否则 PDFBox 写流时会抛 COSStream has been closed。
         val out = PDDocument()
+        val openSources = ArrayList<PDDocument>()
         try {
             for (file in files) {
                 if (file.extension.lowercase() == "pdf") {
-                    PDDocument.load(file).use { src ->
-                        for (page in src.pages) out.addPage(page)
-                    }
+                    val src = PDDocument.load(file)
+                    openSources.add(src)
+                    for (page in src.pages) out.addPage(page)
                 } else {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -521,13 +523,17 @@ class ArchiveRepository(private val context: Context) {
             val bos = ByteArrayOutputStream()
             out.save(bos)
             val bytes = bos.toByteArray()
-            // 3. 重新打开输出文件核对总页数
+            // 3. 重新打开输出文件核对总页数与每页可读性
             PDDocument.load(bytes).use { verify ->
                 check(verify.numberOfPages == expectedPages) { "合并后页数（${verify.numberOfPages}）与预期（$expectedPages）不一致" }
+                for (i in 0 until verify.numberOfPages) {
+                    verify.getPage(i).contents.use { it.readBytes() }
+                }
             }
             return bytes
         } finally {
             out.close()
+            openSources.forEach { runCatching { it.close() } }
         }
     }
 
@@ -700,13 +706,15 @@ class ArchiveRepository(private val context: Context) {
         try {
             db.withTransaction {
                 val memberMap = HashMap<String, String>()
-                val existingMembers = db.memberDao().all().toMutableList()
+                val initialMembers = db.memberDao().all()
+                val existingMembers = initialMembers.toMutableList()
                 for (m in backup.members) {
                     val id = BackupIdMapper.stableUuid(m.id)
-                    // 仅按稳定 ID，或「同名且双方出生年非空且一致」匹配，避免把两个同名无出生年的家人合并
+                    // 仅按稳定 ID，或与「导入前本机已有的、同名且双方出生年非空一致」的成员匹配；
+                    // 不在同一次导入内部按姓名合并，避免备份里同名同岁的两位家人被并成一个
                     val existing = existingMembers.firstOrNull { it.id == id }
                         ?: if (m.birthYear != null) {
-                            existingMembers.firstOrNull {
+                            initialMembers.firstOrNull {
                                 it.displayName.trim().equals(m.displayName.trim(), ignoreCase = true) && it.birthYear == m.birthYear
                             }
                         } else null
@@ -722,12 +730,18 @@ class ArchiveRepository(private val context: Context) {
 
                 val encMap = HashMap<String, String>()
                 val encMemberMap = HashMap<String, String>()
+                val encOwnerById = HashMap<String, String>()
                 for (e in backup.encounters) {
                     val mid = memberMap[e.memberId] ?: continue
                     val id = BackupIdMapper.stableUuid(e.id)
+                    val existingEnc = db.encounterDao().byId(id)
+                    if (existingEnc != null && existingEnc.memberId != mid) {
+                        throw BackupArchiveCodec.BackupException("看病记录「${e.hospital ?: e.encounterDate ?: id}」与本机另一位家人的记录冲突，已停止导入")
+                    }
                     encMap[e.id] = id
                     encMemberMap[e.id] = mid
-                    if (db.encounterDao().byId(id) == null) {
+                    encOwnerById[id] = mid
+                    if (existingEnc == null) {
                         db.encounterDao().upsert(
                             EncounterEntity(id, mid, e.encounterDate?.let { parseAnyMillis(it) }, e.hospital, e.department, e.encounterType, e.diagnosisText, e.summaryText, e.sourceType, parseAnyMillis(e.createdAt))
                         )
@@ -736,29 +750,55 @@ class ArchiveRepository(private val context: Context) {
 
                 val docMap = HashMap<String, String>()
                 val docMemberMap = HashMap<String, String>()
+                val docOwnerById = HashMap<String, String>()
+                suspend fun reuseExistingDoc(existing: DocumentEntity, d: DocumentDTO, mid: String?, eid: String?) {
+                    val encOwner = eid?.let { encOwnerById[it] }
+                    val action = com.cdcloud.medarchive.core.backup.BackupImportPolicy.resolveExistingDocument(
+                        existing.memberId, existing.encounterId, mid, eid, encOwner, d.title
+                    )
+                    val newMid = if (existing.memberId == null) mid else existing.memberId
+                    val newEid = if (action == com.cdcloud.medarchive.core.backup.BackupImportPolicy.ExistingDocAction.LINK_ENCOUNTER ||
+                        action == com.cdcloud.medarchive.core.backup.BackupImportPolicy.ExistingDocAction.CLAIM_AND_LINK) eid else existing.encounterId
+                    if (newMid != existing.memberId || newEid != existing.encounterId) {
+                        db.documentDao().update(existing.copy(memberId = newMid, encounterId = newEid))
+                        if (newEid != null && existing.encounterId == null) {
+                            db.observationDao().forDocument(existing.id).forEach { o ->
+                                if (o.encounterId == null) db.observationDao().upsert(o.copy(encounterId = newEid))
+                            }
+                            db.expenseDao().forDocument(existing.id).forEach { x ->
+                                db.expenseDao().upsert(x.copy(encounterId = newEid, memberId = x.memberId ?: newMid))
+                            }
+                            db.medicationDao().forDocument(existing.id).forEach { m ->
+                                if (m.encounterId == null) db.medicationDao().upsert(m.copy(encounterId = newEid))
+                            }
+                        } else if (newMid != null && existing.memberId == null) {
+                            db.expenseDao().forDocument(existing.id).forEach { x ->
+                                if (x.memberId == null) db.expenseDao().upsert(x.copy(memberId = newMid))
+                            }
+                        }
+                    }
+                    docMap[d.id] = existing.id
+                    (existing.memberId ?: mid)?.let {
+                        docMemberMap[d.id] = it
+                        docOwnerById[existing.id] = it
+                    }
+                }
                 for (d in backup.documents) {
                     val mid = d.memberId?.let { memberMap[it] }
                     val eid = d.encounterId?.let { encMap[it] }
-                    val existing = db.documentDao().bySha(d.sha256)
+                    val existing = if (d.sha256.isNotEmpty()) db.documentDao().bySha(d.sha256) else null
                     if (existing != null) {
-                        val ownerDiffers = existing.memberId != null && mid != null && existing.memberId != mid
-                        val encDiffers = existing.encounterId != eid
-                        if (ownerDiffers || encDiffers) {
-                            throw BackupArchiveCodec.BackupException("单据「${d.title}」与本机另一位家人或其他看病记录中的原件重复，已停止导入以避免串档")
-                        }
-                        docMap[d.id] = existing.id
-                        (existing.memberId ?: mid)?.let { docMemberMap[d.id] = it }
+                        reuseExistingDoc(existing, d, mid, eid)
                         continue
                     }
                     val id = BackupIdMapper.stableUuid(d.id)
-                    if (db.documentDao().byId(id) != null) {
-                        val byIdDoc = db.documentDao().byId(id)!!
-                        if (byIdDoc.memberId != null && mid != null && byIdDoc.memberId != mid) {
-                            throw BackupArchiveCodec.BackupException("单据「${d.title}」归属冲突，已停止导入")
-                        }
-                        docMap[d.id] = id
-                        mid?.let { docMemberMap[d.id] = it }
+                    val byIdDoc = db.documentDao().byId(id)
+                    if (byIdDoc != null) {
+                        reuseExistingDoc(byIdDoc, d, mid, eid)
                         continue
+                    }
+                    if (eid != null && mid != null && encOwnerById[eid] != null && encOwnerById[eid] != mid) {
+                        throw BackupArchiveCodec.BackupException("单据「${d.title}」关联的看病记录属于另一位家人，已停止导入")
                     }
                     val bytes = verifiedOriginals[d.id]
                         ?: throw BackupArchiveCodec.BackupException("备份缺少原始单据：${d.title}")
@@ -767,15 +807,23 @@ class ArchiveRepository(private val context: Context) {
                     staged.writeBytes(bytes)
                     val finalFile = File(docsDir, stored)
                     if (!staged.renameTo(finalFile)) {
-                        staged.copyTo(finalFile, overwrite = true)
-                        staged.delete()
+                        try {
+                            staged.copyTo(finalFile, overwrite = true)
+                            staged.delete()
+                        } catch (copyError: Exception) {
+                            finalFile.delete()
+                            throw copyError
+                        }
                     }
                     movedFiles.add(finalFile)
                     if (!finalFile.exists() || BackupArchiveCodec.sha256Hex(finalFile.readBytes()) != BackupArchiveCodec.sha256Hex(bytes)) {
                         throw BackupArchiveCodec.BackupException("原件写入校验失败：${d.title}")
                     }
                     docMap[d.id] = id
-                    mid?.let { docMemberMap[d.id] = it }
+                    mid?.let {
+                        docMemberMap[d.id] = it
+                        docOwnerById[id] = it
+                    }
                     val filtered = d.candidates?.let {
                         CandidateListCodec.filterAndRemap(it, d.confirmedIndices, d.rejectedIndices)
                     }
@@ -809,13 +857,28 @@ class ArchiveRepository(private val context: Context) {
                     }
                 }
 
+                // 同一单据在本机已核对过时记录 ID 是本机生成的，仅凭 UUID 判重会在再次导入备份时翻倍；
+                // 对挂了单据的指标/费用/用药再按「单据 + 关键内容」做一次内容指纹去重。
+                fun obsFP(docId: String?, indId: String, num: Double?, text: String?, unit: String?): String? =
+                    docId?.let { "$it|$indId|${num ?: ""}|${text?.trim().orEmpty()}|${unit?.trim()?.lowercase().orEmpty()}" }
+                val seenObsFP = db.observationDao().all().mapNotNullTo(HashSet()) { obsFP(it.documentId, it.indicatorId, it.valueNumeric, it.valueText, it.unit) }
+                val seenExpFP = db.expenseDao().all().mapNotNullTo(HashSet()) { x -> x.documentId?.let { "$it|${x.totalAmountCents}" } }
+                val seenMedFP = db.medicationDao().all().mapNotNullTo(HashSet()) { m -> m.documentId?.let { "$it|${m.drugName.trim().lowercase()}|${m.dosage?.trim().orEmpty()}" } }
+
                 for (o in backup.observations) {
                     val mid = memberMap[o.memberId] ?: continue
                     val iid = indMap[o.indicatorId] ?: continue
+                    val encId = o.encounterId?.let { encMap[it] }
+                    val docId = o.documentId?.let { docMap[it] }
+                    com.cdcloud.medarchive.core.backup.BackupImportPolicy.requireConsistentOwnership(
+                        "指标记录", mid, encId?.let { encOwnerById[it] }, docId?.let { docOwnerById[it] }
+                    )
                     val id = BackupIdMapper.stableUuid(o.id)
                     if (db.observationDao().byId(id) != null) continue
+                    val fp = obsFP(docId, iid, o.valueNumeric, o.valueText, o.unit)
+                    if (fp != null && !seenObsFP.add(fp)) continue
                     db.observationDao().upsert(
-                        ObservationEntity(id, mid, o.encounterId?.let { encMap[it] }, iid, o.documentId?.let { docMap[it] },
+                        ObservationEntity(id, mid, encId, iid, docId,
                             parseAnyMillis(o.observedAt), o.valueNumeric, o.valueText, o.unit, o.referenceLow, o.referenceHigh, o.referenceText,
                             o.hospitalOrLab, o.sourceSnippet, o.sourceType, o.isConfirmed)
                     )
@@ -825,9 +888,18 @@ class ArchiveRepository(private val context: Context) {
                     val id = BackupIdMapper.stableUuid(e.id)
                     if (db.expenseDao().byId(id) != null) continue
                     // 费用成员归属取关联就诊或单据的成员，绝不把 encounterId 错填进 memberId
-                    val mid = e.encounterId?.let { encMemberMap[it] } ?: e.documentId?.let { docMemberMap[it] }
+                    val encId = e.encounterId?.let { encMap[it] }
+                    val docId = e.documentId?.let { docMap[it] }
+                    val encOwner = encId?.let { encOwnerById[it] }
+                    val docOwner = docId?.let { docOwnerById[it] }
+                    if (encOwner != null && docOwner != null && encOwner != docOwner) {
+                        throw BackupArchiveCodec.BackupException("费用记录关联的看病与单据不属于同一位家人，已中止导入")
+                    }
+                    val mid = encOwner ?: docOwner ?: e.encounterId?.let { encMemberMap[it] } ?: e.documentId?.let { docMemberMap[it] }
+                    val fp = docId?.let { "$it|${e.totalAmountCents}" }
+                    if (fp != null && !seenExpFP.add(fp)) continue
                     db.expenseDao().upsert(
-                        ExpenseEntity(id, mid, e.encounterId?.let { encMap[it] }, e.documentId?.let { docMap[it] },
+                        ExpenseEntity(id, mid, encId, docId,
                             e.expenseDate?.let { parseAnyMillis(it) }, e.totalAmountCents, e.selfPayAmountCents,
                             e.insurancePaidAmountCents, e.reimbursedAmountCents, e.reimbursementStatus, e.notes, e.sourceType, e.isConfirmed)
                     )
@@ -835,10 +907,17 @@ class ArchiveRepository(private val context: Context) {
 
                 for (med in backup.medications) {
                     val mid = memberMap[med.memberId] ?: continue
+                    val encId = med.encounterId?.let { encMap[it] }
+                    val docId = med.documentId?.let { docMap[it] }
+                    com.cdcloud.medarchive.core.backup.BackupImportPolicy.requireConsistentOwnership(
+                        "用药「${med.drugName}」", mid, encId?.let { encOwnerById[it] }, docId?.let { docOwnerById[it] }
+                    )
                     val id = BackupIdMapper.stableUuid(med.id)
                     if (db.medicationDao().byId(id) != null) continue
+                    val fp = docId?.let { "$it|${med.drugName.trim().lowercase()}|${med.dosage?.trim().orEmpty()}" }
+                    if (fp != null && !seenMedFP.add(fp)) continue
                     db.medicationDao().upsert(
-                        MedicationEntity(id, mid, med.encounterId?.let { encMap[it] }, med.documentId?.let { docMap[it] },
+                        MedicationEntity(id, mid, encId, docId,
                             med.drugName, med.dosage, med.frequency, med.durationText, med.startDate?.let { parseAnyMillis(it) }, med.isActive,
                             med.notes, med.sourceSnippet, med.sourceType, med.isConfirmed)
                     )
