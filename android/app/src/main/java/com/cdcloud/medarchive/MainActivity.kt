@@ -59,6 +59,7 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         const val EXTRA_REVIEW_DOC_IDS = "review_doc_ids"
+        const val EXTRA_IMPORT_PENDING_SHARE = "import_pending_share"
     }
 }
 
@@ -136,17 +137,41 @@ private fun RootHost(onNewIntentIds: List<String>) {
         if (res.resultCode == android.app.Activity.RESULT_OK && !paths.isNullOrEmpty()) vm.importScannedPages(paths)
     }
 
-    BackHandler(enabled = reviewIds.isEmpty() && (subPage != SubPage.NONE || tab != 0)) {
+    BackHandler(enabled = !isLocked && reviewIds.isEmpty() && (subPage != SubPage.NONE || tab != 0)) {
         when {
             subPage != SubPage.NONE -> subPage = SubPage.NONE
             tab != 0 -> tab = 0
         }
     }
 
+    // A-06：锁定状态下整棵业务页面与所有 Dialog / BottomSheet 一律不挂载，只渲染解锁页，杜绝独立窗口泄露病历
+    if (isLocked && lockEnabled) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+                Spacer(Modifier.height(16.dp))
+                Text("就诊档案已锁定", style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.height(8.dp))
+                Text("验证身份后查看家人病历", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                Spacer(Modifier.height(24.dp))
+                Button(onClick = {
+                    vm.lockManager.authenticate(activity) { ok ->
+                        if (!ok) scope.launch { snackbarHostState.showSnackbar("已取消验证") }
+                    }
+                }) { Text("解锁") }
+            }
+        }
+        return
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            if (seedReady && members.isNotEmpty() && reviewIds.isEmpty() && !isLocked) {
+            if (seedReady && members.isNotEmpty() && reviewIds.isEmpty()) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { tab = 0; subPage = SubPage.NONE },
@@ -234,28 +259,6 @@ private fun RootHost(onNewIntentIds: List<String>) {
                             onOpenConditions = { subPage = SubPage.CONDITIONS },
                             onOpenSettings = { subPage = SubPage.SETTINGS }
                         )
-                    }
-                }
-            }
-
-            if (isLocked && lockEnabled) {
-                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(32.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
-                        Spacer(Modifier.height(16.dp))
-                        Text("就诊档案已锁定", style = MaterialTheme.typography.titleLarge)
-                        Spacer(Modifier.height(8.dp))
-                        Text("验证身份后查看家人病历", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                        Spacer(Modifier.height(24.dp))
-                        Button(onClick = {
-                            vm.lockManager.authenticate(activity) { ok ->
-                                if (!ok) scope.launch { snackbarHostState.showSnackbar("已取消验证") }
-                            }
-                        }) { Text("解锁") }
                     }
                 }
             }

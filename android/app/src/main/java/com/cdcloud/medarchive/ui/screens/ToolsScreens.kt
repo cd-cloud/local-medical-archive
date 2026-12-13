@@ -262,6 +262,7 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
     var backupPassword by remember { mutableStateOf("") }
     var pendingImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var importPassword by remember { mutableStateOf("") }
+    var showPlaintextConfirm by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.exportBackup(backupPassword, uri)
@@ -322,7 +323,13 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                             singleLine = true, modifier = Modifier.fillMaxWidth()
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = { exportLauncher.launch("就诊档案备份.lma-backup") }, modifier = Modifier.weight(1f)) { Text("导出备份") }
+                            Button(
+                                onClick = {
+                                    if (backupPassword.isEmpty()) showPlaintextConfirm = true
+                                    else exportLauncher.launch("就诊档案备份.lma-backup")
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("导出备份") }
                             OutlinedButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) { Text("恢复备份") }
                         }
                         Text("数据仅存本机，卸载 App 会删除档案，请定期导出备份保存到云盘或电脑。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -334,6 +341,21 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+
+    if (showPlaintextConfirm) {
+        AlertDialog(
+            onDismissRequest = { showPlaintextConfirm = false },
+            title = { Text("未设置备份密码") },
+            text = { Text("当前导出的备份包不加密，任何拿到该文件的人都能直接查看其中的病历原件与隐私信息。建议设置密码后再导出。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showPlaintextConfirm = false
+                    exportLauncher.launch("就诊档案备份.lma-backup")
+                }) { Text("仍要导出明文备份") }
+            },
+            dismissButton = { TextButton(onClick = { showPlaintextConfirm = false }) { Text("返回设置密码") } }
+        )
     }
 
     pendingImportUri?.let { uri ->

@@ -23,14 +23,36 @@ enum class DocumentKind(val raw: String, val label: String, val category: String
     }
 }
 
+@Serializable(with = CandidateKindSerializer::class)
 enum class CandidateKind(val raw: String) {
-    @SerialName("document_type") DOCUMENT_TYPE("document_type"),
-    @SerialName("date") DATE("date"),
-    @SerialName("hospital") HOSPITAL("hospital"),
-    @SerialName("observation") OBSERVATION("observation"),
-    @SerialName("expense") EXPENSE("expense"),
-    @SerialName("condition_link") CONDITION_LINK("condition_link"),
-    @SerialName("medication") MEDICATION("medication");
+    DOCUMENT_TYPE("document_type"),
+    DATE("date"),
+    HOSPITAL("hospital"),
+    OBSERVATION("observation"),
+    EXPENSE("expense"),
+    CONDITION_LINK("condition_link"),
+    MEDICATION("medication"),
+    /** 桌面/旧版备份中的复查待办，仅用于兼容解码与下标重映射，不作为当前候选类型 */
+    ACTION_ITEM("action_item"),
+    UNKNOWN("unknown");
+
+    companion object {
+        private val byRaw = entries.associateBy { it.raw }
+        fun fromRaw(raw: String): CandidateKind = byRaw[raw] ?: UNKNOWN
+    }
+}
+
+object CandidateKindSerializer : kotlinx.serialization.KSerializer<CandidateKind> {
+    override val descriptor = kotlinx.serialization.descriptors.PrimitiveSerialDescriptor(
+        "CandidateKind", kotlinx.serialization.descriptors.PrimitiveKind.STRING
+    )
+
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): CandidateKind =
+        CandidateKind.fromRaw(decoder.decodeString())
+
+    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: CandidateKind) {
+        encoder.encodeString(value.raw)
+    }
 }
 
 @Serializable

@@ -11,14 +11,14 @@
 | 医疗单据解析器 | `:core` 纯 Kotlin `MedicalTextParser`（对齐 v0.2.60 三层分类、票据金额平衡、处方/药盒拉丁缩写、历史列跳过等全部规则） | **直接读取共享的 `shared/rules.json` 与 `shared/indicators.json`，通过全部 28 条 `shared/parser_cases.json` 跨端契约样本** |
 | 本机离线中文 OCR | 内置 ML Kit 中文识别模型（`com.google.mlkit:text-recognition-chinese`），垂直中线聚类还原表格行 | **离线内置在 APK 中，华为 / 小米 / OPPO / vivo 等无 Google Play 服务的机型同样可用** |
 | 纸质扫描 / 相册 / PDF | CameraX 连拍扫描、系统 Photo Picker（免相册权限）、SAF 文件选择器、`PdfRenderer` 多页渲染 | 拍照、选图、导入 PDF，无需完整存储/相册权限 |
-| 微信 / 小程序一键导入 | `ShareInboxActivity` 接收 `ACTION_SEND` / `ACTION_SEND_MULTIPLE` | 微信里「用其他应用打开 → 就诊档案」直接入库识别 |
-| 连续重叠截图自动拼接 | `OverlapMatcher`（文字像素 IoU）+ `DocumentPipeline.stitchConsecutiveImages` | 与 iOS `ScreenshotStitcher` 同算法，自动去重拼接长报告 |
+| 微信 / 小程序一键导入 | `ShareInboxActivity` 接收 `ACTION_SEND` / `ACTION_SEND_MULTIPLE`，应用级协程后台 OCR（关闭分享页不中断），未建档先暂存、建好真实档案后自动导入 | 微信里「用其他应用打开 → 就诊档案」直接入库识别，绝不落入演示档案 |
+| 连续重叠截图自动拼接 | `OverlapMatcher`（文字像素 IoU）+ `DocumentPipeline.stitchConsecutiveImages`（源矩形裁剪拼接，不覆盖上图、不留尾部空白） | 与 iOS `ScreenshotStitcher` 同算法，自动去重拼接长报告 |
 | 连续多张核对不闪退 | `BitmapFactory.inSampleSize` 降采样解码 + `Semaphore(2)` 识别并发闸门 | 避免千万像素照片全尺寸解码导致 OOM |
-| 核对与一步归档 | 手风琴式单行展开编辑、忽略/恢复、手动补一条、底部「保存到」新建或并入看病 | 与 iOS 核对页交互一致 |
+| 核对与一步归档 / 多页合并 | 手风琴式单行展开编辑、忽略/恢复、手动补一条；「与上一张合并」用 PDFBox 原生合并 PDF 页（保留文字层），全量校验输入与合并后页数，失败回滚不丢源件 | 与 iOS 核对页交互一致 |
 | 单据类型一键改 | 看病详情与待整理列表的类型小标签（含「未分类」）点击直接选类型 | 与 iOS `DocumentKindPickerBadge` 一致 |
-| 时间线 / 指标趋势 / 体检对比 / 费用 / 疾病 | Room + Compose Material 3（趋势图自动收紧 Y 轴、异常置顶） | 多位家庭成员隔离、同款青绿主题与深浅色适配 |
-| 指纹 / 面容锁与防偷窥 | AndroidX Biometric + 窗口 `FLAG_SECURE`（切后台自动锁定并禁止截屏/录屏） | 对应 iOS Face ID 锁与后台防偷窥遮罩 |
-| 加密备份与换机互传 | `:core` `BackupArchiveCodec`（`lma-portable-v2`：SHA256×10万轮 + HKDF-SHA256 + AES-256-GCM + 校验和 ZIP） | **与 iPhone、桌面电脑版 `.lma-backup` 双向直接导入导出（已通过跨语言解密测试向量验证）** |
+| 时间线 / 指标趋势 / 体检对比 / 费用 / 疾病 | Room + Compose Material 3（趋势图自动收紧 Y 轴、异常置顶）；手动记看病完整保存科室/摘要，独立记指标不产生空就诊 | 多位家庭成员隔离、同款青绿主题与深浅色适配 |
+| 指纹 / 面容锁与防偷窥 | AndroidX Biometric + 窗口与核对弹窗 `FLAG_SECURE`；锁定时整棵业务 UI 与所有弹窗/底部面板均不挂载，切后台前自动保存核对草稿 | 对应 iOS Face ID 锁与后台防偷窥遮罩 |
+| 加密备份与换机互传 | `:core` `BackupArchiveCodec`（`lma-portable-v2`：SHA256×10万轮 + HKDF-SHA256 + AES-256-GCM + 校验和 ZIP）+ `OriginalPathResolver` | **统一写 `originals/`，三端均兼容读取 `originals/`、旧 Android `documents/` 与裸文件名；导出/导入逐件校验原件与 SHA-256，缺件、摘要不符或跨成员冲突立即中止并列出受影响单据；空密码导出前先弹明文风险确认** |
 
 ## 目录结构
 

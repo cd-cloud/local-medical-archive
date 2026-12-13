@@ -134,13 +134,41 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - name: Configure Android SDK (Platform 34 / Build-Tools 34.0.0)
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version
+          PREINSTALLED="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Preinstalled SDK: $PREINSTALLED"
+          ls -la "$PREINSTALLED/platforms" "$PREINSTALLED/build-tools" || true
+          if [ -d "$PREINSTALLED/platforms/android-34" ] && [ -d "$PREINSTALLED/build-tools/34.0.0" ]; then
+            SDK_ROOT="$PREINSTALLED"
+          else
+            SDK_ROOT="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            for part in platforms build-tools platform-tools licenses; do
+              if [ -d "$PREINSTALLED/$part" ]; then
+                ln -sfn "$PREINSTALLED/$part" "$SDK_ROOT/$part"
+              fi
+            done
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/cmdline-tools.zip"
+            unzip -q -o "$RUNNER_TEMP/cmdline-tools.zip" -d "$SDK_ROOT/cmdline-tools"
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "sdk.dir=$SDK_ROOT" > android/local.properties
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: wrapper
       - name: Core contract tests and Debug APK build
         working-directory: android
-        run: ./gradlew --no-daemon :core:test :app:assembleDebug
+        run: ./gradlew --no-daemon --stacktrace :core:test :app:assembleDebug
       - name: Preserve Android results and APK
         if: always()
         uses: actions/upload-artifact@v4

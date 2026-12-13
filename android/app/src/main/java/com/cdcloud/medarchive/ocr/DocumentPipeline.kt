@@ -167,12 +167,24 @@ object DocumentPipeline {
     private fun renderStitched(top: Bitmap, bottom: Bitmap, overlapPx: Int): Bitmap? {
         val width = min(top.width, bottom.width)
         val keepBottom = bottom.height - overlapPx
-        if (keepBottom <= 16) return null
-        val out = Bitmap.createBitmap(width, top.height + keepBottom, Bitmap.Config.ARGB_8888)
+        if (keepBottom <= 16 || overlapPx < 0) return null
+        val outHeight = com.cdcloud.medarchive.core.stitch.VerticalStitchPlanner.outputHeight(top.height, bottom.height, overlapPx)
+        val out = Bitmap.createBitmap(width, outHeight, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawColor(Color.WHITE)
-        canvas.drawBitmap(top, 0f, 0f, null)
-        canvas.drawBitmap(bottom, 0f, -overlapPx.toFloat(), null)
+        // 上图绘制在 [0, top.height)；下图用源矩形裁掉顶部 overlapPx 重叠区后，从 top.height 开始绘制，绝不覆盖上图或留尾部空白
+        canvas.drawBitmap(
+            top,
+            android.graphics.Rect(0, 0, width, top.height),
+            android.graphics.Rect(0, 0, width, top.height),
+            null
+        )
+        canvas.drawBitmap(
+            bottom,
+            android.graphics.Rect(0, overlapPx, width, bottom.height),
+            android.graphics.Rect(0, top.height, width, outHeight),
+            null
+        )
         return out
     }
 
@@ -262,7 +274,9 @@ object DocumentPipeline {
             ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { renderer ->
                     val pages = ArrayList<String>()
-                    val count = min(renderer.pageCount, 12)
+                    val totalPages = renderer.pageCount
+                    val maxScanPages = 100
+                    val count = min(totalPages, maxScanPages)
                     for (i in 0 until count) {
                         renderer.openPage(i).use { page ->
                             val maxDim = max(page.width, page.height).coerceAtLeast(1)
@@ -279,8 +293,13 @@ object DocumentPipeline {
                                 bmp.recycle()
                             }
                         }
+                        if ((i + 1) % 4 == 0) kotlinx.coroutines.yield()
                     }
                     if (pages.isEmpty()) error("未能从 PDF 识别出文字")
+                    if (totalPages > count) {
+                        pages.add("[提示：该扫描 PDF 共 $totalPages 页，本次已识别前 $count 页]")
+                        return pages.joinToString("\n\n") to "mlkit_chinese_pdf_partial"
+                    }
                     return pages.joinToString("\n\n") to "mlkit_chinese_pdf"
                 }
             }

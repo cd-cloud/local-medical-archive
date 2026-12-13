@@ -7,13 +7,20 @@ import android.os.Parcelable
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
-import com.cdcloud.medarchive.data.MemberEntity
+import com.cdcloud.medarchive.data.AppDatabase
 import com.cdcloud.medarchive.ocr.DocumentPipeline
+import com.cdcloud.medarchive.ui.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
-/** 接收微信 / 小程序 / 相册「分享 → 就诊档案」，自动拼接连续重叠截图后入库识别，并打开主 App 核对 */
+/**
+ * 接收微信 / 小程序 / 相册「分享 → 就诊档案」：
+ * 1. 在 URI 授权有效期内先把文件复制到私有暂存区（用户尚未建档时不会丢失，也不会落入演示档案）；
+ * 2. 已建档则自动拼接连续重叠截图、入库，并用应用级协程执行后台 OCR（Activity 关闭或切后台不会取消）；
+ * 3. 若进程被杀，主 App 下次启动会自动续跑未完成的识别任务。
+ */
 class ShareInboxActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -24,34 +31,45 @@ class ShareInboxActivity : ComponentActivity() {
             return
         }
         lifecycleScope.launch {
-            app.repository.ensureSeedIndicators()
-            val member: MemberEntity = app.repository.members.let { flow ->
-                var current: MemberEntity? = null
-                flow.collect { list ->
-                    val selected = list.firstOrNull { it.id == app.lockManager.selectedMemberId } ?: list.firstOrNull()
-                    current = selected
-                    return@collect
+            val members = withContext(Dispatchers.IO) { AppDatabase.get(this@ShareInboxActivity).memberDao().all() }
+            val member = members.firstOrNull { it.id == app.lockManager.selectedMemberId } ?: members.firstOrNull()
+
+            if (member == null) {
+                val staged = withContext(Dispatchers.IO) { stagePendingUris(uris) }
+                if (staged > 0) {
+                    Toast.makeText(this@ShareInboxActivity, "已接收 $staged 份单据，建立档案后自动导入", Toast.LENGTH_LONG).show()
+                    startActivity(
+                        Intent(this@ShareInboxActivity, MainActivity::class.java)
+                            .putExtra(MainActivity.EXTRA_IMPORT_PENDING_SHARE, true)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    )
+                } else {
+                    Toast.makeText(this@ShareInboxActivity, "无法读取分享的文件", Toast.LENGTH_SHORT).show()
                 }
-                current
-            } ?: app.repository.loadDemoIfNeeded()
+                finish()
+                return@launch
+            }
 
             val prepared = withContext(Dispatchers.IO) {
                 val raw = uris.mapNotNull { uri ->
-                    val mime = contentResolver.getType(uri)
-                    DocumentPipeline.readUriDownsampled(this@ShareInboxActivity, uri, mime)
+                    DocumentPipeline.readUriDownsampled(this@ShareInboxActivity, uri, contentResolver.getType(uri))
                 }
                 DocumentPipeline.stitchConsecutiveImages(raw)
             }
-            val ids = ArrayList<String>()
+            val ingested = ArrayList<Pair<String, DocumentPipeline.PreparedFile>>()
             for (file in prepared) {
                 val doc = app.repository.ingestBytes(file.bytes, file.name, file.mime, member.id) ?: continue
-                ids.add(doc.id)
-                launch(Dispatchers.IO) {
+                ingested.add(doc.id to file)
+            }
+            val ids = ingested.map { it.first }
+            // 挂在 Application 作用域：分享页 finish() 或切后台不会中断 OCR
+            for ((docId, file) in ingested) {
+                app.appScope.launch(Dispatchers.IO) {
                     runCatching {
-                        val (text, engine) = DocumentPipeline.recognizeBytes(file.bytes, file.mime, this@ShareInboxActivity)
-                        app.repository.saveRecognition(doc.id, text, engine, null)
+                        val (text, engine) = DocumentPipeline.recognizeBytes(file.bytes, file.mime, app)
+                        app.repository.saveRecognition(docId, text, engine, null)
                     }.onFailure {
-                        app.repository.saveRecognition(doc.id, null, "failed", it.message)
+                        app.repository.saveRecognition(docId, null, "failed", it.message)
                     }
                 }
             }
@@ -64,11 +82,28 @@ class ShareInboxActivity : ComponentActivity() {
             }
             startActivity(
                 Intent(this@ShareInboxActivity, MainActivity::class.java)
-                    .putStringArrayListExtra(MainActivity.EXTRA_REVIEW_DOC_IDS, ids)
+                    .putStringArrayListExtra(MainActivity.EXTRA_REVIEW_DOC_IDS, ArrayList(ids))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             )
             finish()
         }
+    }
+
+    private fun stagePendingUris(uris: List<Uri>): Int {
+        val dir = MainViewModel.pendingShareDir(this).apply { mkdirs() }
+        var count = 0
+        for ((idx, uri) in uris.withIndex()) {
+            runCatching {
+                val mime = contentResolver.getType(uri) ?: "image/jpeg"
+                val ext = if (mime == "application/pdf") "pdf" else "img"
+                val file = File(dir, "${System.currentTimeMillis()}_${idx}.$ext")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    file.outputStream().use { output -> input.copyTo(output) }
+                } ?: return@runCatching
+                count++
+            }
+        }
+        return count
     }
 
     private fun extractUris(intent: Intent?): List<Uri> {

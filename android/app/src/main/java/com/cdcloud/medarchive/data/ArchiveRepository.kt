@@ -10,10 +10,18 @@ import android.os.ParcelFileDescriptor
 import androidx.room.withTransaction
 import com.cdcloud.medarchive.core.backup.BackupArchiveCodec
 import com.cdcloud.medarchive.core.backup.BackupIdMapper
+import com.cdcloud.medarchive.core.backup.OriginalPathResolver
 import com.cdcloud.medarchive.core.merge.CandidateMerger
 import com.cdcloud.medarchive.core.model.*
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.graphics.image.LosslessFactory
 import com.cdcloud.medarchive.core.parser.MedicalTextParser
 import com.cdcloud.medarchive.core.parser.MoneyParser
+import com.cdcloud.medarchive.core.parser.ObservationValueParser
 import com.cdcloud.medarchive.core.parser.SharedResources
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -41,10 +49,51 @@ class ArchiveRepository(private val context: Context) {
     val conditions = db.conditionDao().observeActive()
 
     fun decodeCandidates(doc: DocumentEntity): List<ParsedCandidate> =
-        doc.candidatesJson?.let { runCatching { json.decodeFromString<List<ParsedCandidate>>(it) }.getOrDefault(emptyList()) }
-            ?: emptyList()
+        CandidateListCodec.decode(doc.candidatesJson, doc.confirmedIndices, doc.rejectedIndices).candidates
 
-    fun encodeCandidates(list: List<ParsedCandidate>): String = json.encodeToString(list)
+    fun encodeCandidates(list: List<ParsedCandidate>): String = CandidateListCodec.encode(list)
+
+    /** 手动记一次看病：完整保存类型、日期、医院、科室、诊断与摘要，来源标记为 manual */
+    suspend fun createManualEncounter(
+        memberId: String, dateMillis: Long?, hospital: String, department: String,
+        encounterType: String, diagnosis: String, summary: String
+    ): EncounterEntity = withContext(Dispatchers.IO) {
+        val enc = EncounterEntity(
+            memberId = memberId,
+            encounterDate = dateMillis ?: System.currentTimeMillis(),
+            hospital = hospital.trim().ifEmpty { null },
+            department = department.trim().ifEmpty { null },
+            encounterType = encounterType,
+            diagnosisText = diagnosis.trim().ifEmpty { null },
+            summaryText = summary.trim().ifEmpty { null },
+            sourceType = "manual"
+        )
+        db.encounterDao().upsert(enc)
+        enc
+    }
+
+    /** 手动记一项指标：直接入库，若指定就诊则校验归属；绝不生成空就诊 */
+    suspend fun addManualObservation(
+        memberId: String, indicatorName: String, value: String, unit: String,
+        low: String, high: String, dateMillis: Long, encounterId: String?
+    ): IndicatorEntity = withContext(Dispatchers.IO) {
+        val parsed = ObservationValueParser.validated(value, low, high)
+        if (encounterId != null) {
+            val enc = db.encounterDao().byId(encounterId)
+            require(enc != null && enc.memberId == memberId) { "就诊记录不存在或不属于当前成员" }
+        }
+        db.withTransaction {
+            val ind = findOrCreateIndicator(indicatorName)
+            db.observationDao().upsert(
+                ObservationEntity(
+                    memberId = memberId, encounterId = encounterId, indicatorId = ind.id, observedAt = dateMillis,
+                    valueNumeric = parsed.numeric, valueText = parsed.text, unit = unit.trim().ifEmpty { null },
+                    referenceLow = parsed.low, referenceHigh = parsed.high
+                )
+            )
+            ind
+        }
+    }
 
     suspend fun ensureSeedIndicators() = withContext(Dispatchers.IO) {
         if (db.indicatorDao().all().isNotEmpty()) return@withContext
@@ -262,6 +311,7 @@ class ArchiveRepository(private val context: Context) {
                                 existingMed.add(med)
                             }
                         }
+                        CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN -> Unit
                     }
                     confirmed.add(idx)
                 }
@@ -292,6 +342,7 @@ class ArchiveRepository(private val context: Context) {
             CandidateKind.DOCUMENT_TYPE -> ParsedCandidate(kind = kind, provider = "manual_add", documentType = doc.documentType ?: DocumentKind.OTHER.raw)
             CandidateKind.DATE -> ParsedCandidate(kind = kind, provider = "manual_add", dateString = todayIso())
             CandidateKind.HOSPITAL -> ParsedCandidate(kind = kind, provider = "manual_add", hospital = doc.hospital ?: "")
+            CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
         }
         val list = decodeCandidates(doc) + fresh
         db.documentDao().update(doc.copy(isReady = true, recognitionError = null, candidatesJson = encodeCandidates(list)))
@@ -310,8 +361,14 @@ class ArchiveRepository(private val context: Context) {
         docIds: List<String>, memberId: String, dateMillis: Long?, hospital: String?, diagnosis: String?,
         existingEncounterId: String? = null, encounterType: String = "outpatient"
     ): EncounterEntity? = withContext(Dispatchers.IO) {
+        val docsToOrganize = docIds.mapNotNull { db.documentDao().byId(it) }
+        for (doc in docsToOrganize) {
+            require(doc.memberId == null || doc.memberId == memberId) { "单据归属成员不一致，已停止归档" }
+        }
         val enc = if (existingEncounterId != null) {
-            db.encounterDao().byId(existingEncounterId) ?: return@withContext null
+            val existing = db.encounterDao().byId(existingEncounterId) ?: return@withContext null
+            require(existing.memberId == memberId) { "目标看病记录不属于当前成员" }
+            existing
         } else {
             EncounterEntity(
                 memberId = memberId, encounterDate = dateMillis ?: System.currentTimeMillis(),
@@ -320,8 +377,8 @@ class ArchiveRepository(private val context: Context) {
             ).also { db.encounterDao().upsert(it) }
         }
         val conds = db.conditionDao().all()
-        for (id in docIds) {
-            val doc = db.documentDao().byId(id) ?: continue
+        for (doc in docsToOrganize) {
+            val id = doc.id
             db.documentDao().update(doc.copy(encounterId = enc.id, memberId = memberId))
             db.observationDao().forDocument(id).forEach { db.observationDao().upsert(it.copy(encounterId = enc.id, memberId = memberId)) }
             db.expenseDao().forDocument(id).forEach { db.expenseDao().upsert(it.copy(encounterId = enc.id, memberId = memberId)) }
@@ -346,17 +403,21 @@ class ArchiveRepository(private val context: Context) {
         db.documentDao().delete(doc)
     }
 
-    /** 与上一张合并：原件合为一份多页 PDF，OCR 文本拼接，候选按语义去重并继承确认/忽略状态 */
+    /**
+     * 与上一张合并：先校验两份单据归属与全部输入文件可读性，使用 PDFBox 原生合并（保留电子 PDF 文字层），
+     * 输出后重新打开核对总页数一致，提交事务成功后才清理旧文件；任一失败两份原单据与关联保持原样。
+     */
     suspend fun mergeDocument(sourceId: String, targetId: String): DocumentEntity? = withContext(Dispatchers.IO) {
         if (sourceId == targetId) return@withContext null
         val source = db.documentDao().byId(sourceId) ?: return@withContext null
         val target = db.documentDao().byId(targetId) ?: return@withContext null
-        val mergedBytes = combineToPdf(listOf(originalFile(target), originalFile(source))) ?: return@withContext null
-        val newStored = "${UUID.randomUUID()}.pdf"
-        File(docsDir, newStored).writeBytes(mergedBytes)
+        if (source.memberId != target.memberId || source.encounterId != target.encounterId) {
+            throw IllegalArgumentException("只能合并属于同一位家人、同一次看病的单据")
+        }
+        val targetFile = originalFile(target)
+        val sourceFile = originalFile(source)
+        val mergedBytes = combineToPdfPreservingNative(listOf(targetFile, sourceFile))
         val newSha = BackupArchiveCodec.sha256Hex(mergedBytes)
-        val oldTargetFile = originalFile(target)
-        val oldSourceFile = originalFile(source)
 
         val tText = target.ocrText?.trim().orEmpty()
         val sText = source.ocrText?.trim().orEmpty()
@@ -370,70 +431,105 @@ class ArchiveRepository(private val context: Context) {
             decodeCandidates(source), source.confirmedIndices, source.rejectedIndices
         )
 
-        db.withTransaction {
-            for (obs in db.observationDao().forDocument(sourceId)) db.observationDao().upsert(obs.copy(documentId = targetId))
-            for (exp in db.expenseDao().forDocument(sourceId)) db.expenseDao().upsert(exp.copy(documentId = targetId))
-            for (med in db.medicationDao().forDocument(sourceId)) db.medicationDao().upsert(med.copy(documentId = targetId))
-            db.documentDao().delete(source)
-            db.documentDao().update(
-                target.copy(
-                    storedFileName = newStored, sha256 = newSha, mimeType = "application/pdf",
-                    originalFilename = "合并单据.pdf", ocrText = mergedText,
-                    isReady = target.isReady || source.isReady,
-                    candidatesJson = encodeCandidates(cm.candidates),
-                    confirmedIndices = cm.confirmedIndices, rejectedIndices = cm.rejectedIndices
+        val newStored = "${UUID.randomUUID()}.pdf"
+        val staged = File(docsDir, ".$newStored.tmp")
+        staged.writeBytes(mergedBytes)
+        var committed = false
+        try {
+            db.withTransaction {
+                for (obs in db.observationDao().forDocument(sourceId)) db.observationDao().upsert(obs.copy(documentId = targetId))
+                for (exp in db.expenseDao().forDocument(sourceId)) db.expenseDao().upsert(exp.copy(documentId = targetId))
+                for (med in db.medicationDao().forDocument(sourceId)) db.medicationDao().upsert(med.copy(documentId = targetId))
+                db.documentDao().delete(source)
+                db.documentDao().update(
+                    target.copy(
+                        storedFileName = newStored, sha256 = newSha, mimeType = "application/pdf",
+                        originalFilename = "合并单据.pdf", ocrText = mergedText,
+                        isReady = target.isReady || source.isReady,
+                        candidatesJson = encodeCandidates(cm.candidates),
+                        confirmedIndices = cm.confirmedIndices, rejectedIndices = cm.rejectedIndices
+                    )
                 )
-            )
+                val finalFile = File(docsDir, newStored)
+                if (!staged.renameTo(finalFile)) {
+                    staged.copyTo(finalFile, overwrite = true)
+                    staged.delete()
+                }
+                if (!finalFile.exists() || BackupArchiveCodec.sha256Hex(finalFile.readBytes()) != newSha) {
+                    error("合并文件落盘校验失败")
+                }
+                committed = true
+            }
+        } finally {
+            if (!committed) {
+                staged.delete()
+                File(docsDir, newStored).delete()
+            }
         }
-        oldSourceFile.delete()
-        if (oldTargetFile.name != newStored) oldTargetFile.delete()
+        if (sourceFile.exists()) sourceFile.delete()
+        if (targetFile.exists() && targetFile.name != newStored) targetFile.delete()
         db.documentDao().byId(targetId)
     }
 
-    private fun combineToPdf(files: List<File>): ByteArray? = runCatching {
-        val pdf = PdfDocument()
-        var pageNo = 1
+    private fun combineToPdfPreservingNative(files: List<File>): ByteArray {
+        PDFBoxResourceLoader.init(context.applicationContext)
+        var expectedPages = 0
+        // 1. 先逐个校验全部输入可读并统计预期页数，任一损坏立即中止，不生成半成品
         for (file in files) {
-            if (!file.exists()) continue
+            require(file.exists() && file.canRead()) { "原件缺失，无法合并：${file.name}" }
             if (file.extension.lowercase() == "pdf") {
-                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                    PdfRenderer(pfd).use { renderer ->
-                        for (i in 0 until renderer.pageCount) {
-                            renderer.openPage(i).use { page ->
-                                val w = (page.width * 2).coerceAtLeast(1)
-                                val h = (page.height * 2).coerceAtLeast(1)
-                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                bmp.eraseColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
-                                val info = PdfDocument.PageInfo.Builder(w, h, pageNo++).create()
-                                val outPage = pdf.startPage(info)
-                                outPage.canvas.drawBitmap(bmp, 0f, 0f, null)
-                                pdf.finishPage(outPage)
-                                bmp.recycle()
-                            }
-                        }
-                    }
+                PDDocument.load(file).use { doc ->
+                    require(!doc.isEncrypted) { "加密 PDF 请先解锁后再合并" }
+                    require(doc.numberOfPages > 0) { "PDF 没有页面：${file.name}" }
+                    expectedPages += doc.numberOfPages
                 }
             } else {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, bounds)
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2400) sample *= 2
-                val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }) ?: continue
-                val info = PdfDocument.PageInfo.Builder(bmp.width, bmp.height, pageNo++).create()
-                val outPage = pdf.startPage(info)
-                outPage.canvas.drawColor(Color.WHITE)
-                outPage.canvas.drawBitmap(bmp, 0f, 0f, null)
-                pdf.finishPage(outPage)
-                bmp.recycle()
+                require(bounds.outWidth > 0 && bounds.outHeight > 0) { "图片已损坏，无法合并：${file.name}" }
+                expectedPages += 1
             }
         }
-        if (pageNo == 1) return@runCatching null
-        val bos = ByteArrayOutputStream()
-        pdf.writeTo(bos)
-        pdf.close()
-        bos.toByteArray()
-    }.getOrNull()
+
+        // 2. PDF 直接原生拼接保留文字层；图片作为新页追加
+        val out = PDDocument()
+        try {
+            for (file in files) {
+                if (file.extension.lowercase() == "pdf") {
+                    PDDocument.load(file).use { src ->
+                        for (page in src.pages) out.addPage(page)
+                    }
+                } else {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2400) sample *= 2
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                        ?: error("图片解码失败：${file.name}")
+                    try {
+                        val page = PDPage(PDRectangle(bmp.width.toFloat(), bmp.height.toFloat()))
+                        out.addPage(page)
+                        val image = LosslessFactory.createFromImage(out, bmp)
+                        PDPageContentStream(out, page).use { stream ->
+                            stream.drawImage(image, 0f, 0f, bmp.width.toFloat(), bmp.height.toFloat())
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+            val bos = ByteArrayOutputStream()
+            out.save(bos)
+            val bytes = bos.toByteArray()
+            // 3. 重新打开输出文件核对总页数
+            PDDocument.load(bytes).use { verify ->
+                check(verify.numberOfPages == expectedPages) { "合并后页数（${verify.numberOfPages}）与预期（$expectedPages）不一致" }
+            }
+            return bytes
+        } finally {
+            out.close()
+        }
+    }
 
     suspend fun findOrCreateIndicator(rawName: String): IndicatorEntity {
         val seed = MedicalTextParser.matchIndicatorSeed(null, rawName)
@@ -514,10 +610,24 @@ class ArchiveRepository(private val context: Context) {
     suspend fun exportBackup(password: String): ByteArray = withContext(Dispatchers.IO) {
         ensureSeedIndicators()
         val originals = LinkedHashMap<String, ByteArray>()
-        val docDtos = db.documentDao().all().map { d ->
-            val path = "documents/${d.storedFileName}"
+        val problems = ArrayList<String>()
+        val allDocs = db.documentDao().all()
+        val docDtos = allDocs.mapNotNull { d ->
+            val path = OriginalPathResolver.canonicalExportPath(d.storedFileName)
             val file = File(docsDir, d.storedFileName)
-            if (file.exists()) originals[path] = file.readBytes()
+            if (!file.exists() || !file.canRead()) {
+                problems.add("${d.title}（原件缺失）")
+                return@mapNotNull null
+            }
+            val bytes = runCatching { file.readBytes() }.getOrElse {
+                problems.add("${d.title}（原件无法读取）")
+                return@mapNotNull null
+            }
+            if (d.sha256.isNotEmpty() && BackupArchiveCodec.sha256Hex(bytes) != d.sha256) {
+                problems.add("${d.title}（原件内容已变更）")
+                return@mapNotNull null
+            }
+            originals[path] = bytes
             DocumentDTO(
                 id = d.id, memberId = d.memberId, encounterId = d.encounterId, title = d.title,
                 documentType = d.documentType, documentDate = d.documentDate?.let { formatDate(it) }, hospital = d.hospital,
@@ -526,6 +636,11 @@ class ArchiveRepository(private val context: Context) {
                 candidates = decodeCandidates(d), confirmedIndices = d.confirmedIndices, rejectedIndices = d.rejectedIndices,
                 createdAt = isoInstant(d.createdAt)
             )
+        }
+        if (problems.isNotEmpty()) {
+            val shown = problems.take(5).joinToString("；")
+            val more = if (problems.size > 5) " 等 ${problems.size} 份单据" else ""
+            throw BackupArchiveCodec.BackupException("已中止导出，以下单据原件异常：$shown$more")
         }
         val backup = PortableBackup(
             createdAt = isoInstant(System.currentTimeMillis()),
@@ -558,7 +673,29 @@ class ArchiveRepository(private val context: Context) {
         ensureSeedIndicators()
         val opened = BackupArchiveCodec.decode(archive, password)
         val backup = json.decodeFromString<PortableBackup>(opened.payload.decodeToString())
-        val writtenFiles = ArrayList<File>()
+        if (backup.format != "lma-portable-v1") {
+            throw BackupArchiveCodec.BackupException("不支持的备份包格式版本：${backup.format}")
+        }
+
+        // 1. 在接触数据库与正式目录前，逐件校验原件存在性、多路径一致性与 SHA-256，并汇总所有受影响单据
+        val verifiedOriginals = HashMap<String, ByteArray>()
+        val originalProblems = ArrayList<String>()
+        for (d in backup.documents) {
+            runCatching {
+                OriginalPathResolver.verifyOriginalBytes(d.title, d.archiveFile, d.sha256, opened.files)
+            }.onSuccess { verifiedOriginals[d.id] = it }
+                .onFailure { originalProblems.add(it.message ?: d.title) }
+        }
+        if (originalProblems.isNotEmpty()) {
+            val shown = originalProblems.take(5).joinToString("；")
+            val more = if (originalProblems.size > 5) " 等 ${originalProblems.size} 处问题" else ""
+            throw BackupArchiveCodec.BackupException("$shown$more。未导入任何档案。")
+        }
+
+        // 2. 先写入临时暂存目录，提交前验证落盘，失败时清理暂存与新增文件
+        val stageDir = File(context.cacheDir, "lma_import_${UUID.randomUUID()}")
+        stageDir.mkdirs()
+        val movedFiles = ArrayList<File>()
         var importedDocs = 0
         try {
             db.withTransaction {
@@ -566,8 +703,13 @@ class ArchiveRepository(private val context: Context) {
                 val existingMembers = db.memberDao().all().toMutableList()
                 for (m in backup.members) {
                     val id = BackupIdMapper.stableUuid(m.id)
+                    // 仅按稳定 ID，或「同名且双方出生年非空且一致」匹配，避免把两个同名无出生年的家人合并
                     val existing = existingMembers.firstOrNull { it.id == id }
-                        ?: existingMembers.firstOrNull { it.displayName == m.displayName && it.birthYear == m.birthYear }
+                        ?: if (m.birthYear != null) {
+                            existingMembers.firstOrNull {
+                                it.displayName.trim().equals(m.displayName.trim(), ignoreCase = true) && it.birthYear == m.birthYear
+                            }
+                        } else null
                     if (existing != null) {
                         memberMap[m.id] = existing.id
                     } else {
@@ -595,33 +737,57 @@ class ArchiveRepository(private val context: Context) {
                 val docMap = HashMap<String, String>()
                 val docMemberMap = HashMap<String, String>()
                 for (d in backup.documents) {
-                    val existing = db.documentDao().bySha(d.sha256)
                     val mid = d.memberId?.let { memberMap[it] }
+                    val eid = d.encounterId?.let { encMap[it] }
+                    val existing = db.documentDao().bySha(d.sha256)
                     if (existing != null) {
+                        val ownerDiffers = existing.memberId != null && mid != null && existing.memberId != mid
+                        val encDiffers = existing.encounterId != eid
+                        if (ownerDiffers || encDiffers) {
+                            throw BackupArchiveCodec.BackupException("单据「${d.title}」与本机另一位家人或其他看病记录中的原件重复，已停止导入以避免串档")
+                        }
                         docMap[d.id] = existing.id
-                        existing.memberId?.let { docMemberMap[d.id] = it }
+                        (existing.memberId ?: mid)?.let { docMemberMap[d.id] = it }
                         continue
                     }
-                    val bytes = opened.files[d.archiveFile] ?: continue
                     val id = BackupIdMapper.stableUuid(d.id)
                     if (db.documentDao().byId(id) != null) {
+                        val byIdDoc = db.documentDao().byId(id)!!
+                        if (byIdDoc.memberId != null && mid != null && byIdDoc.memberId != mid) {
+                            throw BackupArchiveCodec.BackupException("单据「${d.title}」归属冲突，已停止导入")
+                        }
                         docMap[d.id] = id
+                        mid?.let { docMemberMap[d.id] = it }
                         continue
                     }
+                    val bytes = verifiedOriginals[d.id]
+                        ?: throw BackupArchiveCodec.BackupException("备份缺少原始单据：${d.title}")
                     val stored = "${UUID.randomUUID()}.${if (d.mimeType == "application/pdf") "pdf" else "jpg"}"
-                    val outFile = File(docsDir, stored)
-                    outFile.writeBytes(bytes)
-                    writtenFiles.add(outFile)
+                    val staged = File(stageDir, stored)
+                    staged.writeBytes(bytes)
+                    val finalFile = File(docsDir, stored)
+                    if (!staged.renameTo(finalFile)) {
+                        staged.copyTo(finalFile, overwrite = true)
+                        staged.delete()
+                    }
+                    movedFiles.add(finalFile)
+                    if (!finalFile.exists() || BackupArchiveCodec.sha256Hex(finalFile.readBytes()) != BackupArchiveCodec.sha256Hex(bytes)) {
+                        throw BackupArchiveCodec.BackupException("原件写入校验失败：${d.title}")
+                    }
                     docMap[d.id] = id
                     mid?.let { docMemberMap[d.id] = it }
+                    val filtered = d.candidates?.let {
+                        CandidateListCodec.filterAndRemap(it, d.confirmedIndices, d.rejectedIndices)
+                    }
                     db.documentDao().upsert(
                         DocumentEntity(
-                            id = id, memberId = mid, encounterId = d.encounterId?.let { encMap[it] },
+                            id = id, memberId = mid, encounterId = eid,
                             title = d.title, documentType = d.documentType, documentDate = d.documentDate?.let { parseAnyMillis(it) },
                             hospital = d.hospital, storedFileName = stored, originalFilename = d.originalFilename, mimeType = d.mimeType,
                             sha256 = d.sha256, ocrText = d.ocrText, ocrEngine = d.ocrEngine, isReady = d.isReady,
-                            candidatesJson = d.candidates?.let { encodeCandidates(it) },
-                            confirmedIndices = d.confirmedIndices, rejectedIndices = d.rejectedIndices, createdAt = parseAnyMillis(d.createdAt)
+                            candidatesJson = filtered?.let { encodeCandidates(it.candidates) },
+                            confirmedIndices = filtered?.confirmedIndices ?: d.confirmedIndices,
+                            rejectedIndices = filtered?.rejectedIndices ?: d.rejectedIndices, createdAt = parseAnyMillis(d.createdAt)
                         )
                     )
                     importedDocs++
@@ -690,8 +856,10 @@ class ArchiveRepository(private val context: Context) {
                 }
             }
         } catch (e: Exception) {
-            writtenFiles.forEach { it.delete() }
+            movedFiles.forEach { it.delete() }
             throw e
+        } finally {
+            stageDir.deleteRecursively()
         }
         importedDocs
     }

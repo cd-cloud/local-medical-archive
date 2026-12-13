@@ -97,10 +97,26 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
         }
     }
 
+    // A-06：切后台触发锁屏前先把当前未确认草稿落盘，解锁后可无损恢复核对进度
+    val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, doc?.id, candidates) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                doc?.let { d -> scope.launch { vm.repo.saveDrafts(d.id, candidates) } }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     Dialog(onDismissRequest = {
         doc?.let { d -> scope.launch { vm.repo.saveDrafts(d.id, candidates) } }
         onClose()
-    }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    }, properties = DialogProperties(
+        usePlatformDefaultWidth = false,
+        securePolicy = if (lockEnabled) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit
+    )) {
         Scaffold(
             topBar = {
                 TopAppBar(
@@ -401,6 +417,8 @@ private fun CandidateCard(
         CandidateKind.EXPENSE -> "费用"
         CandidateKind.CONDITION_LINK -> "诊断"
         CandidateKind.MEDICATION -> "用药"
+        CandidateKind.ACTION_ITEM -> "待办"
+        CandidateKind.UNKNOWN -> "其他"
     }
     val summary = when (candidate.kind) {
         CandidateKind.DOCUMENT_TYPE -> DocumentKind.fromRaw(candidate.documentType)?.label ?: "未知类型"
@@ -410,6 +428,7 @@ private fun CandidateCard(
         CandidateKind.EXPENSE -> "总费用 ¥${candidate.amountYuan ?: "?"}"
         CandidateKind.CONDITION_LINK -> candidate.name.orEmpty()
         CandidateKind.MEDICATION -> listOfNotNull(candidate.name, candidate.dosage, candidate.frequency).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { "点击填写" }
+        CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN -> (candidate.snippet ?: candidate.name).orEmpty()
     }
 
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -479,6 +498,8 @@ private fun CandidateCard(
                             Box(Modifier.weight(1f)) { EditField("频次与用法", candidate.frequency.orEmpty()) { onChange(candidate.copy(frequency = it)) } }
                         }
                     }
+                    CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN ->
+                        EditField("内容", (candidate.snippet ?: candidate.name).orEmpty()) { onChange(candidate.copy(snippet = it)) }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = onIgnore) { Text(if (candidate.provider == "manual_add") "取消添加" else "忽略此项") }

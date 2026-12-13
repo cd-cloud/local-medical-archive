@@ -32,6 +32,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val toastMessage = MutableStateFlow<String?>(null)
     val reviewDocIds = MutableStateFlow<List<String>>(emptyList())
     val seedReady = MutableStateFlow(false)
+    private var drainedPendingShare = false
 
     val currentMember: StateFlow<MemberEntity?> = combine(members, selectedMemberId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
@@ -47,7 +48,69 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (list.isNotEmpty() && list.none { it.id == selectedMemberId.value }) {
                     selectMember(list.first().id)
                 }
+                val realMember = list.firstOrNull { !it.isDemo && it.id == selectedMemberId.value }
+                    ?: list.firstOrNull { !it.isDemo }
+                if (!drainedPendingShare && realMember != null) {
+                    drainedPendingShare = true
+                    drainPendingShareInto(realMember.id)
+                }
             }
+        }
+        resumePendingRecognition()
+    }
+
+    /** 进程重启后自动续跑中断的识别任务 */
+    fun resumePendingRecognition() {
+        application.appScope.launch(Dispatchers.IO) {
+            val pending = AppDatabase.get(getApplication()).documentDao().all()
+                .filter { !it.isReady && it.recognitionError == null }
+            for (doc in pending) {
+                val file = repo.originalFile(doc)
+                if (!file.exists()) continue
+                runCatching {
+                    val bytes = file.readBytes()
+                    val (text, engine) = DocumentPipeline.recognizeBytes(bytes, doc.mimeType, getApplication())
+                    repo.saveRecognition(doc.id, text, engine, null)
+                }.onFailure {
+                    repo.saveRecognition(doc.id, null, "failed", it.message)
+                }
+            }
+        }
+    }
+
+    /** 尚未建档时从微信分享暂存的单据：建好自己的档案后自动导入 */
+    private fun drainPendingShareInto(memberId: String) {
+        val dir = pendingShareDir(getApplication())
+        val files = dir.listFiles()?.sortedBy { it.name }.orEmpty()
+        if (files.isEmpty()) return
+        application.appScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                val raw = files.mapNotNull { f ->
+                    val bytes = f.readBytes()
+                    val mime = if (f.extension == "pdf") "application/pdf" else "image/jpeg"
+                    if (mime == "application/pdf") DocumentPipeline.PreparedFile(bytes, "分享报告.pdf", mime)
+                    else {
+                        val bmp = DocumentPipeline.decodeDownsampled(bytes) ?: return@mapNotNull null
+                        DocumentPipeline.PreparedFile(DocumentPipeline.toJpeg(bmp), "分享照片.jpg", mime)
+                    }
+                }
+                DocumentPipeline.stitchConsecutiveImages(raw)
+            }
+            val ids = ArrayList<String>()
+            for (p in prepared) {
+                val doc = repo.ingestBytes(p.bytes, p.name, p.mime, memberId) ?: continue
+                ids.add(doc.id)
+                launch(Dispatchers.IO) {
+                    runCatching {
+                        val (text, engine) = DocumentPipeline.recognizeBytes(p.bytes, p.mime, getApplication())
+                        repo.saveRecognition(doc.id, text, engine, null)
+                    }.onFailure {
+                        repo.saveRecognition(doc.id, null, "failed", it.message)
+                    }
+                }
+            }
+            dir.deleteRecursively()
+            if (ids.isNotEmpty()) enqueueReview(ids)
         }
     }
 
@@ -176,8 +239,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveManualEncounter(dateMillis: Long?, hospital: String, department: String, diagnosis: String, summary: String, type: String) {
         val mid = currentMember.value?.id ?: return
         viewModelScope.launch {
-            repo.organizeDocuments(emptyList(), mid, dateMillis, hospital, diagnosis, null, type)
-            toast("已记为一次看病")
+            runCatching {
+                repo.createManualEncounter(mid, dateMillis, hospital, department, type, diagnosis, summary)
+                toast("已记为一次看病")
+            }.onFailure { toast("保存失败：${it.message}") }
         }
     }
 
@@ -185,18 +250,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val mid = currentMember.value?.id ?: return
         viewModelScope.launch {
             runCatching {
-                val parsed = com.cdcloud.medarchive.core.parser.ObservationValueParser.validated(value, low, high)
-                val ind = repo.findOrCreateIndicator(indicatorName)
-                repo.organizeDocuments(emptyList(), mid, null, null, null, encounterId)
-                withContext(Dispatchers.IO) {
-                    AppDatabase.get(getApplication()).observationDao().upsert(
-                        ObservationEntity(
-                            memberId = mid, encounterId = encounterId, indicatorId = ind.id, observedAt = dateMillis,
-                            valueNumeric = parsed.numeric, valueText = parsed.text, unit = unit.ifBlank { null },
-                            referenceLow = parsed.low, referenceHigh = parsed.high
-                        )
-                    )
-                }
+                val ind = repo.addManualObservation(mid, indicatorName, value, unit, low, high, dateMillis, encounterId)
                 toast("已记录「${ind.canonicalName}」")
             }.onFailure { toast(it.message ?: "请检查输入") }
         }
@@ -206,10 +260,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             runCatching {
                 val bytes = repo.exportBackup(password)
-                withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openOutputStream(target)?.use { it.write(bytes) }
+                val written = withContext(Dispatchers.IO) {
+                    val stream = getApplication<Application>().contentResolver.openOutputStream(target, "wt")
+                        ?: return@withContext false
+                    runCatching {
+                        stream.use {
+                            it.write(bytes)
+                            it.flush()
+                        }
+                    }.isSuccess
                 }
-                toast("加密备份已导出，请妥善保管")
+                if (!written) error("无法写入目标位置，请检查存储空间或重新选择保存位置")
+                toast(if (password.isNotEmpty()) "加密备份已导出，请妥善保管" else "明文备份已导出（未设置密码）")
             }.onFailure { toast("导出失败：${it.message}") }
         }
     }
@@ -224,5 +286,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 toast("备份恢复完成，新增 $count 份单据")
             }.onFailure { toast(it.message ?: "备份恢复失败") }
         }
+    }
+
+    companion object {
+        fun pendingShareDir(context: android.content.Context): java.io.File =
+            java.io.File(context.filesDir, "pending_share")
     }
 }
