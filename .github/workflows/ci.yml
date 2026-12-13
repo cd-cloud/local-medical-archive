@@ -185,6 +185,7 @@ jobs:
               -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
               -derivedDataPath artifacts/DerivedData \
               -resultBundlePath artifacts/ios-unit.xcresult \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 90 \
               test-without-building -only-testing:MedArchiveTests \
               -skip-testing:MedArchiveTests/ZipArchiveTests/largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips \
               2>&1 | tee ios-tests.log
@@ -233,11 +234,28 @@ jobs:
                   print("ips parse error:", ips_exc)
           with open("ios-tests.log", errors="replace") as fp:
               lines = fp.readlines()
-          keys = ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:", "Application Specific", "malloc:", "SIGABRT", "Crashed Thread")
-          hits = [ln.strip() for ln in lines if any(k in ln for k in keys)]
+          keys = ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:", "Application Specific", "malloc:", "SIGABRT", "Crashed Thread", "timed out", "Exceeded timeout", "Last Exception")
+          hits = [ln.strip() for ln in lines if any(k in ln for k in keys) and "Test crashed with signal abrt." not in ln]
           uniq = list(dict.fromkeys(hits))
-          for ln in (uniq[:20] or lines[-25:]):
+          for ln in uniq[:25]:
               emit(ln)
+          for i, ln in enumerate(lines):
+              if any(k in ln for k in ("Fatal error", "Last Exception", "Crashed Thread", "Exceeded timeout", "Application Specific")):
+                  print(f"=== Crash context around line {i} ===")
+                  print("".join(lines[max(0, i - 5):i + 25]))
+                  break
+          print("=== Tail of ios-tests.log ===")
+          print("".join(lines[-60:]))
+          try:
+              sim_log = subprocess.check_output(
+                  ["xcrun", "simctl", "spawn", os.environ["LMA_SIMULATOR_ID"], "log", "show", "--last", "5m", "--style", "compact",
+                   "--predicate", 'process == "MedArchive" AND (messageType == 16 OR eventMessage CONTAINS[c] "error" OR eventMessage CONTAINS[c] "fatal" OR eventMessage CONTAINS[c] "crash")'],
+                  text=True, timeout=30, stderr=subprocess.DEVNULL,
+              )
+              print("=== Simulator MedArchive errors ===")
+              print("\n".join(sim_log.splitlines()[-40:]))
+          except Exception as sim_exc:
+              print("simctl log error:", sim_exc)
           PYFAIL
             exit 1
           fi
