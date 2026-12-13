@@ -62,7 +62,7 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-private enum class SubPage { NONE, INBOX, ENCOUNTER, INDICATOR_DETAIL, VIEWER, CHECKUP, EXPENSES, CONDITIONS, SETTINGS }
+private enum class SubPage { NONE, INBOX, SEARCH, ENCOUNTER, INDICATOR_DETAIL, VIEWER, CHECKUP, EXPENSES, CONDITIONS, SETTINGS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,8 +97,10 @@ private fun RootHost(onNewIntentIds: List<String>) {
         }
     }
 
+    var lastHandledIntentIds by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(onNewIntentIds) {
-        if (onNewIntentIds.isNotEmpty()) {
+        if (onNewIntentIds.isNotEmpty() && onNewIntentIds != lastHandledIntentIds) {
+            lastHandledIntentIds = onNewIntentIds
             tab = 0
             subPage = SubPage.NONE
             vm.enqueueReview(onNewIntentIds)
@@ -180,6 +182,13 @@ private fun RootHost(onNewIntentIds: List<String>) {
                 )
                 else -> when (subPage) {
                     SubPage.INBOX -> InboxScreen(vm = vm, onBack = { subPage = SubPage.NONE })
+                    SubPage.SEARCH -> GlobalSearchScreen(
+                        vm = vm,
+                        onBack = { subPage = SubPage.NONE },
+                        onOpenEncounter = { selectedEncounterId = it; subPage = SubPage.ENCOUNTER },
+                        onOpenDoc = { viewerDocId = it; subPage = SubPage.VIEWER },
+                        onOpenIndicator = { selectedIndicatorId = it; subPage = SubPage.INDICATOR_DETAIL }
+                    )
                     SubPage.ENCOUNTER -> EncounterDetailScreen(
                         vm = vm, encounterId = selectedEncounterId,
                         onBack = { subPage = SubPage.NONE },
@@ -206,6 +215,7 @@ private fun RootHost(onNewIntentIds: List<String>) {
                                     vm = vm,
                                     onOpenInbox = { subPage = SubPage.INBOX },
                                     onOpenEncounter = { selectedEncounterId = it; subPage = SubPage.ENCOUNTER },
+                                    onOpenSearch = { subPage = SubPage.SEARCH },
                                     onAdd = { showCapture = true }
                                 )
                             } else {

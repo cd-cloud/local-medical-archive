@@ -58,14 +58,45 @@ jobs:
       - name: Select an available iPhone simulator
         run: |
           python3 - <<'PYDEVICE'
-          import json, os, subprocess
-          devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))["devices"]
+          import json, os, plistlib, subprocess
+          def simctl_json(*cmd):
+              return json.loads(subprocess.check_output(["xcrun", "simctl", *cmd, "--json"]))
+          devices = simctl_json("list", "devices", "available")["devices"]
           candidates = [d for runtime, rows in devices.items() if "iOS" in runtime
                         for d in rows if d.get("isAvailable") and d["name"].startswith("iPhone")]
           if not candidates:
               raise SystemExit("No available iPhone runtime: native tests cannot be verified")
+          device = candidates[0]
+          udid = device["udid"]
+          # Skip PosterBoard boot-time wallpaper descriptor reloads (EXC_BREAKPOINT race on iOS 27.2 simulators)
+          dev_dir = os.path.expanduser(f"~/Library/Developer/CoreSimulator/Devices/{udid}")
+          with open(os.path.join(dev_dir, "device.plist"), "rb") as fp:
+              meta = plistlib.load(fp)
+          rt_raw = simctl_json("runtime", "list")
+          rt_list = rt_raw.values() if isinstance(rt_raw, dict) else rt_raw
+          build = next((r["build"] for r in rt_list if r.get("runtimeIdentifier") == meta.get("runtime")), None)
+          model = next((d["modelIdentifier"] for d in simctl_json("list", "devicetypes")["devicetypes"]
+                        if d.get("identifier") == meta.get("deviceType")), None)
+          domain = "com.apple.PosterBoard.unprotectedUserDefaults"
+          pairs = [("KEYNOTE_MODE", "-bool", "true"), ("PBF_RESET_FILE_PROTECTIONS", "-bool", "false"),
+                   ("PBF_LOCALE_DID_CHANGE", "-bool", "false")]
+          if build:
+              pairs.append(("SnapshotsBuildVersion", "-string", build))
+          if model:
+              pairs.append(("StashedDeviceType", "-string", model))
+          if device.get("state") == "Booted":
+              for key, typ, val in pairs:
+                  subprocess.run(["xcrun", "simctl", "spawn", udid, "defaults", "write", domain, key, typ, val], check=True)
+          else:
+              plist = os.path.join(dev_dir, "data", "Library", "Preferences", f"{domain}.plist")
+              os.makedirs(os.path.dirname(plist), exist_ok=True)
+              if not os.path.exists(plist):
+                  subprocess.run(["plutil", "-create", "binary1", plist], check=True)
+              for key, typ, val in pairs:
+                  subprocess.run(["plutil", "-replace", key, typ,
+                                  "YES" if val == "true" else "NO" if val == "false" else val, plist], check=True)
           with open(os.environ["GITHUB_ENV"], "a") as output:
-              output.write("LMA_SIMULATOR_ID=" + candidates[0]["udid"] + "\n")
+              output.write("LMA_SIMULATOR_ID=" + udid + "\n")
           PYDEVICE
       - name: Debug build and native unit/UI tests
         shell: bash
@@ -91,3 +122,30 @@ jobs:
             artifacts/
             ios-tests.log
             ios-release.log
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Android shared resources drift check
+        run: bash scripts/sync_android_resources.sh --check
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+      - name: Core contract tests and Debug APK build
+        working-directory: android
+        run: ./gradlew --no-daemon :core:test :app:assembleDebug
+      - name: Preserve Android results and APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-verification
+          path: |
+            android/core/build/test-results/
+            android/app/build/outputs/apk/debug/app-debug.apk

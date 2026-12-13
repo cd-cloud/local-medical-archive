@@ -48,7 +48,7 @@ class ShareInboxActivity : ComponentActivity() {
                 ids.add(doc.id)
                 launch(Dispatchers.IO) {
                     runCatching {
-                        val (text, engine) = DocumentPipeline.recognizeBytes(file.bytes, file.mime)
+                        val (text, engine) = DocumentPipeline.recognizeBytes(file.bytes, file.mime, this@ShareInboxActivity)
                         app.repository.saveRecognition(doc.id, text, engine, null)
                     }.onFailure {
                         app.repository.saveRecognition(doc.id, null, "failed", it.message)

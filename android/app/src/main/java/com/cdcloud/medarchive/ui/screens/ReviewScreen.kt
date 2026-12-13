@@ -1,5 +1,7 @@
 package com.cdcloud.medarchive.ui.screens
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,8 +15,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -25,10 +30,13 @@ import com.cdcloud.medarchive.core.model.ParsedCandidate
 import com.cdcloud.medarchive.core.parser.ObservationAbnormality
 import com.cdcloud.medarchive.data.ArchiveRepository
 import com.cdcloud.medarchive.data.DocumentEntity
+import com.cdcloud.medarchive.ocr.DocumentPipeline
 import com.cdcloud.medarchive.ui.Brand
 import com.cdcloud.medarchive.ui.MainViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,6 +55,36 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
     var errorCandidateId by remember(doc?.id) { mutableStateOf<String?>(null) }
     var showManualMenu by remember { mutableStateOf(false) }
     var archiveTarget by remember(doc?.id) { mutableStateOf<String>("new") } // "new", "inbox", or encounterId
+    var showOriginal by remember(doc?.id) { mutableStateOf(false) }
+    var previewBitmap by remember(doc?.id) { mutableStateOf<Bitmap?>(null) }
+    var pdfPassword by remember(doc?.id) { mutableStateOf("") }
+
+    LaunchedEffect(doc?.id, doc?.storedFileName, showOriginal) {
+        val d = doc ?: return@LaunchedEffect
+        if (!showOriginal) return@LaunchedEffect
+        val file = vm.repo.originalFile(d)
+        if (!file.exists()) return@LaunchedEffect
+        previewBitmap = withContext(Dispatchers.IO) {
+            if (d.mimeType == "application/pdf") {
+                runCatching {
+                    android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        android.graphics.pdf.PdfRenderer(pfd).use { r ->
+                            if (r.pageCount == 0) return@use null
+                            r.openPage(0).use { page ->
+                                val bmp = Bitmap.createBitmap((page.width * 1.5f).toInt().coerceAtLeast(1), (page.height * 1.5f).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(android.graphics.Color.WHITE)
+                                page.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                bmp
+                            }
+                        }
+                    }
+                }.getOrNull()
+            } else {
+                val bytes = file.readBytes()
+                DocumentPipeline.decodeDownsampled(bytes, 1400)
+            }
+        }
+    }
 
     val memberEncounters = remember(encounters, member) { encounters.filter { it.memberId == member?.id } }
 
@@ -75,6 +113,9 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                     },
                     actions = {
                         if (doc != null) {
+                            TextButton(onClick = { showOriginal = !showOriginal }) {
+                                Text(if (showOriginal) "收起原图" else "看原图")
+                            }
                             TextButton(onClick = { scope.launch { vm.repo.deleteDocument(doc.id); onClose() } }) {
                                 Text("删除", color = Brand.abnormal)
                             }
@@ -177,6 +218,23 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                         Text("第 ${index + 1} / ${docIds.size} 张", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(12.dp))
                         LinearProgressIndicator(progress = { (index + 1).toFloat() / docIds.size }, modifier = Modifier.weight(1f))
+                        if (index > 0) {
+                            TextButton(onClick = {
+                                val sourceId = docIds[index]
+                                val targetId = docIds[index - 1]
+                                scope.launch {
+                                    val merged = vm.repo.mergeDocument(sourceId, targetId)
+                                    if (merged != null) {
+                                        index--
+                                        candidates = vm.repo.decodeCandidates(merged)
+                                        editingId = null
+                                        vm.toast("已与上一张合并为同一份单据")
+                                    } else {
+                                        vm.toast("合并失败")
+                                    }
+                                }
+                            }) { Text("与上一张合并", style = MaterialTheme.typography.labelMedium) }
+                        }
                     }
                 }
                 val confirmed = doc.confirmedIndices.toSet()
@@ -200,13 +258,56 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (showOriginal) {
+                        item(key = "inline_original") {
+                            Card(Modifier.fillMaxWidth()) {
+                                Box(Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 320.dp).padding(8.dp), contentAlignment = Alignment.Center) {
+                                    previewBitmap?.let { bmp ->
+                                        Image(bitmap = bmp.asImageBitmap(), contentDescription = "单据原件", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                                    } ?: CircularProgressIndicator()
+                                }
+                            }
+                        }
+                    }
                     if (!doc.isReady) {
                         item {
                             Card(Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(doc.recognitionError ?: "正在本机识别第 ${index + 1} 张单据…")
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (doc.recognitionError == null) CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                                        if (doc.recognitionError == null) Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            when (doc.recognitionError) {
+                                                "PDF_ENCRYPTED" -> "这是一份加密 PDF，输入打开密码即可在本机解锁识别"
+                                                null -> "正在本机识别第 ${index + 1} 张单据…"
+                                                else -> doc.recognitionError ?: "识别未完成"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                    if (doc.recognitionError == "PDF_ENCRYPTED") {
+                                        OutlinedTextField(
+                                            value = pdfPassword, onValueChange = { pdfPassword = it },
+                                            label = { Text("PDF 打开密码") },
+                                            visualTransformation = PasswordVisualTransformation(),
+                                            singleLine = true, modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Button(
+                                            onClick = { if (pdfPassword.isNotEmpty()) vm.unlockPdf(doc.id, pdfPassword) },
+                                            enabled = pdfPassword.isNotEmpty(), modifier = Modifier.fillMaxWidth()
+                                        ) { Text("解锁并识别 PDF") }
+                                    }
+                                    if (doc.recognitionError != null) {
+                                        TextButton(onClick = {
+                                            scope.launch {
+                                                val updated = vm.repo.addManualCandidate(doc.id, CandidateKind.OBSERVATION)
+                                                if (updated != null) {
+                                                    candidates = updated
+                                                    editingId = updated.lastOrNull()?.id
+                                                }
+                                            }
+                                        }) { Text("查看原件后手动补录") }
+                                    }
                                 }
                             }
                         }

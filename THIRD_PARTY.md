@@ -30,7 +30,8 @@ python-multipart(Apache-2.0)。
 前端:React(MIT)、Vite(MIT)、Tailwind CSS(MIT)、ECharts(Apache-2.0)。
 Android 独立版(`android/`):Jetpack Compose / Room / CameraX / Biometric(AndroidX,Apache-2.0)、
 Kotlin 标准库与 kotlinx-serialization / kotlinx-coroutines(Apache-2.0)、
-Google ML Kit 中文文字识别 SDK `com.google.mlkit:text-recognition-chinese`(Google APIs Terms / Android SDK License,模型内置离线运行,不上传图片、不收集数据)。
+Google ML Kit 中文文字识别 SDK `com.google.mlkit:text-recognition-chinese`(Google APIs Terms / Android SDK License,模型内置离线运行,不上传图片、不收集数据)、
+PDFBox-Android `com.tom-roush:pdfbox-android`(Apache-2.0,仅在本机读取电子 PDF 原生文字层与解密 PDF)。
 工具:ReportLab(BSD)、Pillow(MIT-CMU)。
 容器环境(开发):Lima(Apache-2.0)、Docker CLI(Apache-2.0)、Compose(Apache-2.0)。
 

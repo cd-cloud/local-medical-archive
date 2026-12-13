@@ -89,6 +89,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissReview() { reviewDocIds.value = emptyList() }
 
+    fun unlockPdf(docId: String, password: String) {
+        viewModelScope.launch {
+            val doc = documents.value.firstOrNull { it.id == docId } ?: return@launch
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) { repo.originalFile(doc).readBytes() }
+                val (plain, result) = DocumentPipeline.unlockPdfBytes(bytes, password, getApplication())
+                repo.replaceOriginalBytes(docId, plain)
+                repo.saveRecognition(docId, result.first, result.second, null)
+                toast("PDF 已解锁并完成识别")
+            }.onFailure {
+                toast("密码不正确或无法解锁该 PDF")
+            }
+        }
+    }
+
     fun importUris(uris: List<Uri>) {
         val memberId = currentMember.value?.id ?: return
         if (uris.isEmpty()) return
@@ -107,7 +122,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ids.add(doc.id)
                 launch(Dispatchers.IO) {
                     runCatching {
-                        val (text, engine) = DocumentPipeline.recognizeBytes(f.bytes, f.mime)
+                        val (text, engine) = DocumentPipeline.recognizeBytes(f.bytes, f.mime, getApplication())
                         repo.saveRecognition(doc.id, text, engine, null)
                     }.onFailure {
                         repo.saveRecognition(doc.id, null, "failed", it.message)
@@ -140,7 +155,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ids.add(doc.id)
                 launch(Dispatchers.IO) {
                     runCatching {
-                        val (text, engine) = DocumentPipeline.recognizeBytes(bytes, "image/jpeg")
+                        val (text, engine) = DocumentPipeline.recognizeBytes(bytes, "image/jpeg", getApplication())
                         repo.saveRecognition(doc.id, text, engine, null)
                     }.onFailure {
                         repo.saveRecognition(doc.id, null, "failed", it.message)

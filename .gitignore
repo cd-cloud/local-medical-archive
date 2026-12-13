@@ -18,8 +18,8 @@ frontend/dist/
 .env
 *.db
 *.sqlite3
-data/
-backups/
+/data/
+/backups/
 
 # 生成产物
 samples/generated/

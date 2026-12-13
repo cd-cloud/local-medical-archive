@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -73,7 +74,7 @@ fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
 }
 
 @Composable
-fun HomeTimelineScreen(vm: MainViewModel, onOpenInbox: () -> Unit, onOpenEncounter: (String) -> Unit, onAdd: () -> Unit) {
+fun HomeTimelineScreen(vm: MainViewModel, onOpenInbox: () -> Unit, onOpenEncounter: (String) -> Unit, onOpenSearch: () -> Unit, onAdd: () -> Unit) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val encounters by vm.encounters.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
@@ -100,6 +101,7 @@ fun HomeTimelineScreen(vm: MainViewModel, onOpenInbox: () -> Unit, onOpenEncount
                         Text("正在浏览虚构演示数据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
+                IconButton(onClick = onOpenSearch) { Icon(Icons.Default.Search, contentDescription = "搜索病历") }
                 MemberSwitcherMenu(vm = vm, current = member)
             }
         }

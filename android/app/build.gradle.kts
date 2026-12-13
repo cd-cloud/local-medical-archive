@@ -78,6 +78,7 @@ dependencies {
     implementation(libs.exifinterface)
     // 内置离线中文 OCR 模型，华为/小米/OPPO/vivo 等无 Google Play 服务的机型也能纯本机识别
     implementation(libs.mlkit.chinese)
+    implementation(libs.pdfbox.android)
 
     testImplementation(libs.junit)
 }

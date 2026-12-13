@@ -87,4 +87,34 @@ class BackupAndStitchTest {
         val blank = OverlapMatcher.GrayThumb(w, 300, ByteArray(w * 300) { 0xFF.toByte() })
         assertNull("纯白边不得误拼", OverlapMatcher.findOverlap(blank, blank, bFullHeight = fullH))
     }
+
+    @Test
+    fun backupIdMappingIsDeterministicForIdempotency() {
+        val uuid = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+        assertEquals(uuid, com.cdcloud.medarchive.core.backup.BackupIdMapper.stableUuid(uuid))
+        val a = com.cdcloud.medarchive.core.backup.BackupIdMapper.stableUuid("member-1")
+        val b = com.cdcloud.medarchive.core.backup.BackupIdMapper.stableUuid("member-1")
+        val c = com.cdcloud.medarchive.core.backup.BackupIdMapper.stableUuid("member-2")
+        assertEquals("同一非 UUID 外部 ID 必须确定性映射，保证重复导入幂等", a, b)
+        assertFalse(a == c)
+    }
+
+    @Test
+    fun candidateMergerDeduplicatesOverlappingIndicatorsAndKeepsRicherReference() {
+        val t = listOf(
+            com.cdcloud.medarchive.core.model.ParsedCandidate(kind = com.cdcloud.medarchive.core.model.CandidateKind.DATE, dateString = "2026-11-20"),
+            com.cdcloud.medarchive.core.model.ParsedCandidate(kind = com.cdcloud.medarchive.core.model.CandidateKind.OBSERVATION, name = "空腹血糖", valueNumeric = 6.8, unit = "mmol/L")
+        )
+        val s = listOf(
+            com.cdcloud.medarchive.core.model.ParsedCandidate(kind = com.cdcloud.medarchive.core.model.CandidateKind.DATE, dateString = "2026-11-21"),
+            com.cdcloud.medarchive.core.model.ParsedCandidate(kind = com.cdcloud.medarchive.core.model.CandidateKind.OBSERVATION, name = "空腹血糖", valueNumeric = 6.8, unit = "mmol/L", referenceLow = 3.9, referenceHigh = 6.1),
+            com.cdcloud.medarchive.core.model.ParsedCandidate(kind = com.cdcloud.medarchive.core.model.CandidateKind.OBSERVATION, name = "肌酐", valueNumeric = 68.5, unit = "umol/L", referenceLow = 41.0, referenceHigh = 81.0)
+        )
+        val merged = com.cdcloud.medarchive.core.merge.CandidateMerger.merge(t, listOf(0), emptyList(), s, listOf(1, 2), emptyList())
+        assertEquals(3, merged.candidates.size)
+        val glu = merged.candidates.first { it.name == "空腹血糖" }
+        assertEquals(3.9, glu.referenceLow)
+        assertEquals(6.1, glu.referenceHigh)
+        assertEquals(listOf(0, 1, 2), merged.confirmedIndices)
+    }
 }

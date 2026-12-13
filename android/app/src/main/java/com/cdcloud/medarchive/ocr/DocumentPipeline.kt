@@ -10,8 +10,13 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.exifinterface.media.ExifInterface
+import com.cdcloud.medarchive.core.backup.BackupIdMapper
 import com.cdcloud.medarchive.core.stitch.OverlapMatcher
 import com.google.mlkit.vision.common.InputImage
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -171,22 +176,86 @@ object DocumentPipeline {
         return out
     }
 
-    suspend fun recognizeBytes(bytes: ByteArray, mime: String): Pair<String, String> = ocrSemaphore.withPermit {
-        withContext(Dispatchers.IO) {
-            if (mime == "application/pdf") recognizePdf(bytes) else {
-                val bmp = decodeDownsampled(bytes, maxDim = 2800) ?: error("无法解码图片")
-                try {
-                    val text = recognizeBitmap(bmp)
-                    if (text.isBlank()) error("未识别到文字，请使用清晰照片")
-                    text to "mlkit_chinese"
-                } finally {
-                    bmp.recycle()
-                }
-            }
+    class EncryptedPdfException : Exception("PDF_ENCRYPTED")
+
+    private var pdfBoxInitialized = false
+    private fun ensurePdfBox(context: Context) {
+        if (!pdfBoxInitialized) {
+            PDFBoxResourceLoader.init(context.applicationContext)
+            pdfBoxInitialized = true
         }
     }
 
-    private suspend fun recognizePdf(bytes: ByteArray): Pair<String, String> {
+    suspend fun recognizeBytes(bytes: ByteArray, mime: String, context: Context, pdfPassword: String? = null): Pair<String, String> =
+        ocrSemaphore.withPermit {
+            withContext(Dispatchers.IO) {
+                if (mime == "application/pdf") recognizePdf(bytes, context, pdfPassword) else {
+                    val bmp = decodeDownsampled(bytes, maxDim = 2800) ?: error("无法解码图片")
+                    try {
+                        val text = recognizeBitmap(bmp)
+                        if (text.isBlank()) error("未识别到文字，请使用清晰照片")
+                        text to "mlkit_chinese"
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+        }
+
+    /** 用密码在本机解锁加密 PDF：返回解密后的 PDF 字节与提取文本 */
+    suspend fun unlockPdfBytes(bytes: ByteArray, password: String, context: Context): Pair<ByteArray, Pair<String, String>> =
+        withContext(Dispatchers.IO) {
+            ensurePdfBox(context)
+            val decrypted = ByteArrayOutputStream()
+            val nativeText: String
+            PDDocument.load(bytes, password).use { doc ->
+                doc.isAllSecurityToBeRemoved = true
+                nativeText = runCatching { PDFTextStripper().getText(doc) }.getOrDefault("")
+                doc.save(decrypted)
+            }
+            val plainBytes = decrypted.toByteArray()
+            val result = if (BackupIdMapper.isUsablePdfNativeText(nativeText)) {
+                nativeText to "pdfbox_native"
+            } else {
+                recognizePdf(plainBytes, context, null)
+            }
+            plainBytes to result
+        }
+
+    private fun tryNativePdfText(bytes: ByteArray, context: Context, password: String?): String? {
+        ensurePdfBox(context)
+        return try {
+            PDDocument.load(bytes, password ?: "").use { doc ->
+                if (doc.isEncrypted && password == null) throw EncryptedPdfException()
+                val text = PDFTextStripper().getText(doc)
+                if (BackupIdMapper.isUsablePdfNativeText(text)) text else null
+            }
+        } catch (_: InvalidPasswordException) {
+            throw EncryptedPdfException()
+        } catch (e: EncryptedPdfException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun recognizePdf(bytes: ByteArray, context: Context, password: String?): Pair<String, String> {
+        if (password == null) {
+            tryNativePdfText(bytes, context, null)?.let { return it to "pdfbox_native" }
+        }
+        val unlockedBytes = if (password != null) {
+            ensurePdfBox(context)
+            val bos = ByteArrayOutputStream()
+            PDDocument.load(bytes, password).use { doc ->
+                doc.isAllSecurityToBeRemoved = true
+                doc.save(bos)
+            }
+            bos.toByteArray()
+        } else bytes
+        return recognizePdfViaOcr(unlockedBytes)
+    }
+
+    private suspend fun recognizePdfViaOcr(bytes: ByteArray): Pair<String, String> {
         val tmp = File.createTempFile("lma_pdf_", ".pdf")
         try {
             tmp.writeBytes(bytes)

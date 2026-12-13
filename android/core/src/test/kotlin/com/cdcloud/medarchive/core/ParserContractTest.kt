@@ -12,6 +12,7 @@ import java.io.File
 import java.math.BigDecimal
 
 class ParserContractTest {
+    private val json = Json { ignoreUnknownKeys = true }
     @Serializable
     data class ExpectedObs(
         val name: String,
@@ -45,7 +46,7 @@ class ParserContractTest {
     fun sharedParserCasesMatchSwiftAndPythonContract() {
         val file = listOf(File("../shared/parser_cases.json"), File("../../shared/parser_cases.json"), File("shared/parser_cases.json"))
             .firstOrNull { it.exists() } ?: error("shared/parser_cases.json not found")
-        val contract = Json { ignoreUnknownKeys = true }.decodeFromString<ContractFile>(file.readText())
+        val contract = json.decodeFromString<ContractFile>(file.readText())
         assertTrue("契约样本不能为空", contract.cases.isNotEmpty())
         val parser = MedicalTextParser()
 
