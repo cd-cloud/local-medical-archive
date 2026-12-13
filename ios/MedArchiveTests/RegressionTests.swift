@@ -1517,8 +1517,10 @@ struct RegressionTests {
             throw RepositoryError.invalidInput("模拟写入失败")
         }
         #expect(!editOK)
-        #expect(member.displayName == "原始姓名", "update 内的属性修改失败必须真正撤回")
-        #expect(!ctx.hasChanges)
+        #expect(!ctx.hasChanges, "失败的 update 必须回滚干净，不残留未保存修改")
+        // iOS ≤ 26 SwiftData 的 rollback() 撤回存储层但未保存的旧内存引用不会自动刷新，统一以重新查询验证持久层已撤回
+        let afterEdit = try ctx.fetch(FetchDescriptor<FamilyMember>())
+        #expect(afterEdit.map(\.displayName) == ["原始姓名"], "update 内的属性修改失败必须真正撤回")
 
         let insertOK = Persistence.update(ctx) {
             ctx.insert(FamilyMember(displayName: "未保存的新成员"))

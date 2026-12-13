@@ -657,4 +657,32 @@ struct ArchitectureBaselineTests {
         #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).isEmpty)
         try? repo.deleteMember(m)
     }
+
+    @Test func swiftDataPredicatesNeverUseDoubleHopOptionalChainsThatCrashIOS26() throws {
+        // iOS ≤ 26 CoreData 对 #Predicate 中的双跳可选链(如 encounter?.member?.id)生成 TERNARY SQL 会抛 NSInvalidArgumentException 崩溃
+        let iosRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let regex = try NSRegularExpression(pattern: #"\?\.[A-Za-z_]+\?\."#)
+        let predicateRegex = try NSRegularExpression(pattern: #"#Predicate[^\n]*(?:\n[^\n]*?\}\))?[^\n]*"#)
+        for subdir in ["MedArchive", "MedArchiveTests"] {
+            let dir = iosRoot.appendingPathComponent(subdir)
+            let enumerator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)!
+            for case let url as URL in enumerator where url.pathExtension == "swift" {
+                let rawSource = try String(contentsOf: url, encoding: .utf8)
+                let source = rawSource
+                    .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"(?m)//.*$"#, with: "", options: .regularExpression)
+                let fullRange = NSRange(source.startIndex..., in: source)
+                // 抽取每处 #Predicate 起至闭合括号/换行段检查双跳链
+                var searchOffset = 0
+                while let match = predicateRegex.firstMatch(in: source, range: NSRange(location: searchOffset, length: fullRange.length - searchOffset)) {
+                    let chunk = String(source[Range(match.range, in: source)!])
+                    if regex.firstMatch(in: chunk, range: NSRange(chunk.startIndex..., in: chunk)) != nil {
+                        Issue.record("\(url.lastPathComponent) 中存在 iOS ≤ 26 不支持的双跳可选 #Predicate: \(chunk)")
+                    }
+                    searchOffset = max(searchOffset + 1, NSMaxRange(match.range))
+                    if searchOffset >= fullRange.length { break }
+                }
+            }
+        }
+    }
 }
