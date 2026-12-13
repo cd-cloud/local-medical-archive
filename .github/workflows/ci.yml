@@ -180,7 +180,8 @@ jobs:
         run: |
           set -o pipefail
           run_tests() {
-            SIMCTL_CHILD_TZ=Asia/Shanghai xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+            SIMCTL_CHILD_TZ=Asia/Shanghai SIMCTL_CHILD_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2 \
+            xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
               -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
               -derivedDataPath artifacts/DerivedData \
               -resultBundlePath artifacts/ios-unit.xcresult \
@@ -209,9 +210,27 @@ jobs:
               walk(json.loads(raw))
           except Exception as exc:
               print("xcresulttool fallback:", exc)
+          import glob, os
+          ips_files = sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/MedArchive*.ips")), key=os.path.getmtime, reverse=True)
+          if ips_files:
+              try:
+                  with open(ips_files[0], errors="replace") as fp:
+                      lines_ips = fp.readlines()
+                  payload = json.loads("".join(lines_ips[1:])) if len(lines_ips) > 1 else {}
+                  emit(f"CRASH IPS {os.path.basename(ips_files[0])}: exception={payload.get('exception')} termination={payload.get('termination')} asi={payload.get('asi')}")
+                  crashed_idx = payload.get("faultingThread", 0)
+                  threads = payload.get("threads", [])
+                  if crashed_idx < len(threads):
+                      imgs = payload.get("usedImages", [])
+                      frames = threads[crashed_idx].get("frames", [])[:12]
+                      desc = [f"{imgs[f['imageIndex']].get('name', '?')}!{f.get('symbol', hex(f.get('imageOffset', 0)))}" for f in frames if "imageIndex" in f]
+                      emit("CRASH THREAD: " + " -> ".join(desc))
+              except Exception as ips_exc:
+                  print("ips parse error:", ips_exc)
           with open("ios-tests.log", errors="replace") as fp:
               lines = fp.readlines()
-          hits = [ln.strip() for ln in lines if any(k in ln for k in ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:"))]
+          keys = ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:", "Application Specific", "malloc:", "SIGABRT", "Crashed Thread")
+          hits = [ln.strip() for ln in lines if any(k in ln for k in keys)]
           uniq = list(dict.fromkeys(hits))
           for ln in (uniq[:20] or lines[-25:]):
               emit(ln)
