@@ -176,13 +176,20 @@ struct BackupAndShareTests {
         ])
     }
 
+    private func makeIsolatedStore() -> DocumentStore {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lma-backup-test-\(UUID().uuidString)", isDirectory: true)
+        return DocumentStore(originalsDirectory: dir)
+    }
+
     @Test func encryptedBackupExportAndImportRoundTrip() async throws {
+        let store = makeIsolatedStore()
         let c1 = try makeContainer()
-        let repo1 = ArchiveRepository(context: c1.mainContext)
+        let repo1 = ArchiveRepository(context: c1.mainContext, store: store)
         try repo1.ensureSeedIndicators()
         try repo1.loadDemoIfNeeded()
 
-        let service1 = BackupService(context: c1.mainContext)
+        let service1 = BackupService(context: c1.mainContext, store: store)
         let fileURL = try await service1.exportBackup(password: "secret-pw-123")
         let archiveData = try Data(contentsOf: fileURL)
         defer { try? FileManager.default.removeItem(at: fileURL) }
@@ -190,7 +197,7 @@ struct BackupAndShareTests {
         #expect(BackupService.needsPassword(for: archiveData))
 
         let c2 = try makeContainer()
-        let service2 = BackupService(context: c2.mainContext)
+        let service2 = BackupService(context: c2.mainContext, store: makeIsolatedStore())
         await #expect(throws: BackupError.self) {
             _ = try await service2.importBackup(archiveData: archiveData, password: "wrong-pw")
         }
@@ -309,7 +316,8 @@ struct BackupAndShareTests {
     @Test func importMergesSameNameMemberAndRemapsSameHashDocument() async throws {
         let payload = Data("shared-original-\(UUID().uuidString)".utf8)
         let src = try makeContainer()
-        let srcRepo = ArchiveRepository(context: src.mainContext)
+        let srcStore = makeIsolatedStore()
+        let srcRepo = ArchiveRepository(context: src.mainContext, store: srcStore)
         try srcRepo.ensureSeedIndicators()
         let srcMember = FamilyMember(displayName: "妈妈", birthYear: 1958, notes: "青霉素过敏")
         src.mainContext.insert(srcMember)
@@ -322,16 +330,17 @@ struct BackupAndShareTests {
         try src.mainContext.save()
 
         let dst = try makeContainer()
-        let dstRepo = ArchiveRepository(context: dst.mainContext)
+        let dstStore = makeIsolatedStore()
+        let dstRepo = ArchiveRepository(context: dst.mainContext, store: dstStore)
         let dstMember = FamilyMember(displayName: " 妈妈 ")
         dst.mainContext.insert(dstMember)
         let dstDoc = try dstRepo.ingest(data: payload, originalFileName: "copy.pdf", mimeType: "application/pdf", member: dstMember)
         try dst.mainContext.save()
 
-        let url = try await BackupService(context: src.mainContext).exportBackup(password: "pw-remap")
+        let url = try await BackupService(context: src.mainContext, store: srcStore).exportBackup(password: "pw-remap")
         defer { try? FileManager.default.removeItem(at: url) }
         let archiveData = try Data(contentsOf: url)
-        let imported = try await BackupService(context: dst.mainContext).importBackup(archiveData: archiveData, password: "pw-remap")
+        let imported = try await BackupService(context: dst.mainContext, store: dstStore).importBackup(archiveData: archiveData, password: "pw-remap")
         #expect(imported == 1)
 
         let members = try dst.mainContext.fetch(FetchDescriptor<FamilyMember>())
@@ -555,14 +564,15 @@ struct BackupAndShareTests {
 
     @Test func r7MemberPairingIsOrderIndependentAndFlagsCompetition() async throws {
         let pdf = Data("r7-shared-\(UUID().uuidString)".utf8)
-        let sha = DocumentStore().sha256(of: pdf)
+        let store = makeIsolatedStore()
+        let sha = store.sha256(of: pdf)
         for order in [["local-a", "other-b"], ["other-b", "local-a"]] {
             let dst = try makeContainer()
             let dstCtx = dst.mainContext
             let localA = FamilyMember(displayName: "妈妈")
             localA.id = BackupService.deterministicUUID(for: "local-a")
             dstCtx.insert(localA)
-            let stored = try DocumentStore().save(data: pdf, originalFileName: "a.pdf")
+            let stored = try store.save(data: pdf, originalFileName: "a.pdf")
             let localDoc = MedicalDocument(member: localA, title: "化验单", storedFileName: stored.storedFileName, originalFileName: "a.pdf", mimeType: "application/pdf", sha256: sha)
             dstCtx.insert(localDoc)
             try dstCtx.save()
@@ -581,8 +591,8 @@ struct BackupAndShareTests {
              "conditions":[],"indicators":[],"observations":[],"expenses":[],"medications":[]}
             """
             let manifest = try JSONEncoder().encode(BackupManifest(format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.62", encrypted: false, documentsCount: 1))
-            let zip = try ZipArchive.write(entries: [("manifest.json", manifest), ("data.json", Data(json.utf8)), ("originals/\(sha).pdf", pdf)])
-            _ = try await BackupService(context: dstCtx).importBackup(archiveData: zip, password: "")
+        let zip = try ZipArchive.write(entries: [("manifest.json", manifest), ("data.json", Data(json.utf8)), ("originals/\(sha).pdf", pdf)])
+            _ = try await BackupService(context: dstCtx, store: makeIsolatedStore()).importBackup(archiveData: zip, password: "")
             #expect(try dstCtx.fetch(FetchDescriptor<FamilyMember>()).count == 2, "顺序 \(order) 必须保留两位独立成员")
             let encB = try #require(dstCtx.fetch(FetchDescriptor<Encounter>()).first { $0.diagnosisText == "B的就诊" })
             #expect(encB.member?.id == BackupService.deterministicUUID(for: "other-b"), "顺序 \(order) 下 B 的就诊不得挂到 A 名下")

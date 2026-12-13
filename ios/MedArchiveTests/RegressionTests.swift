@@ -793,7 +793,10 @@ struct RegressionTests {
     @Test func loadDemoReturnsDemoMemberIdempotentlyWithRealisticExpense() throws {
         let container = try container()
         let context = container.mainContext
-        let repo = ArchiveRepository(context: context)
+        let repo = ArchiveRepository(
+            context: context,
+            store: DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-demo-\(UUID().uuidString)", isDirectory: true))
+        )
         let user = FamilyMember(displayName: "本人")
         context.insert(user)
         try context.save()
@@ -1266,6 +1269,8 @@ struct RegressionTests {
     @Test func backupRestoreWithSameHashDocUnderAnotherMemberDoesNotCorruptOrThrow() async throws {
         let src = try container()
         let srcCtx = src.mainContext
+        let srcStore = DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-cross-\(UUID().uuidString)", isDirectory: true))
+        let srcRepo = ArchiveRepository(context: srcCtx, store: srcStore)
         let mom = FamilyMember(displayName: "妈妈")
         srcCtx.insert(mom)
         let momEnc = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-01"), hospital: "某医院", department: "内分泌科")
@@ -1274,33 +1279,34 @@ struct RegressionTests {
             UIColor.white.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
         }.pngData()!
-        let momDoc = try ArchiveRepository(context: srcCtx).ingest(data: png, originalFileName: "shared.png", mimeType: "image/png", member: mom)
+        let momDoc = try srcRepo.ingest(data: png, originalFileName: "shared.png", mimeType: "image/png", member: mom)
         momDoc.encounter = momEnc
         momDoc.isReady = true
-        try ArchiveRepository(context: srcCtx).saveCandidates([
+        try srcRepo.saveCandidates([
             ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.2, unit: "mmol/L"),
             ParsedCandidate(kind: .medication, provider: "rules", name: "二甲双胍")
         ], on: momDoc)
-        #expect(ArchiveRepository(context: srcCtx).confirmAll(on: momDoc).isEmpty)
+        #expect(srcRepo.confirmAll(on: momDoc).isEmpty)
         for o in try srcCtx.fetch(FetchDescriptor<ObservationRecord>()) { o.encounter = momEnc }
         for m in try srcCtx.fetch(FetchDescriptor<MedicationRecord>()) { m.encounter = momEnc }
         try srcCtx.save()
-        let archiveURL = try await BackupService(context: srcCtx).exportBackup(password: "pw-test")
+        let archiveURL = try await BackupService(context: srcCtx, store: srcStore).exportBackup(password: "pw-test")
         defer { try? FileManager.default.removeItem(at: archiveURL) }
         let archiveData = try Data(contentsOf: archiveURL)
 
         // 目标手机：爸爸名下已提前导入同一张单据
         let dst = try container()
         let dstCtx = dst.mainContext
+        let dstStore = DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-cross-\(UUID().uuidString)", isDirectory: true))
         let dad = FamilyMember(displayName: "爸爸")
         dstCtx.insert(dad)
         let dadEnc = Encounter(member: dad, encounterDate: ArchiveRepository.parseISODate("2026-12-01"), hospital: "某医院", department: "内分泌科")
         dstCtx.insert(dadEnc)
-        let dadDoc = try ArchiveRepository(context: dstCtx).ingest(data: png, originalFileName: "shared.png", mimeType: "image/png", member: dad)
+        let dadDoc = try ArchiveRepository(context: dstCtx, store: dstStore).ingest(data: png, originalFileName: "shared.png", mimeType: "image/png", member: dad)
         dadDoc.encounter = dadEnc
         try dstCtx.save()
 
-        let added = try await BackupService(context: dstCtx).importBackup(archiveData: archiveData, password: "pw-test")
+        let added = try await BackupService(context: dstCtx, store: dstStore).importBackup(archiveData: archiveData, password: "pw-test")
         #expect(added > 0)
         #expect(dadDoc.member?.id == dad.id && dadDoc.encounter?.id == dadEnc.id, "爸爸已有的单据不得被错挂到妈妈名下")
         let members = try dstCtx.fetch(FetchDescriptor<FamilyMember>())
@@ -1531,7 +1537,8 @@ struct RegressionTests {
     @Test func backupRestorePreservesSameDaySameValueRecordsFromDistinctDocuments() async throws {
         let src = try container()
         let srcCtx = src.mainContext
-        let repo = ArchiveRepository(context: srcCtx)
+        let store = DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-sameday-\(UUID().uuidString)", isDirectory: true))
+        let repo = ArchiveRepository(context: srcCtx, store: store)
         try repo.ensureSeedIndicators()
         let member = FamilyMember(displayName: "本人")
         srcCtx.insert(member)

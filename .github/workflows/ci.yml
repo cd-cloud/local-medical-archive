@@ -197,8 +197,12 @@ jobs:
               raw = subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", "artifacts/ios-unit.xcresult"], stderr=subprocess.STDOUT)
               def walk(n):
                   if isinstance(n, dict):
-                      if n.get("nodeType") == "Failure Message":
-                          emit(n.get("name", ""))
+                      if n.get("result") == "Failed" and n.get("nodeType") == "Test Case":
+                          emit("FAILED CASE: " + str(n.get("name", "")))
+                      for k in ("message", "summary", "name"):
+                          v = n.get(k)
+                          if n.get("nodeType") in ("Failure Message", "Issue", "Error", "Crash") and v:
+                              emit(str(v))
                       for v in n.values(): walk(v)
                   elif isinstance(n, list):
                       for x in n: walk(x)
@@ -236,8 +240,12 @@ jobs:
               raw = subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", "artifacts/ios-ui.xcresult"], stderr=subprocess.STDOUT)
               def walk(n):
                   if isinstance(n, dict):
-                      if n.get("nodeType") == "Failure Message":
-                          emit(n.get("name", ""))
+                      if n.get("result") == "Failed" and n.get("nodeType") == "Test Case":
+                          emit("FAILED CASE: " + str(n.get("name", "")))
+                      for k in ("message", "summary", "name"):
+                          v = n.get(k)
+                          if n.get("nodeType") in ("Failure Message", "Issue", "Error", "Crash") and v:
+                              emit(str(v))
                       for v in n.values(): walk(v)
                   elif isinstance(n, list):
                       for x in n: walk(x)

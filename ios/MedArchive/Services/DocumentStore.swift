@@ -13,7 +13,14 @@ enum DocumentStoreError: Error, LocalizedError {
 
 /// 沙盒原件存储:开启 iOS 完整数据保护(锁屏即加密),按 SHA-256 去重保证原件唯一。
 struct DocumentStore: Sendable {
+    private let customOriginalsDirectory: URL?
+
+    init(originalsDirectory: URL? = nil) {
+        self.customOriginalsDirectory = originalsDirectory
+    }
+
     private var originalsDirectory: URL {
+        if let customOriginalsDirectory { return customOriginalsDirectory }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("Originals", isDirectory: true)
     }

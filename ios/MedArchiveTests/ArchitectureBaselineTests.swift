@@ -271,7 +271,10 @@ struct ArchitectureBaselineTests {
     @Test func demoArchiveProvidesRichTimelineAndCheckupComparison() throws {
         let c = try makeMemoryContainer()
         let ctx = c.mainContext
-        let repo = ArchiveRepository(context: ctx)
+        let repo = ArchiveRepository(
+            context: ctx,
+            store: DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-demo-\(UUID().uuidString)", isDirectory: true))
+        )
         try repo.ensureSeedIndicators()
         let demo = try repo.loadDemoIfNeeded()
         let encounters = try ctx.fetch(FetchDescriptor<Encounter>()).filter { $0.member?.id == demo.id }

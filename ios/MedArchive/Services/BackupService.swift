@@ -7,7 +7,12 @@ import UIKit
 @MainActor
 struct BackupService {
     let context: ModelContext
-    let store = DocumentStore()
+    let store: DocumentStore
+
+    init(context: ModelContext, store: DocumentStore = DocumentStore()) {
+        self.context = context
+        self.store = store
+    }
 
     private static let iso: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()

@@ -251,7 +251,7 @@ extension ArchiveRepository {
             }
         }
         for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
-            DocumentStore().delete(storedFileName: stored)
+            store.delete(storedFileName: stored)
         }
     }
 }

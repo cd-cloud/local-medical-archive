@@ -293,10 +293,12 @@ enum ZipArchive {
                 throw ZipArchiveError.invalidArchive
             }
             let payloadStart = lp + 30 + Int(localNameLen) + Int(localExtraLen)
-            guard payloadStart <= data.count, entry.compSize <= data.count - payloadStart else {
+            let payloadEnd = payloadStart + entry.compSize
+            guard payloadStart <= data.count, payloadEnd <= data.count else {
                 throw ZipArchiveError.invalidArchive
             }
-            let compressedSlice = Data(data[payloadStart..<(payloadStart + entry.compSize)])
+            // Stored(0) 直接复用原缓冲切片，避免大备份解密时整包二次拷贝导致峰值内存翻倍
+            let compressedSlice = data[payloadStart..<payloadEnd]
             let payload: Data
             if entry.method == 0 {
                 payload = compressedSlice

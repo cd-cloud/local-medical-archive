@@ -33,10 +33,11 @@ struct OrganizeDraft: Sendable {
 @MainActor
 struct ArchiveRepository {
     let context: ModelContext
-    let store = DocumentStore()
+    let store: DocumentStore
 
-    init(context: ModelContext) {
+    init(context: ModelContext, store: DocumentStore = DocumentStore()) {
         self.context = context
+        self.store = store
     }
 
     func observations(forDocumentID id: UUID) throws -> [ObservationRecord] {

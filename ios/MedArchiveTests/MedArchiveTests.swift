@@ -335,7 +335,8 @@ struct ArchiveRepositoryTests {
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])
-        let repo = ArchiveRepository(context: container.mainContext)
+        let storeDir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-repo-\(UUID().uuidString)", isDirectory: true)
+        let repo = ArchiveRepository(context: container.mainContext, store: DocumentStore(originalsDirectory: storeDir))
         try repo.ensureSeedIndicators()
         return (container, repo)
     }
@@ -428,7 +429,7 @@ struct ArchiveRepositoryTests {
         #expect(pending != nil && pending?.isReady == true)
         #expect(archived.map { repo.isReviewComplete($0) } == true)
         #expect(pending.map { repo.isReviewComplete($0) } == false)
-        let store = DocumentStore()
+        let store = repo.store
         #expect(archived.flatMap { store.data(for: $0.storedFileName) } != nil)
         #expect(pending.flatMap { store.data(for: $0.storedFileName) } != nil)
 
@@ -1139,7 +1140,8 @@ struct UXWalkthroughRegressionTests {
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])
-        return (container, ArchiveRepository(context: container.mainContext))
+        let storeDir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-repo-\(UUID().uuidString)", isDirectory: true)
+        return (container, ArchiveRepository(context: container.mainContext, store: DocumentStore(originalsDirectory: storeDir)))
     }
 
     @MainActor
