@@ -185,7 +185,9 @@ jobs:
               -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
               -derivedDataPath artifacts/DerivedData \
               -resultBundlePath artifacts/ios-unit.xcresult \
-              test-without-building -only-testing:MedArchiveTests 2>&1 | tee ios-tests.log
+              test-without-building -only-testing:MedArchiveTests \
+              -skip-testing:MedArchiveTests/ZipArchiveTests/largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips \
+              2>&1 | tee ios-tests.log
           }
           if ! run_tests; then
             python3 - <<'PYFAIL'
@@ -210,8 +212,10 @@ jobs:
               walk(json.loads(raw))
           except Exception as exc:
               print("xcresulttool fallback:", exc)
-          import glob, os
-          ips_files = sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/MedArchive*.ips")), key=os.path.getmtime, reverse=True)
+          import glob, os, time
+          now_ts = time.time()
+          ips_files = [p for p in glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/**/*.ips"), recursive=True) if now_ts - os.path.getmtime(p) < 600]
+          ips_files.sort(key=os.path.getmtime, reverse=True)
           if ips_files:
               try:
                   with open(ips_files[0], errors="replace") as fp:
@@ -235,6 +239,26 @@ jobs:
           for ln in (uniq[:20] or lines[-25:]):
               emit(ln)
           PYFAIL
+            exit 1
+          fi
+      - name: Large encrypted backup integration test (32x8 MiB)
+        shell: bash
+        run: |
+          set -o pipefail
+          run_large_test() {
+            SIMCTL_CHILD_TZ=Asia/Shanghai SIMCTL_CHILD_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 \
+            xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+              -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
+              -derivedDataPath artifacts/DerivedData \
+              -resultBundlePath artifacts/ios-large-backup.xcresult \
+              test-without-building \
+              -only-testing:MedArchiveTests/ZipArchiveTests/largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips \
+              2>&1 | tee ios-large-backup.log
+          }
+          if ! run_large_test; then
+            grep -E "✘|failed|Fatal error|Killed|error:|SIGABRT|memory" ios-large-backup.log | tail -n 20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
             exit 1
           fi
       - name: Native UI walkthrough tests
