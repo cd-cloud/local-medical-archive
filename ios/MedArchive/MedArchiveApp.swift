@@ -49,6 +49,13 @@ struct MedArchiveApp: App {
         return 1.0
     }
 
+    /// 单元测试以 MedArchive.app 为 TEST_HOST 运行：使用内存容器并跳过完整 UI 场景，
+    /// 避免宿主磁盘库、锁屏窗口与后台恢复任务和并发单测互相干扰；XCUITest 独立启动 App 时不命中此分支。
+    static var isUnitTestHost: Bool {
+        NSClassFromString("XCTestCase") != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     private static func makeContainer() -> (ModelContainer, isFallback: Bool) {
         let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
         #if DEBUG
@@ -62,7 +69,7 @@ struct MedArchiveApp: App {
             }
             return (fallback, true)
         }
-        let inMemory = ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
+        let inMemory = isUnitTestHost || ProcessInfo.processInfo.arguments.contains("-InMemoryStore")
         #else
         let inMemory = false
         #endif
@@ -112,7 +119,16 @@ struct MedArchiveApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootTabView()
+            if Self.isUnitTestHost {
+                EmptyView()
+            } else {
+                appSceneContent
+            }
+        }
+    }
+
+    private var appSceneContent: some View {
+        RootTabView()
                 .modelContainer(container)
                 .environment(lockService)
                 .environment(appState)
@@ -186,7 +202,6 @@ struct MedArchiveApp: App {
                         .transition(.opacity)
                     }
                 }
-        }
     }
 
     /// 扫描页仅在系统相机权限弹窗（.notDetermined 触发的 .inactive）期间豁免遮罩；
