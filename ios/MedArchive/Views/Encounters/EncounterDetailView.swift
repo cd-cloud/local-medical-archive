@@ -35,10 +35,49 @@ struct EncounterDetailView: View {
     @State private var docToEdit: MedicalDocument?
     @State private var reviewSession: ReviewSession?
     @State private var kindBatchFilter: KindBatchFilter?
+    /// 页面停留期间冻结单据展示顺序：点类型标签改类型后徽标与顶部计数即时更新，但当前行不跳位，退出重进再按新分类归位
+    @State private var frozenOrderedDocIDs: [UUID] = []
 
     private struct KindBatchFilter: Identifiable {
         let kind: DocumentKind?
         var id: String { kind?.rawValue ?? "unclassified" }
+    }
+
+    private func syncFrozenDocOrder(with liveDocs: [MedicalDocument]) {
+        let liveByID = Dictionary(liveDocs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let liveIDs = Set(liveByID.keys)
+        var order = frozenOrderedDocIDs.filter { liveIDs.contains($0) }
+        let known = Set(order)
+        let newlyAdded = ArchiveSummary.documentGroups(liveDocs).sortedDocuments
+            .map(\.id)
+            .filter { !known.contains($0) }
+        order.append(contentsOf: newlyAdded)
+        if order != frozenOrderedDocIDs { frozenOrderedDocIDs = order }
+    }
+
+    /// 保持当前屏幕内行位置稳定，同时类别计数与分组归属按最新类型实时计算
+    private func stableDocumentGroups(for docs: [MedicalDocument]) -> ArchiveSummary.DocumentGroups {
+        let live = ArchiveSummary.documentGroups(docs)
+        let rank = Dictionary(uniqueKeysWithValues: frozenOrderedDocIDs.enumerated().map { ($0.element, $0.offset) })
+        let byCategory = Dictionary(grouping: docs) { $0.kind?.category ?? .other }
+        let orderedCategories = byCategory.keys.sorted { ca, cb in
+            let ra = (byCategory[ca] ?? []).compactMap { rank[$0.id] }.min() ?? Int.max
+            let rb = (byCategory[cb] ?? []).compactMap { rank[$0.id] }.min() ?? Int.max
+            if ra != rb { return ra < rb }
+            return ca.sortOrder < cb.sortOrder
+        }
+        let orderedDocs = orderedCategories.flatMap { cat in
+            (byCategory[cat] ?? []).sorted {
+                let la = rank[$0.id] ?? Int.max
+                let lb = rank[$1.id] ?? Int.max
+                return la != lb ? la < lb : $0.createdAt < $1.createdAt
+            }
+        }
+        return ArchiveSummary.DocumentGroups(
+            sortedDocuments: frozenOrderedDocIDs.isEmpty ? live.sortedDocuments : orderedDocs,
+            kindCounts: live.kindCounts,
+            categories: frozenOrderedDocIDs.isEmpty ? live.categories : orderedCategories
+        )
     }
 
     init(encounter: Encounter) {
@@ -215,7 +254,7 @@ struct EncounterDetailView: View {
                 }
             }
 
-            let docGroups = ArchiveSummary.documentGroups(encounter.documents)
+            let docGroups = stableDocumentGroups(for: encounter.documents)
             let sortedDocs = docGroups.sortedDocuments
             Section {
                 if sortedDocs.isEmpty {
@@ -426,6 +465,12 @@ struct EncounterDetailView: View {
         }
         .sheet(item: $docToEdit) { doc in
             DocumentReviewSheet(doc: doc)
+        }
+        .onAppear {
+            syncFrozenDocOrder(with: encounter.documents)
+        }
+        .onChange(of: encounter.documents.map(\.id)) { _, _ in
+            syncFrozenDocOrder(with: encounter.documents)
         }
         .sheet(item: $kindBatchFilter) { filter in
             let matched = encounter.documents

@@ -408,6 +408,17 @@ struct ArchitectureBaselineTests {
         #expect(med.dosage == "1片")
         #expect(med.frequency?.contains("每日1次") == true && med.frequency?.contains("口服") == true)
 
+        // 同一行印着「药品名称：... 规格：... 数量：...」时应在栏位前截断，不得吞并规格导致漏识
+        let inlineBox = """
+        药品名称：阿莫西林胶囊 规格：0.25g*24粒 数量：2盒
+        国药准字H19999999
+        【用法用量】口服，成人一次2粒，一日3次。
+        """
+        let inlineMed = try #require(parser.parse(text: inlineBox).first { $0.kind == .medication })
+        #expect(inlineMed.name == "阿莫西林胶囊")
+        #expect(inlineMed.dosage == "2粒")
+        #expect(inlineMed.frequency?.contains("每日3次") == true)
+
         // 连续截图重叠：同一指标出现两次，一条缺参考范围、一条有参考范围，只留一条且保留完整参考范围
         let overlapText = """
         某市第一医院 检验报告单
@@ -479,7 +490,7 @@ struct ArchitectureBaselineTests {
         let s2 = cropJPEG(full, y: 560, height: 800)
         let s3 = cropJPEG(full, y: 1000, height: 800)
         let stitched = ScreenshotStitcher.stitchSequentialImages([s1, s2, s3])
-        #expect(stitched.stitchedScreenshotCount == 2, "3 张连续重叠截图应拼成 1 张长报告")
+        #expect(stitched.mergedScreenshotCount == 3, "3 张连续重叠截图应拼成 1 张长报告，计合并 3 张")
         #expect(stitched.images.count == 1)
         let stitchedImg = try #require(UIImage(data: stitched.images[0]))
         // 不相关的两张竖图绝不能误拼
@@ -487,12 +498,44 @@ struct ArchitectureBaselineTests {
         let otherData = other.jpegData(compressionQuality: 0.92)!
         let unstitched = ScreenshotStitcher.stitchSequentialImages([s1, otherData])
         #expect(abs(Int(stitchedImg.size.height) - 1800) <= 24, "拼接后高度应还原完整长报告，实测 \(stitchedImg.size.height)")
-        #expect(unstitched.stitchedScreenshotCount == 0 && unstitched.images.count == 2)
+        #expect(unstitched.mergedScreenshotCount == 0 && unstitched.images.count == 2)
+
+        // 两组各自拼接（A1+A2、B1+B2）：总数应计 4 张而非 3 张
+        let t1 = cropJPEG(other, y: 0, height: 500)
+        let t2 = cropJPEG(other, y: 300, height: 500)
+        let twoGroups = ScreenshotStitcher.stitchSequentialImages([s1, s2, t1, t2])
+        #expect(twoGroups.mergedScreenshotCount == 4 && twoGroups.images.count == 2)
 
         // 原图预览必须降采样，防止连翻多张千万像素照片 OOM 闪退
         let huge = renderReport(seed: 7, width: 2400, height: 3600).jpegData(compressionQuality: 0.9)!
         let preview = try #require(DocumentPreview.decodePreviewImage(from: huge, maxPixelSize: 1600))
         #expect(max(preview.size.width, preview.size.height) <= 1600.5)
+
+        // 微信分享投递箱：3 张连续重叠截图自动拼为 1 份长报告并清理全部缓存文件
+        let c = try makeMemoryContainer()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        let m = FamilyMember(displayName: "本人")
+        ctx.insert(m)
+        try ctx.save()
+        UserDefaults.standard.set(m.id.uuidString, forKey: "lma_selected_member_id")
+        defer { UserDefaults.standard.removeObject(forKey: "lma_selected_member_id") }
+        let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("lma-inbox-stitch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: inbox) }
+        for (seq, data) in [s1, s2, s3].enumerated() {
+            let id = UUID().uuidString
+            let meta = SharedInboxItem(id: id, originalFileName: "分享照片.jpg", mimeType: "image/jpeg",
+                                       createdAt: "2026-12-13T10:00:00Z", seq: seq)
+            try JSONEncoder().encode(meta).write(to: inbox.appendingPathComponent("\(id).json"))
+            try data.write(to: inbox.appendingPathComponent("\(id).bin"))
+        }
+        let sharedDocs = SharedInboxService.drain(inboxDirectory: inbox, into: ctx)
+        #expect(sharedDocs.count == 1)
+        #expect(sharedDocs.first?.originalFileName == "拼接长报告.jpg")
+        #expect(SharedInboxService.lastStitchedScreenshotCount == 3)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: inbox.path).isEmpty)
+        try? repo.deleteMember(m)
     }
 
     @Test func reviewViewModelAccordionEditingAndErrorLocator() throws {

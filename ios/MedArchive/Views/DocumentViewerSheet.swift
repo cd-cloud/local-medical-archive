@@ -432,7 +432,7 @@ private struct DocumentOriginalPage: View {
         Task { @MainActor in
             let next = await Task.detached(priority: .userInitiated) { () -> UIImage? in
                 if let base { return base.rotatedClockwise90() }
-                return UIImage(data: data)?.rotatedClockwise90()
+                return DocumentPreview.decodePreviewImage(from: data, maxPixelSize: 2200)?.rotatedClockwise90()
             }.value
             if let next {
                 withAnimation(.easeInOut(duration: 0.2)) { rotatedImage = next }

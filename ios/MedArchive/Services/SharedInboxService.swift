@@ -26,6 +26,14 @@ enum SharedInboxService {
     static var lastFailureCount: Int = 0
     /// 元数据损坏或原件缺失、已直接清理且无法重试的数量
     static var lastDiscardedCount: Int = 0
+    /// 本次投递箱中因上下重叠被自动拼为长报告的截图总张数
+    static var lastStitchedScreenshotCount: Int = 0
+
+    private struct PendingFile {
+        let metaURL: URL
+        let binURL: URL
+        let item: SharedInboxItem
+    }
 
     @discardableResult
     static func drain(inboxDirectory: URL?, into context: ModelContext,
@@ -34,6 +42,7 @@ enum SharedInboxService {
         lastDuplicateCount = 0
         lastFailureCount = 0
         lastDiscardedCount = 0
+        lastStitchedScreenshotCount = 0
         guard let dir = inboxDirectory else { return [] }
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
@@ -64,36 +73,100 @@ enum SharedInboxService {
             return lhs.item.id < rhs.item.id
         }
 
-        var imported: [MedicalDocument] = []
+        var pending: [PendingFile] = []
         for (metaURL, item) in validItems {
             let binURL = dir.appendingPathComponent("\(item.id).bin")
-            guard let payload = try? Data(contentsOf: binURL) else {
+            guard fm.fileExists(atPath: binURL.path) else {
                 // .json 后于 .bin 写入，若有效 .json 缺少对应 .bin 说明原件已丢失，重试无意义，清理孤立元数据
                 try? fm.removeItem(at: metaURL)
                 lastDiscardedCount += 1
                 continue
             }
+            pending.append(PendingFile(metaURL: metaURL, binURL: binURL, item: item))
+        }
+
+        var imported: [MedicalDocument] = []
+        func removePair(_ file: PendingFile) {
+            // 先删 .json 再删 .bin：若中途被系统终止，最多留下无元数据的孤儿 .bin，不会误判为待重试失败
+            try? fm.removeItem(at: file.metaURL)
+            try? fm.removeItem(at: file.binURL)
+        }
+        func ingestSingle(_ file: PendingFile) {
+            guard let payload = try? Data(contentsOf: file.binURL) else {
+                removePair(file)
+                lastDiscardedCount += 1
+                return
+            }
             let guardState = ContextChangeGuard(context)
             do {
                 let doc: MedicalDocument
                 if let ingest {
-                    doc = try ingest(payload, item.originalFileName, item.mimeType, defaultMember)
+                    doc = try ingest(payload, file.item.originalFileName, file.item.mimeType, defaultMember)
                 } else {
-                    doc = try repo.ingest(data: payload, originalFileName: item.originalFileName,
-                                          mimeType: item.mimeType, member: defaultMember)
+                    doc = try repo.ingest(data: payload, originalFileName: file.item.originalFileName,
+                                          mimeType: file.item.mimeType, member: defaultMember)
                 }
                 imported.append(doc)
             } catch RepositoryError.duplicateDocument {
                 lastDuplicateCount += 1
             } catch {
-                // Retain both files for the next foreground retry. Never acknowledge a failed write.
                 guardState.undo(on: context)
                 lastFailureCount += 1
-                continue
+                return
             }
-            // 先删 .json 再删 .bin：若中途被系统终止，最多留下无元数据的孤儿 .bin，不会误判为待重试失败
-            try? fm.removeItem(at: metaURL)
-            try? fm.removeItem(at: binURL)
+            removePair(file)
+        }
+
+        var idx = 0
+        while idx < pending.count {
+            // 微信/相册连续分享的上下重叠截图：与 App 内选图一致，自动拼为长报告后再入库
+            if ingest == nil, pending[idx].item.mimeType.hasPrefix("image/") {
+                var runEnd = idx + 1
+                while runEnd < pending.count, pending[runEnd].item.mimeType.hasPrefix("image/") {
+                    runEnd += 1
+                }
+                if runEnd - idx >= 2 {
+                    let run = Array(pending[idx..<runEnd])
+                    let payloads = run.compactMap { try? Data(contentsOf: $0.binURL) }
+                    if payloads.count == run.count {
+                        let stitched = autoreleasepool {
+                            ScreenshotStitcher.stitchSequentialImages(payloads)
+                        }
+                        if stitched.didStitch {
+                            let guardState = ContextChangeGuard(context)
+                            var createdDocs: [MedicalDocument] = []
+                            var writeFailed = false
+                            for (k, data) in stitched.images.enumerated() {
+                                let name = stitched.images.count == 1 ? "拼接长报告.jpg" : "拼接长报告-\(k + 1).jpg"
+                                do {
+                                    let doc = try repo.ingest(data: data, originalFileName: name, mimeType: "image/jpeg", member: defaultMember)
+                                    createdDocs.append(doc)
+                                } catch RepositoryError.duplicateDocument {
+                                    lastDuplicateCount += 1
+                                } catch {
+                                    writeFailed = true
+                                    break
+                                }
+                            }
+                            if writeFailed {
+                                guardState.undo(on: context)
+                                lastFailureCount += 1
+                            } else {
+                                imported.append(contentsOf: createdDocs)
+                                lastStitchedScreenshotCount += stitched.mergedScreenshotCount
+                                for f in run { removePair(f) }
+                            }
+                            idx = runEnd
+                            continue
+                        }
+                    }
+                }
+                for k in idx..<runEnd { ingestSingle(pending[k]) }
+                idx = runEnd
+            } else {
+                ingestSingle(pending[idx])
+                idx += 1
+            }
         }
         // 清理超过 24 小时且无对应 .json 的孤儿 .bin（扩展被终止或上次清理中断的残留）
         let cutoff = Date().addingTimeInterval(-86400)

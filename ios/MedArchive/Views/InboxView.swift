@@ -134,35 +134,39 @@ struct InboxView: View {
     }
 
     private func inboxCard(_ doc: MedicalDocument, reviewed: Bool, groupDate: String) -> some View {
-        HStack(spacing: 10) {
-            Button {
-                // 未核对单据无论点卡片还是点「去核对」，确认后都进入内嵌归档流程；已核对单据仅复查
-                reviewSession = ReviewSession(docs: [doc], isBatchImport: !reviewed)
-            } label: {
-                HStack(spacing: 12) {
-                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                        .frame(width: 42, height: 54)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(displayTitle(for: doc, groupDate: groupDate))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.ink)
-                            .lineLimit(1)
-                        Text(reviewed ? "已核对" : (doc.recognitionError != nil ? "识别未完成，点此处理" : (doc.isReady ? "待核对" : "识别中…")))
-                            .font(.caption)
-                            .foregroundStyle(reviewed ? .green : .orange)
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Button {
+                    // 未核对单据无论点卡片还是点「去核对」，确认后都进入内嵌归档流程；已核对单据仅复查
+                    reviewSession = ReviewSession(docs: [doc], isBatchImport: !reviewed)
+                } label: {
+                    HStack(spacing: 12) {
+                        DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                            .frame(width: 42, height: 46)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(displayTitle(for: doc, groupDate: groupDate))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(AppTheme.ink)
+                                .lineLimit(1)
+                            Text(reviewed ? "已核对" : (doc.recognitionError != nil ? "识别未完成，点此处理" : (doc.isReady ? "待核对" : "识别中…")))
+                                .font(.caption)
+                                .foregroundStyle(reviewed ? .green : .orange)
+                        }
+                        Spacer(minLength: 4)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            DocumentKindPickerBadge(
-                doc: doc,
-                tint: doc.kind == nil ? AppTheme.secondary : AppTheme.primary
-            )
+                DocumentKindPickerBadge(
+                    doc: doc,
+                    tint: doc.kind == nil ? AppTheme.secondary : AppTheme.primary
+                )
+                .padding(.leading, 54)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if !reviewed {
                 Button("去核对") {

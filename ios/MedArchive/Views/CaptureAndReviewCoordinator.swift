@@ -284,15 +284,15 @@ struct CaptureAndReviewModifier: ViewModifier {
             let stitchResult = await Task.detached(priority: .userInitiated) {
                 ScreenshotStitcher.stitchSequentialImages(rawPhotos)
             }.value
-            if stitchResult.stitchedScreenshotCount > 0 {
-                state.toastMessage = "已自动拼接 \(stitchResult.stitchedScreenshotCount + 1) 张重叠截图为长报告"
+            if stitchResult.didStitch {
+                state.toastMessage = "已自动拼接 \(stitchResult.mergedScreenshotCount) 张重叠截图为长报告"
             }
             var batch: [MedicalDocument] = []
             for (idx, raw) in stitchResult.images.enumerated() {
                 let data = await Task.detached(priority: .userInitiated) {
                     OCRService.normalizePhotoToJPEG(raw) ?? raw
                 }.value
-                let name = stitchResult.images.count == 1 && stitchResult.stitchedScreenshotCount > 0
+                let name = stitchResult.images.count == 1 && stitchResult.didStitch
                     ? "拼接长报告.jpg" : "相册照片-\(idx + 1).jpg"
                 DocumentIngestService.importAndRecognize(
                     data: data, name: name, mime: "image/jpeg",
@@ -357,18 +357,18 @@ struct CaptureAndReviewModifier: ViewModifier {
                     var images: [LoadedImportFile] = []
                     for (idx, raw) in stitched.images.enumerated() {
                         let fallbackName = rawImages.count == stitched.images.count ? rawImages[idx].name : "拼接长报告-\(idx + 1).jpg"
-                        let name = stitched.stitchedScreenshotCount > 0 && stitched.images.count == 1 ? "拼接长报告.jpg" : fallbackName
+                        let name = stitched.didStitch && stitched.images.count == 1 ? "拼接长报告.jpg" : fallbackName
                         let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
                         images.append(LoadedImportFile(name: name, mime: "image/jpeg", data: jpeg))
                     }
-                    return (pdfs + images, stitched.stitchedScreenshotCount)
+                    return (pdfs + images, stitched.mergedScreenshotCount)
                 }.value
                 guard !loaded.isEmpty else {
                     state.toastMessage = "未能读取文件内容；若文件在 iCloud 云盘中，请先在「文件」App 下载到本机后重试"
                     return
                 }
                 if stitchedCount > 0 {
-                    state.toastMessage = "已自动拼接 \(stitchedCount + 1) 张重叠截图为长报告"
+                    state.toastMessage = "已自动拼接 \(stitchedCount) 张重叠截图为长报告"
                 } else if loaded.count < urls.count {
                     state.toastMessage = "有 \(urls.count - loaded.count) 份文件未能读取（可检查是否已下载到本机），其余正在识别"
                 }

@@ -11,7 +11,9 @@ enum ScreenshotStitcher {
 
     struct StitchOutput: Sendable {
         let images: [Data]
-        let stitchedScreenshotCount: Int
+        /// 被合并进长图的原始截图总张数（如 3 张拼成 1 张则为 3；两组各 2 张则为 4）
+        let mergedScreenshotCount: Int
+        var didStitch: Bool { mergedScreenshotCount > 0 }
     }
 
     private struct DecodedImage {
@@ -28,42 +30,50 @@ enum ScreenshotStitcher {
     }
 
     nonisolated static func stitchSequentialImages(_ inputs: [Data], jpegQuality: CGFloat = 0.9) -> StitchOutput {
-        guard inputs.count > 1 else { return StitchOutput(images: inputs, stitchedScreenshotCount: 0) }
+        guard inputs.count > 1 else { return StitchOutput(images: inputs, mergedScreenshotCount: 0) }
 
         var result: [Data] = []
         var currentData: Data? = nil
         var currentDecoded: DecodedImage? = nil
         var currentThumb: GrayThumb? = nil
-        var stitchedCount = 0
+        var currentGroupCount = 0
+        var mergedTotal = 0
 
         for raw in inputs {
-            guard let nextDecoded = decodeOriented(raw, maxDimension: maxStitchedHeight),
-                  let nextThumb = makeGrayThumb(nextDecoded.cgImage, targetWidth: 160) else {
-                if let currentData { result.append(currentData) }
-                currentData = raw
-                currentDecoded = decodeOriented(raw, maxDimension: maxStitchedHeight)
-                currentThumb = currentDecoded.flatMap { makeGrayThumb($0.cgImage, targetWidth: 160) }
-                continue
-            }
+            autoreleasepool {
+                guard let nextDecoded = decodeOriented(raw, maxDimension: maxStitchedHeight),
+                      let nextThumb = makeGrayThumb(nextDecoded.cgImage, targetWidth: 160) else {
+                    if let currentData { result.append(currentData) }
+                    currentData = raw
+                    currentDecoded = decodeOriented(raw, maxDimension: maxStitchedHeight)
+                    currentThumb = currentDecoded.flatMap { makeGrayThumb($0.cgImage, targetWidth: 160) }
+                    currentGroupCount = 1
+                    return
+                }
 
-            if currentData != nil, let curDec = currentDecoded, let curThumb = currentThumb,
-               isStitchablePair(curDec, curThumb, nextDecoded, nextThumb),
-               let overlapPx = findFullResolutionOverlap(curDec, curThumb, nextDecoded, nextThumb),
-               curDec.height + nextDecoded.height - overlapPx <= maxStitchedHeight,
-               let merged = renderStitched(top: curDec.cgImage, bottom: nextDecoded.cgImage, overlapPx: overlapPx, quality: jpegQuality) {
-                currentData = merged
-                currentDecoded = decodeOriented(merged, maxDimension: maxStitchedHeight)
-                currentThumb = currentDecoded.flatMap { makeGrayThumb($0.cgImage, targetWidth: 160) }
-                stitchedCount += 1
-            } else {
-                if let curData = currentData { result.append(curData) }
-                currentData = raw
-                currentDecoded = nextDecoded
-                currentThumb = nextThumb
+                if currentData != nil, let curDec = currentDecoded, let curThumb = currentThumb,
+                   isStitchablePair(curDec, curThumb, nextDecoded, nextThumb),
+                   let overlapPx = findFullResolutionOverlap(curDec, curThumb, nextDecoded, nextThumb),
+                   curDec.height + nextDecoded.height - overlapPx <= maxStitchedHeight,
+                   let rendered = renderStitched(top: curDec.cgImage, bottom: nextDecoded.cgImage, overlapPx: overlapPx, quality: jpegQuality) {
+                    // 直接复用绘制好的位图生成下一轮灰度缩略图，不再把输出 JPEG 二次解码，降低长截图连拼内存峰值
+                    let stitchedCG = rendered.image
+                    currentData = rendered.data
+                    currentDecoded = DecodedImage(cgImage: stitchedCG, width: stitchedCG.width, height: stitchedCG.height)
+                    currentThumb = makeGrayThumb(stitchedCG, targetWidth: 160)
+                    currentGroupCount += 1
+                    mergedTotal = max(mergedTotal, 0) + 1 + (currentGroupCount == 2 ? 1 : 0)
+                } else {
+                    if let curData = currentData { result.append(curData) }
+                    currentData = raw
+                    currentDecoded = nextDecoded
+                    currentThumb = nextThumb
+                    currentGroupCount = 1
+                }
             }
         }
         if let currentData { result.append(currentData) }
-        return StitchOutput(images: result, stitchedScreenshotCount: stitchedCount)
+        return StitchOutput(images: result, mergedScreenshotCount: mergedTotal)
     }
 
     private nonisolated static func isStitchablePair(
@@ -238,7 +248,7 @@ enum ScreenshotStitcher {
 
     private nonisolated static func renderStitched(
         top: CGImage, bottom: CGImage, overlapPx: Int, quality: CGFloat
-    ) -> Data? {
+    ) -> (data: Data, image: CGImage)? {
         autoreleasepool {
             let width = min(top.width, bottom.width)
             let bottomKeep = bottom.height - overlapPx
@@ -259,8 +269,9 @@ enum ScreenshotStitcher {
                 ctx.draw(croppedBottom, in: CGRect(x: 0, y: 0, width: width, height: bottomKeep))
             }
             ctx.draw(top, in: CGRect(x: 0, y: bottomKeep, width: width, height: top.height))
-            guard let output = ctx.makeImage() else { return nil }
-            return UIImage(cgImage: output).jpegData(compressionQuality: quality)
+            guard let output = ctx.makeImage(),
+                  let data = UIImage(cgImage: output).jpegData(compressionQuality: quality) else { return nil }
+            return (data, output)
         }
     }
 }

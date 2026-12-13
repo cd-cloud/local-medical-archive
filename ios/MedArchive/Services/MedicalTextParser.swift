@@ -159,7 +159,7 @@ struct MedicalTextParser: Sendable {
     ]
     private static let drugBoxMarkerRegex = rx(#"国药准字|OTC|非处方药|处方药|【药品名称】|药品通用名称|【用法用量】|【规格】|【成份】|【适应症】|批准文号"#)
     private static let drugBoxSpecLabelRegex = rx(#"(?:【?规格】?|【?包装规格】?)[:：]?\s*([0-9.]+\s*(?:mg|g|μg|ug|ml|mL|IU|U|万单位|单位|%)(?:\s*[×x*\/]\s*[^\s，,；;]{1,14}){0,2})"#, caseInsensitive: true)
-    private static let drugBoxNameLabelRegex = rx(#"(?:【?药品名称】?|【?通用名称】?|通用名|商品名)[:：]?\s*([^\n【】]{2,40})"#)
+    private static let drugBoxNameLabelRegex = rx(#"(?:【?药品名称】?|【?通用名称】?|通用名|商品名)[:：]?\s*([^\n【】]{2,40}?)(?=\s*(?:【?(?:规格|包装规格|包装|成份|性状|适应症|用法用量|用法|用量|数量|生产企业|批准文号|国药准字)】?[:：]|$))"#)
     private static let guidanceTitleRegex = rx(#"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单"#)
 
     private static let drugFeeRegex = rx(

@@ -167,9 +167,13 @@ struct DocumentReviewSheet: View {
                     .appListBackground()
                     .onChange(of: vm.editingCandidateID) { _, targetID in
                         guard let targetID else { return }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                            withAnimation(.easeOut(duration: 0.2)) {
-                                proxy.scrollTo(targetID, anchor: .top)
+                        // 慢机型展开「正常指标折叠区」时排版可能超过 0.12s，做两次幂等滚动兜底
+                        for delay in [0.12, 0.35] {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                guard vm.editingCandidateID == targetID else { return }
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    proxy.scrollTo(targetID, anchor: .top)
+                                }
                             }
                         }
                     }
