@@ -3,6 +3,7 @@ import SwiftData
 import Testing
 @testable import MedArchive
 
+@Suite(.serialized)
 struct ZipArchiveTests {
     @Test func zipRoundTripAndCorruptionDetection() throws {
         let entries = [
@@ -91,28 +92,31 @@ struct ZipArchiveTests {
     }
 
     @Test func largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips() throws {
-        var rng = SystemRandomNumberGenerator()
-        let chunk = Data((0..<(8 * 1024 * 1024)).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
-        var originals: [String: Data] = [:]
-        var expectedSHA: [String: String] = [:]
-        for idx in 0..<32 {
-            let name = "originals/report-\(idx).jpg"
-            originals[name] = chunk
-            expectedSHA[name] = DocumentStore().sha256(of: chunk)
-        }
-        let payload = Data("{\"format\":\"lma-portable-v1\"}".utf8)
-        let manifest = BackupManifest(
-            format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.60",
-            encrypted: true, documentsCount: 32
-        )
-        let archive = try BackupArchiveCodec.encode(payload: payload, originals: originals, password: "pw-large-32", manifest: manifest)
-        #expect(archive.count > 256 * 1024 * 1024)
-        #expect(BackupArchiveCodec.needsPassword(archive), "大型 v2 加密包必须仍被识别为需要密码")
-        let opened = try BackupArchiveCodec.decode(archive, password: "pw-large-32")
-        #expect(opened.payload == payload)
-        for (name, sha) in expectedSHA {
-            let restored = try #require(opened.files[name])
-            #expect(DocumentStore().sha256(of: restored) == sha, "\(name) SHA-256 必须一致")
+        try autoreleasepool {
+            var rng = SystemRandomNumberGenerator()
+            let chunk = Data((0..<(8 * 1024 * 1024)).map { _ in UInt8.random(in: .min ... .max, using: &rng) })
+            var originals: [String: Data] = [:]
+            var expectedSHA: [String: String] = [:]
+            for idx in 0..<32 {
+                let name = "originals/report-\(idx).jpg"
+                originals[name] = chunk
+                expectedSHA[name] = DocumentStore().sha256(of: chunk)
+            }
+            let payload = Data("{\"format\":\"lma-portable-v1\"}".utf8)
+            let manifest = BackupManifest(
+                format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.60",
+                encrypted: true, documentsCount: 32
+            )
+            let archive = try BackupArchiveCodec.encode(payload: payload, originals: originals, password: "pw-large-32", manifest: manifest)
+            originals.removeAll(keepingCapacity: false)
+            #expect(archive.count > 256 * 1024 * 1024)
+            #expect(BackupArchiveCodec.needsPassword(archive), "大型 v2 加密包必须仍被识别为需要密码")
+            let opened = try BackupArchiveCodec.decode(archive, password: "pw-large-32")
+            #expect(opened.payload == payload)
+            for (name, sha) in expectedSHA {
+                let restored = try #require(opened.files[name])
+                #expect(DocumentStore().sha256(of: restored) == sha, "\(name) SHA-256 必须一致")
+            }
         }
     }
 

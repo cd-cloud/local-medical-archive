@@ -510,26 +510,11 @@ struct BackupService {
                 isVersionConflict = true
                 warnings.append("单据《\(dto.title)》检测到版本冲突（同一单据 ID 内容摘要不同），已保留本地原件并另存新版，请核对")
             }
-            func linkExisting(_ existing: MedicalDocument) {
-                let targetMember = dto.memberId.flatMap { memberMap[uuid($0)] }
-                // 单一原件库按成员隔离：已有单据属于另一位成员时不错挂（版本冲突已在调用前拦截）
-                if let owner = existing.member, let targetMember, owner.id != targetMember.id {
-                    return
-                }
-                if existing.member == nil, let targetMember {
-                    existing.member = targetMember
-                }
-                if existing.encounter == nil, let eid = dto.encounterId,
-                   let enc = encMap[uuid(eid)], enc.member?.id == existing.member?.id {
-                    existing.encounter = enc
-                }
-                docMap[id] = existing
-            }
             if !dto.sha256.isEmpty, let sameHash = docByHash[dto.sha256] {
                 if let owner = sameHash.member, let target = dto.memberId.flatMap({ memberMap[uuid($0)] }), owner.id != target.id, isVersionConflict {
                     throw BackupError.crossMemberReference
                 }
-                linkExisting(sameHash)
+                Self.linkExistingDocument(sameHash, dto: dto, id: id, memberMap: memberMap, encMap: encMap, docMap: &docMap)
                 continue
             }
             let (fileKey, fileData) = try Self.resolveOriginal(archiveFile: dto.archiveFile, in: files)
@@ -538,7 +523,7 @@ struct BackupService {
                 if let owner = sameHash.member, let target = dto.memberId.flatMap({ memberMap[uuid($0)] }), owner.id != target.id, isVersionConflict {
                     throw BackupError.crossMemberReference
                 }
-                linkExisting(sameHash)
+                Self.linkExistingDocument(sameHash, dto: dto, id: id, memberMap: memberMap, encMap: encMap, docMap: &docMap)
                 continue
             }
             let archiveExt = (fileKey as NSString).pathExtension
@@ -721,6 +706,25 @@ struct BackupService {
         try context.save()
         completed = true
         return BackupImportReport(importedCount: imported, warnings: warnings)
+    }
+
+    private static func linkExistingDocument(
+        _ existing: MedicalDocument, dto: PortableBackup.DocumentDTO, id: UUID,
+        memberMap: [UUID: FamilyMember], encMap: [UUID: Encounter], docMap: inout [UUID: MedicalDocument]
+    ) {
+        let targetMember = dto.memberId.flatMap { memberMap[deterministicUUID(for: $0)] }
+        // 单一原件库按成员隔离：已有单据属于另一位成员时不错挂（版本冲突已在调用前拦截）
+        if let owner = existing.member, let targetMember, owner.id != targetMember.id {
+            return
+        }
+        if existing.member == nil, let targetMember {
+            existing.member = targetMember
+        }
+        if existing.encounter == nil, let eid = dto.encounterId,
+           let enc = encMap[deterministicUUID(for: eid)], enc.member?.id == existing.member?.id {
+            existing.encounter = enc
+        }
+        docMap[id] = existing
     }
 
     /// 标准 UUID 直接解析；桌面端或旧版非 UUID 字符串 ID 映射为确定性 v5 UUID，保证主外键一致且重复导入幂等。

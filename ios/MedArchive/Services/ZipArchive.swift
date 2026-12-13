@@ -112,7 +112,9 @@ enum ZipArchive {
             total += entryOverhead + entry.data.count
         }
         var out = Data()
+        out.reserveCapacity(total)
         var central = Data()
+        central.reserveCapacity(entries.count * 64)
         var count: UInt16 = 0
 
         for entry in entries {

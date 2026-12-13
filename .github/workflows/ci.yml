@@ -208,7 +208,8 @@ jobs:
           with open("ios-tests.log", errors="replace") as fp:
               lines = fp.readlines()
           hits = [ln.strip() for ln in lines if any(k in ln for k in ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:"))]
-          for ln in (hits[-15:] or lines[-25:]):
+          uniq = list(dict.fromkeys(hits))
+          for ln in (uniq[:20] or lines[-25:]):
               emit(ln)
           PYFAIL
             exit 1
@@ -246,7 +247,8 @@ jobs:
           with open("ios-ui-tests.log", errors="replace") as fp:
               lines = fp.readlines()
           hits = [ln.strip() for ln in lines if any(k in ln for k in ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:"))]
-          for ln in (hits[-15:] or lines[-25:]):
+          uniq = list(dict.fromkeys(hits))
+          for ln in (uniq[:20] or lines[-25:]):
               emit(ln)
           PYFAIL
             exit 1
