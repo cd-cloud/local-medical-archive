@@ -32,12 +32,16 @@ class ShareInboxActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             val members = withContext(Dispatchers.IO) { AppDatabase.get(this@ShareInboxActivity).memberDao().all() }
-            val member = members.firstOrNull { it.id == app.lockManager.selectedMemberId } ?: members.firstOrNull()
+            // R1：绝不把真实单据存进演示成员（退出演示时会被清理）；只在已明确选定或仅有唯一正式成员时直接归档
+            val realMembers = members.filter { !it.isDemo }
+            val member = realMembers.firstOrNull { it.id == app.lockManager.selectedMemberId } ?: realMembers.singleOrNull()
 
             if (member == null) {
                 val staged = withContext(Dispatchers.IO) { stagePendingUris(uris) }
                 if (staged > 0) {
-                    Toast.makeText(this@ShareInboxActivity, "已接收 $staged 份单据，建立档案后自动导入", Toast.LENGTH_LONG).show()
+                    val hint = if (realMembers.isEmpty()) "已接收 $staged 份单据，建立档案后自动导入"
+                    else "已接收 $staged 份单据，请选择要保存到的家人档案"
+                    Toast.makeText(this@ShareInboxActivity, hint, Toast.LENGTH_LONG).show()
                     startActivity(
                         Intent(this@ShareInboxActivity, MainActivity::class.java)
                             .putExtra(MainActivity.EXTRA_IMPORT_PENDING_SHARE, true)

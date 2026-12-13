@@ -32,6 +32,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val toastMessage = MutableStateFlow<String?>(null)
     val reviewDocIds = MutableStateFlow<List<String>>(emptyList())
     val seedReady = MutableStateFlow(false)
+    val pendingShareNeedsMember = MutableStateFlow(false)
     private var drainedPendingShare = false
 
     val currentMember: StateFlow<MemberEntity?> = combine(members, selectedMemberId) { list, id ->
@@ -48,15 +49,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (list.isNotEmpty() && list.none { it.id == selectedMemberId.value }) {
                     selectMember(list.first().id)
                 }
-                val realMember = list.firstOrNull { !it.isDemo && it.id == selectedMemberId.value }
-                    ?: list.firstOrNull { !it.isDemo }
-                if (!drainedPendingShare && realMember != null) {
-                    drainedPendingShare = true
-                    drainPendingShareInto(realMember.id)
+                if (!drainedPendingShare && hasPendingShareFiles()) {
+                    val realMembers = list.filter { !it.isDemo }
+                    val target = realMembers.firstOrNull { it.id == selectedMemberId.value } ?: realMembers.singleOrNull()
+                    when {
+                        target != null -> {
+                            drainedPendingShare = true
+                            pendingShareNeedsMember.value = false
+                            drainPendingShareInto(target.id)
+                        }
+                        realMembers.size > 1 -> pendingShareNeedsMember.value = true
+                    }
                 }
             }
         }
         resumePendingRecognition()
+    }
+
+    fun hasPendingShareFiles(): Boolean = pendingShareDir(getApplication()).listFiles()?.isNotEmpty() == true
+
+    /** 多位正式成员且当前停留在演示档时，由用户明确选择分享单据归入哪位家人 */
+    fun resolvePendingShareTarget(memberId: String) {
+        val target = members.value.firstOrNull { it.id == memberId && !it.isDemo } ?: return
+        pendingShareNeedsMember.value = false
+        if (!drainedPendingShare) {
+            drainedPendingShare = true
+            drainPendingShareInto(target.id)
+        }
     }
 
     /** 进程重启后自动续跑中断的识别任务 */
@@ -73,27 +92,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 尚未建档时从微信分享暂存的单据：建好自己的档案后自动导入 */
+    /** 从微信分享暂存的单据：归入明确的正式成员；仅删除确认入库（或原件已存在）的暂存文件，读取失败的保留待重试 */
     private fun drainPendingShareInto(memberId: String) {
         val dir = pendingShareDir(getApplication())
         val files = dir.listFiles()?.sortedBy { it.name }.orEmpty()
         if (files.isEmpty()) return
         application.appScope.launch {
+            var failedCount = 0
             val prepared = withContext(Dispatchers.IO) {
                 val raw = files.mapNotNull { f ->
                     val mime = if (f.extension == "pdf") "application/pdf" else "image/jpeg"
                     val name = if (mime == "application/pdf") "分享报告.pdf" else "分享照片.jpg"
-                    DocumentPipeline.readStagedFileDownsampled(f, name, mime)
+                    val pf = DocumentPipeline.readStagedFileDownsampled(f, name, mime)
+                    if (pf == null) failedCount++
+                    pf
                 }
                 DocumentPipeline.stitchConsecutiveImages(raw)
             }
             val ids = ArrayList<String>()
             for (p in prepared) {
-                val doc = repo.ingestBytes(p.bytes, p.name, p.mime, memberId) ?: continue
-                ids.add(doc.id)
-                application.recognizeDocumentInBackground(doc.id, p.bytes, p.mime)
+                val saved = runCatching { repo.ingestBytes(p.bytes, p.name, p.mime, memberId) }
+                if (saved.isSuccess) {
+                    p.sourcePaths.forEach { File(it).delete() }
+                    saved.getOrNull()?.let { doc ->
+                        ids.add(doc.id)
+                        application.recognizeDocumentInBackground(doc.id, p.bytes, p.mime)
+                    }
+                } else {
+                    failedCount += p.sourcePaths.size.coerceAtLeast(1)
+                }
             }
-            dir.deleteRecursively()
+            if (dir.listFiles().isNullOrEmpty()) dir.deleteRecursively()
+            val msg = buildString {
+                if (ids.isNotEmpty()) append("已导入 ${ids.size} 份分享的单据")
+                if (failedCount > 0) {
+                    if (isNotEmpty()) append("；")
+                    append("有 $failedCount 份文件暂无法读取，已保留待重试")
+                }
+            }
+            if (msg.isNotEmpty()) toast(msg)
             if (ids.isNotEmpty()) enqueueReview(ids)
         }
     }
@@ -106,12 +143,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lockManager.selectedMemberId = id
     }
 
-    fun createMember(name: String, exitDemo: Boolean = false) {
+    fun createMember(name: String, exitDemo: Boolean = false, migrateDemoDocs: Boolean = true) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            val m = if (exitDemo) repo.clearDemoAndCreateOwn(name) else repo.createMember(name)
-            selectMember(m.id)
-            toast("已建立「${m.displayName}」的档案")
+            if (exitDemo) {
+                val (m, migrated) = repo.clearDemoAndCreateOwn(name, migrateDemoDocs)
+                selectMember(m.id)
+                val suffix = if (migrated > 0) "，演示中导入的 $migrated 份单据已保留到待整理" else ""
+                toast("已建立「${m.displayName}」的档案$suffix")
+            } else {
+                val m = repo.createMember(name)
+                selectMember(m.id)
+                toast("已建立「${m.displayName}」的档案")
+            }
         }
     }
 
@@ -252,8 +296,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val bytes = withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openInputStream(source)?.use { it.readBytes() }
                 } ?: error("无法读取备份文件")
-                val count = repo.importBackup(bytes, password)
-                toast("备份恢复完成，新增 $count 份单据")
+                val summary = repo.importBackup(bytes, password)
+                val msg = buildString {
+                    append("备份恢复完成，新增 ${summary.importedDocs} 份单据")
+                    if (summary.warnings.isNotEmpty()) {
+                        append("。注意：")
+                        append(summary.warnings.take(2).joinToString("；"))
+                        if (summary.warnings.size > 2) append(" 等 ${summary.warnings.size} 处版本差异")
+                    }
+                }
+                toast(msg)
             }.onFailure { toast(it.message ?: "备份恢复失败") }
         }
     }

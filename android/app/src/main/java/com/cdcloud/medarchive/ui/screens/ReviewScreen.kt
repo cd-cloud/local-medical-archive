@@ -291,6 +291,18 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (doc.ocrEngine == "mlkit_chinese_pdf_partial") {
+                        item(key = "partial_pdf_notice") {
+                            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                                Text(
+                                    "这份扫描 PDF 页数超过 100 页，目前只识别了前 100 页；后面的页面可点右上角「看原图」对照并手动补录。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        }
+                    }
                     if (showOriginal) {
                         item(key = "inline_original") {
                             Card(Modifier.fillMaxWidth()) {

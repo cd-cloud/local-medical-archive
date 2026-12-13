@@ -291,6 +291,35 @@ private fun RootHost(onNewIntentIds: List<String>) {
     if (reviewIds.isNotEmpty()) {
         ReviewDialog(vm = vm, docIds = reviewIds, onClose = { vm.dismissReview() })
     }
+
+    val pendingShareNeedsMember by vm.pendingShareNeedsMember.collectAsStateWithLifecycle()
+    if (pendingShareNeedsMember && reviewIds.isEmpty()) {
+        val realMembers = members.filter { !it.isDemo }
+        if (realMembers.isNotEmpty()) {
+            AlertDialog(
+                onDismissRequest = { vm.pendingShareNeedsMember.value = false },
+                title = { Text("保存到哪位家人的档案？") },
+                text = {
+                    Column {
+                        Text("你从其他应用分享了单据，请选择归属：", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(12.dp))
+                        realMembers.forEach { m ->
+                            TextButton(onClick = {
+                                vm.selectMember(m.id)
+                                vm.resolvePendingShareTarget(m.id)
+                            }, modifier = Modifier.fillMaxWidth()) {
+                                Text(m.displayName, modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { vm.pendingShareNeedsMember.value = false }) { Text("稍后再选") }
+                }
+            )
+        }
+    }
 }
 
 @Composable

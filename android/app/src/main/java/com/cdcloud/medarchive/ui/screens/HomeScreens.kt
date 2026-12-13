@@ -26,6 +26,7 @@ import com.cdcloud.medarchive.core.parser.ObservationAbnormality
 import com.cdcloud.medarchive.data.*
 import com.cdcloud.medarchive.ui.Brand
 import com.cdcloud.medarchive.ui.MainViewModel
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.abs
@@ -37,6 +38,10 @@ fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
     val members by vm.members.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
+    var exitDemoMode by remember { mutableStateOf(false) }
+    var migrateDemoDocs by remember { mutableStateOf(true) }
+    var demoDocsToMigrate by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
     Box {
         AssistChip(
             onClick = { expanded = true },
@@ -52,23 +57,53 @@ fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
             }
             HorizontalDivider()
             if (current?.isDemo == true) {
-                DropdownMenuItem(text = { Text("建我自己的档案（退出演示）") }, onClick = { expanded = false; showAdd = true })
+                DropdownMenuItem(text = { Text("建我自己的档案（退出演示）") }, onClick = {
+                    expanded = false
+                    exitDemoMode = true
+                    migrateDemoDocs = true
+                    scope.launch {
+                        demoDocsToMigrate = vm.repo.countRealDocsInDemo()
+                        if (demoDocsToMigrate == 0) showAdd = true
+                    }
+                })
             }
-            DropdownMenuItem(text = { Text("添加家庭成员") }, onClick = { expanded = false; showAdd = true })
+            DropdownMenuItem(text = { Text("添加家庭成员") }, onClick = {
+                expanded = false
+                exitDemoMode = false
+                migrateDemoDocs = true
+                showAdd = true
+            })
         }
+    }
+    if (exitDemoMode && !showAdd && demoDocsToMigrate > 0) {
+        AlertDialog(
+            onDismissRequest = { exitDemoMode = false; demoDocsToMigrate = 0 },
+            title = { Text("保留已导入的单据？") },
+            text = { Text("演示档案中有 $demoDocsToMigrate 份你导入的真实单据。退出演示时可一并迁入你的新档案（放在待整理中）。") },
+            confirmButton = {
+                TextButton(onClick = { migrateDemoDocs = true; demoDocsToMigrate = 0; showAdd = true }) { Text("保留并迁出") }
+            },
+            dismissButton = {
+                TextButton(onClick = { migrateDemoDocs = false; demoDocsToMigrate = 0; showAdd = true }) { Text("不保留") }
+            }
+        )
     }
     if (showAdd) {
         var name by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showAdd = false },
-            title = { Text("添加家庭成员") },
+            title = { Text(if (exitDemoMode) "建立我的档案" else "添加家庭成员") },
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("称呼（如 爸爸、女儿）") }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = {
-                    if (name.isNotBlank()) { vm.createMember(name, exitDemo = current?.isDemo == true); showAdd = false }
+                    if (name.isNotBlank()) {
+                        vm.createMember(name, exitDemo = exitDemoMode, migrateDemoDocs = migrateDemoDocs)
+                        showAdd = false
+                        exitDemoMode = false
+                    }
                 }) { Text("保存") }
             },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { showAdd = false; exitDemoMode = false }) { Text("取消") } }
         )
     }
 }

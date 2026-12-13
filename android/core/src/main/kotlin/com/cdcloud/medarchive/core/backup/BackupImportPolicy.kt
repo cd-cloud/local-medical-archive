@@ -1,13 +1,140 @@
 package com.cdcloud.medarchive.core.backup
 
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+
 /**
- * 备份恢复时的归属冲突与补全策略：
- * - 跨成员的同哈希原件：中止导入，绝不串档；
- * - 同一成员「一边已归入看病、一边还在待整理」：保留本机已归档状态，或在本地未归档时补全关联，绝不误判为冲突而整包中止；
- * - 指标、用药、费用引用的看病/单据必须属于同一成员，否则中止回滚。
+ * 备份恢复时的成员配对、内容指纹、同 ID 异版本与归属一致性策略（与 iOS BackupService、备份格式规范第 4 节对齐）。
  */
 object BackupImportPolicy {
     enum class ExistingDocAction { REUSE_AS_IS, CLAIM_MEMBER, LINK_ENCOUNTER, CLAIM_AND_LINK }
+    enum class SameIdDocResolution { REUSE_EXISTING, SAVE_AS_NEW_VERSION }
+
+    data class LocalMemberInfo(
+        val id: String,
+        val displayName: String,
+        val birthYear: Int?,
+        val sharedHashes: Set<String>
+    )
+
+    data class BackupMemberInfo(
+        val rawId: String,
+        val stableId: String,
+        val displayName: String,
+        val birthYear: Int?,
+        val sharedHashes: Set<String>
+    )
+
+    /**
+     * 两轮 1:1 成员配对（结果不受备份数组顺序影响）：
+     * 第一轮先为包内所有稳定 UUID 精确命中的本地成员占位；
+     * 第二轮仅对未配对的导入前本地成员，在「去空格忽略大小写同名 + 出生年不冲突 + 共享至少一份相同 SHA-256 原件」时配对一次；
+     * 其余成员一律保留独立 ID（同包内同名成员绝不互并）。
+     */
+    fun pairMembersOneToOne(
+        initialLocalMembers: List<LocalMemberInfo>,
+        backupMembers: List<BackupMemberInfo>
+    ): Map<String, String> {
+        val result = HashMap<String, String>()
+        val pairedLocalIds = HashSet<String>()
+        for (bm in backupMembers) {
+            val exact = initialLocalMembers.firstOrNull { it.id == bm.stableId }
+            if (exact != null && pairedLocalIds.add(exact.id)) {
+                result[bm.rawId] = exact.id
+            }
+        }
+        for (bm in backupMembers) {
+            if (result.containsKey(bm.rawId)) continue
+            val nameKey = normalizeName(bm.displayName)
+            val hashes = bm.sharedHashes.filter { it.isNotEmpty() }.toSet()
+            if (nameKey.isNotEmpty() && hashes.isNotEmpty()) {
+                val cand = initialLocalMembers.firstOrNull { local ->
+                    local.id !in pairedLocalIds &&
+                        normalizeName(local.displayName) == nameKey &&
+                        (local.birthYear == null || bm.birthYear == null || local.birthYear == bm.birthYear) &&
+                        local.sharedHashes.any { it in hashes }
+                }
+                if (cand != null) {
+                    pairedLocalIds.add(cand.id)
+                    result[bm.rawId] = cand.id
+                    continue
+                }
+            }
+            result[bm.rawId] = bm.stableId
+        }
+        return result
+    }
+
+    private fun normalizeName(raw: String): String = raw.trim().lowercase()
+
+    /** 与 Swift Double.cleanNumberString 一致：整数不带小数点，小数保留至多 6 位并去掉末尾 0 */
+    fun cleanNumber(value: Double): String {
+        if (value == value.toLong().toDouble() && kotlin.math.abs(value) < 1e15) {
+            return value.toLong().toString()
+        }
+        return String.format(java.util.Locale.US, "%.6f", value)
+            .replace(Regex("0+$"), "")
+            .replace(Regex("\\.$"), "")
+    }
+
+    fun observationFingerprint(
+        memberId: String?, indicatorId: String?,
+        valueNumeric: Double?, valueText: String?, unit: String?,
+        observedAtEpochSeconds: Long, documentId: String?, encounterId: String?
+    ): String {
+        val v = valueNumeric?.let { cleanNumber(it) } ?: valueText?.trim().orEmpty()
+        return "${memberId.orEmpty()}|${indicatorId.orEmpty()}|$v|${unit?.trim().orEmpty()}|$observedAtEpochSeconds|${documentId.orEmpty()}|${encounterId.orEmpty()}"
+    }
+
+    fun expenseFingerprint(
+        encounterId: String?, documentId: String?,
+        totalCents: Long?, selfPayCents: Long?, insuranceCents: Long?, expenseDateEpochMillis: Long?
+    ): String {
+        val day = expenseDateEpochMillis?.let {
+            java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+        }.orEmpty()
+        return "${encounterId.orEmpty()}|${documentId.orEmpty()}|${totalCents ?: -1}|${selfPayCents ?: -1}|${insuranceCents ?: -1}|$day"
+    }
+
+    fun medicationFingerprint(
+        memberId: String?, drugName: String, dosage: String?, frequency: String?,
+        startDateEpochMillis: Long?, documentId: String?, encounterId: String?
+    ): String {
+        val day = startDateEpochMillis?.let {
+            java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+        }.orEmpty()
+        return "${memberId.orEmpty()}|${drugName.trim()}|${dosage.orEmpty()}|${frequency.orEmpty()}|$day|${documentId.orEmpty()}|${encounterId.orEmpty()}"
+    }
+
+    /**
+     * 跨库内容一对一配对器：本地每个已有记录最多配对一条外部记录。
+     * 同一备份内两条不同稳定 ID 的记录若内容指纹相同，只有一条能与本地已有记录配对，其余仍保留；
+     * 精确稳定 ID 命中的记录不消耗配对名额，保证重复导入幂等。
+     */
+    class OneToOneMatcher(existingFingerprints: List<String>) {
+        private val remaining = HashMap<String, Int>()
+        init {
+            for (fp in existingFingerprints) remaining[fp] = (remaining[fp] ?: 0) + 1
+        }
+
+        fun consumeIfPaired(fingerprint: String): Boolean {
+            val left = remaining[fingerprint] ?: return false
+            if (left <= 0) return false
+            remaining[fingerprint] = left - 1
+            return true
+        }
+    }
+
+    fun resolveSameIdDocument(existingSha: String, incomingSha: String): SameIdDocResolution =
+        if (existingSha.isEmpty() || incomingSha.isEmpty() || existingSha.equals(incomingSha, ignoreCase = true)) {
+            SameIdDocResolution.REUSE_EXISTING
+        } else {
+            SameIdDocResolution.SAVE_AS_NEW_VERSION
+        }
+
+    /** 同 ID 不同内容时另存新版的确定性 UUID：保留本机原件，重复导入同一备份仍按 SHA/新版 UUID 幂等命中 */
+    fun versionedDocumentUuid(rawId: String, sha256: String): String =
+        UUID.nameUUIDFromBytes("lma-doc-version:$rawId:${sha256.lowercase()}".toByteArray(StandardCharsets.UTF_8)).toString()
 
     fun resolveExistingDocument(
         existingMemberId: String?, existingEncounterId: String?,

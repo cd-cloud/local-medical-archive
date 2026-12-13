@@ -43,7 +43,10 @@ object DocumentPipeline {
     }
     private val ocrSemaphore = Semaphore(2)
 
-    data class PreparedFile(val bytes: ByteArray, val name: String, val mime: String, val mergedCount: Int = 0)
+    data class PreparedFile(
+        val bytes: ByteArray, val name: String, val mime: String,
+        val mergedCount: Int = 0, val sourcePaths: List<String> = emptyList()
+    )
 
     fun decodeDownsampled(bytes: ByteArray, maxDim: Int = 2800): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -92,9 +95,9 @@ object DocumentPipeline {
     /** 读取已暂存到应用私有目录的分享文件（保留 EXIF 方向与白底） */
     fun readStagedFileDownsampled(file: File, displayName: String, mime: String): PreparedFile? {
         val raw = runCatching { file.readBytes() }.getOrNull() ?: return null
-        if (mime == "application/pdf") return PreparedFile(raw, displayName, mime)
+        if (mime == "application/pdf") return PreparedFile(raw, displayName, mime, sourcePaths = listOf(file.absolutePath))
         val bmp = decodeDownsampled(raw) ?: return null
-        return PreparedFile(toJpeg(applyExif(raw, bmp)), displayName, "image/jpeg")
+        return PreparedFile(toJpeg(applyExif(raw, bmp)), displayName, "image/jpeg", sourcePaths = listOf(file.absolutePath))
     }
 
     private fun applyExif(raw: ByteArray, src: Bitmap): Bitmap {
@@ -149,7 +152,11 @@ object DocumentPipeline {
                         currentBmp = merged
                         currentThumb = grayThumb(merged, 160)
                         groupCount += 1
-                        current = PreparedFile(toJpeg(merged), "拼接长报告.jpg", "image/jpeg", (curF.mergedCount.takeIf { it > 0 } ?: 1) + 1)
+                        current = PreparedFile(
+                            toJpeg(merged), "拼接长报告.jpg", "image/jpeg",
+                            (curF.mergedCount.takeIf { it > 0 } ?: 1) + 1,
+                            curF.sourcePaths + f.sourcePaths
+                        )
                         continue
                     }
                 }
