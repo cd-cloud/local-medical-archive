@@ -458,7 +458,11 @@ def _parse_rest_for_unit_and_ref(
         ref_high = float(high_raw)
         ref_text = f"{low_raw}-{high_raw}"
         if ref_low > ref_high:
-            ref_low, ref_high = ref_high, ref_low
+            # 下限前的 ↑/↓ 箭头常被 OCR 误识为前导 1（120.0~40.0 → 20.0~40.0、14.09~5.74 → 4.09~5.74）
+            if low_raw.startswith("1") and len(low_raw) > 1 and 0 < float(low_raw[1:]) < ref_high:
+                ref_low = float(low_raw[1:])
+            else:
+                ref_low, ref_high = ref_high, ref_low
         unit, explicit_flag = _extract_unit_and_flag_from_between(between, explicit_flag)
         unit, explicit_flag, remaining = _consume_trailing_unit_and_flag(s[rm.end() :], unit, explicit_flag)
         return unit, ref_low, ref_high, ref_text, explicit_flag, remaining
@@ -935,6 +939,8 @@ class RuleBasedMedicalAnalysisAdapter:
             body = dm.group(1)
             # 仅剥离行首或空白/分号后的列表序号（如「1. 高血压」），避免把「甲状腺结节1.2cm」误拆成两段
             cleaned = re.sub(r"(?m)(?:^|(?<=[\s；;，,、]))\d+\s*[\.、](?!\d)", ";", body)
+            if ";" not in cleaned and "；" not in cleaned and re.search(r"^\d+\s*[一-龥]", cleaned) and re.search(r"\s+\d+\s*[一-龥]", cleaned):
+                cleaned = re.sub(r"(?:^|(?<=\s))\d+\s*(?=[一-龥])", ";", cleaned)
             for part in re.split(r"[;；,，、。]", cleaned):
                 name = part.strip()
                 if 2 <= len(name) <= 28 and name not in seen_conds and not is_noise_lab_name(name):

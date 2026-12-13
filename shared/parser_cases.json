@@ -153,6 +153,20 @@
       "expected_expense": null,
       "expected_conditions": ["结肠息肉", "慢性结直肠炎"],
       "expected_observations": []
+    },
+    {
+      "id": "arrow_misread_as_leading_one_and_dotless_diagnosis_numbers",
+      "text": "北京大学医院 门诊病历\n就诊日期：2023-06-26\n临床诊断：1体癣［钱癣］ 2花斑癣［花斑糠疹］\nRBC 红细胞数 6.99 14.09~5.74 10^12/L\nLYMPH%Y 淋巴细胞比值 45.8 % 120.0~40.0\nNEUT% 中性粒细胞比值 43.4 % 150.0~70.0\n",
+      "expected_document_type": "outpatient_record",
+      "expected_date": "2023-06-26",
+      "expected_hospital": "北京大学医院",
+      "expected_expense": null,
+      "expected_conditions": ["体癣［钱癣］", "花斑癣［花斑糠疹］"],
+      "expected_observations": [
+        {"name": "红细胞计数", "value_numeric": 6.99, "value_text": null, "unit": "10^12/L", "reference_low": 4.09, "reference_high": 5.74, "is_abnormal": true},
+        {"name": "淋巴细胞百分比", "value_numeric": 45.8, "value_text": null, "unit": "%", "reference_low": 20.0, "reference_high": 40.0, "is_abnormal": true},
+        {"name": "中性粒细胞百分比", "value_numeric": 43.4, "value_text": null, "unit": "%", "reference_low": 50.0, "reference_high": 70.0, "is_abnormal": true}
+      ]
     }
   ]
 }

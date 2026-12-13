@@ -621,4 +621,37 @@ struct ArchitectureBaselineTests {
         #expect(enc.summaryText?.hasPrefix("超声所见：甲状腺大小形态正常") == true, "实际摘要：\(enc.summaryText ?? "nil")")
         try? repo.deleteMember(m)
     }
+
+    @Test func quantitativeIndicatorsRejectProseGarbageAcrossAIAndConfirm() throws {
+        #expect(!ObservationValueParser.isPlausibleLabResult(numeric: nil, text: "额外 可以的", indicatorName: "25-羟维生素D"))
+        #expect(!ObservationValueParser.isPlausibleLabResult(numeric: nil, text: "色的 额", indicatorName: "B型钠尿肽"))
+        #expect(ObservationValueParser.isPlausibleLabResult(numeric: 25.4, text: nil, indicatorName: "25-羟维生素D"))
+        #expect(ObservationValueParser.isPlausibleLabResult(numeric: 0.02, text: "<0.02", indicatorName: "降钙素原"))
+        #expect(ObservationValueParser.isPlausibleLabResult(numeric: nil, text: "阴性", indicatorName: "尿蛋白"))
+        #expect(ObservationValueParser.isPlausibleLabResult(numeric: nil, text: "++", indicatorName: "尿蛋白"))
+
+        let badAI = AIDocumentExtraction.Obs(name: "25-羟维生素D", value_text: "额外 可以的")
+        #expect(AIService.observationCandidate(badAI, provider: "ai:test") == nil, "定量指标的对话残片必须在 AI 提取入口拦截")
+        let goodAI = AIDocumentExtraction.Obs(name: "25-羟维生素D", value_numeric: 31.2, unit: "ng/mL")
+        #expect(AIService.observationCandidate(goodAI, provider: "ai:test")?.valueNumeric == 31.2)
+
+        let c = try makeMemoryContainer()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        try repo.ensureSeedIndicators()
+        let m = FamilyMember(displayName: "本人")
+        ctx.insert(m)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }.pngData()!
+        let doc = try repo.ingest(data: png, originalFileName: "bad.png", mimeType: "image/png", member: m)
+        doc.isReady = true
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "ai:test", name: "B型钠尿肽", valueText: "色的 额")
+        ], on: doc)
+        let errors = repo.confirmAll(on: doc)
+        #expect(!errors.isEmpty, "入库确认必须拦住定量指标的无效文本结果")
+        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).isEmpty)
+        try? repo.deleteMember(m)
+    }
 }

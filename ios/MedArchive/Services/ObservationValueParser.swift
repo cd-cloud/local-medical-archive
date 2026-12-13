@@ -12,6 +12,31 @@ enum ObservationInputError: Error, LocalizedError {
 }
 
 enum ObservationValueParser {
+    private static let standardQualitativeTokens: Set<String> = [
+        "阴性", "阳性", "弱阳性", "可疑阳性", "未检出", "检出", "阴性(-)", "阳性(+)", "阴性（-）", "阳性（+）",
+        "(-)", "(+)", "（-）", "（+）", "+", "-", "±", "++", "+++", "++++", "+-", "－",
+        "1+", "2+", "3+", "4+", "正常", "未见异常", "未见明显异常", "无异常", "未见阳性", "微量", "少许",
+    ]
+    private static let noiseResultWords = ["可以", "额外", "色的", "建议", "注意", "医生", "患者", "姓名", "标本", "详见", "复查", "缴费", "收费"]
+
+    /// 判断自动提取/入库的指标结果是否像真实检验结果：
+    /// 定量指标（词典中带物理单位，如 25-羟维生素D ng/mL、B型钠尿肽 pg/mL）不接受「额外 可以的」「色的 额」等对话或手写备注残片；
+    /// 定性指标仅接受标准定性词或简短结果，避免把表格备注列误当检验值。
+    static func isPlausibleLabResult(numeric: Double?, text rawText: String?, indicatorName: String?) -> Bool {
+        if let numeric { return numeric.isFinite }
+        let t = (rawText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, t.count <= 30 else { return false }
+        if t.hasPrefix("<") || t.hasPrefix(">") || t.hasPrefix("≤") || t.hasPrefix("≥") {
+            return parse(t).numeric != nil
+        }
+        if standardQualitativeTokens.contains(t) { return true }
+        if noiseResultWords.contains(where: { t.contains($0) }) { return false }
+        let seed = indicatorName.flatMap { MedicalTextParser.matchIndicatorSeed(code: nil, name: $0) }
+        if let seed, !seed.units.isEmpty { return false }
+        if t.contains(" ") && !t.hasPrefix("阴性") && !t.hasPrefix("阳性") { return false }
+        return t.count <= 16
+    }
+
     static func parse(_ raw: String) -> (numeric: Double?, text: String?) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 500 else { return (nil, nil) }

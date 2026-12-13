@@ -647,10 +647,19 @@ struct MedicalTextParser: Sendable {
         for m in Self.diagnosisRegex.matches(in: trimmed, range: trimmed.fullNSRange) {
             let body = trimmed.substring(nsRange: m.range(at: 1))
             // 仅剥离行首或空白/分号后的列表序号（如「1. 高血压」），避免把「甲状腺结节1.2cm」误拆成两段
-            let cleaned = body.replacingOccurrences(
+            var cleaned = body.replacingOccurrences(
                 of: #"(?m)(?:^|(?<=[\s；;，,、]))\d+\s*[\.、](?!\d)"#,
                 with: ";", options: .regularExpression
             )
+            // OCR 吞掉序号点号的多项并列诊断（如「1体癣［钱癣］ 2花斑癣［花斑糠疹］」）：剥掉序号并分项，不影响「2型糖尿病」
+            if !cleaned.contains(";") && !cleaned.contains("；"),
+               cleaned.range(of: #"^\d+\s*\p{Han}"#, options: .regularExpression) != nil,
+               cleaned.range(of: #"\s+\d+\s*\p{Han}"#, options: .regularExpression) != nil {
+                cleaned = cleaned.replacingOccurrences(
+                    of: #"(?:^|(?<=\s))\d+\s*(?=\p{Han})"#,
+                    with: ";", options: .regularExpression
+                )
+            }
             for part in cleaned.split(whereSeparator: { ";；,，、。\n".contains($0) }) {
                 let name = part.trimmingCharacters(in: .whitespacesAndNewlines)
                 if (2...28).contains(name.count),
@@ -894,7 +903,15 @@ struct MedicalTextParser: Sendable {
             let (unit, flag) = extractUnitAndFlag(from: between, initialFlag: explicitFlag)
             let (finalUnit, finalFlag, next) = consumeTrailingUnitAndFlag(from: s[rr.upperBound...], unit: unit, flag: flag)
             var lo = Double(lowRaw), hi = Double(highRaw)
-            if let l = lo, let h = hi, l > h { swap(&lo, &hi) }
+            if let l = lo, let h = hi, l > h {
+                // 化验单下限前的 ↑/↓ 箭头常被 OCR 误识为前导数字 1（如 120.0~40.0 实为 ↑20.0~40.0、14.09~5.74 实为 ↑4.09~5.74）
+                if lowRaw.hasPrefix("1"), lowRaw.count > 1,
+                   let stripped = Double(String(lowRaw.dropFirst())), stripped > 0, stripped < h {
+                    lo = stripped
+                } else {
+                    swap(&lo, &hi)
+                }
+            }
             return (finalUnit, lo, hi, "\(lowRaw)-\(highRaw)", finalFlag, next)
         }
 

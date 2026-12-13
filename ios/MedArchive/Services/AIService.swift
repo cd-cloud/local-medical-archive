@@ -415,6 +415,10 @@ struct AIService: Sendable {
               [o.value_numeric, o.reference_low, o.reference_high].allSatisfy({ $0?.isFinite != false }),
               !(o.reference_low != nil && o.reference_high != nil && o.reference_low! > o.reference_high!) else { return nil }
         let seed = MedicalTextParser.matchIndicatorSeed(code: nil, name: name, unit: o.unit)
+        let canonicalName = seed?.canonical ?? name
+        guard ObservationValueParser.isPlausibleLabResult(
+            numeric: o.value_numeric, text: o.value_text, indicatorName: canonicalName
+        ) else { return nil }
         var unit = o.unit?.trimmingCharacters(in: .whitespaces)
         if (unit == nil || unit?.isEmpty == true), let only = seed?.units.first, seed?.units.count == 1 {
             unit = only
@@ -426,8 +430,7 @@ struct AIService: Sendable {
         }
         return ParsedCandidate(
             kind: .observation, provider: provider,
-            name: seed?.canonical ?? name,
-            valueNumeric: o.value_numeric, valueText: o.value_text,
+            name: canonicalName, valueNumeric: o.value_numeric, valueText: o.value_text,
             unit: unit,
             referenceLow: o.reference_low, referenceHigh: o.reference_high,
             loinc: seed?.loinc, flag: flag

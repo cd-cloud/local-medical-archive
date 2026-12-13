@@ -69,7 +69,11 @@ enum ArchiveSummary {
     static func abnormalCountsByEncounter(_ observations: [ObservationRecord]) -> [UUID: Int] {
         var counts: [UUID: Int] = [:]
         for obs in observations {
-            guard let encID = obs.encounter?.id, ObservationAbnormality.isAbnormal(obs) else { continue }
+            guard let encID = obs.encounter?.id,
+                  ObservationValueParser.isPlausibleLabResult(
+                      numeric: obs.valueNumeric, text: obs.valueText, indicatorName: obs.indicator?.canonicalName
+                  ),
+                  ObservationAbnormality.isAbnormal(obs) else { continue }
             counts[encID, default: 0] += 1
         }
         return counts

@@ -25,10 +25,21 @@ struct IndicatorsView: View {
 
     private var memberObservations: [ObservationRecord] { allObservations }
 
+    private func isPlausible(_ obs: ObservationRecord) -> Bool {
+        ObservationValueParser.isPlausibleLabResult(
+            numeric: obs.valueNumeric, text: obs.valueText, indicatorName: obs.indicator?.canonicalName
+        )
+    }
+
+    /// 未读出有效数值的疑似误识记录（如把手写备注当成定量指标结果）：不混入趋势与总览，单独放入待核对区
+    private var suspectObservations: [ObservationRecord] {
+        allObservations.filter { !isPlausible($0) }
+    }
+
     /// 单遍按指标分组（已按检测日期升序），避免默认指标与下拉计数按 O(指标数² × 记录数) 反复过滤
     private var observationsByIndicator: [UUID: [ObservationRecord]] {
         var map: [UUID: [ObservationRecord]] = [:]
-        for obs in allObservations {
+        for obs in allObservations where isPlausible(obs) {
             if let iid = obs.indicator?.id { map[iid, default: []].append(obs) }
         }
         return map
@@ -293,6 +304,45 @@ struct IndicatorsView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 4)
             .appCardBackground(cornerRadius: 14)
+        }
+
+        let suspects = suspectObservations
+        if !suspects.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("待核对（\(suspects.count) 条未读出有效结果）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                VStack(spacing: 0) {
+                    ForEach(Array(suspects.enumerated()), id: \.element.id) { idx, obs in
+                        Button { editingObs = obs } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(obs.indicator?.canonicalName ?? "指标")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.ink)
+                                    Text(obs.observedAt.medicalDateString)
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.secondary)
+                                }
+                                Spacer()
+                                Text("点按修改或删除")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondary)
+                            }
+                            .padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if idx < suspects.count - 1 { Divider().padding(.leading, 4) }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+                .appCardBackground(cornerRadius: 14)
+            }
         }
     }
 

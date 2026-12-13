@@ -47,16 +47,17 @@ struct MemberSwitcher: View {
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .frame(maxWidth: 92, alignment: .leading)
                 }
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
             }
-            .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 52 : 132, alignment: .leading)
             .foregroundStyle(AppTheme.primary)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
             .background(AppTheme.primarySoft, in: Capsule())
         }
+        .fixedSize()
         .accessibilityLabel("当前成员：\(current?.displayName ?? "未选择")，切换家庭成员")
         .accessibilityIdentifier("member_switcher")
     }
