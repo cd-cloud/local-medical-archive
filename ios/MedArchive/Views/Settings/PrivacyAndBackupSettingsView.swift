@@ -250,11 +250,15 @@ struct BackupSettingsView: View {
         Task { @MainActor in
             defer { isImporting = false }
             do {
-                let count = try await BackupService(context: context).importBackup(archiveData: data, password: password)
+                let report = try await BackupService(context: context).importBackupWithReport(archiveData: data, password: password)
+                var notices = report.warnings
                 if let warning = BackupService.legacyPrivacyWarning(for: data) {
-                    PersistenceErrors.shared.message = warning
+                    notices.append(warning)
                 }
-                state.toastMessage = "备份导入完成，新增 \(count) 条记录"
+                if !notices.isEmpty {
+                    PersistenceErrors.shared.message = notices.joined(separator: "\n")
+                }
+                state.toastMessage = "备份导入完成，新增 \(report.importedCount) 条记录"
             } catch {
                 state.toastMessage = error.localizedDescription
             }

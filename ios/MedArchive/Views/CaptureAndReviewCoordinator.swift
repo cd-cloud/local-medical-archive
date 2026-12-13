@@ -446,14 +446,18 @@ struct CaptureAndReviewModifier: ViewModifier {
     private func importBackupData(_ data: Data, password: String) {
         Task { @MainActor in
             do {
-                let count = try await BackupService(context: context).importBackup(archiveData: data, password: password)
+                let report = try await BackupService(context: context).importBackupWithReport(archiveData: data, password: password)
+                var notices = report.warnings
                 if let warning = BackupService.legacyPrivacyWarning(for: data) {
-                    PersistenceErrors.shared.message = warning
+                    notices.append(warning)
+                }
+                if !notices.isEmpty {
+                    PersistenceErrors.shared.message = notices.joined(separator: "\n")
                 }
                 state.selectedTab = .records
                 state.recordsSubTab = .encounters
                 state.recordsPath = []
-                state.toastMessage = "备份恢复完成，新增 \(count) 条记录"
+                state.toastMessage = "备份恢复完成，新增 \(report.importedCount) 条记录"
             } catch {
                 state.toastMessage = error.localizedDescription
             }

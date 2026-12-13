@@ -97,6 +97,27 @@ def _opt_str(v) -> str | None:
     return None if v is None else str(v)
 
 
+def _id_key(raw: str | None) -> str:
+    """跨端统一 ID 比较键：合法 UUID 归一为小写标准格式（iOS UUID.uuidString 输出大写），旧式非 UUID 标识原样保留。"""
+    if raw is None:
+        return ""
+    text = str(raw).strip()
+    try:
+        return str(uuid.UUID(text))
+    except (ValueError, AttributeError, TypeError):
+        return text
+
+
+def _index_by_id(rows: list, label: str) -> dict:
+    indexed: dict = {}
+    for row in rows:
+        key = _id_key(row.id)
+        if key in indexed and indexed[key].id != row.id:
+            raise PortableBackupError(f"本地{label}存在同一 UUID 大小写不同的重复记录（{indexed[key].id} / {row.id}），请先核对合并后再导入")
+        indexed[key] = row
+    return indexed
+
+
 def _original_path_candidates(archive_file: str) -> list[str]:
     rel = (archive_file or "").strip()
     if not rel or rel.startswith("/") or "\\" in rel or ".." in rel or rel.startswith("originals/documents/"):
@@ -473,33 +494,36 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         rows = backup.get(collection, [])
         if not isinstance(rows, list) or any(not isinstance(row, dict) or not row.get("id") for row in rows):
             raise PortableBackupError("备份档案条目格式无效")
+        keys = [_id_key(row["id"]) for row in rows]
+        if len(keys) != len(set(keys)):
+            raise PortableBackupError(f"备份集合 {collection} 内存在重复的记录 ID")
     # Validate every original before touching any database row or external archive.
     for dto in backup.get("documents", []):
         _, blob = _resolve_original_path(dto.get("archiveFile") or "", files)
         if dto.get("sha256") and hashlib.sha256(blob).hexdigest() != dto["sha256"]:
             raise PortableBackupError("原始单据与档案哈希不一致")
 
-    # 写入前统一校验跨实体成员归属，防止不同家人的记录串联
-    member_dtos = {m["id"]: m for m in backup.get("members", [])}
-    enc_dtos = {e["id"]: e for e in backup.get("encounters", [])}
-    doc_dtos = {d["id"]: d for d in backup.get("documents", [])}
+    # 写入前统一校验包内跨实体成员归属（键经 UUID 规范化）
+    member_dtos = {_id_key(m["id"]): m for m in backup.get("members", [])}
+    enc_dtos = {_id_key(e["id"]): e for e in backup.get("encounters", [])}
+    doc_dtos = {_id_key(d["id"]): d for d in backup.get("documents", [])}
     for dto in doc_dtos.values():
-        if dto.get("memberId") and dto.get("encounterId") in enc_dtos:
-            if enc_dtos[dto["encounterId"]].get("memberId") != dto["memberId"]:
+        if dto.get("memberId") and _id_key(dto.get("encounterId")) in enc_dtos:
+            if _id_key(enc_dtos[_id_key(dto["encounterId"])].get("memberId")) != _id_key(dto["memberId"]):
                 raise PortableBackupError("备份中单据与就诊的成员归属不一致")
     for coll in ("observations", "medications"):
         for dto in backup.get(coll, []):
-            mid = dto.get("memberId")
-            if dto.get("encounterId") in enc_dtos and enc_dtos[dto["encounterId"]].get("memberId") != mid:
+            mid = _id_key(dto.get("memberId"))
+            if _id_key(dto.get("encounterId")) in enc_dtos and _id_key(enc_dtos[_id_key(dto.get("encounterId"))].get("memberId")) != mid:
                 raise PortableBackupError("备份中记录与关联就诊的成员不一致")
-            if dto.get("documentId") in doc_dtos:
-                doc_mid = doc_dtos[dto["documentId"]].get("memberId")
+            if _id_key(dto.get("documentId")) in doc_dtos:
+                doc_mid = _id_key(doc_dtos[_id_key(dto["documentId"])].get("memberId"))
                 if doc_mid and doc_mid != mid:
                     raise PortableBackupError("备份中记录与关联单据的成员不一致")
     for dto in backup.get("expenses", []):
-        if dto.get("encounterId") in enc_dtos and dto.get("documentId") in doc_dtos:
-            enc_mid = enc_dtos[dto["encounterId"]].get("memberId")
-            doc_mid = doc_dtos[dto["documentId"]].get("memberId")
+        if _id_key(dto.get("encounterId")) in enc_dtos and _id_key(dto.get("documentId")) in doc_dtos:
+            enc_mid = _id_key(enc_dtos[_id_key(dto.get("encounterId"))].get("memberId"))
+            doc_mid = _id_key(doc_dtos[_id_key(dto.get("documentId"))].get("memberId"))
             if enc_mid and doc_mid and enc_mid != doc_mid:
                 raise PortableBackupError("备份中费用关联的就诊与单据成员不一致")
 
@@ -532,11 +556,14 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             if not isinstance(start_raw, str) or _parse_dt(start_raw) is None:
                 raise PortableBackupError("备份中用药开始日期无效")
 
-    member_map = {m.id: m for m in db.query(FamilyMember).all()}
+    local_members = _index_by_id(db.query(FamilyMember).all(), "成员")
+    local_encs = _index_by_id(db.query(Encounter).all(), "就诊")
+    local_docs = _index_by_id(db.query(DocumentRef).all(), "单据")
+    member_map: dict[str, FamilyMember] = dict(local_members)
     member_by_name: dict[str, list[FamilyMember]] = {}
-    for m in member_map.values():
+    for m in local_members.values():
         member_by_name.setdefault(m.display_name.strip().lower(), []).append(m)
-    enc_map = {e.id: e for e in db.query(Encounter).all()}
+    enc_map: dict[str, Encounter] = dict(local_encs)
 
     def _enc_content_key(member_id: str | None, date_val, hospital: str | None, dept: str | None) -> tuple | None:
         h = (hospital or "").strip().lower()
@@ -544,158 +571,225 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
         day = _date(date_val)
         if not member_id or not h or not day:
             return None
-        return (member_id, day, h, d)
+        return (_id_key(member_id), day, h, d)
 
     enc_by_content: dict[tuple, list[Encounter]] = {}
-    for enc in enc_map.values():
+    for enc in local_encs.values():
         key = _enc_content_key(enc.member_id, enc.encounter_date, enc.hospital, enc.department)
         if key is not None:
             enc_by_content.setdefault(key, []).append(enc)
 
-    doc_map = {d.id: d for d in db.query(DocumentRef).all()}
-    doc_by_hash = {d.sha256: d for d in doc_map.values() if d.sha256}
+    doc_map: dict[str, DocumentRef | None] = dict(local_docs)
+    doc_by_hash: dict[str, DocumentRef] = {}
+    for d in sorted(local_docs.values(), key=lambda x: x.id):
+        if d.sha256 and d.sha256 not in doc_by_hash:
+            doc_by_hash[d.sha256] = d
     local_hashes_by_member: dict[str, set[str]] = {}
     local_hashes_by_enc: dict[str, set[str]] = {}
-    for d in doc_map.values():
+    for d in local_docs.values():
         if d.sha256 and d.member_id:
-            local_hashes_by_member.setdefault(d.member_id, set()).add(d.sha256)
+            local_hashes_by_member.setdefault(_id_key(d.member_id), set()).add(d.sha256)
         if d.sha256 and d.encounter_id:
-            local_hashes_by_enc.setdefault(d.encounter_id, set()).add(d.sha256)
+            local_hashes_by_enc.setdefault(_id_key(d.encounter_id), set()).add(d.sha256)
     backup_hashes_by_member: dict[str, set[str]] = {}
     backup_hashes_by_enc: dict[str, set[str]] = {}
+    doc_blobs: dict[str, tuple[bytes, str]] = {}
     for d in backup.get("documents", []):
-        sha = d.get("sha256") or ""
-        if not sha:
-            _, blob = _resolve_original_path(d.get("archiveFile") or "", files)
-            sha = hashlib.sha256(blob).hexdigest()
+        did = _id_key(d["id"])
+        _, blob = _resolve_original_path(d.get("archiveFile") or "", files)
+        sha = d.get("sha256") or hashlib.sha256(blob).hexdigest()
+        doc_blobs[did] = (blob, sha)
         if d.get("memberId"):
-            backup_hashes_by_member.setdefault(d["memberId"], set()).add(sha)
+            backup_hashes_by_member.setdefault(_id_key(d["memberId"]), set()).add(sha)
         if d.get("encounterId"):
-            backup_hashes_by_enc.setdefault(d["encounterId"], set()).add(sha)
-    paired_local_members: set[str] = set()
-    ind_map = {i.id: i for i in db.query(Indicator).all()}
-    cond_map = {c.id: c for c in db.query(Condition).all()}
+            backup_hashes_by_enc.setdefault(_id_key(d["encounterId"]), set()).add(sha)
+    ind_map = _index_by_id(db.query(Indicator).all(), "指标")
+    cond_map = _index_by_id(db.query(Condition).all(), "疾病")
     cat_by_name = {c.name: c for c in db.query(IndicatorCategory).all()}
     obs_rows = db.query(Observation).all()
     todo_rows = db.query(ActionItem).all()
     exp_rows = db.query(Expense).all()
     med_rows = db.query(Medication).all()
-    obs_ids = {o.id for o in obs_rows}
-    todo_ids = {t.id for t in todo_rows}
-    exp_ids = {x.id for x in exp_rows}
-    med_ids = {m.id for m in med_rows}
+    obs_ids = {_id_key(o.id) for o in obs_rows}
+    todo_ids = {_id_key(t.id) for t in todo_rows}
+    exp_ids = {_id_key(x.id) for x in exp_rows}
+    med_ids = {_id_key(m.id) for m in med_rows}
     # 指纹纳入完整检测时间(精确到秒)与映射后的单据/就诊 ID：同日 08:00 与 10:00 等不同时间测量各自完整保留
     obs_fp = {
-        (o.member_id, o.indicator_id, o.value_numeric, o.value_text, o.unit or "",
+        (_id_key(o.member_id), _id_key(o.indicator_id), o.value_numeric, o.value_text, o.unit or "",
          o.observed_at.replace(microsecond=0).isoformat() if o.observed_at else "",
-         o.document_id or "", o.encounter_id or "")
+         _id_key(o.document_id), _id_key(o.encounter_id))
         for o in obs_rows
     }
-    todo_fp = {(t.member_id, t.title.strip(), _date(t.due_at)) for t in todo_rows}
+    todo_fp = {(_id_key(t.member_id), t.title.strip(), _date(t.due_at)) for t in todo_rows}
     exp_fp = {
-        (x.encounter_id or "", x.document_id or "", x.total_amount_cents if x.total_amount_cents is not None else -1,
+        (_id_key(x.encounter_id), _id_key(x.document_id), x.total_amount_cents if x.total_amount_cents is not None else -1,
          x.self_pay_amount_cents if x.self_pay_amount_cents is not None else -1,
          x.insurance_paid_amount_cents if x.insurance_paid_amount_cents is not None else -1, _date(x.expense_date) or "")
         for x in exp_rows
     }
     med_fp = {
-        (m.member_id, m.drug_name.strip(), m.dosage or "", m.frequency or "", _date(m.start_date) or "", m.document_id or "", m.encounter_id or "")
+        (_id_key(m.member_id), m.drug_name.strip(), m.dosage or "", m.frequency or "", _date(m.start_date) or "", _id_key(m.document_id), _id_key(m.encounter_id))
         for m in med_rows
     }
     valid_reimbursement_statuses = {"not_submitted", "processing", "reimbursed", "partial", "not_required"}
 
     def _mid(raw: str | None) -> str | None:
-        m = member_map.get(raw) if raw else None
+        m = member_map.get(_id_key(raw)) if raw else None
         return m.id if m else None
 
     def _eid(raw: str | None) -> str | None:
-        e = enc_map.get(raw) if raw else None
+        e = enc_map.get(_id_key(raw)) if raw else None
         return e.id if e else None
 
     def _did(raw: str | None) -> str | None:
-        d = doc_map.get(raw) if raw else None
+        d = doc_map.get(_id_key(raw)) if raw else None
         return d.id if d else None
 
-    for dto in backup.get("indicators", []):
-        iid = dto["id"]
-        existing = ind_map.get(iid) or next(
-            (i for i in ind_map.values() if i.canonical_name.lower() == dto["canonicalName"].lower()), None
-        )
-        if existing is None:
-            cat_name = dto.get("categoryName") or "未分类"
-            if cat_name not in cat_by_name:
-                cat = IndicatorCategory(name=cat_name)
-                db.add(cat)
-                db.flush()
-                cat_by_name[cat_name] = cat
-            existing = Indicator(
-                id=iid, category_id=cat_by_name[cat_name].id,
-                canonical_name=dto["canonicalName"], aliases=dto.get("aliases") or [],
-                common_units=dto.get("commonUnits") or [], is_active=dto.get("isActive", True),
+    try:
+        for dto in backup.get("indicators", []):
+            iid = _id_key(dto["id"])
+            existing = ind_map.get(iid) or next(
+                (i for i in ind_map.values() if i.canonical_name.lower() == dto["canonicalName"].lower()), None
             )
-            db.add(existing)
-            db.flush()
-        else:
-            merged = sorted({*(existing.aliases or []), *(dto.get("aliases") or [])})
-            existing.aliases = merged
-        ind_map[iid] = existing
-
-    for dto in backup.get("members", []):
-        mid = dto["id"]
-        name_key = (dto.get("displayName") or "").strip().lower()
-        incoming_by = dto.get("birthYear")
-        existing = member_map.get(mid)
-        if existing is None and name_key:
-            # 不同 ID 默认独立：仅当同名、出生年不冲突、且共享相同 SHA-256 原件(跨设备扫同一张单据)时才与导入前本地成员配对；
-            # 同包内新导入的成员绝不进入候选池，避免两位同名家人被合并
-            shared_hashes = backup_hashes_by_member.get(mid, set())
-            if shared_hashes:
-                existing = next(
-                    (
-                        cand for cand in member_by_name.get(name_key, [])
-                        if cand.id not in paired_local_members
-                        and (cand.birth_year is None or incoming_by is None or cand.birth_year == incoming_by)
-                        and (local_hashes_by_member.get(cand.id, set()) & shared_hashes)
-                    ),
-                    None,
+            if existing is None:
+                cat_name = dto.get("categoryName") or "未分类"
+                if cat_name not in cat_by_name:
+                    cat = IndicatorCategory(name=cat_name)
+                    db.add(cat)
+                    db.flush()
+                    cat_by_name[cat_name] = cat
+                existing = Indicator(
+                    id=iid, category_id=cat_by_name[cat_name].id,
+                    canonical_name=dto["canonicalName"], aliases=dto.get("aliases") or [],
+                    common_units=dto.get("commonUnits") or [], is_active=dto.get("isActive", True),
                 )
-        if existing is None:
-            existing = FamilyMember(
-                id=mid, display_name=dto["displayName"],
-                birth_year=incoming_by, notes=dto.get("notes"),
-            )
-            db.add(existing)
-            db.flush()
-        else:
-            paired_local_members.add(existing.id)
-            if existing.birth_year is None and incoming_by is not None:
-                existing.birth_year = incoming_by
-            if not existing.notes and dto.get("notes"):
-                existing.notes = dto["notes"]
-        member_map[mid] = existing
+                db.add(existing)
+                db.flush()
+            else:
+                merged = sorted({*(existing.aliases or []), *(dto.get("aliases") or [])})
+                existing.aliases = merged
+            ind_map[iid] = existing
 
-    for dto in backup.get("encounters", []):
-        mapped_mid = _mid(dto.get("memberId"))
-        if dto["id"] not in enc_map and mapped_mid is not None:
-            parsed_date = _parse_dt(dto.get("encounterDate"))
-            content_key = _enc_content_key(mapped_mid, parsed_date, dto.get("hospital"), dto.get("department"))
-            shared_hashes = backup_hashes_by_enc.get(dto["id"], set())
-            candidates = enc_by_content.get(content_key, []) if (content_key is not None and shared_hashes) else []
-            match_idx = next(
-                (i for i, enc in enumerate(candidates) if local_hashes_by_enc.get(enc.id, set()) & shared_hashes),
-                None,
-            )
-            existing_enc = candidates.pop(match_idx) if match_idx is not None else None
+        # R7 第一阶段：先为包内所有精确 ID 预留本地成员，消除备份成员顺序对配对结果的影响
+        paired_local_members: set[str] = set()
+        unmatched_member_dtos: list[dict] = []
+        for dto in backup.get("members", []):
+            mid = _id_key(dto["id"])
+            if mid in local_members:
+                paired_local_members.add(local_members[mid].id)
+            else:
+                unmatched_member_dtos.append(dto)
+
+        # R7 第二阶段：仅在未预留对象中匹配；若多名未匹配成员争用同一本地成员，全部保持独立并提示冲突
+        candidate_matches: dict[str, list[FamilyMember]] = {}
+        claimants_by_local: dict[str, list[str]] = {}
+        for dto in unmatched_member_dtos:
+            mid = _id_key(dto["id"])
+            name_key = (dto.get("displayName") or "").strip().lower()
+            incoming_by = dto.get("birthYear")
+            shared_hashes = backup_hashes_by_member.get(mid, set())
+            cands = []
+            if name_key and shared_hashes:
+                cands = [
+                    cand for cand in member_by_name.get(name_key, [])
+                    if cand.id not in paired_local_members
+                    and (cand.birth_year is None or incoming_by is None or cand.birth_year == incoming_by)
+                    and (local_hashes_by_member.get(cand.id, set()) & shared_hashes)
+                ]
+            candidate_matches[mid] = cands
+            for cand in cands:
+                claimants_by_local.setdefault(cand.id, []).append(mid)
+
+        paired_by_mid: dict[str, FamilyMember] = {}
+        for dto in sorted(unmatched_member_dtos, key=lambda d: _id_key(d["id"])):
+            mid = _id_key(dto["id"])
+            cands = [
+                c for c in candidate_matches[mid]
+                if c.id not in paired_local_members and len(claimants_by_local.get(c.id, [])) == 1
+            ]
+            if len(cands) == 1:
+                paired_local_members.add(cands[0].id)
+                paired_by_mid[mid] = cands[0]
+            elif candidate_matches[mid]:
+                warnings.append(f"同名成员「{dto.get('displayName')}」存在多成员共享原件冲突，已保留为独立成员，请人工核对")
+
+        for dto in backup.get("members", []):
+            mid = _id_key(dto["id"])
+            incoming_by = dto.get("birthYear")
+            existing = paired_by_mid.get(mid) or local_members.get(mid)
+            if existing is None:
+                existing = FamilyMember(
+                    id=mid, display_name=dto["displayName"],
+                    birth_year=incoming_by, notes=dto.get("notes"),
+                )
+                db.add(existing)
+                db.flush()
+            else:
+                if existing.birth_year is None and incoming_by is not None:
+                    existing.birth_year = incoming_by
+                if not existing.notes and dto.get("notes"):
+                    existing.notes = dto["notes"]
+            member_map[mid] = existing
+
+        # 就诊同样分两阶段：先预留精确 ID（若本地已有同 ID 就诊却属于其他成员，立即中止，绝不跨成员串联）
+        paired_local_encs: set[str] = set()
+        unmatched_enc_dtos: list[dict] = []
+        for dto in backup.get("encounters", []):
+            eid = _id_key(dto["id"])
+            if eid in local_encs:
+                local_enc = local_encs[eid]
+                mapped_mid = _mid(dto.get("memberId"))
+                if mapped_mid and local_enc.member_id and _id_key(local_enc.member_id) != _id_key(mapped_mid):
+                    raise PortableBackupError(f"就诊 {eid} 在本地属于其他成员，与备份归属冲突，已中止导入")
+                paired_local_encs.add(local_enc.id)
+            else:
+                unmatched_enc_dtos.append(dto)
+
+        enc_candidate_matches: dict[str, list[Encounter]] = {}
+        enc_claimants: dict[str, list[str]] = {}
+        for dto in unmatched_enc_dtos:
+            eid = _id_key(dto["id"])
+            mapped_mid = _mid(dto.get("memberId"))
+            content_key = _enc_content_key(mapped_mid, _parse_dt(dto.get("encounterDate")), dto.get("hospital"), dto.get("department"))
+            shared_hashes = backup_hashes_by_enc.get(eid, set())
+            cands = []
+            if content_key is not None and shared_hashes:
+                cands = [
+                    enc for enc in enc_by_content.get(content_key, [])
+                    if enc.id not in paired_local_encs and (local_hashes_by_enc.get(enc.id, set()) & shared_hashes)
+                ]
+            enc_candidate_matches[eid] = cands
+            for enc in cands:
+                enc_claimants.setdefault(enc.id, []).append(eid)
+
+        paired_enc_by_id: dict[str, Encounter] = {}
+        for dto in sorted(unmatched_enc_dtos, key=lambda d: _id_key(d["id"])):
+            eid = _id_key(dto["id"])
+            cands = [
+                enc for enc in enc_candidate_matches[eid]
+                if enc.id not in paired_local_encs and len(enc_claimants.get(enc.id, [])) == 1
+            ]
+            if len(cands) == 1:
+                paired_local_encs.add(cands[0].id)
+                paired_enc_by_id[eid] = cands[0]
+
+        for dto in backup.get("encounters", []):
+            eid = _id_key(dto["id"])
+            mapped_mid = _mid(dto.get("memberId"))
+            if mapped_mid is None:
+                continue
+            existing_enc = paired_enc_by_id.get(eid) or local_encs.get(eid)
             if existing_enc is not None:
                 if not existing_enc.diagnosis_text and dto.get("diagnosisText"):
                     existing_enc.diagnosis_text = dto["diagnosisText"]
                 if not existing_enc.summary_text and dto.get("summaryText"):
                     existing_enc.summary_text = dto["summaryText"]
-                enc_map[dto["id"]] = existing_enc
+                enc_map[eid] = existing_enc
             else:
                 e = Encounter(
-                    id=dto["id"], member_id=mapped_mid,
-                    encounter_date=parsed_date,
+                    id=eid, member_id=mapped_mid,
+                    encounter_date=_parse_dt(dto.get("encounterDate")),
                     hospital=dto.get("hospital"), department=dto.get("department"),
                     encounter_type=dto.get("encounterType") or "outpatient",
                     diagnosis_text=dto.get("diagnosisText"), summary_text=dto.get("summaryText"),
@@ -703,227 +797,304 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
                 )
                 db.add(e)
                 db.flush()
-                enc_map[e.id] = e
+                enc_map[eid] = e
 
-    imported_docs = 0
-    for dto in backup.get("documents", []):
-        did = dto["id"]
-        if did in doc_map:
-            continue
-        sha = dto.get("sha256") or ""
-        if sha and sha in doc_by_hash:
-            existing_doc = doc_by_hash[sha]
+        # R6/R4：在上传任何原件前，先确定每份单据的最终去向并校验全部记录的实际成员归属
+        doc_actions: dict[str, tuple] = {}
+        planned_doc_owner: dict[str, str | None] = {}
+        for dto in backup.get("documents", []):
+            did = _id_key(dto["id"])
+            _, sha = doc_blobs[did]
             target_mid = _mid(dto.get("memberId"))
-            if existing_doc.member_id is None and target_mid is not None:
-                existing_doc.member_id = target_mid
-            # 单一原件库按成员隔离：已有单据属于其他成员时，不错挂到当前成员看病或记录下
-            if existing_doc.member_id is not None and target_mid is not None and existing_doc.member_id != target_mid:
+            mapped_eid = _eid(dto.get("encounterId"))
+            if mapped_eid and target_mid:
+                enc = enc_map.get(_id_key(mapped_eid))
+                if enc is not None and enc.member_id and _id_key(enc.member_id) != _id_key(target_mid):
+                    raise PortableBackupError(f"单据 {did} 与关联就诊的实际成员不一致，已中止导入")
+
+            existing_by_id = local_docs.get(did)
+            if existing_by_id is not None and (existing_by_id.sha256 or "") == sha:
+                if existing_by_id.member_id and target_mid and _id_key(existing_by_id.member_id) != _id_key(target_mid):
+                    raise PortableBackupError(f"单据 {did} 在本地属于其他成员，与备份归属冲突")
+                fill_mid = target_mid if existing_by_id.member_id is None else None
+                owner = target_mid if fill_mid else existing_by_id.member_id
+                fill_eid = None
+                if existing_by_id.encounter_id is None and mapped_eid is not None:
+                    enc = enc_map.get(_id_key(mapped_eid))
+                    if enc is not None and (owner is None or enc.member_id is None or _id_key(enc.member_id) == _id_key(owner)):
+                        fill_eid = mapped_eid
+                doc_actions[did] = ("reuse", existing_by_id, fill_mid, fill_eid)
+                planned_doc_owner[did] = owner
                 continue
-            if existing_doc.encounter_id is None:
-                mapped_eid = _eid(dto.get("encounterId"))
-                if mapped_eid is not None:
-                    enc = enc_map.get(mapped_eid)
-                    if enc is not None and enc.member_id == existing_doc.member_id:
-                        existing_doc.encounter_id = mapped_eid
-            doc_map[did] = existing_doc
-            continue
-        _, blob = _resolve_original_path(dto.get("archiveFile") or "", files)
-        if not sha:
-            sha = hashlib.sha256(blob).hexdigest()
-        receipt = adapter.upload_document(
-            io.BytesIO(blob), dto.get("originalFilename") or "document",
-            dto.get("mimeType") or "application/octet-stream",
-            ArchiveDocumentMeta(
-                title=dto.get("title"), document_date=dto.get("documentDate"),
-                correspondent=dto.get("hospital"), document_type=dto.get("documentType"),
-            ),
-        )
-        archive_id = receipt.archive_document_id
-        task_id = receipt.task_id
-        has_ocr = bool(dto.get("ocrText"))
-        cands_raw = dto.get("candidates") or []
-        doc = DocumentRef(
-            id=did, archive_backend=adapter.backend_name, archive_document_id=archive_id,
-            archive_task_id=task_id, member_id=_mid(dto.get("memberId")),
-            encounter_id=_eid(dto.get("encounterId")), title=dto.get("title"),
-            document_type=dto.get("documentType"), document_date=_parse_dt(dto.get("documentDate")),
-            hospital=dto.get("hospital"), original_filename=dto.get("originalFilename"),
-            mime_type=dto.get("mimeType"), sha256=sha,
-            ingest_status="uploaded" if task_id else "consumed",
-            ocr_status="done" if (not task_id or has_ocr) else "pending",
-            analysis_status="done" if cands_raw else "pending",
-        )
-        db.add(doc)
-        db.flush()
-        if cands_raw:
-            now_dt = datetime.now(timezone.utc)
-            db.add(AnalysisRun(
-                id=str(uuid.uuid4()),
-                document_id=doc.id,
-                provider="ios_import",
-                provider_version=FORMAT,
-                analysis_profile="default",
-                status="success",
-                output_json={
-                    "status": "success",
-                    "candidates": [_from_portable_candidate(c) for c in cands_raw],
-                    "warnings": [],
-                    "error_code": None,
-                    "confirmed_indices": list(dto.get("confirmedIndices") or []),
-                    "rejected_indices": list(dto.get("rejectedIndices") or []),
-                },
-                started_at=now_dt,
-                completed_at=now_dt,
-            ))
-        doc_map[did] = doc
-        if sha:
-            doc_by_hash[sha] = doc
-        imported_docs += 1
 
-    for dto in backup.get("conditions", []):
-        cid = dto["id"]
-        cond = cond_map.get(cid) or next(
-            (c for c in cond_map.values() if c.name.lower() == dto["name"].lower()), None
-        )
-        if cond is None:
-            cond = Condition(id=cid, name=dto["name"], aliases=dto.get("aliases") or [],
-                             is_active=dto.get("isActive", True))
-            db.add(cond)
+            if existing_by_id is not None and (existing_by_id.sha256 or "") != sha:
+                warnings.append(f"单据《{dto.get('title') or '单据'}》检测到版本冲突（同一单据 ID 内容摘要不同），已保留本地原件并另存新版，请核对")
+
+            same_hash = doc_by_hash.get(sha) if sha else None
+            if same_hash is not None:
+                if same_hash.member_id is not None and target_mid is not None and _id_key(same_hash.member_id) != _id_key(target_mid):
+                    doc_actions[did] = ("skip",)
+                    planned_doc_owner[did] = None
+                    continue
+                fill_mid = target_mid if same_hash.member_id is None else None
+                owner = target_mid if fill_mid else same_hash.member_id
+                fill_eid = None
+                if same_hash.encounter_id is None and mapped_eid is not None:
+                    enc = enc_map.get(_id_key(mapped_eid))
+                    if enc is not None and (owner is None or enc.member_id is None or _id_key(enc.member_id) == _id_key(owner)):
+                        fill_eid = mapped_eid
+                doc_actions[did] = ("reuse", same_hash, fill_mid, fill_eid)
+                planned_doc_owner[did] = owner
+                continue
+
+            new_doc_id = did if existing_by_id is None else str(uuid.uuid5(uuid.NAMESPACE_URL, f"lma-doc-version:{did}:{sha}"))
+            new_title = dto.get("title") if existing_by_id is None else f"{dto.get('title') or '单据'}（新版另存）"
+            doc_actions[did] = ("upload", new_doc_id, sha, new_title)
+            planned_doc_owner[did] = target_mid
+
+        for coll in ("observations", "medications", "actionItems"):
+            for dto in backup.get(coll, []):
+                rec_mid = _mid(dto.get("memberId"))
+                if rec_mid is None:
+                    continue
+                eid = _eid(dto.get("encounterId"))
+                enc = enc_map.get(_id_key(eid)) if eid else None
+                if enc is not None and enc.member_id and _id_key(enc.member_id) != _id_key(rec_mid):
+                    raise PortableBackupError(f"记录 {dto['id']} 与关联就诊 {eid} 的实际成员不一致，已中止导入")
+                raw_did = _id_key(dto.get("documentId"))
+                if raw_did:
+                    owner = planned_doc_owner.get(raw_did)
+                    if raw_did not in doc_actions and doc_map.get(raw_did) is not None:
+                        owner = doc_map[raw_did].member_id
+                    if owner and _id_key(owner) != _id_key(rec_mid):
+                        raise PortableBackupError(f"记录 {dto['id']} 与关联单据 {raw_did} 的实际成员不一致，已中止导入")
+        for dto in backup.get("expenses", []):
+            eid = _eid(dto.get("encounterId"))
+            enc = enc_map.get(_id_key(eid)) if eid else None
+            raw_did = _id_key(dto.get("documentId"))
+            owner = planned_doc_owner.get(raw_did) if raw_did else None
+            if raw_did and raw_did not in doc_actions and doc_map.get(raw_did) is not None:
+                owner = doc_map[raw_did].member_id
+            if enc is not None and enc.member_id and owner and _id_key(enc.member_id) != _id_key(owner):
+                raise PortableBackupError(f"费用 {dto['id']} 关联的就诊与单据实际成员不一致，已中止导入")
+
+        imported_docs = 0
+        for dto in backup.get("documents", []):
+            did = _id_key(dto["id"])
+            action = doc_actions[did]
+            if action[0] == "skip":
+                doc_map[did] = None
+                continue
+            if action[0] == "reuse":
+                _, existing_doc, fill_mid, fill_eid = action
+                if fill_mid is not None:
+                    existing_doc.member_id = fill_mid
+                if fill_eid is not None:
+                    existing_doc.encounter_id = fill_eid
+                doc_map[did] = existing_doc
+                continue
+            _, new_doc_id, sha, new_title = action
+            blob, _ = doc_blobs[did]
+            receipt = adapter.upload_document(
+                io.BytesIO(blob), dto.get("originalFilename") or "document",
+                dto.get("mimeType") or "application/octet-stream",
+                ArchiveDocumentMeta(
+                    title=new_title, document_date=dto.get("documentDate"),
+                    correspondent=dto.get("hospital"), document_type=dto.get("documentType"),
+                ),
+            )
+            archive_id = receipt.archive_document_id
+            task_id = receipt.task_id
+            has_ocr = bool(dto.get("ocrText"))
+            cands_raw = dto.get("candidates") or []
+            doc = DocumentRef(
+                id=new_doc_id, archive_backend=adapter.backend_name, archive_document_id=archive_id,
+                archive_task_id=task_id, member_id=_mid(dto.get("memberId")),
+                encounter_id=_eid(dto.get("encounterId")), title=new_title,
+                document_type=dto.get("documentType"), document_date=_parse_dt(dto.get("documentDate")),
+                hospital=dto.get("hospital"), original_filename=dto.get("originalFilename"),
+                mime_type=dto.get("mimeType"), sha256=sha,
+                ingest_status="uploaded" if task_id else "consumed",
+                ocr_status="done" if (not task_id or has_ocr) else "pending",
+                analysis_status="done" if cands_raw else "pending",
+            )
+            db.add(doc)
             db.flush()
-        cond_map[cid] = cond
-        for raw_eid in dto.get("encounterIds", []):
-            eid = _eid(raw_eid)
-            if eid and not db.query(EncounterCondition).filter_by(
-                encounter_id=eid, condition_id=cond.id
-            ).first():
-                db.add(EncounterCondition(
-                    encounter_id=eid, condition_id=cond.id,
-                    source_type="portable_import", is_confirmed=True,
+            if cands_raw:
+                now_dt = datetime.now(timezone.utc)
+                db.add(AnalysisRun(
+                    id=str(uuid.uuid4()),
+                    document_id=doc.id,
+                    provider="ios_import",
+                    provider_version=FORMAT,
+                    analysis_profile="default",
+                    status="success",
+                    output_json={
+                        "status": "success",
+                        "candidates": [_from_portable_candidate(c) for c in cands_raw],
+                        "warnings": [],
+                        "error_code": None,
+                        "confirmed_indices": list(dto.get("confirmedIndices") or []),
+                        "rejected_indices": list(dto.get("rejectedIndices") or []),
+                    },
+                    started_at=now_dt,
+                    completed_at=now_dt,
                 ))
-        for raw_did in dto.get("documentIds", []):
-            did = _did(raw_did)
-            if did and not db.query(DocumentCondition).filter_by(
-                document_id=did, condition_id=cond.id
-            ).first():
-                db.add(DocumentCondition(
-                    document_id=did, condition_id=cond.id,
-                    source_type="portable_import", is_confirmed=True,
-                ))
+            doc_map[did] = doc
+            if sha:
+                doc_by_hash[sha] = doc
+            imported_docs += 1
 
-    imported_records = 0
-    for dto in backup.get("observations", []):
-        mapped_mid = _mid(dto.get("memberId"))
-        ind = ind_map.get(dto.get("indicatorId") or "")
-        if dto["id"] in obs_ids or mapped_mid is None or ind is None:
-            continue
-        observed = _parse_dt(dto.get("observedAt"))
-        if observed is None:
-            raise PortableBackupError("备份中指标检测时间缺失或无效")
-        mapped_did = _did(dto.get("documentId"))
-        mapped_eid = _eid(dto.get("encounterId"))
-        fp = (mapped_mid, ind.id, dto.get("valueNumeric"), dto.get("valueText"), dto.get("unit") or "",
-              observed.replace(microsecond=0).isoformat(), mapped_did or "", mapped_eid or "")
-        if fp in obs_fp:
-            continue
-        obs_fp.add(fp)
-        db.add(Observation(
-            id=dto["id"], member_id=mapped_mid, encounter_id=mapped_eid,
-            indicator_id=ind.id, document_id=mapped_did,
-            observed_at=observed,
-            value_numeric=dto.get("valueNumeric"), value_text=dto.get("valueText"),
-            unit=dto.get("unit"), reference_low=dto.get("referenceLow"),
-            reference_high=dto.get("referenceHigh"), reference_text=dto.get("referenceText"),
-            hospital_or_lab=dto.get("hospitalOrLab"), source_snippet=dto.get("sourceSnippet"),
-            source_type=dto.get("sourceType") or "ios_import", is_confirmed=dto.get("isConfirmed", True),
-        ))
-        imported_records += 1
+        for dto in backup.get("conditions", []):
+            cid = _id_key(dto["id"])
+            cond = cond_map.get(cid) or next(
+                (c for c in cond_map.values() if c.name.lower() == dto["name"].lower()), None
+            )
+            if cond is None:
+                cond = Condition(id=cid, name=dto["name"], aliases=dto.get("aliases") or [],
+                                 is_active=dto.get("isActive", True))
+                db.add(cond)
+                db.flush()
+            cond_map[cid] = cond
+            for raw_eid in dto.get("encounterIds", []):
+                eid = _eid(raw_eid)
+                if eid and not db.query(EncounterCondition).filter_by(
+                    encounter_id=eid, condition_id=cond.id
+                ).first():
+                    db.add(EncounterCondition(
+                        encounter_id=eid, condition_id=cond.id,
+                        source_type="portable_import", is_confirmed=True,
+                    ))
+            for raw_did in dto.get("documentIds", []):
+                mapped_did = _did(raw_did)
+                if mapped_did and not db.query(DocumentCondition).filter_by(
+                    document_id=mapped_did, condition_id=cond.id
+                ).first():
+                    db.add(DocumentCondition(
+                        document_id=mapped_did, condition_id=cond.id,
+                        source_type="portable_import", is_confirmed=True,
+                    ))
 
-    for dto in backup.get("actionItems", []):
-        mapped_mid = _mid(dto.get("memberId"))
-        if dto["id"] in todo_ids or mapped_mid is None:
-            continue
-        due = _parse_dt(dto.get("dueAt"))
-        title = (dto.get("title") or "").strip()
-        if not title:
-            continue
-        fp = (mapped_mid, title, _date(due))
-        if fp in todo_fp:
-            continue
-        todo_fp.add(fp)
-        db.add(ActionItem(
-            id=dto["id"], member_id=mapped_mid, encounter_id=_eid(dto.get("encounterId")),
-            source_document_id=_did(dto.get("documentId")), action_type=dto.get("actionType") or "other",
-            title=title, instructions_text=dto.get("instructionsText"),
-            due_at=due, status=dto.get("status") or "pending",
-            source_snippet=dto.get("sourceSnippet"), source_type=dto.get("sourceType") or "ios_import",
-            is_confirmed=True,
-        ))
-        imported_records += 1
+        imported_records = 0
+        for dto in backup.get("observations", []):
+            oid = _id_key(dto["id"])
+            mapped_mid = _mid(dto.get("memberId"))
+            ind = ind_map.get(_id_key(dto.get("indicatorId")))
+            if oid in obs_ids or mapped_mid is None or ind is None:
+                continue
+            observed = _parse_dt(dto.get("observedAt"))
+            if observed is None:
+                raise PortableBackupError("备份中指标检测时间缺失或无效")
+            mapped_did = _did(dto.get("documentId"))
+            mapped_eid = _eid(dto.get("encounterId"))
+            fp = (_id_key(mapped_mid), _id_key(ind.id), dto.get("valueNumeric"), dto.get("valueText"), dto.get("unit") or "",
+                  observed.replace(microsecond=0).isoformat(), _id_key(mapped_did), _id_key(mapped_eid))
+            if fp in obs_fp:
+                continue
+            obs_fp.add(fp)
+            db.add(Observation(
+                id=oid, member_id=mapped_mid, encounter_id=mapped_eid,
+                indicator_id=ind.id, document_id=mapped_did,
+                observed_at=observed,
+                value_numeric=dto.get("valueNumeric"), value_text=dto.get("valueText"),
+                unit=dto.get("unit"), reference_low=dto.get("referenceLow"),
+                reference_high=dto.get("referenceHigh"), reference_text=dto.get("referenceText"),
+                hospital_or_lab=dto.get("hospitalOrLab"), source_snippet=dto.get("sourceSnippet"),
+                source_type=dto.get("sourceType") or "ios_import", is_confirmed=dto.get("isConfirmed", True),
+            ))
+            imported_records += 1
 
-    for dto in backup.get("expenses", []):
-        if dto["id"] in exp_ids:
-            continue
-        mapped_eid = _eid(dto.get("encounterId"))
-        mapped_did = _did(dto.get("documentId"))
-        exp_date = _parse_dt(dto.get("expenseDate"))
-        fp = (
-            mapped_eid or "", mapped_did or "",
-            dto["totalAmountCents"] if dto.get("totalAmountCents") is not None else -1,
-            dto["selfPayAmountCents"] if dto.get("selfPayAmountCents") is not None else -1,
-            dto["insurancePaidAmountCents"] if dto.get("insurancePaidAmountCents") is not None else -1,
-            _date(exp_date) or "",
-        )
-        if fp in exp_fp:
-            continue
-        exp_fp.add(fp)
-        raw_status = dto.get("reimbursementStatus")
-        db.add(Expense(
-            id=dto["id"], encounter_id=mapped_eid, document_id=mapped_did,
-            expense_date=exp_date,
-            total_amount_cents=dto.get("totalAmountCents"),
-            self_pay_amount_cents=dto.get("selfPayAmountCents"),
-            insurance_paid_amount_cents=dto.get("insurancePaidAmountCents"),
-            reimbursed_amount_cents=dto.get("reimbursedAmountCents"),
-            reimbursement_status=raw_status if raw_status in valid_reimbursement_statuses else "not_required",
-            notes=dto.get("notes"), source_type=dto.get("sourceType") or "ios_import",
-            is_confirmed=dto.get("isConfirmed", True),
-        ))
-        imported_records += 1
+        for dto in backup.get("actionItems", []):
+            tid = _id_key(dto["id"])
+            mapped_mid = _mid(dto.get("memberId"))
+            if tid in todo_ids or mapped_mid is None:
+                continue
+            due = _parse_dt(dto.get("dueAt"))
+            title = (dto.get("title") or "").strip()
+            if not title:
+                continue
+            fp = (_id_key(mapped_mid), title, _date(due))
+            if fp in todo_fp:
+                continue
+            todo_fp.add(fp)
+            db.add(ActionItem(
+                id=tid, member_id=mapped_mid, encounter_id=_eid(dto.get("encounterId")),
+                source_document_id=_did(dto.get("documentId")), action_type=dto.get("actionType") or "other",
+                title=title, instructions_text=dto.get("instructionsText"),
+                due_at=due, status=dto.get("status") or "pending",
+                source_snippet=dto.get("sourceSnippet"), source_type=dto.get("sourceType") or "ios_import",
+                is_confirmed=True,
+            ))
+            imported_records += 1
 
-    for dto in backup.get("medications", []):
-        mapped_mid = _mid(dto.get("memberId"))
-        if dto["id"] in med_ids or mapped_mid is None:
-            continue
-        name = dto["drugName"].strip()
-        mapped_eid = _eid(dto.get("encounterId"))
-        mapped_did = _did(dto.get("documentId"))
-        linked_enc = db.get(Encounter, mapped_eid) if mapped_eid else None
-        linked_doc = db.get(DocumentRef, mapped_did) if mapped_did else None
-        if (linked_enc is not None and linked_enc.member_id != mapped_mid) or (
-            linked_doc is not None and linked_doc.member_id is not None and linked_doc.member_id != mapped_mid
-        ):
-            db.rollback()
-            raise PortableBackupError("备份中用药与关联就诊或单据的成员不一致")
-        dosage = (dto.get("dosage") or "").strip() or None
-        frequency = (dto.get("frequency") or "").strip() or None
-        start = _parse_dt(dto.get("startDate"))
-        fp = (mapped_mid, name, dosage or "", frequency or "", _date(start) or "", mapped_did or "", mapped_eid or "")
-        if fp in med_fp:
-            continue
-        med_fp.add(fp)
-        med_ids.add(dto["id"])
-        db.add(Medication(
-            id=dto["id"], member_id=mapped_mid, encounter_id=mapped_eid,
-            document_id=mapped_did, drug_name=name,
-            dosage=dosage, frequency=frequency,
-            duration_text=(dto.get("durationText") or "").strip() or None,
-            start_date=start, is_active=dto.get("isActive", True),
-            notes=(dto.get("notes") or "").strip() or None,
-            source_snippet=dto.get("sourceSnippet"),
-            source_type=dto.get("sourceType") or "ios_import",
-            is_confirmed=dto.get("isConfirmed", True),
-        ))
-        imported_records += 1
+        for dto in backup.get("expenses", []):
+            xid = _id_key(dto["id"])
+            if xid in exp_ids:
+                continue
+            mapped_eid = _eid(dto.get("encounterId"))
+            mapped_did = _did(dto.get("documentId"))
+            exp_date = _parse_dt(dto.get("expenseDate"))
+            fp = (
+                _id_key(mapped_eid), _id_key(mapped_did),
+                dto["totalAmountCents"] if dto.get("totalAmountCents") is not None else -1,
+                dto["selfPayAmountCents"] if dto.get("selfPayAmountCents") is not None else -1,
+                dto["insurancePaidAmountCents"] if dto.get("insurancePaidAmountCents") is not None else -1,
+                _date(exp_date) or "",
+            )
+            if fp in exp_fp:
+                continue
+            exp_fp.add(fp)
+            raw_status = dto.get("reimbursementStatus")
+            db.add(Expense(
+                id=xid, encounter_id=mapped_eid, document_id=mapped_did,
+                expense_date=exp_date,
+                total_amount_cents=dto.get("totalAmountCents"),
+                self_pay_amount_cents=dto.get("selfPayAmountCents"),
+                insurance_paid_amount_cents=dto.get("insurancePaidAmountCents"),
+                reimbursed_amount_cents=dto.get("reimbursedAmountCents"),
+                reimbursement_status=raw_status if raw_status in valid_reimbursement_statuses else "not_required",
+                notes=dto.get("notes"), source_type=dto.get("sourceType") or "ios_import",
+                is_confirmed=dto.get("isConfirmed", True),
+            ))
+            imported_records += 1
 
-    db.commit()
+        for dto in backup.get("medications", []):
+            med_id = _id_key(dto["id"])
+            mapped_mid = _mid(dto.get("memberId"))
+            if med_id in med_ids or mapped_mid is None:
+                continue
+            name = dto["drugName"].strip()
+            mapped_eid = _eid(dto.get("encounterId"))
+            mapped_did = _did(dto.get("documentId"))
+            linked_enc = enc_map.get(_id_key(mapped_eid)) if mapped_eid else None
+            linked_doc = doc_map.get(_id_key(mapped_did)) if mapped_did else None
+            if (linked_enc is not None and linked_enc.member_id and _id_key(linked_enc.member_id) != _id_key(mapped_mid)) or (
+                linked_doc is not None and linked_doc.member_id is not None and _id_key(linked_doc.member_id) != _id_key(mapped_mid)
+            ):
+                raise PortableBackupError("备份中用药与关联就诊或单据的成员不一致")
+            dosage = (dto.get("dosage") or "").strip() or None
+            frequency = (dto.get("frequency") or "").strip() or None
+            start = _parse_dt(dto.get("startDate"))
+            fp = (_id_key(mapped_mid), name, dosage or "", frequency or "", _date(start) or "", _id_key(mapped_did), _id_key(mapped_eid))
+            if fp in med_fp:
+                continue
+            med_fp.add(fp)
+            med_ids.add(med_id)
+            db.add(Medication(
+                id=med_id, member_id=mapped_mid, encounter_id=mapped_eid,
+                document_id=mapped_did, drug_name=name,
+                dosage=dosage, frequency=frequency,
+                duration_text=(dto.get("durationText") or "").strip() or None,
+                start_date=start, is_active=dto.get("isActive", True),
+                notes=(dto.get("notes") or "").strip() or None,
+                source_snippet=dto.get("sourceSnippet"),
+                source_type=dto.get("sourceType") or "ios_import",
+                is_confirmed=dto.get("isConfirmed", True),
+            ))
+            imported_records += 1
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return {"ok": True, "documents_imported": imported_docs, "warnings": warnings, "records_imported": imported_records}

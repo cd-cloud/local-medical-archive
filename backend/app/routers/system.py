@@ -227,8 +227,8 @@ async def import_portable_backup(file: UploadFile,
     from ..services import portable_backup
 
     data = await file.read()
-    if len(data) > 1024 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="备份包超过 1GB 大小限制")
+    if len(data) > portable_backup.MAX_BACKUP_BYTES:
+        raise HTTPException(status_code=400, detail=f"备份包超过 {portable_backup.MAX_BACKUP_BYTES // (1024 ** 3)} GiB 大小限制")
     try:
         result = portable_backup.import_portable(db, adapter, data, password=password)
     except portable_backup.PortableBackupError as exc:

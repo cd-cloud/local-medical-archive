@@ -260,7 +260,13 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - **I-05 旧 Android 原件路径兼容**：iOS 预检/落盘与桌面导入统一兼容 `originals/`、旧 `documents/` 与裸文件名，拒绝非法路径与字节不一致的歧义条目;
   - **I-06 分享完成回调驱动导出时间**：`ShareSheet` 接入 `completionWithItemsHandler`，取消或失败保留旧时间戳，仅完成分享时更新「上次完成分享」;
   - **I-07 原生 CI 分步可诊断化**：固定东八区时区、优先最新运行时标准 iPhone 并显式等待启动、拆分编译/单测/UI 走查三步、失败时自动解析 `.xcresult` 输出具体断言
-- 2026-12-13 本机验证（Xcode 27.2，iPhone 17 模拟器）：148 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 51/51 + 共享资源一致性校验通过；Release 真机目标编译（不签名，`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）通过（零 Swift 警告）；后端 Pytest 235 通过（含跨端解析契约、时区与备份恢复测试）。后续结果以实际 `.xcresult` 为准；真机换机恢复演练需在实体设备上另行验收。
+- [x] **v0.2.62 第二轮复审修复（R4～R7 + CI 工具链对齐）**:
+  - **R7 成员/就诊两阶段配对（顺序无关）**：先为包内全部精确 ID 预留本地成员与就诊，再在未预留对象中做唯一 1:1 共享原件配对；多名同名成员争用同一本地成员时保持独立并通过 `BackupImportReport.warnings` 透出冲突提示，AB/BA 任意排列结果一致;
+  - **R6 同 ID 异摘要原件版本冲突保护**：相同单据 ID 先比对实际 SHA-256（本地旧件缺摘要时先实算补齐）；摘要分歧时保留本地旧件、以确定性版本 ID 另存新版并在设置页/打开备份弹窗提示版本冲突，包内记录关联至新版，重复导入幂等;
+  - **R4 桌面上传前最终归属校验**：桌面端在调用 `adapter.upload_document` 前完成成员/就诊/单据最终映射，复用本地已有就诊或单据时若实际成员不一致立即中止并 `rollback`，数据库与 Paperless 归档库均零变更;
+  - **R5 UUID 大小写规范化**：桌面端 `_id_key` 对合法 UUID 统一小写比较与存储（兼容旧式非 UUID 字符串），覆盖全部主外键与指纹，历史大小写重复记录明确提示核对；
+  - **CI 与上限对齐**：iOS CI 自动探测最新稳定版 Xcode `DEVELOPER_DIR`，`build-for-testing` 失败时直接输出 `::error::` 编译注解；修复 `release-image.yml` 摘要行 YAML 解析；桌面上传上限与 `MAX_BACKUP_BYTES`（2 GiB）对齐
+- 2026-12-13 本机验证（Xcode 27.2，iPhone 17 模拟器）：150 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 51/51 + 共享资源一致性校验通过；Release 真机目标编译（不签名，`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）通过（零 Swift 警告）；后端 Pytest 239 通过（含跨端解析契约、时区与 R4～R7 备份恢复测试）。后续结果以实际 `.xcresult` 为准；真机换机恢复演练需在实体设备上另行验收。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

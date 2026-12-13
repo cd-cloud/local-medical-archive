@@ -53,6 +53,34 @@ jobs:
       TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v4
+      - name: Select latest stable Xcode toolchain
+        run: |
+          python3 - <<'PYXCODE'
+          import glob, os, re, subprocess
+          best_app, best_ver = "/Applications/Xcode.app/Contents/Developer", ()
+          for app in sorted(glob.glob("/Applications/Xcode*.app")):
+              dev_dir = os.path.join(app, "Contents/Developer")
+              if not os.path.isdir(dev_dir):
+                  continue
+              try:
+                  out = subprocess.check_output(
+                      ["xcodebuild", "-version"],
+                      env={**os.environ, "DEVELOPER_DIR": dev_dir},
+                      text=True, timeout=30,
+                  )
+                  m = re.search(r"Xcode\s+(\d+(?:\.\d+)*)", out)
+                  if m:
+                      ver = tuple(int(x) for x in m.group(1).split("."))
+                      is_beta = "beta" in app.lower() or "beta" in out.lower()
+                      print(f"Found {app}: {m.group(0)} beta={is_beta}")
+                      if not is_beta and ver >= best_ver:
+                          best_ver, best_app = ver, dev_dir
+              except Exception as exc:
+                  print(f"Skip {app}: {exc}")
+          print(f"Using DEVELOPER_DIR={best_app} version={best_ver}")
+          with open(os.environ["GITHUB_ENV"], "a") as fp:
+              fp.write(f"DEVELOPER_DIR={best_app}\n")
+          PYXCODE
       - name: Shared resources drift check
         run: bash scripts/sync_shared_resources.sh --check
       - name: macOS production core regression checks
@@ -112,9 +140,19 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p artifacts
-          xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
-            -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
-            -derivedDataPath artifacts/DerivedData build-for-testing 2>&1 | tee ios-build.log
+          build_tests() {
+            xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+              -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
+              -derivedDataPath artifacts/DerivedData build-for-testing 2>&1 | tee ios-build.log
+          }
+          if ! build_tests; then
+            echo "=== First build errors ==="
+            grep -E "error:|xcodebuild: error|Testing failed|not supported|Unable to" ios-build.log | head -n 30 | while IFS= read -r line; do
+              echo "$line"
+              echo "::error::${line}"
+            done
+            exit 1
+          fi
       - name: Native unit tests
         shell: bash
         run: |

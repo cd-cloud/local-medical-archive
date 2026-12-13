@@ -31,6 +31,11 @@ enum BackupError: Error, LocalizedError, Equatable {
     }
 }
 
+struct BackupImportReport: Sendable, Equatable {
+    let importedCount: Int
+    let warnings: [String]
+}
+
 /// v2 encrypts the complete inner ZIP. v1 is read-only compatibility.
 enum BackupArchiveCodec {
     static let encryptedFormat = "lma-portable-v2"

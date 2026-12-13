@@ -200,11 +200,17 @@ struct BackupService {
 
     @discardableResult
     func importBackup(archiveData: Data, password: String) async throws -> Int {
-        guard UIApplication.shared.isProtectedDataAvailable else { throw BackupError.protectedDataUnavailable }
+        try await importBackupWithReport(archiveData: archiveData, password: password).importedCount
+    }
+
+    @discardableResult
+    func importBackupWithReport(archiveData: Data, password: String) async throws -> BackupImportReport {
+        var warnings: [String] = []
         let bgTask = BackgroundTaskGuard(name: "MedArchiveBackupImport")
         defer { bgTask.end() }
+        guard UIApplication.shared.isProtectedDataAvailable else { throw BackupError.protectedDataUnavailable }
         let store = self.store
-        // 密钥派生、AES-GCM 解密、ZIP 解包、JSON 解析与原件哈希校验全部在后台执行，避免大档案卡死主线程
+        // 密钥派生、AES-GCM 解密、ZIP 解包、JSON 解析、ID 唯一性与原件哈希校验全部在后台执行
         let (backup, files) = try await Task.detached(priority: .userInitiated) { () throws -> (PortableBackup, [String: Data]) in
             try Task.checkCancellation()
             let opened = try BackupArchiveCodec.decode(archiveData, password: password)
@@ -217,6 +223,17 @@ struct BackupService {
                 throw BackupError.invalidBackupData("档案 JSON 结构损坏")
             }
             guard decoded.format == PortableBackup.currentFormat else { throw BackupError.unsupportedFormat }
+            let collections: [[String]] = [
+                decoded.members.map(\.id), decoded.encounters.map(\.id), decoded.documents.map(\.id),
+                decoded.indicators.map(\.id), decoded.conditions.map(\.id), decoded.observations.map(\.id),
+                decoded.expenses.map(\.id), decoded.medications.map(\.id),
+            ]
+            for ids in collections {
+                let keys = ids.map { Self.deterministicUUID(for: $0) }
+                if Set(keys).count != keys.count {
+                    throw BackupError.invalidBackupData("备份包内存在重复的记录 ID")
+                }
+            }
             for dto in decoded.documents {
                 let (_, data) = try Self.resolveOriginal(archiveFile: dto.archiveFile, in: opened.files)
                 if !dto.sha256.isEmpty && store.sha256(of: data) != dto.sha256 { throw BackupError.checksumMismatch }
@@ -347,21 +364,55 @@ struct BackupService {
             }
         }
 
+        // R7 第一阶段：先为包内所有精确 ID 预留本地成员，消除备份成员顺序对配对结果的影响
+        let localMemberByID = memberMap
+        var pairedByBackupID: [UUID: FamilyMember] = [:]
+        var unmatchedMembers: [PortableBackup.MemberDTO] = []
         for dto in backup.members {
             let id = uuid(dto.id)
+            if let exact = localMemberByID[id] {
+                pairedLocalMembers.insert(exact.id)
+                pairedByBackupID[id] = exact
+            } else {
+                unmatchedMembers.append(dto)
+            }
+        }
+        // R7 第二阶段：仅在未预留对象中匹配；多名未匹配成员争用同一本地成员时全部保持独立并提示冲突
+        var candidateMatches: [UUID: [FamilyMember]] = [:]
+        var claimantsByLocal: [UUID: [UUID]] = [:]
+        for dto in unmatchedMembers {
+            let id = uuid(dto.id)
             let nameKey = dto.displayName.trimmingCharacters(in: .whitespaces).lowercased()
-            var matched = memberMap[id]
-            if matched == nil, !nameKey.isEmpty, let sharedHashes = backupHashesByMember[id], !sharedHashes.isEmpty {
-                // 不同 ID 默认独立：仅同名、出生年不冲突且共享相同 SHA-256 原件时，才与导入前本地未配对成员做一次配对；
-                // 同包内新导入的成员绝不进入候选池，同名不同年/同年/空年均保留独立 ID
-                matched = memberByName[nameKey]?.first { cand in
+            let sharedHashes = backupHashesByMember[id] ?? []
+            let cands: [FamilyMember]
+            if !nameKey.isEmpty, !sharedHashes.isEmpty {
+                cands = (memberByName[nameKey] ?? []).filter { cand in
                     !pairedLocalMembers.contains(cand.id)
                         && (cand.birthYear == nil || dto.birthYear == nil || cand.birthYear == dto.birthYear)
                         && !(localHashesByMember[cand.id] ?? []).isDisjoint(with: sharedHashes)
                 }
+            } else {
+                cands = []
             }
-            if let existing = matched {
-                pairedLocalMembers.insert(existing.id)
+            candidateMatches[id] = cands
+            for cand in cands { claimantsByLocal[cand.id, default: []].append(id) }
+        }
+        for dto in unmatchedMembers.sorted(by: { uuid($0.id).uuidString < uuid($1.id).uuidString }) {
+            let id = uuid(dto.id)
+            let allCands = candidateMatches[id] ?? []
+            let uniqueCands = allCands.filter {
+                !pairedLocalMembers.contains($0.id) && (claimantsByLocal[$0.id]?.count ?? 0) == 1
+            }
+            if uniqueCands.count == 1, let chosen = uniqueCands.first {
+                pairedLocalMembers.insert(chosen.id)
+                pairedByBackupID[id] = chosen
+            } else if !allCands.isEmpty {
+                warnings.append("同名成员「\(dto.displayName)」存在多成员共享原件冲突，已保留为独立成员，请人工核对")
+            }
+        }
+        for dto in backup.members {
+            let id = uuid(dto.id)
+            if let existing = pairedByBackupID[id] {
                 if existing.birthYear == nil { existing.birthYear = dto.birthYear }
                 if existing.notes?.isEmpty != false { existing.notes = dto.notes }
                 memberMap[id] = existing
@@ -374,35 +425,70 @@ struct BackupService {
             }
         }
 
+        // 就诊同样先预留精确 ID（本地已有同 ID 就诊却属于其他成员时立即中止），再按共享原件唯一配对
+        let localEncByID = encMap
+        var pairedLocalEncs = Set<UUID>()
+        var pairedEncByBackupID: [UUID: Encounter] = [:]
+        var unmatchedEncs: [PortableBackup.EncounterDTO] = []
         for dto in backup.encounters {
             let id = uuid(dto.id)
-            if encMap[id] == nil, let member = memberMap[uuid(dto.memberId)] {
-                let parsedDate = Self.parseDate(dto.encounterDate)
-                let key = encContentKey(member.id, parsedDate, dto.hospital, dto.department)
-                let sharedHashes = backupHashesByEnc[id] ?? []
-                var pairedEnc: Encounter?
-                if let key, !sharedHashes.isEmpty, var candidates = encByContent[key],
-                   let matchIdx = candidates.firstIndex(where: { !(localHashesByEnc[$0.id] ?? []).isDisjoint(with: sharedHashes) }) {
-                    pairedEnc = candidates.remove(at: matchIdx)
-                    encByContent[key] = candidates
+            if let exact = localEncByID[id] {
+                if let member = memberMap[uuid(dto.memberId)], let owner = exact.member, owner.id != member.id {
+                    throw BackupError.crossMemberReference
                 }
-                if let existing = pairedEnc {
-                    if existing.diagnosisText?.isEmpty != false, let diag = dto.diagnosisText { existing.diagnosisText = diag }
-                    if existing.summaryText?.isEmpty != false, let sum = dto.summaryText { existing.summaryText = sum }
-                    encMap[id] = existing
-                } else {
-                    let enc = Encounter(
-                        member: member, encounterDate: parsedDate,
-                        hospital: dto.hospital, department: dto.department,
-                        kind: EncounterKind(rawValue: dto.encounterType) ?? .outpatient,
-                        diagnosisText: dto.diagnosisText, summaryText: dto.summaryText
-                    )
-                    enc.id = id
-                    enc.sourceType = dto.sourceType
-                    enc.createdAt = Self.parseDate(dto.createdAt) ?? Date()
-                    context.insert(enc)
-                    encMap[id] = enc
+                pairedLocalEncs.insert(exact.id)
+                pairedEncByBackupID[id] = exact
+            } else {
+                unmatchedEncs.append(dto)
+            }
+        }
+        var encCandidateMatches: [UUID: [Encounter]] = [:]
+        var encClaimants: [UUID: [UUID]] = [:]
+        for dto in unmatchedEncs {
+            let id = uuid(dto.id)
+            guard let member = memberMap[uuid(dto.memberId)] else { continue }
+            let key = encContentKey(member.id, Self.parseDate(dto.encounterDate), dto.hospital, dto.department)
+            let sharedHashes = backupHashesByEnc[id] ?? []
+            let cands: [Encounter]
+            if let key, !sharedHashes.isEmpty {
+                cands = (encByContent[key] ?? []).filter {
+                    !pairedLocalEncs.contains($0.id) && !(localHashesByEnc[$0.id] ?? []).isDisjoint(with: sharedHashes)
                 }
+            } else {
+                cands = []
+            }
+            encCandidateMatches[id] = cands
+            for enc in cands { encClaimants[enc.id, default: []].append(id) }
+        }
+        for dto in unmatchedEncs.sorted(by: { uuid($0.id).uuidString < uuid($1.id).uuidString }) {
+            let id = uuid(dto.id)
+            let unique = (encCandidateMatches[id] ?? []).filter {
+                !pairedLocalEncs.contains($0.id) && (encClaimants[$0.id]?.count ?? 0) == 1
+            }
+            if unique.count == 1, let chosen = unique.first {
+                pairedLocalEncs.insert(chosen.id)
+                pairedEncByBackupID[id] = chosen
+            }
+        }
+        for dto in backup.encounters {
+            let id = uuid(dto.id)
+            guard let member = memberMap[uuid(dto.memberId)] else { continue }
+            if let existing = pairedEncByBackupID[id] {
+                if existing.diagnosisText?.isEmpty != false, let diag = dto.diagnosisText { existing.diagnosisText = diag }
+                if existing.summaryText?.isEmpty != false, let sum = dto.summaryText { existing.summaryText = sum }
+                encMap[id] = existing
+            } else {
+                let enc = Encounter(
+                    member: member, encounterDate: Self.parseDate(dto.encounterDate),
+                    hospital: dto.hospital, department: dto.department,
+                    kind: EncounterKind(rawValue: dto.encounterType) ?? .outpatient,
+                    diagnosisText: dto.diagnosisText, summaryText: dto.summaryText
+                )
+                enc.id = id
+                enc.sourceType = dto.sourceType
+                enc.createdAt = Self.parseDate(dto.createdAt) ?? Date()
+                context.insert(enc)
+                encMap[id] = enc
             }
         }
 
@@ -410,16 +496,28 @@ struct BackupService {
         let parser = MedicalTextParser()
         for dto in backup.documents {
             let id = uuid(dto.id)
-            if docMap[id] != nil { continue }
+            var isVersionConflict = false
+            if let existingByID = docMap[id] {
+                let incomingSHA = dto.sha256
+                if existingByID.sha256.isEmpty, !incomingSHA.isEmpty,
+                   let localData = store.data(for: existingByID.storedFileName) {
+                    existingByID.sha256 = store.sha256(of: localData)
+                }
+                if incomingSHA.isEmpty || existingByID.sha256 == incomingSHA {
+                    continue
+                }
+                // R6: 同一单据 ID 但原件摘要已变（如多端合并新页）：保留本地旧件不动，另存新版并提示冲突
+                isVersionConflict = true
+                warnings.append("单据《\(dto.title)》检测到版本冲突（同一单据 ID 内容摘要不同），已保留本地原件并另存新版，请核对")
+            }
             func linkExisting(_ existing: MedicalDocument) {
                 let targetMember = dto.memberId.flatMap { memberMap[uuid($0)] }
-                if existing.member == nil, let targetMember {
-                    existing.member = targetMember
-                }
-                // 单一原件库虽共享文件，但单据归属必须按成员隔离：若已有单据属于另一位成员，
-                // 不错挂到当前成员的看病下，也不让当前成员的指标/用药指向他人单据（指标/用药仍挂到正确的看病上）
+                // 单一原件库按成员隔离：已有单据属于另一位成员时不错挂（版本冲突已在调用前拦截）
                 if let owner = existing.member, let targetMember, owner.id != targetMember.id {
                     return
+                }
+                if existing.member == nil, let targetMember {
+                    existing.member = targetMember
                 }
                 if existing.encounter == nil, let eid = dto.encounterId,
                    let enc = encMap[uuid(eid)], enc.member?.id == existing.member?.id {
@@ -427,29 +525,33 @@ struct BackupService {
                 }
                 docMap[id] = existing
             }
-            // 单一原件库:若本地已有同哈希单据,映射到已有记录并补全归属,不重复存原件
             if !dto.sha256.isEmpty, let sameHash = docByHash[dto.sha256] {
+                if let owner = sameHash.member, let target = dto.memberId.flatMap({ memberMap[uuid($0)] }), owner.id != target.id, isVersionConflict {
+                    throw BackupError.crossMemberReference
+                }
                 linkExisting(sameHash)
                 continue
             }
             let (fileKey, fileData) = try Self.resolveOriginal(archiveFile: dto.archiveFile, in: files)
             let digest = dto.sha256.isEmpty ? store.sha256(of: fileData) : dto.sha256
-            // 旧备份可能未填写 sha256：先算出实际摘要再查重，避免空哈希绕过单一原件库
             if let sameHash = docByHash[digest] {
+                if let owner = sameHash.member, let target = dto.memberId.flatMap({ memberMap[uuid($0)] }), owner.id != target.id, isVersionConflict {
+                    throw BackupError.crossMemberReference
+                }
                 linkExisting(sameHash)
                 continue
             }
-            // 统一按 SHA-256 命名落盘，扩展名优先取实际归档文件 archiveFile（避免 HEIC 原图转 JPEG 后被错误存成 .heic）
             let archiveExt = (fileKey as NSString).pathExtension
             let nameForStorage = archiveExt.isEmpty ? dto.originalFilename : "original.\(archiveExt)"
             let stored = try store.save(data: fileData, originalFileName: nameForStorage).storedFileName
             newlyStoredFileNames.insert(stored)
+            let docTitle = isVersionConflict ? "\(dto.title)（新版另存）" : dto.title
             let doc = MedicalDocument(
-                member: dto.memberId.flatMap { memberMap[uuid($0)] }, title: dto.title,
+                member: dto.memberId.flatMap { memberMap[uuid($0)] }, title: docTitle,
                 storedFileName: stored, originalFileName: dto.originalFilename,
                 mimeType: dto.mimeType, sha256: digest, ocrEngine: dto.ocrEngine
             )
-            doc.id = id
+            doc.id = isVersionConflict ? Self.deterministicUUID(for: "\(dto.id)#sha256:\(digest)") : id
             doc.encounter = dto.encounterId.flatMap { encMap[uuid($0)] }
             doc.kindRaw = dto.documentType
             doc.documentDate = Self.parseDate(dto.documentDate)
@@ -618,7 +720,7 @@ struct BackupService {
 
         try context.save()
         completed = true
-        return imported
+        return BackupImportReport(importedCount: imported, warnings: warnings)
     }
 
     /// 标准 UUID 直接解析；桌面端或旧版非 UUID 字符串 ID 映射为确定性 v5 UUID，保证主外键一致且重复导入幂等。

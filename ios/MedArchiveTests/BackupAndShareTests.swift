@@ -549,6 +549,100 @@ struct BackupAndShareTests {
         }
     }
 
+    @Test func r7MemberPairingIsOrderIndependentAndFlagsCompetition() async throws {
+        let pdf = Data("r7-shared-\(UUID().uuidString)".utf8)
+        let sha = DocumentStore().sha256(of: pdf)
+        for order in [["local-a", "other-b"], ["other-b", "local-a"]] {
+            let dst = try makeContainer()
+            let dstCtx = dst.mainContext
+            let localA = FamilyMember(displayName: "妈妈")
+            localA.id = BackupService.deterministicUUID(for: "local-a")
+            dstCtx.insert(localA)
+            let stored = try DocumentStore().save(data: pdf, originalFileName: "a.pdf")
+            let localDoc = MedicalDocument(member: localA, title: "化验单", storedFileName: stored.storedFileName, originalFileName: "a.pdf", mimeType: "application/pdf", sha256: sha)
+            dstCtx.insert(localDoc)
+            try dstCtx.save()
+
+            let aID = BackupService.deterministicUUID(for: "local-a").uuidString
+            let bID = BackupService.deterministicUUID(for: "other-b").uuidString
+            let memberRows: [String: String] = [
+                "local-a": #"{"id":""# + aID + #"","displayName":"妈妈","birthYear":null,"notes":null,"createdAt":"2026-12-01T00:00:00Z"}"#,
+                "other-b": #"{"id":""# + bID + #"","displayName":"妈妈","birthYear":null,"notes":null,"createdAt":"2026-12-01T00:00:00Z"}"#,
+            ]
+            let json = """
+            {"format":"lma-portable-v1","createdAt":"2026-12-13T00:00:00Z","source":"desktop",
+             "members":[\(memberRows[order[0]]!),\(memberRows[order[1]]!)],
+             "encounters":[{"id":"enc-b","memberId":"\(bID)","encounterDate":"2026-12-01","hospital":"乙医院","department":null,"encounterType":"outpatient","diagnosisText":"B的就诊","summaryText":null,"sourceType":"manual","createdAt":"2026-12-01T00:00:00Z"}],
+             "documents":[{"id":"doc-b","memberId":"\(bID)","encounterId":"enc-b","title":"化验单","documentType":"lab_report","documentDate":"2026-12-01","hospital":null,"archiveFile":"originals/\(sha).pdf","originalFilename":"a.pdf","mimeType":"application/pdf","sha256":"\(sha)","ocrText":null,"ocrEngine":"none","isReady":false,"confirmedIndices":[],"rejectedIndices":[],"createdAt":"2026-12-01T00:00:00Z"}],
+             "conditions":[],"indicators":[],"observations":[],"expenses":[],"medications":[]}
+            """
+            let manifest = try JSONEncoder().encode(BackupManifest(format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.62", encrypted: false, documentsCount: 1))
+            let zip = try ZipArchive.write(entries: [("manifest.json", manifest), ("data.json", Data(json.utf8)), ("originals/\(sha).pdf", pdf)])
+            _ = try await BackupService(context: dstCtx).importBackup(archiveData: zip, password: "")
+            #expect(try dstCtx.fetch(FetchDescriptor<FamilyMember>()).count == 2, "顺序 \(order) 必须保留两位独立成员")
+            let encB = try #require(dstCtx.fetch(FetchDescriptor<Encounter>()).first { $0.diagnosisText == "B的就诊" })
+            #expect(encB.member?.id == BackupService.deterministicUUID(for: "other-b"), "顺序 \(order) 下 B 的就诊不得挂到 A 名下")
+        }
+
+        // 两名未匹配同名成员争用同一本地成员时：均保持独立并给出冲突警告
+        let dst2 = try makeContainer()
+        let ctx2 = dst2.mainContext
+        let localMom = FamilyMember(displayName: "妈妈")
+        ctx2.insert(localMom)
+        let s2 = try DocumentStore().save(data: pdf, originalFileName: "a.pdf")
+        ctx2.insert(MedicalDocument(member: localMom, title: "化验单", storedFileName: s2.storedFileName, originalFileName: "a.pdf", mimeType: "application/pdf", sha256: sha))
+        try ctx2.save()
+        let b1 = UUID().uuidString, b2 = UUID().uuidString
+        let compJSON = """
+        {"format":"lma-portable-v1","createdAt":"2026-12-13T00:00:00Z","source":"desktop",
+         "members":[{"id":"\(b1)","displayName":"妈妈","birthYear":null,"notes":null,"createdAt":"2026-12-01T00:00:00Z"},
+                    {"id":"\(b2)","displayName":"妈妈","birthYear":null,"notes":null,"createdAt":"2026-12-01T00:00:00Z"}],
+         "encounters":[],
+         "documents":[{"id":"d1","memberId":"\(b1)","title":"化验单","archiveFile":"originals/\(sha).pdf","originalFilename":"a.pdf","mimeType":"application/pdf","sha256":"\(sha)","ocrEngine":"none","isReady":false,"confirmedIndices":[],"rejectedIndices":[],"createdAt":"2026-12-01T00:00:00Z"},
+                      {"id":"d2","memberId":"\(b2)","title":"化验单","archiveFile":"originals/\(sha).pdf","originalFilename":"a.pdf","mimeType":"application/pdf","sha256":"\(sha)","ocrEngine":"none","isReady":false,"confirmedIndices":[],"rejectedIndices":[],"createdAt":"2026-12-01T00:00:00Z"}],
+         "conditions":[],"indicators":[],"observations":[],"expenses":[],"medications":[]}
+        """
+        let manifest = try JSONEncoder().encode(BackupManifest(format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.62", encrypted: false, documentsCount: 2))
+        let zip2 = try ZipArchive.write(entries: [("manifest.json", manifest), ("data.json", Data(compJSON.utf8)), ("originals/\(sha).pdf", pdf)])
+        let report = try await BackupService(context: ctx2).importBackupWithReport(archiveData: zip2, password: "")
+        #expect(try ctx2.fetch(FetchDescriptor<FamilyMember>()).count == 3)
+        #expect(report.warnings.contains { $0.contains("冲突") })
+    }
+
+    @Test func r6SameDocumentIDWithChangedContentSavesNewVersionAndLinksRecords() async throws {
+        let v1 = Data("r6-v1-\(UUID().uuidString)".utf8)
+        let v2 = Data("r6-v2-merged-\(UUID().uuidString)".utf8)
+        let sha1 = DocumentStore().sha256(of: v1), sha2 = DocumentStore().sha256(of: v2)
+        func makeV(_ sha: String, _ bytes: Data, _ obsID: String) throws -> Data {
+            let json = """
+            {"format":"lma-portable-v1","createdAt":"2026-12-13T00:00:00Z","source":"desktop",
+             "members":[{"id":"m-1","displayName":"本人","birthYear":1990,"notes":null,"createdAt":"2026-12-01T00:00:00Z"}],
+             "encounters":[],
+             "documents":[{"id":"doc-merge","memberId":"m-1","title":"检验单","documentType":"lab_report","documentDate":"2026-12-01","hospital":null,"archiveFile":"originals/\(sha).pdf","originalFilename":"lab.pdf","mimeType":"application/pdf","sha256":"\(sha)","ocrText":null,"ocrEngine":"none","isReady":false,"confirmedIndices":[],"rejectedIndices":[],"createdAt":"2026-12-01T00:00:00Z"}],
+             "conditions":[],
+             "indicators":[{"id":"ind-1","categoryName":"血常规","canonicalName":"空腹血糖","aliases":[],"commonUnits":["mmol/L"],"loinc":null,"isActive":true}],
+             "observations":[{"id":"\(obsID)","memberId":"m-1","documentId":"doc-merge","indicatorId":"ind-1","observedAt":"2026-12-01T08:00:00+08:00","valueNumeric":5.6,"unit":"mmol/L","sourceType":"manual","isConfirmed":true}],
+             "expenses":[],"medications":[]}
+            """
+            let manifest = try JSONEncoder().encode(BackupManifest(format: "lma-portable-v1", createdAt: "2026-12-13T00:00:00Z", appVersion: "0.2.62", encrypted: false, documentsCount: 1))
+            return try ZipArchive.write(entries: [("manifest.json", manifest), ("data.json", Data(json.utf8)), ("originals/\(sha).pdf", bytes)])
+        }
+        let c = try makeContainer()
+        let ctx = c.mainContext
+        let svc = BackupService(context: ctx)
+        _ = try await svc.importBackup(archiveData: makeV(sha1, v1, "obs-v1"), password: "")
+        let report = try await svc.importBackupWithReport(archiveData: makeV(sha2, v2, "obs-v2"), password: "")
+        let docs = try ctx.fetch(FetchDescriptor<MedicalDocument>())
+        #expect(docs.count == 2, "同 ID 异摘要必须保留本地旧件并另存新版")
+        #expect(Set(docs.map(\.sha256)) == [sha1, sha2])
+        #expect(report.warnings.contains { $0.contains("版本冲突") })
+        let obs2 = try #require(ctx.fetch(FetchDescriptor<ObservationRecord>()).first { $0.valueNumeric == 5.6 && $0.id == BackupService.deterministicUUID(for: "obs-v2") })
+        #expect(obs2.document?.sha256 == sha2, "新版指标必须关联到新版单据")
+        let again = try await svc.importBackupWithReport(archiveData: makeV(sha2, v2, "obs-v2"), password: "")
+        #expect(again.importedCount == 0)
+        #expect(try ctx.fetch(FetchDescriptor<MedicalDocument>()).count == 2)
+    }
+
     @Test func medicationRecordsSurviveEncryptedBackupRoundTrip() async throws {
         let c1 = try makeContainer()
         let ctx = c1.mainContext

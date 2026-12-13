@@ -54,4 +54,5 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
       - name: Write image digest to summary
         if: github.ref_type == 'tag'
-        run: echo "- ${{ matrix.name }} digest: \`${{ steps.build.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "- ${{ matrix.name }} digest: \`${{ steps.build.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"

@@ -611,3 +611,148 @@ def test_import_legacy_android_documents_prefix_bare_name_and_rejects_ambiguous(
         assert ok["documents_imported"] == 1
     finally:
         db.close()
+
+
+def test_r7_member_pairing_is_order_independent_and_flags_competition():
+    pdf = b"%PDF-r7-shared"
+    sha = hashlib.sha256(pdf).hexdigest()
+    for order in (("local-a", "other-b"), ("other-b", "local-a")):
+        db = _fresh_session()
+        fake = FakeAdapter()
+        try:
+            db.add(pb.FamilyMember(id="local-a", display_name="妈妈", birth_year=None))
+            db.flush()
+            rec = fake.upload_document(io.BytesIO(pdf), "a.pdf", "application/pdf", pb.ArchiveDocumentMeta(title="化验单"))
+            fake.get_task_status(rec.task_id)
+            db.add(pb.DocumentRef(
+                id="doc-local", archive_backend="fake", archive_document_id=rec.archive_document_id,
+                member_id="local-a", title="化验单", original_filename="a.pdf",
+                mime_type="application/pdf", sha256=sha, ingest_status="consumed",
+            ))
+            db.commit()
+
+            members = [
+                {"id": "local-a", "displayName": "妈妈", "birthYear": None, "notes": None, "createdAt": "2026-12-01T00:00:00Z"},
+                {"id": "other-b", "displayName": "妈妈", "birthYear": None, "notes": None, "createdAt": "2026-12-01T00:00:00Z"},
+            ]
+            encounters = [
+                {"id": "enc-a", "memberId": "local-a", "encounterDate": "2026-12-01", "hospital": "甲医院", "department": None, "encounterType": "outpatient", "diagnosisText": "A的就诊", "summaryText": None, "sourceType": "manual", "createdAt": "2026-12-01T00:00:00Z"},
+                {"id": "enc-b", "memberId": "other-b", "encounterDate": "2026-12-01", "hospital": "乙医院", "department": None, "encounterType": "outpatient", "diagnosisText": "B的就诊", "summaryText": None, "sourceType": "manual", "createdAt": "2026-12-01T00:00:00Z"},
+            ]
+            member_by_id = {m["id"]: m for m in members}
+            payload = {
+                **_plain_payload(),
+                "members": [member_by_id[mid] for mid in order],
+                "encounters": encounters,
+                "documents": [{
+                    "id": "doc-b", "memberId": "other-b", "encounterId": "enc-b", "title": "化验单",
+                    "documentType": "lab_report", "documentDate": "2026-12-01", "hospital": None,
+                    "archiveFile": f"originals/{sha}.pdf", "originalFilename": "a.pdf", "mimeType": "application/pdf",
+                    "sha256": sha, "ocrText": None, "ocrEngine": "none", "isReady": False,
+                    "confirmedIndices": [], "rejectedIndices": [], "createdAt": "2026-12-01T00:00:00Z",
+                }],
+            }
+            pb.import_portable(db, fake, _make_plain_backup(payload, {f"originals/{sha}.pdf": pdf}))
+            assert db.query(pb.FamilyMember).count() == 2, f"顺序 {order} 必须保留两位独立成员"
+            enc_b = next(e for e in db.query(pb.Encounter).all() if e.diagnosis_text == "B的就诊")
+            assert enc_b.member_id == "other-b", f"顺序 {order} 下 B 的就诊不得挂到 A 名下"
+        finally:
+            db.close()
+
+
+def test_r4_desktop_existing_encounter_owned_by_other_member_aborts_before_upload():
+    pdf = b"%PDF-r4-new"
+    sha = hashlib.sha256(pdf).hexdigest()
+    db = _fresh_session()
+    fake = FakeAdapter()
+    try:
+        db.add_all([
+            pb.FamilyMember(id="m-jia", display_name="甲", birth_year=1960),
+            pb.FamilyMember(id="m-yi", display_name="乙", birth_year=1962),
+        ])
+        db.flush()
+        # 本地 enc-shared 已归乙所有
+        db.add(pb.Encounter(id="enc-shared", member_id="m-yi", encounter_type="outpatient"))
+        db.commit()
+
+        payload = {
+            **_plain_payload(),
+            "members": [{"id": "m-jia", "displayName": "甲", "birthYear": 1960, "notes": None, "createdAt": "2026-12-01T00:00:00Z"}],
+            "encounters": [{"id": "enc-shared", "memberId": "m-jia", "encounterDate": "2026-12-02", "hospital": "某医院", "department": None, "encounterType": "outpatient", "diagnosisText": None, "summaryText": None, "sourceType": "manual", "createdAt": "2026-12-01T00:00:00Z"}],
+            "indicators": [{"id": "ind-1", "categoryName": "血常规", "canonicalName": "空腹血糖", "aliases": [], "commonUnits": ["mmol/L"], "loinc": None, "isActive": True}],
+            "documents": [{
+                "id": "doc-new", "memberId": "m-jia", "encounterId": None, "title": "新单据",
+                "documentType": "lab_report", "documentDate": "2026-12-02", "hospital": None,
+                "archiveFile": f"originals/{sha}.pdf", "originalFilename": "new.pdf", "mimeType": "application/pdf",
+                "sha256": sha, "ocrText": None, "ocrEngine": "none", "isReady": False,
+                "confirmedIndices": [], "rejectedIndices": [], "createdAt": "2026-12-01T00:00:00Z",
+            }],
+            "observations": [{"id": "obs-conflict", "memberId": "m-jia", "encounterId": "enc-shared", "indicatorId": "ind-1", "observedAt": "2026-12-02T08:00:00+08:00", "valueNumeric": 5.6, "unit": "mmol/L", "isConfirmed": True}],
+        }
+        with pytest.raises(pb.PortableBackupError):
+            pb.import_portable(db, fake, _make_plain_backup(payload, {f"originals/{sha}.pdf": pdf}))
+        db.rollback()
+        assert db.query(pb.Observation).count() == 0
+        assert db.query(pb.DocumentRef).count() == 0, "冲突中止时不得写入新单据"
+        assert fake._blobs == {}, "冲突中止前不得向归档库上传任何原件"
+    finally:
+        db.close()
+
+
+def test_r5_uuid_case_normalization_across_roundtrip_without_duplicate_member():
+    db = _fresh_session()
+    try:
+        lower_id = "11111111-1111-4111-8111-11111111111a"
+        db.add(pb.FamilyMember(id=lower_id, display_name="无附件成员", birth_year=1970))
+        db.commit()
+        blob = pb.export_portable(db, FakeAdapter(), password="")
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            payload = json.loads(zf.read("data.json"))
+        # 模拟 iOS UUID.uuidString 大写导出
+        upper_id = lower_id.upper()
+        payload["members"][0]["id"] = upper_id
+        res = pb.import_portable(db, FakeAdapter(), _make_plain_backup(payload, {}))
+        assert db.query(pb.FamilyMember).count() == 1, "同一 UUID 大小写往返不得生成重复成员"
+        assert res["records_imported"] == 0
+    finally:
+        db.close()
+
+
+def test_r6_same_document_id_with_changed_content_saves_new_version_and_remaps_records():
+    v1 = b"%PDF-v1-single-page"
+    v2 = b"%PDF-v2-merged-two-pages"
+    sha1, sha2 = hashlib.sha256(v1).hexdigest(), hashlib.sha256(v2).hexdigest()
+
+    def payload_for(content_sha: str, obs_id: str):
+        return {
+            **_plain_payload(),
+            "members": [{"id": "m-1", "displayName": "本人", "birthYear": 1990, "notes": None, "createdAt": "2026-12-01T00:00:00Z"}],
+            "indicators": [{"id": "ind-1", "categoryName": "血常规", "canonicalName": "空腹血糖", "aliases": [], "commonUnits": ["mmol/L"], "loinc": None, "isActive": True}],
+            "documents": [{
+                "id": "doc-merge", "memberId": "m-1", "encounterId": None, "title": "检验单",
+                "documentType": "lab_report", "documentDate": "2026-12-01", "hospital": None,
+                "archiveFile": f"originals/{content_sha}.pdf", "originalFilename": "lab.pdf", "mimeType": "application/pdf",
+                "sha256": content_sha, "ocrText": None, "ocrEngine": "none", "isReady": False,
+                "confirmedIndices": [], "rejectedIndices": [], "createdAt": "2026-12-01T00:00:00Z",
+            }],
+            "observations": [{"id": obs_id, "memberId": "m-1", "documentId": "doc-merge", "indicatorId": "ind-1", "observedAt": "2026-12-01T08:00:00+08:00", "valueNumeric": 5.6, "unit": "mmol/L", "isConfirmed": True}],
+        }
+
+    db = _fresh_session()
+    fake = FakeAdapter()
+    try:
+        pb.import_portable(db, fake, _make_plain_backup(payload_for(sha1, "obs-v1"), {f"originals/{sha1}.pdf": v1}))
+        assert db.query(pb.DocumentRef).count() == 1
+        res2 = pb.import_portable(db, fake, _make_plain_backup(payload_for(sha2, "obs-v2"), {f"originals/{sha2}.pdf": v2}))
+        docs = db.query(pb.DocumentRef).all()
+        assert len(docs) == 2, "同 ID 异摘要应保留本地旧件并另存新版"
+        assert {d.sha256 for d in docs} == {sha1, sha2}
+        assert any("版本" in w or "冲突" in w for w in res2.get("warnings", [])), "应返回版本冲突提示"
+        obs_v2 = db.query(pb.Observation).filter_by(id="obs-v2").one()
+        linked_doc = db.query(pb.DocumentRef).filter_by(id=obs_v2.document_id).one()
+        assert linked_doc.sha256 == sha2, "新版指标必须关联到新版单据"
+        again = pb.import_portable(db, fake, _make_plain_backup(payload_for(sha2, "obs-v2"), {f"originals/{sha2}.pdf": v2}))
+        assert again["records_imported"] == 0 and again["documents_imported"] == 0
+        assert db.query(pb.DocumentRef).count() == 2
+    finally:
+        db.close()
