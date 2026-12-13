@@ -158,7 +158,7 @@ jobs:
         run: |
           set -o pipefail
           run_tests() {
-            xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+            SIMCTL_CHILD_TZ=Asia/Shanghai xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
               -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
               -derivedDataPath artifacts/DerivedData \
               -resultBundlePath artifacts/ios-unit.xcresult \
@@ -167,15 +167,27 @@ jobs:
           if ! run_tests; then
             python3 - <<'PYFAIL'
           import json, subprocess
-          raw = subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", "artifacts/ios-unit.xcresult"])
-          def walk(n):
-              if isinstance(n, dict):
-                  if n.get("nodeType") == "Failure Message":
-                      print("FAILURE:", n.get("name"))
-                  for v in n.values(): walk(v)
-              elif isinstance(n, list):
-                  for x in n: walk(x)
-          walk(json.loads(raw))
+          def emit(msg):
+              line = (msg or "").replace("\r", " ").replace("\n", " | ")[:900]
+              print("FAILURE:", line)
+              print(f"::error::{line}")
+          try:
+              raw = subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", "artifacts/ios-unit.xcresult"], stderr=subprocess.STDOUT)
+              def walk(n):
+                  if isinstance(n, dict):
+                      if n.get("nodeType") == "Failure Message":
+                          emit(n.get("name", ""))
+                      for v in n.values(): walk(v)
+                  elif isinstance(n, list):
+                      for x in n: walk(x)
+              walk(json.loads(raw))
+          except Exception as exc:
+              print("xcresulttool fallback:", exc)
+          with open("ios-tests.log", errors="replace") as fp:
+              lines = fp.readlines()
+          hits = [ln.strip() for ln in lines if any(k in ln for k in ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:"))]
+          for ln in (hits[-15:] or lines[-25:]):
+              emit(ln)
           PYFAIL
             exit 1
           fi
@@ -184,7 +196,7 @@ jobs:
         run: |
           set -o pipefail
           run_ui_tests() {
-            xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+            SIMCTL_CHILD_TZ=Asia/Shanghai xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
               -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
               -derivedDataPath artifacts/DerivedData \
               -resultBundlePath artifacts/ios-ui.xcresult \
@@ -193,19 +205,32 @@ jobs:
           if ! run_ui_tests; then
             python3 - <<'PYFAIL'
           import json, subprocess
-          raw = subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", "artifacts/ios-ui.xcresult"])
-          def walk(n):
-              if isinstance(n, dict):
-                  if n.get("nodeType") == "Failure Message":
-                      print("FAILURE:", n.get("name"))
-                  for v in n.values(): walk(v)
-              elif isinstance(n, list):
-                  for x in n: walk(x)
-          walk(json.loads(raw))
+          def emit(msg):
+              line = (msg or "").replace("\r", " ").replace("\n", " | ")[:900]
+              print("FAILURE:", line)
+              print(f"::error::{line}")
+          try:
+              raw = subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", "artifacts/ios-ui.xcresult"], stderr=subprocess.STDOUT)
+              def walk(n):
+                  if isinstance(n, dict):
+                      if n.get("nodeType") == "Failure Message":
+                          emit(n.get("name", ""))
+                      for v in n.values(): walk(v)
+                  elif isinstance(n, list):
+                      for x in n: walk(x)
+              walk(json.loads(raw))
+          except Exception as exc:
+              print("xcresulttool fallback:", exc)
+          with open("ios-ui-tests.log", errors="replace") as fp:
+              lines = fp.readlines()
+          hits = [ln.strip() for ln in lines if any(k in ln for k in ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:"))]
+          for ln in (hits[-15:] or lines[-25:]):
+              emit(ln)
           PYFAIL
             exit 1
           fi
       - name: Release compilation without signing
+        if: always()
         shell: bash
         run: |
           set -o pipefail
