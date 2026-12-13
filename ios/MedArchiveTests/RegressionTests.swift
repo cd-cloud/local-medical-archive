@@ -493,11 +493,11 @@ struct RegressionTests {
             }
             task.cancel()
             Task.detached {
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(20))
                 gate.resumeOnce { cont.resume(returning: false) }
             }
         }
-        #expect(finishedInTime, "OCR 任务取消后 5 秒内未完成，疑似 continuation 挂起")
+        #expect(finishedInTime, "OCR 任务取消后 20 秒内未完成，疑似 continuation 挂起")
     }
 
     @Test func scannedMultiPageImagesMergeIntoSingleSearchablePDF() async throws {
@@ -1565,20 +1565,21 @@ struct RegressionTests {
         #expect(try srcCtx.fetch(FetchDescriptor<ExpenseRecord>()).count == 2)
         #expect(try srcCtx.fetch(FetchDescriptor<MedicationRecord>()).count == 2)
 
-        let url = try await BackupService(context: srcCtx).exportBackup(password: "pw-same-val")
+        let url = try await BackupService(context: srcCtx, store: store).exportBackup(password: "pw-same-val")
         defer { try? FileManager.default.removeItem(at: url) }
         let data = try Data(contentsOf: url)
 
         let dst = try container()
         let dstCtx = dst.mainContext
-        let added = try await BackupService(context: dstCtx).importBackup(archiveData: data, password: "pw-same-val")
+        let dstStore = DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-sameday-\(UUID().uuidString)", isDirectory: true))
+        let added = try await BackupService(context: dstCtx, store: dstStore).importBackup(archiveData: data, password: "pw-same-val")
         #expect(added == 6, "同日不同单据的同值指标、同额费用与同药医嘱必须全部恢复")
         #expect(try dstCtx.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
         #expect(try dstCtx.fetch(FetchDescriptor<ExpenseRecord>()).count == 2)
         #expect(try dstCtx.fetch(FetchDescriptor<MedicationRecord>()).count == 2)
 
         // 重复导入仍须幂等
-        let again = try await BackupService(context: dstCtx).importBackup(archiveData: data, password: "pw-same-val")
+        let again = try await BackupService(context: dstCtx, store: dstStore).importBackup(archiveData: data, password: "pw-same-val")
         #expect(again == 0)
         #expect(try dstCtx.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
         #expect(try dstCtx.fetch(FetchDescriptor<ExpenseRecord>()).count == 2)

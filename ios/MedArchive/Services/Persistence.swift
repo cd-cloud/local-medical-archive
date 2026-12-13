@@ -14,16 +14,18 @@ final class PersistenceErrors {
 /// - 若已有其他页面（如用户正在前台编辑的表单）的未保存修改，只删除本次操作新插入的对象，绝不全局 rollback 误杀前台输入。
 @MainActor
 struct ContextChangeGuard {
-    private let hadPriorChanges: Bool
+    private let hadUnsavedInsertsOrDeletes: Bool
     private let priorInsertedIDs: Set<PersistentIdentifier>
 
     init(_ context: ModelContext) {
-        hadPriorChanges = context.hasChanges
+        // iOS ≤ 26 SwiftData 的 context.hasChanges 在 save() 后可能残留 true；
+        // 以 insertedModelsArray / deletedModelsArray 判断是否存在未保存的插入或删除更准确
         priorInsertedIDs = Set(context.insertedModelsArray.map(\.persistentModelID))
+        hadUnsavedInsertsOrDeletes = !priorInsertedIDs.isEmpty || !context.deletedModelsArray.isEmpty
     }
 
     func undo(on context: ModelContext) {
-        if !hadPriorChanges {
+        if !hadUnsavedInsertsOrDeletes {
             context.rollback()
         } else {
             for model in context.insertedModelsArray where !priorInsertedIDs.contains(model.persistentModelID) {
