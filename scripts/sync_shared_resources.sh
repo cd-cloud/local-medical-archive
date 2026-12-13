@@ -75,5 +75,8 @@ else
   mkdir -p "$ROOT/ios/MedArchiveTests/Fixtures"
   cp "$ROOT/shared/parser_cases.json" "$ROOT/ios/MedArchiveTests/Fixtures/parser_cases.json"
   generate_fallback "$ROOT/shared/indicators.json" "$ROOT/ios/MedArchive/Services/IndicatorCatalogFallback.swift"
-  echo "已同步 shared/ -> ios Resources & Test Fixtures，并重新生成 IndicatorCatalogFallback.swift"
+  if [[ -d "$ROOT/android" ]]; then
+    bash "$ROOT/scripts/sync_android_resources.sh"
+  fi
+  echo "已同步 shared/ -> ios Resources & Test Fixtures & Android 资源，并重新生成 IndicatorCatalogFallback.swift"
 fi

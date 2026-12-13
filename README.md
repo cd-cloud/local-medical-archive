@@ -9,7 +9,8 @@
 
 | 形态 | 定位 | 说明 |
 | --- | --- | --- |
-| **iOS 独立版（主线，`ios/`）** | 纯手机离线使用，无需电脑 | SwiftUI + SwiftData，拍照/连拍扫描、微信/相册一键分享导入、本机 OCR、核对归档、指标趋势、体检对比、Face ID 锁、纯本地加密备份 |
+| **iOS 独立版（主线，`ios/`）** | iPhone 纯手机离线使用，无需电脑 | SwiftUI + SwiftData，拍照/连拍扫描、微信/相册一键分享导入、连续截图自动拼接、本机 OCR、核对归档、指标趋势、体检对比、Face ID 锁、纯本地加密备份 |
+| **Android 独立版（`android/`）** | 安卓手机纯手机离线使用，无需谷歌服务 | Kotlin + Jetpack Compose + Room，内置离线中文 OCR、微信/小程序一键分享导入、连续截图自动拼接、指纹/密码锁与防截屏，与 iOS 共用解析契约及 `.lma-backup` 加密备份格式 |
 | **桌面 / 家庭服务器版（可选附加端）** | 电脑或 NAS 集中管理 | React + FastAPI + SQLite + Paperless-ngx（Docker 一键部署），通过 `.lma-backup` 与手机互传 |
 
 核心原则：**原件唯一可追溯；默认完全离线、AI 默认关闭；OCR / AI 提取结果必须经人工核对确认后才入库。**
@@ -48,7 +49,13 @@
 
 ---
 
-## 二、共享规则与双端互传
+### Android 独立版（`android/`）
+
+源码、构建与 APK 安装说明见 [`android/README.md`](android/README.md)。Android 端采用 `Kotlin + Jetpack Compose + Room`，内置离线中文 OCR（无 Google Play 服务的国产手机同样可用），解析器通过全部 `shared/parser_cases.json` 跨端契约测试，加密备份包与 iPhone / 电脑版双向互通。
+
+---
+
+## 二、共享规则与多端互传
 
 - **单一数据源 [`shared/`](shared/)**：`rules.json`、`indicators.json`、`ai_extraction_prompt.json` 为跨端共享定义；
   - 修改 `shared/` 后运行 `bash scripts/sync_shared_resources.sh` 同步至 `ios/MedArchive/Resources/` 并重新生成同源 Swift 兜底词典；

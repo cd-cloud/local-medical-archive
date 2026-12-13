@@ -1,0 +1,331 @@
+package com.cdcloud.medarchive.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cdcloud.medarchive.core.parser.ObservationAbnormality
+import com.cdcloud.medarchive.data.*
+import com.cdcloud.medarchive.ui.Brand
+import com.cdcloud.medarchive.ui.MainViewModel
+import java.time.Instant
+import java.time.ZoneId
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+@Composable
+fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
+    val members by vm.members.collectAsStateWithLifecycle()
+    var expanded by remember { mutableStateOf(false) }
+    var showAdd by remember { mutableStateOf(false) }
+    Box {
+        AssistChip(
+            onClick = { expanded = true },
+            label = { Text(current?.displayName ?: "选择成员", maxLines = 1) },
+            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) }
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            members.forEach { m ->
+                DropdownMenuItem(
+                    text = { Text(m.displayName + if (m.id == current?.id) " ✓" else "") },
+                    onClick = { vm.selectMember(m.id); expanded = false }
+                )
+            }
+            HorizontalDivider()
+            if (current?.isDemo == true) {
+                DropdownMenuItem(text = { Text("建我自己的档案（退出演示）") }, onClick = { expanded = false; showAdd = true })
+            }
+            DropdownMenuItem(text = { Text("添加家庭成员") }, onClick = { expanded = false; showAdd = true })
+        }
+    }
+    if (showAdd) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAdd = false },
+            title = { Text("添加家庭成员") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("称呼（如 爸爸、女儿）") }, singleLine = true) },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (name.isNotBlank()) { vm.createMember(name, exitDemo = current?.isDemo == true); showAdd = false }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } }
+        )
+    }
+}
+
+@Composable
+fun HomeTimelineScreen(vm: MainViewModel, onOpenInbox: () -> Unit, onOpenEncounter: (String) -> Unit, onAdd: () -> Unit) {
+    val member by vm.currentMember.collectAsStateWithLifecycle()
+    val encounters by vm.encounters.collectAsStateWithLifecycle()
+    val docs by vm.documents.collectAsStateWithLifecycle()
+    val observations by vm.observations.collectAsStateWithLifecycle()
+
+    val memberEncounters = remember(encounters, member) { encounters.filter { it.memberId == member?.id } }
+    val inboxDocs = remember(docs, member) { docs.filter { it.memberId == member?.id && it.encounterId == null } }
+    val abnormalByEnc = remember(observations) {
+        observations.groupBy { it.encounterId }.mapValues { (_, list) -> list.count {
+            ObservationAbnormality.isAbnormal(it.valueNumeric, it.valueText, it.referenceLow, it.referenceHigh)
+        } }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("就诊档案", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    if (member?.isDemo == true) {
+                        Text("正在浏览虚构演示数据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                MemberSwitcherMenu(vm = vm, current = member)
+            }
+        }
+        if (inboxDocs.isNotEmpty()) {
+            item {
+                Card(
+                    onClick = onOpenInbox,
+                    colors = CardDefaults.cardColors(containerColor = Brand.primarySoft),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Inbox, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("有 ${inboxDocs.size} 张单据待整理", fontWeight = FontWeight.SemiBold)
+                            Text("核对后归入看病记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+        if (memberEncounters.isEmpty()) {
+            item {
+                Card(Modifier.fillMaxWidth().padding(top = 24.dp)) {
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("拍下第一张化验单", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(8.dp))
+                        Text("拍照、选图或导入 PDF，也可从微信转发", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(16.dp))
+                        Button(onClick = onAdd) { Text("拍第一张单据或传报告") }
+                    }
+                }
+            }
+        } else {
+            val grouped = memberEncounters.groupBy { enc ->
+                enc.encounterDate?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).year } ?: 0
+            }.toSortedMap(compareByDescending { it })
+            grouped.forEach { (year, list) ->
+                item { Text(if (year > 0) "${year}年" else "未定日期", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp)) }
+                items(list, key = { it.id }) { enc ->
+                    val encDocs = docs.count { it.encounterId == enc.id }
+                    val abnormal = abnormalByEnc[enc.id] ?: 0
+                    Card(onClick = { onOpenEncounter(enc.id) }, modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Badge { Text(encounterKindLabel(enc.encounterType)) }
+                                if (abnormal > 0) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Badge(containerColor = Brand.abnormal.copy(alpha = 0.12f), contentColor = Brand.abnormal) { Text("$abnormal 项异常") }
+                                }
+                                Spacer(Modifier.weight(1f))
+                                if (encDocs > 0) Text("$encDocs 份单据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (!enc.hospital.isNullOrBlank()) {
+                                Text(listOfNotNull(enc.hospital, enc.department?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+                            }
+                            if (!enc.diagnosisText.isNullOrBlank()) {
+                                Text(enc.diagnosisText.replace(";", " · ").replace("；", " · "),
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun encounterKindLabel(raw: String): String = when (raw) {
+    "outpatient" -> "门诊"
+    "emergency" -> "急诊"
+    "inpatient" -> "住院"
+    "checkup" -> "体检"
+    else -> "其他"
+}
+
+@Composable
+fun IndicatorsOverviewScreen(vm: MainViewModel, onOpenIndicator: (String) -> Unit, onManualAdd: () -> Unit) {
+    val member by vm.currentMember.collectAsStateWithLifecycle()
+    val indicators by vm.indicators.collectAsStateWithLifecycle()
+    val observations by vm.observations.collectAsStateWithLifecycle()
+
+    val byInd = remember(observations, member) {
+        observations.filter { it.memberId == member?.id }.groupBy { it.indicatorId }
+    }
+    val active = remember(indicators, byInd) { indicators.filter { byInd[it.id]?.isNotEmpty() == true && it.isActive } }
+    val abnormal = remember(active, byInd) {
+        active.filter { ind ->
+            byInd[ind.id]?.lastOrNull()?.let {
+                ObservationAbnormality.isAbnormal(it.valueNumeric, it.valueText, it.referenceLow, it.referenceHigh)
+            } == true
+        }
+    }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("指标趋势", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                FilledTonalButton(onClick = onManualAdd) { Text("+ 手动记一项") }
+            }
+        }
+        if (active.isEmpty()) {
+            item { Text("还没有指标记录。拍一张化验单确认后自动绘制曲线，也可点上方手动记一项。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        if (abnormal.isNotEmpty()) {
+            item { Text("需要关注（${abnormal.size} 项异常）", style = MaterialTheme.typography.labelLarge, color = Brand.abnormal) }
+            items(abnormal, key = { "abn_${it.id}" }) { ind ->
+                IndicatorRowCard(ind, byInd[ind.id].orEmpty(), onOpenIndicator)
+            }
+        }
+        if (active.isNotEmpty()) {
+            item { Text("全部指标（${active.size} 项）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            items(active, key = { it.id }) { ind ->
+                IndicatorRowCard(ind, byInd[ind.id].orEmpty(), onOpenIndicator)
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndicatorRowCard(ind: IndicatorEntity, records: List<ObservationEntity>, onClick: (String) -> Unit) {
+    val latest = records.lastOrNull()
+    val isAbn = latest?.let { ObservationAbnormality.isAbnormal(it.valueNumeric, it.valueText, it.referenceLow, it.referenceHigh) } == true
+    Card(onClick = { onClick(ind.id) }, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(ind.canonicalName, fontWeight = FontWeight.SemiBold, color = if (isAbn) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
+                Text("${ind.categoryName} · ${records.size} 次记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (latest != null) {
+                val flag = ObservationAbnormality.flag(latest.valueNumeric, latest.valueText, latest.referenceLow, latest.referenceHigh)
+                val value = latest.valueText ?: latest.valueNumeric?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() }.orEmpty()
+                Text("$value ${latest.unit.orEmpty()}${flag?.let { " $it" } ?: ""}", fontWeight = FontWeight.SemiBold, color = if (isAbn) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IndicatorTrendScreen(vm: MainViewModel, indicatorId: String?, onBack: () -> Unit) {
+    val member by vm.currentMember.collectAsStateWithLifecycle()
+    val indicators by vm.indicators.collectAsStateWithLifecycle()
+    val observations by vm.observations.collectAsStateWithLifecycle()
+    var showAdd by remember { mutableStateOf(false) }
+    val ind = indicators.firstOrNull { it.id == indicatorId } ?: return
+    val records = observations.filter { it.memberId == member?.id && it.indicatorId == ind.id }
+    val numericPoints = records.filter { it.valueNumeric != null }
+    val unit = records.lastOrNull()?.unit ?: ind.commonUnits.firstOrNull().orEmpty()
+    val ref = records.lastOrNull { it.referenceLow != null || it.referenceHigh != null }
+
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("${ind.canonicalName} 趋势") },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
+            actions = { TextButton(onClick = { showAdd = true }) { Text("记一项") } }
+        )
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("单位：${unit.ifEmpty { "无单位" }}（${records.size} 条）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(12.dp))
+                        if (numericPoints.size >= 2) {
+                            TrendChartCanvas(points = numericPoints, refLow = ref?.referenceLow, refHigh = ref?.referenceHigh, modifier = Modifier.fillMaxWidth().height(210.dp))
+                        } else {
+                            Text(if (numericPoints.isEmpty()) "已记录文字结果，见下方列表" else "已记录 1 次结果，下次复查录入后即可看到变化趋势", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            items(records.asReversed(), key = { it.id }) { obs ->
+                val flag = ObservationAbnormality.flag(obs.valueNumeric, obs.valueText, obs.referenceLow, obs.referenceHigh)
+                val v = obs.valueText ?: obs.valueNumeric?.toString().orEmpty()
+                Card(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(ArchiveRepository.formatDate(obs.observedAt), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("$v ${obs.unit.orEmpty()}${flag?.let { " $it" } ?: ""}", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+        }
+    }
+    if (showAdd) {
+        ManualObservationDialog(vm = vm, encounterId = null, preselectedIndicator = ind, onDismiss = { showAdd = false })
+    }
+}
+
+@Composable
+fun TrendChartCanvas(points: List<ObservationEntity>, refLow: Double?, refHigh: Double?, modifier: Modifier = Modifier) {
+    val lineColor = MaterialTheme.colorScheme.primary
+    val abnormalColor = Brand.abnormal
+    val refColor = Color.Gray
+    Canvas(modifier = modifier) {
+        val nums = points.mapNotNull { it.valueNumeric } + listOfNotNull(refLow, refHigh)
+        if (nums.size < 2) return@Canvas
+        val lo0 = nums.min()
+        val hi0 = nums.max()
+        val span = (hi0 - lo0).takeIf { it > 1e-6 } ?: max(abs(hi0) * 0.2, 2.0)
+        val pad = max(span * 0.14, 0.3)
+        val minY = if (lo0 >= 0) max(0.0, lo0 - pad) else lo0 - pad
+        val maxY = hi0 + pad
+        fun yOf(v: Double): Float = (size.height - 20f - ((v - minY) / (maxY - minY)).toFloat() * (size.height - 40f))
+        val stepX = if (points.size > 1) (size.width - 40f) / (points.size - 1) else 0f
+        fun xOf(i: Int): Float = 20f + i * stepX
+
+        listOfNotNull(refLow, refHigh).forEach { rv ->
+            val y = yOf(rv)
+            drawLine(refColor, Offset(16f, y), Offset(size.width - 16f, y), strokeWidth = 2f)
+        }
+        val path = Path()
+        points.forEachIndexed { i, p ->
+            val v = p.valueNumeric ?: return@forEachIndexed
+            if (i == 0) path.moveTo(xOf(i), yOf(v)) else path.lineTo(xOf(i), yOf(v))
+        }
+        drawPath(path, lineColor, style = Stroke(width = 5f))
+        points.forEachIndexed { i, p ->
+            val v = p.valueNumeric ?: return@forEachIndexed
+            val abn = (refHigh != null && v > refHigh) || (refLow != null && v < refLow)
+            drawCircle(if (abn) abnormalColor else lineColor, radius = 7f, center = Offset(xOf(i), yOf(v)))
+        }
+    }
+}

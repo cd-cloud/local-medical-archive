@@ -1,0 +1,255 @@
+package com.cdcloud.medarchive.ocr
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.exifinterface.media.ExifInterface
+import com.cdcloud.medarchive.core.stitch.OverlapMatcher
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * 纯本机离线中文 OCR 与连续截图拼接管线：
+ * - 内置 ML Kit 中文模型，无需 Google Play 服务；
+ * - 所有图片经 BitmapFactory.inSampleSize 降采样解码，杜绝大图 OOM；
+ * - 最多 2 个并发识别，平摊批量导入内存峰值。
+ */
+object DocumentPipeline {
+    private val recognizer by lazy {
+        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    }
+    private val ocrSemaphore = Semaphore(2)
+
+    data class PreparedFile(val bytes: ByteArray, val name: String, val mime: String, val mergedCount: Int = 0)
+
+    fun decodeDownsampled(bytes: ByteArray, maxDim: Int = 2800): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val isLong = bounds.outHeight.toDouble() / bounds.outWidth > 2.4
+        val cap = if (isLong) 8000 else maxDim
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= cap) sample *= 2
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    fun toJpeg(bitmap: Bitmap, quality: Int = 88): ByteArray {
+        val bos = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, bos)
+        return bos.toByteArray()
+    }
+
+    fun readUriDownsampled(context: Context, uri: Uri, mime: String?): PreparedFile? {
+        if (mime == "application/pdf") {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+            val name = queryDisplayName(context, uri) ?: "导入报告.pdf"
+            return PreparedFile(bytes, name, "application/pdf")
+        }
+        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val bmp = decodeDownsampled(raw) ?: return null
+        val oriented = applyExif(context, uri, bmp)
+        val name = queryDisplayName(context, uri) ?: "相册照片.jpg"
+        return PreparedFile(toJpeg(oriented), name, "image/jpeg")
+    }
+
+    private fun applyExif(context: Context, uri: Uri, src: Bitmap): Bitmap {
+        val rotation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                when (ExifInterface(input).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } ?: 0f
+        }.getOrDefault(0f)
+        if (rotation == 0f) return src
+        val m = Matrix().apply { postRotate(rotation) }
+        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+    }
+
+    private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    /** 对连续竖屏截图按文字像素 IoU 检测重叠并拼接为长报告 */
+    fun stitchConsecutiveImages(files: List<PreparedFile>): List<PreparedFile> {
+        if (files.size < 2) return files
+        val result = ArrayList<PreparedFile>()
+        var current: PreparedFile? = null
+        var currentBmp: Bitmap? = null
+        var currentThumb: OverlapMatcher.GrayThumb? = null
+        var groupCount = 0
+
+        for (f in files) {
+            if (f.mime == "application/pdf") {
+                current?.let { result.add(it) }
+                current = f; currentBmp = null; currentThumb = null; groupCount = 0
+                continue
+            }
+            val nextBmp = decodeDownsampled(f.bytes)
+            val nextThumb = nextBmp?.let { grayThumb(it, 160) }
+            val curB = currentBmp
+            val curT = currentThumb
+            val curF = current
+            if (curF != null && curB != null && curT != null && nextBmp != null && nextThumb != null &&
+                curB.height > curB.width * 1.25 && nextBmp.height > nextBmp.width * 1.25 &&
+                kotlin.math.abs(curB.width - nextBmp.width) <= max(4, (max(curB.width, nextBmp.width) * 0.03).toInt())
+            ) {
+                val est = OverlapMatcher.findOverlap(curT, nextThumb, nextBmp.height)
+                if (est != null && curB.height + nextBmp.height - est.estimatedFullOverlapPx <= 12000) {
+                    val merged = renderStitched(curB, nextBmp, est.estimatedFullOverlapPx)
+                    if (merged != null) {
+                        currentBmp = merged
+                        currentThumb = grayThumb(merged, 160)
+                        groupCount += 1
+                        current = PreparedFile(toJpeg(merged), "拼接长报告.jpg", "image/jpeg", (curF.mergedCount.takeIf { it > 0 } ?: 1) + 1)
+                        continue
+                    }
+                }
+            }
+            curF?.let { result.add(it) }
+            current = f; currentBmp = nextBmp; currentThumb = nextThumb; groupCount = 1
+        }
+        current?.let { result.add(it) }
+        return result
+    }
+
+    private fun grayThumb(src: Bitmap, targetW: Int): OverlapMatcher.GrayThumb? {
+        val w = min(targetW, src.width)
+        if (w < 32) return null
+        val h = max(1, (src.height.toDouble() / src.width * w).roundToInt())
+        if (h > 2400) return null
+        val scaled = Bitmap.createScaledBitmap(src, w, h, true)
+        val argb = IntArray(w * h)
+        scaled.getPixels(argb, 0, w, 0, 0, w, h)
+        val gray = ByteArray(w * h)
+        for (i in argb.indices) {
+            val c = argb[i]
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            gray[i] = ((r * 299 + g * 587 + b * 114) / 1000).toByte()
+        }
+        if (scaled !== src) scaled.recycle()
+        return OverlapMatcher.GrayThumb(w, h, gray)
+    }
+
+    private fun renderStitched(top: Bitmap, bottom: Bitmap, overlapPx: Int): Bitmap? {
+        val width = min(top.width, bottom.width)
+        val keepBottom = bottom.height - overlapPx
+        if (keepBottom <= 16) return null
+        val out = Bitmap.createBitmap(width, top.height + keepBottom, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(top, 0f, 0f, null)
+        canvas.drawBitmap(bottom, 0f, -overlapPx.toFloat(), null)
+        return out
+    }
+
+    suspend fun recognizeBytes(bytes: ByteArray, mime: String): Pair<String, String> = ocrSemaphore.withPermit {
+        withContext(Dispatchers.IO) {
+            if (mime == "application/pdf") recognizePdf(bytes) else {
+                val bmp = decodeDownsampled(bytes, maxDim = 2800) ?: error("无法解码图片")
+                try {
+                    val text = recognizeBitmap(bmp)
+                    if (text.isBlank()) error("未识别到文字，请使用清晰照片")
+                    text to "mlkit_chinese"
+                } finally {
+                    bmp.recycle()
+                }
+            }
+        }
+    }
+
+    private suspend fun recognizePdf(bytes: ByteArray): Pair<String, String> {
+        val tmp = File.createTempFile("lma_pdf_", ".pdf")
+        try {
+            tmp.writeBytes(bytes)
+            ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val pages = ArrayList<String>()
+                    val count = min(renderer.pageCount, 12)
+                    for (i in 0 until count) {
+                        renderer.openPage(i).use { page ->
+                            val maxDim = max(page.width, page.height).coerceAtLeast(1)
+                            val scale = min(2.5f, 2200f / maxDim)
+                            val w = (page.width * scale).roundToInt().coerceAtLeast(1)
+                            val h = (page.height * scale).roundToInt().coerceAtLeast(1)
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            bmp.eraseColor(Color.WHITE)
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                            try {
+                                val text = recognizeBitmap(bmp)
+                                if (text.isNotBlank()) pages.add(text)
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                    }
+                    if (pages.isEmpty()) error("未能从 PDF 识别出文字")
+                    return pages.joinToString("\n\n") to "mlkit_chinese_pdf"
+                }
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private suspend fun recognizeBitmap(bitmap: Bitmap): String {
+        val result: Text = recognizer.process(InputImage.fromBitmap(bitmap, 0)).await()
+        // 按垂直中线聚类还原表格行（兼容轻微斜拍多列表格），再从左到右拼接单元格
+        data class Cell(val midY: Float, val top: Float, val bottom: Float, val left: Float, val text: String)
+        val cells = ArrayList<Cell>()
+        for (block in result.textBlocks) {
+            for (line in block.lines) {
+                val box = line.boundingBox ?: continue
+                cells.add(Cell(box.exactCenterY(), box.top.toFloat(), box.bottom.toFloat(), box.left.toFloat(), line.text.trim()))
+            }
+        }
+        class RowGroup(val cells: MutableList<Cell>, var top: Float, var bottom: Float)
+        cells.sortWith(compareBy<Cell> { it.midY }.thenBy { it.left })
+        val rows = ArrayList<RowGroup>()
+        for (cell in cells) {
+            val idx = rows.indexOfLast { group ->
+                val overlap = min(cell.bottom, group.bottom) - max(cell.top, group.top)
+                val minH = min(cell.bottom - cell.top, group.bottom - group.top).coerceAtLeast(1f)
+                overlap / minH > 0.45f
+            }
+            if (idx >= 0 && idx >= rows.size - 3) {
+                rows[idx].cells.add(cell)
+                rows[idx].top = min(rows[idx].top, cell.top)
+                rows[idx].bottom = max(rows[idx].bottom, cell.bottom)
+            } else {
+                rows.add(RowGroup(arrayListOf(cell), cell.top, cell.bottom))
+            }
+        }
+        return rows.joinToString("\n") { row ->
+            row.cells.sortedBy { it.left }.joinToString(" ") { it.text }
+        }
+    }
+}
