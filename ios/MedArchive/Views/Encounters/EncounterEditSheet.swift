@@ -81,7 +81,7 @@ struct EncounterEditSheet: View {
                     SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
                     TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
                 } footer: {
-                    Text("「诊断」填病名（如 感冒、高血压）；「就诊摘要」可记症状或医生叮嘱。除日期外均可留空。")
+                    Text("诊断填病名，摘要记症状或医嘱；均可留空")
                 }
 
                 quickExtrasSection
@@ -253,7 +253,7 @@ struct EncounterEditSheet: View {
                 let expCount = memberExpenses.filter { $0.encounter?.id == existing.id }.count
                 let medCount = memberMedications.filter { $0.encounter?.id == existing.id }.count
                 if expCount > 0 || medCount > 0 {
-                    Text("本次已记录费用 \(expCount) 笔、用药 \(medCount) 种（可在看病详情页点按修改）；下方填写将作为新记录补充。")
+                    Text("已有费用 \(expCount) 笔、用药 \(medCount) 种，下方将新增记录")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
@@ -311,7 +311,7 @@ struct EncounterEditSheet: View {
         } header: {
             Text("费用与用药（可选）")
         } footer: {
-            Text("不填可留空；保存后会自动计入这次看病的费用汇总与用药记录。")
+            Text("可留空，保存后计入本次看病")
         }
     }
 

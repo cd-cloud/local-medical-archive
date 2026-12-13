@@ -275,18 +275,32 @@ struct CaptureAndReviewModifier: ViewModifier {
         guard let member = currentMember, !items.isEmpty else { return }
         photoItems = []
         Task { @MainActor in
-            var batch: [MedicalDocument] = []
-            for (idx, item) in items.enumerated() {
+            var rawPhotos: [Data] = []
+            for item in items {
                 if let raw = try? await item.loadTransferable(type: Data.self) {
-                    let data = OCRService.normalizePhotoToJPEG(raw) ?? raw
-                    DocumentIngestService.importAndRecognize(
-                        data: data, name: "相册照片-\(idx + 1).jpg", mime: "image/jpeg",
-                        member: member, context: context,
-                        onIngested: { batch.append($0) },
-                        onReady: { _ in },
-                        onError: { state.toastMessage = $0 }
-                    )
+                    rawPhotos.append(raw)
                 }
+            }
+            let stitchResult = await Task.detached(priority: .userInitiated) {
+                ScreenshotStitcher.stitchSequentialImages(rawPhotos)
+            }.value
+            if stitchResult.stitchedScreenshotCount > 0 {
+                state.toastMessage = "已自动拼接 \(stitchResult.stitchedScreenshotCount + 1) 张重叠截图为长报告"
+            }
+            var batch: [MedicalDocument] = []
+            for (idx, raw) in stitchResult.images.enumerated() {
+                let data = await Task.detached(priority: .userInitiated) {
+                    OCRService.normalizePhotoToJPEG(raw) ?? raw
+                }.value
+                let name = stitchResult.images.count == 1 && stitchResult.stitchedScreenshotCount > 0
+                    ? "拼接长报告.jpg" : "相册照片-\(idx + 1).jpg"
+                DocumentIngestService.importAndRecognize(
+                    data: data, name: name, mime: "image/jpeg",
+                    member: member, context: context,
+                    onIngested: { batch.append($0) },
+                    onReady: { _ in },
+                    onError: { state.toastMessage = $0 }
+                )
             }
             if !batch.isEmpty {
                 try? await Task.sleep(for: .milliseconds(350))
@@ -325,25 +339,37 @@ struct CaptureAndReviewModifier: ViewModifier {
             guard let member = currentMember, !urls.isEmpty else { return }
             state.toastMessage = urls.count > 1 ? "正在读取 \(urls.count) 份文件…" : "正在读取文件…"
             Task { @MainActor in
-                let loaded: [LoadedImportFile] = await Task.detached(priority: .userInitiated) {
-                    urls.compactMap { url in
+                let (loaded, stitchedCount): ([LoadedImportFile], Int) = await Task.detached(priority: .userInitiated) {
+                    var pdfs: [LoadedImportFile] = []
+                    var rawImages: [(name: String, ext: String, data: Data)] = []
+                    for url in urls {
                         let accessing = url.startAccessingSecurityScopedResource()
                         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                        guard let raw = try? Data(contentsOf: url) else { return nil }
+                        guard let raw = try? Data(contentsOf: url) else { continue }
                         let ext = url.pathExtension.lowercased()
                         if ext == "pdf" {
-                            return LoadedImportFile(name: url.lastPathComponent, mime: "application/pdf", data: raw)
+                            pdfs.append(LoadedImportFile(name: url.lastPathComponent, mime: "application/pdf", data: raw))
+                        } else {
+                            rawImages.append((url.lastPathComponent, ext, raw))
                         }
-                        let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
-                        let mime = (ext == "png" && jpeg == raw) ? "image/png" : "image/jpeg"
-                        return LoadedImportFile(name: url.lastPathComponent, mime: mime, data: jpeg)
                     }
+                    let stitched = ScreenshotStitcher.stitchSequentialImages(rawImages.map(\.data))
+                    var images: [LoadedImportFile] = []
+                    for (idx, raw) in stitched.images.enumerated() {
+                        let fallbackName = rawImages.count == stitched.images.count ? rawImages[idx].name : "拼接长报告-\(idx + 1).jpg"
+                        let name = stitched.stitchedScreenshotCount > 0 && stitched.images.count == 1 ? "拼接长报告.jpg" : fallbackName
+                        let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
+                        images.append(LoadedImportFile(name: name, mime: "image/jpeg", data: jpeg))
+                    }
+                    return (pdfs + images, stitched.stitchedScreenshotCount)
                 }.value
                 guard !loaded.isEmpty else {
                     state.toastMessage = "未能读取文件内容；若文件在 iCloud 云盘中，请先在「文件」App 下载到本机后重试"
                     return
                 }
-                if loaded.count < urls.count {
+                if stitchedCount > 0 {
+                    state.toastMessage = "已自动拼接 \(stitchedCount + 1) 张重叠截图为长报告"
+                } else if loaded.count < urls.count {
                     state.toastMessage = "有 \(urls.count - loaded.count) 份文件未能读取（可检查是否已下载到本机），其余正在识别"
                 }
                 var batch: [MedicalDocument] = []

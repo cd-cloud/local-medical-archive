@@ -280,7 +280,7 @@ private struct DocumentOriginalPage: View {
                         Text("这份 PDF 设有打开密码")
                             .font(.headline)
                             .foregroundStyle(AppTheme.ink)
-                        Text("输入密码即可在本机解锁查看；若尚未识别，也会自动继续识别。")
+                        Text("输入打开密码，将在本机解锁并识别")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                             .multilineTextAlignment(.center)
@@ -319,7 +319,8 @@ private struct DocumentOriginalPage: View {
                         pagedPDF: true,
                         currentPDFPage: $pdfPage,
                         onPDFPageCount: { pdfPageCount = $0 },
-                        overrideImage: rotatedImage
+                        overrideImage: rotatedImage,
+                        cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-viewer"
                     )
                 } else {
                     ProgressView("正在加载原件…")

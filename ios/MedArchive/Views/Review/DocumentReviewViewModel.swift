@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftData
+import UIKit
 
 struct ReviewSession: Identifiable {
     let id = UUID()
@@ -28,8 +29,10 @@ final class DocumentReviewViewModel {
     var candidates: [ParsedCandidate] = []
     var showIgnored = false
     var confirmError: String?
+    var confirmErrorIndex: Int?
     var showDeleteConfirm = false
     var newlyAddedIndex: Int?
+    var editingCandidateID: UUID?
     var aiExtracting = false
     var autoAIAttempted = Set<UUID>()
     var previewTab: PreviewTab?
@@ -186,7 +189,9 @@ final class DocumentReviewViewModel {
         }
         candidates = snapshot.items
         confirmError = nil
+        confirmErrorIndex = nil
         newlyAddedIndex = nil
+        editingCandidateID = nil
         showIgnored = false
         showNormalObs = false
     }
@@ -228,10 +233,28 @@ final class DocumentReviewViewModel {
         candidates.append(fresh)
         guard saveDrafts(context: context) else { return }
         newlyAddedIndex = candidates.count - 1
+        editingCandidateID = fresh.id
+    }
+
+    /// 单行手风琴式展开：展开时不触发数据库写入与 @Query 刷新，避免 List 动画与滚动相互打架导致跳动/自动收合
+    func toggleEditing(_ candidateID: UUID, context: ModelContext) {
+        if editingCandidateID == candidateID {
+            collapseEditing(context: context)
+        } else {
+            editingCandidateID = candidateID
+        }
+    }
+
+    func collapseEditing(context: ModelContext) {
+        guard editingCandidateID != nil else { return }
+        _ = saveDrafts(context: context)
+        editingCandidateID = nil
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     @discardableResult
     func setIgnored(_ idx: Int, _ ignored: Bool, context: ModelContext) -> Bool {
+        let targetID = candidates.indices.contains(idx) ? candidates[idx].id : nil
         guard saveDrafts(context: context) else { return false }
         guard Persistence.update(context, {
             if ignored {
@@ -241,6 +264,7 @@ final class DocumentReviewViewModel {
             }
         }) else { return false }
         if ignored && newlyAddedIndex == idx { newlyAddedIndex = nil }
+        if ignored && editingCandidateID == targetID { editingCandidateID = nil }
         return true
     }
 
@@ -356,15 +380,40 @@ final class DocumentReviewViewModel {
         Dictionary(uniqueKeysWithValues: candidates.indices.map { ($0, candidates[$0]) })
     }
 
+    private static func friendlyValidationReason(_ raw: String) -> String {
+        if raw.contains("下限不能大于上限") { return "参考范围反了" }
+        if raw.contains("请填写结果") || raw.contains("有效结果") || raw.contains("缺少") { return "内容未填全" }
+        if raw.contains("参考范围") { return "参考范围格式不对" }
+        return String(raw.prefix(14))
+    }
+
+    private func applyConfirmErrors(_ errors: [Int: String]) {
+        let first = errors.keys.sorted().first
+        confirmErrorIndex = (first != nil && first! >= 0) ? first : nil
+        let reason = errors.values.first.map { Self.friendlyValidationReason($0) } ?? "内容未填全"
+        confirmError = confirmErrorIndex != nil
+            ? "\(errors.count) 项需修改：\(reason)，点这里定位 ›"
+            : reason
+    }
+
+    /// 点底部报错直接展开出错项（若在折叠的正常指标区则先展开该区）
+    func revealErrorCandidate() {
+        guard let idx = confirmErrorIndex, candidates.indices.contains(idx) else { return }
+        if normalObservationIndices.contains(idx) { showNormalObs = true }
+        editingCandidateID = candidates[idx].id
+    }
+
     func confirmAll(context: ModelContext, onAdvance: @escaping () -> Void) {
         guard saveDrafts(context: context) else { return }
         let errors = ArchiveRepository(context: context).confirmAll(on: currentDoc, overrides: allOverrides())
         if errors.isEmpty {
             confirmError = nil
+            confirmErrorIndex = nil
             newlyAddedIndex = nil
+            editingCandidateID = nil
             onAdvance()
         } else {
-            confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 忽略")"
+            applyConfirmErrors(errors)
         }
     }
 
@@ -374,15 +423,18 @@ final class DocumentReviewViewModel {
             guard saveDrafts(context: context) else { return }
             let errors = repo.confirmAll(on: currentDoc, overrides: allOverrides())
             if !errors.isEmpty {
-                confirmError = "\(errors.count) 项信息不完整：\(errors.values.first ?? "请点开补填或点 × 忽略")"
+                applyConfirmErrors(errors)
                 return
             }
             confirmError = nil
+            confirmErrorIndex = nil
             newlyAddedIndex = nil
+            editingCandidateID = nil
         }
         let otherUnreviewed = unfiledSessionDocs.filter { $0.id != currentDoc.id && !repo.isReviewComplete($0) }
         guard otherUnreviewed.isEmpty else {
-            confirmError = "本批还有 \(otherUnreviewed.count) 张未核对单据，请先逐张确认后再修改日期/医院归档"
+            confirmErrorIndex = nil
+            confirmError = "还有 \(otherUnreviewed.count) 张未核对，请先确认完"
             return
         }
         showCustomOrganize = true

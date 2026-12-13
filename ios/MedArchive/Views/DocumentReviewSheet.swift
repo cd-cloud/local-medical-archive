@@ -111,59 +111,69 @@ struct DocumentReviewSheet: View {
                     .padding(.vertical, 8)
                 }
 
-                List {
-                    Section {
-                        originalRow(doc: doc)
-                    }
-
-                    if let error = doc.recognitionError {
-                        Section("识别未完成") {
-                            Label(error, systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
-                            if vm.isDocEncryptedPDF {
-                                SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $vm.pdfPassword)
-                                    .textInputAutocapitalization(.never)
-                                    .autocorrectionDisabled()
-                                    .accessibilityIdentifier("pdf_password_field")
-                                if let pdfUnlockError = vm.pdfUnlockError {
-                                    Text(pdfUnlockError).font(.caption).foregroundStyle(.red)
-                                }
-                                Button {
-                                    vm.unlockCurrentPDF(context: context, onToast: showToast)
-                                } label: {
-                                    HStack {
-                                        if vm.pdfUnlocking { ProgressView().controlSize(.small) }
-                                        Text(vm.pdfUnlocking ? "正在解锁识别…" : "解锁并识别 PDF")
-                                    }
-                                }
-                                .disabled(vm.pdfPassword.isEmpty || vm.pdfUnlocking)
-                                .accessibilityIdentifier("unlock_pdf_button")
-                            } else {
-                                Button("重新识别") {
-                                    vm.runAnalysis(context: context, onToast: showToast)
-                                }
-                                .disabled(vm.analyzing)
-                            }
-                            Button("查看原件后手动补录") {
-                                vm.enterManualEntry(context: context)
-                            }
-                        }
-                    } else if !doc.isReady {
+                ScrollViewReader { proxy in
+                    List {
                         Section {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                Text("正在本机识别第 \(vm.currentIndex + 1) 张单据…")
-                                    .font(.subheadline)
-                                    .foregroundStyle(AppTheme.secondary)
-                            }
-                            .padding(.vertical, 12)
+                            originalRow(doc: doc)
                         }
-                    } else {
-                        candidateSections(doc: doc)
-                        rejectedSection(doc: doc)
+
+                        if let error = doc.recognitionError {
+                            Section("识别未完成") {
+                                Label(error, systemImage: "exclamationmark.triangle")
+                                    .foregroundStyle(.orange)
+                                if vm.isDocEncryptedPDF {
+                                    SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $vm.pdfPassword)
+                                        .textInputAutocapitalization(.never)
+                                        .autocorrectionDisabled()
+                                        .accessibilityIdentifier("pdf_password_field")
+                                    if let pdfUnlockError = vm.pdfUnlockError {
+                                        Text(pdfUnlockError).font(.caption).foregroundStyle(.red)
+                                    }
+                                    Button {
+                                        vm.unlockCurrentPDF(context: context, onToast: showToast)
+                                    } label: {
+                                        HStack {
+                                            if vm.pdfUnlocking { ProgressView().controlSize(.small) }
+                                            Text(vm.pdfUnlocking ? "正在解锁识别…" : "解锁并识别 PDF")
+                                        }
+                                    }
+                                    .disabled(vm.pdfPassword.isEmpty || vm.pdfUnlocking)
+                                    .accessibilityIdentifier("unlock_pdf_button")
+                                } else {
+                                    Button("重新识别") {
+                                        vm.runAnalysis(context: context, onToast: showToast)
+                                    }
+                                    .disabled(vm.analyzing)
+                                }
+                                Button("查看原件后手动补录") {
+                                    vm.enterManualEntry(context: context)
+                                }
+                            }
+                        } else if !doc.isReady {
+                            Section {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                    Text("正在本机识别第 \(vm.currentIndex + 1) 张单据…")
+                                        .font(.subheadline)
+                                        .foregroundStyle(AppTheme.secondary)
+                                }
+                                .padding(.vertical, 12)
+                            }
+                        } else {
+                            candidateSections(doc: doc)
+                            rejectedSection(doc: doc)
+                        }
+                    }
+                    .appListBackground()
+                    .onChange(of: vm.editingCandidateID) { _, targetID in
+                        guard let targetID else { return }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo(targetID, anchor: .top)
+                            }
+                        }
                     }
                 }
-                .appListBackground()
             }
             .safeAreaInset(edge: .bottom) {
                 if doc.isReady {
@@ -174,10 +184,18 @@ struct DocumentReviewSheet: View {
                                 inlineArchiveBar
                             }
                             if let confirmError = vm.confirmError {
-                                Text(confirmError)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Button {
+                                    vm.revealErrorCandidate()
+                                } label: {
+                                    Text(confirmError)
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.abnormal)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(vm.confirmErrorIndex == nil)
+                                .accessibilityIdentifier("confirm_error_locator")
                             }
                             Button {
                                 if !vm.pendingIndices.isEmpty {
@@ -344,7 +362,11 @@ struct DocumentReviewSheet: View {
 
         if vm.showInlineOriginal {
             if let data = vm.inlineOriginalData {
-                DocumentPreview(data: data, mimeType: doc.mimeType)
+                DocumentPreview(
+                    data: data, mimeType: doc.mimeType,
+                    cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-inline",
+                    maxPreviewPixelSize: 1600
+                )
                     .frame(height: 300)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .padding(.top, 6)
@@ -477,7 +499,7 @@ struct DocumentReviewSheet: View {
     @ViewBuilder
     private func emptyDocumentMetadataForm(doc: MedicalDocument) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("未自动读出文字字段，补一下基本信息即可归档留底（也可点下方「手动补一条」记指标或费用）")
+            Text("未读出文字，填下日期和医院即可保存")
                 .font(.caption)
                 .foregroundStyle(AppTheme.secondary)
 
@@ -569,8 +591,9 @@ struct DocumentReviewSheet: View {
             candidate: $vm.candidates[idx],
             isConfirmed: doc.confirmedIndices.contains(idx),
             isRejected: false,
-            startEditing: vm.newlyAddedIndex == idx,
-            onSaveDraft: { _ = vm.saveDrafts(context: context) },
+            isEditing: vm.editingCandidateID == vm.candidates[idx].id,
+            onToggleEdit: { vm.toggleEditing(vm.candidates[idx].id, context: context) },
+            onCollapseEdit: { vm.collapseEditing(context: context) },
             onReject: {
                 let wasManual = vm.candidates[idx].provider == "manual_add"
                 if vm.setIgnored(idx, true, context: context) {
@@ -658,7 +681,7 @@ struct DocumentReviewSheet: View {
                 Spacer(minLength: 0)
             }
             if summary.hasConflict {
-                Text("本批单据日期或医院不一致，如非同一次看病，建议先放一边后分批归档")
+                Text("日期或医院不同，非同次看病请分开存放")
                     .font(.caption2)
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)

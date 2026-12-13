@@ -146,7 +146,7 @@ struct ConditionDetailView: View {
         List {
             Section("关联就诊(\(linkedEncounters.count))") {
                 if linkedEncounters.isEmpty {
-                    Text("在一次看病详情页点右上角「··· → 编辑看病记录 → 关联疾病标签」，即可将这次看病归入此疾病").font(.caption).foregroundStyle(.secondary)
+                    Text("在看病详情点「··· → 编辑看病记录」即可关联疾病").font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(linkedEncounters, id: \.id) { enc in
                     NavigationLink(destination: EncounterDetailView(encounter: enc)) {

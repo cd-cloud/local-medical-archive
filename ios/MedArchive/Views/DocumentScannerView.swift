@@ -1,3 +1,4 @@
+import ImageIO
 import PDFKit
 import SwiftUI
 import UIKit
@@ -225,30 +226,79 @@ struct DocumentPreview: View {
     var currentPDFPage: Binding<Int>? = nil
     var onPDFPageCount: ((Int) -> Void)? = nil
     var overrideImage: UIImage? = nil
+    var cacheKey: String = ""
+    var maxPreviewPixelSize: Int = 2200
 
+    @State private var loadedKey: String?
     @State private var decodedImage: UIImage?
-    @State private var didDecode = false
-    @State private var isLockedPDF: Bool?
+    @State private var decodeFailed = false
+    @State private var isLockedPDF = false
+
+    /// 仅采样首/中/尾少量字节与长度作为任务标识，绝不把几 MB 原图 Data 放进 `.task(id:)` 全量哈希比对
+    private var contentKey: String {
+        if !cacheKey.isEmpty { return cacheKey }
+        guard let data else { return "nil-\(mimeType)" }
+        var hasher = Hasher()
+        hasher.combine(data.count)
+        hasher.combine(mimeType)
+        data.withUnsafeBytes { buf in
+            let n = buf.count
+            for offset in [0, n / 2, max(0, n - 16)] where n - offset >= 16 {
+                hasher.combine(buf.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
+                hasher.combine(buf.loadUnaligned(fromByteOffset: offset + 8, as: UInt64.self))
+            }
+        }
+        return "\(mimeType)-\(data.count)-\(hasher.finalize())"
+    }
+
+    /// 在后台线程按预览所需分辨率降采样并强制解码位图，避免 1200 万/4800 万像素原图在连翻多张时撑爆内存或在主线程卡顿
+    nonisolated static func decodePreviewImage(from data: Data, maxPixelSize: Int) -> UIImage? {
+        autoreleasepool {
+            if let src = CGImageSourceCreateWithData(data as CFData, nil) {
+                let opts: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                ]
+                if let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+                    let w = cg.width, h = cg.height
+                    let colorSpace = cg.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+                    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+                    if let ctx = CGContext(
+                        data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: colorSpace, bitmapInfo: bitmapInfo
+                    ) {
+                        ctx.interpolationQuality = .high
+                        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                        if let rendered = ctx.makeImage() {
+                            return UIImage(cgImage: rendered)
+                        }
+                    }
+                    return UIImage(cgImage: cg)
+                }
+            }
+            return UIImage(data: data)
+        }
+    }
 
     var body: some View {
+        let key = contentKey
         Group {
             if let data {
                 if mimeType == "application/pdf" {
-                    switch isLockedPDF {
-                    case .some(true):
+                    if loadedKey != key {
+                        ProgressView("正在加载 PDF…")
+                    } else if isLockedPDF {
                         ContentUnavailableView(
                             "PDF 已加密", systemImage: "lock.doc.fill",
                             description: Text("请先输入打开密码解锁后查看")
                         )
-                    case .some(false):
+                    } else {
                         PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount)
-                    case .none:
-                        ProgressView("正在加载 PDF…")
                     }
-                } else if let image = overrideImage ?? decodedImage {
-                    // 缓存解码后的 UIImage 实例，避免 SwiftUI 重绘时新建 UIImage 导致缩放倍数被重置
+                } else if let image = overrideImage ?? (loadedKey == key ? decodedImage : nil) {
                     ZoomableImageView(image: image)
-                } else if didDecode {
+                } else if loadedKey == key && decodeFailed {
                     ContentUnavailableView("暂不支持预览此格式", systemImage: "doc.questionmark")
                 } else {
                     ProgressView("正在加载图片…")
@@ -260,25 +310,35 @@ struct DocumentPreview: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.gray.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .task(id: data) {
-            decodedImage = nil
-            didDecode = false
-            isLockedPDF = nil
-            guard let data else { return }
+        .task(id: key) {
+            guard let data else {
+                loadedKey = key
+                decodedImage = nil
+                decodeFailed = true
+                return
+            }
+            if overrideImage != nil {
+                loadedKey = key
+                decodeFailed = false
+                return
+            }
             if mimeType == "application/pdf" {
                 let locked = await Task.detached(priority: .utility) {
                     OCRService.isLockedPDF(data: data)
                 }.value
                 guard !Task.isCancelled else { return }
                 isLockedPDF = locked
+                loadedKey = key
                 return
             }
+            let limit = maxPreviewPixelSize
             let img = await Task.detached(priority: .userInitiated) {
-                UIImage(data: data)
+                Self.decodePreviewImage(from: data, maxPixelSize: limit)
             }.value
             guard !Task.isCancelled else { return }
             decodedImage = img
-            didDecode = true
+            decodeFailed = (img == nil)
+            loadedKey = key
         }
     }
 }

@@ -87,9 +87,9 @@ struct ObservationEntrySheet: View {
                     }
                 } footer: {
                     if selectedIndicator != nil {
-                        Text("已自动带出该指标常用单位与参考范围，可按本次报告修改。")
+                        Text("已填入常用单位与参考范围，可按报告修改")
                     } else if customIndicatorName != nil {
-                        Text("保存时将自动建立该指标档案，可按报告补充单位与参考范围。")
+                        Text("保存后自动新建该指标")
                     }
                 }
 

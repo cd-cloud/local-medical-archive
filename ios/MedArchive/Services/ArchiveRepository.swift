@@ -311,11 +311,15 @@ struct ArchiveRepository {
                 var seenConfirmed = Set(confirmed.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
                 var seenRejected = Set(rejected.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
                 var indexByFingerprint: [String: Int] = [:]
+                var obsIndexByDedupKey: [String: Int] = [:]
                 let singletonKinds: Set<CandidateKind> = [.date, .hospital, .documentType]
                 var activeSingletonKinds = Set<CandidateKind>()
                 for (i, cand) in tList.enumerated() {
                     if indexByFingerprint[cand.fingerprint] == nil {
                         indexByFingerprint[cand.fingerprint] = i
+                    }
+                    if let obsKey = cand.observationDedupKey, obsIndexByDedupKey[obsKey] == nil {
+                        obsIndexByDedupKey[obsKey] = i
                     }
                     if !rejected.contains(i) && singletonKinds.contains(cand.kind) {
                         activeSingletonKinds.insert(cand.kind)
@@ -334,6 +338,24 @@ struct ArchiveRepository {
                         }
                         continue
                     }
+                    // 重叠截图合并：同指标同结果同单位只保留一条，并把另一侧更完整的参考范围/异常标记补齐进来
+                    if let obsKey = cand.observationDedupKey, let existingIdx = obsIndexByDedupKey[obsKey] {
+                        if mergedList[existingIdx].referenceLow == nil { mergedList[existingIdx].referenceLow = cand.referenceLow }
+                        if mergedList[existingIdx].referenceHigh == nil { mergedList[existingIdx].referenceHigh = cand.referenceHigh }
+                        if mergedList[existingIdx].referenceText == nil { mergedList[existingIdx].referenceText = cand.referenceText }
+                        if mergedList[existingIdx].flag == nil { mergedList[existingIdx].flag = cand.flag }
+                        if mergedList[existingIdx].loinc == nil { mergedList[existingIdx].loinc = cand.loinc }
+                        let mergedFP = mergedList[existingIdx].fingerprint
+                        indexByFingerprint[mergedFP] = existingIdx
+                        if isSourceConfirmed && !rejected.contains(existingIdx) {
+                            if !confirmed.contains(existingIdx) { confirmed.append(existingIdx) }
+                            seenConfirmed.insert(mergedFP)
+                        } else if isSourceRejected && !confirmed.contains(existingIdx) && !rejected.contains(existingIdx) {
+                            rejected.append(existingIdx)
+                            seenRejected.insert(mergedFP)
+                        }
+                        continue
+                    }
                     // 日期、医院、单据类型属于单据级单值字段：以第一张的有效候选为准，不并列第二行导致确认时静默覆盖
                     if singletonKinds.contains(cand.kind) && activeSingletonKinds.contains(cand.kind) && !isSourceRejected {
                         continue
@@ -341,6 +363,7 @@ struct ArchiveRepository {
                     let newIdx = mergedList.count
                     mergedList.append(cand)
                     indexByFingerprint[fp] = newIdx
+                    if let obsKey = cand.observationDedupKey { obsIndexByDedupKey[obsKey] = newIdx }
                     if singletonKinds.contains(cand.kind) && !isSourceRejected {
                         activeSingletonKinds.insert(cand.kind)
                     }

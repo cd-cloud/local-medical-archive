@@ -393,4 +393,145 @@ struct ArchitectureBaselineTests {
         try? repo.deleteMember(m1)
         try? repo.deleteMember(m2)
     }
+
+    @Test func drugBoxOverlapDedupAndMergePreserveRichReference() throws {
+        let parser = MedicalTextParser()
+        let boxText = """
+        苯磺酸氨氯地平片 5mg*7片
+        国药准字H20000000
+        【适应症】高血压、冠心病
+        【用法用量】口服，成人一次1片，一日1次。
+        """
+        let boxCands = parser.parse(text: boxText)
+        let med = try #require(boxCands.first { $0.kind == .medication })
+        #expect(med.name == "苯磺酸氨氯地平片")
+        #expect(med.dosage == "1片")
+        #expect(med.frequency?.contains("每日1次") == true && med.frequency?.contains("口服") == true)
+
+        // 连续截图重叠：同一指标出现两次，一条缺参考范围、一条有参考范围，只留一条且保留完整参考范围
+        let overlapText = """
+        某市第一医院 检验报告单
+        报告日期：2026-09-07
+        空腹血糖 6.80 mmol/L
+        肌酐 68.5 umol/L 41-81
+        空腹血糖 6.80 mmol/L 3.9-6.1
+        """
+        let obs = parser.parse(text: overlapText).filter { $0.kind == .observation && $0.name == "空腹血糖" }
+        #expect(obs.count == 1)
+        #expect(obs.first?.referenceLow == 3.9 && obs.first?.referenceHigh == 6.1)
+
+        // 手动「与上一张合并」两张重叠截图：同样按语义键去重并补齐参考范围
+        let c = try makeMemoryContainer()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        let m = FamilyMember(displayName: "本人")
+        ctx.insert(m)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }.pngData()!
+        let d1 = try repo.ingest(data: png, originalFileName: "p1.png", mimeType: "image/png", member: m)
+        let d2 = try repo.ingest(data: png + Data([1]), originalFileName: "p2.png", mimeType: "image/png", member: m)
+        d1.isReady = true; d2.isReady = true
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.8, unit: "mmol/L")
+        ], on: d1)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.8, unit: "mmol/L", referenceLow: 3.9, referenceHigh: 6.1)
+        ], on: d2)
+        try repo.mergeDocument(d2, into: d1)
+        let mergedObs = repo.candidates(of: d1).filter { $0.kind == .observation }
+        #expect(mergedObs.count == 1)
+        #expect(mergedObs.first?.referenceLow == 3.9 && mergedObs.first?.referenceHigh == 6.1)
+        try? repo.deleteMember(m)
+    }
+
+    @Test func screenshotStitcherStitchesOnlyTrueOverlapsAndPreviewDownsamples() throws {
+        func renderReport(seed: Int, width: Int = 390, height: Int = 1800) -> UIImage {
+            let names = ["白细胞计数", "红细胞计数", "血红蛋白", "血小板计数", "中性粒细胞%", "淋巴细胞%", "单核细胞%", "嗜酸粒细胞%", "空腹血糖", "糖化血红蛋白", "总胆固醇", "甘油三酯", "肌酐", "尿素氮", "尿酸", "丙氨酸转氨酶", "总蛋白", "白蛋白"]
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            let font = UIFont.systemFont(ofSize: 15, weight: .medium)
+            let numFont = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+            return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: fmt).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                for row in 0..<18 {
+                    let y = 60 + row * 95
+                    let idx = (row + seed) % names.count
+                    let val = String(format: "%.2f", Double(((row + 1) * (seed + 3)) % 89) + 0.35)
+                    let line = "\(names[idx])   \(val)   mmol/L   \(row).5-\(row + 6).0"
+                    NSAttributedString(string: line, attributes: [
+                        .font: row % 2 == 0 ? font : numFont,
+                        .foregroundColor: UIColor.black
+                    ]).draw(at: CGPoint(x: 20, y: y))
+                    UIColor(white: 0.88, alpha: 1).setFill()
+                    ctx.fill(CGRect(x: 16, y: y + 42, width: width - 32, height: 1))
+                }
+            }
+        }
+        func cropJPEG(_ img: UIImage, y: Int, height: Int) -> Data {
+            let cg = img.cgImage!.cropping(to: CGRect(x: 0, y: y, width: Int(img.size.width), height: height))!
+            return UIImage(cgImage: cg).jpegData(compressionQuality: 0.92)!
+        }
+
+        let full = renderReport(seed: 42)
+        let s1 = cropJPEG(full, y: 0, height: 800)
+        let s2 = cropJPEG(full, y: 560, height: 800)
+        let s3 = cropJPEG(full, y: 1000, height: 800)
+        let stitched = ScreenshotStitcher.stitchSequentialImages([s1, s2, s3])
+        #expect(stitched.stitchedScreenshotCount == 2, "3 张连续重叠截图应拼成 1 张长报告")
+        #expect(stitched.images.count == 1)
+        let stitchedImg = try #require(UIImage(data: stitched.images[0]))
+        // 不相关的两张竖图绝不能误拼
+        let other = renderReport(seed: 999, height: 800)
+        let otherData = other.jpegData(compressionQuality: 0.92)!
+        let unstitched = ScreenshotStitcher.stitchSequentialImages([s1, otherData])
+        #expect(abs(Int(stitchedImg.size.height) - 1800) <= 24, "拼接后高度应还原完整长报告，实测 \(stitchedImg.size.height)")
+        #expect(unstitched.stitchedScreenshotCount == 0 && unstitched.images.count == 2)
+
+        // 原图预览必须降采样，防止连翻多张千万像素照片 OOM 闪退
+        let huge = renderReport(seed: 7, width: 2400, height: 3600).jpegData(compressionQuality: 0.9)!
+        let preview = try #require(DocumentPreview.decodePreviewImage(from: huge, maxPixelSize: 1600))
+        #expect(max(preview.size.width, preview.size.height) <= 1600.5)
+    }
+
+    @Test func reviewViewModelAccordionEditingAndErrorLocator() throws {
+        let c = try makeMemoryContainer()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        let m = FamilyMember(displayName: "本人")
+        ctx.insert(m)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }.pngData()!
+        let doc = try repo.ingest(data: png, originalFileName: "review.png", mimeType: "image/png", member: m)
+        doc.isReady = true
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "rules", name: "白细胞计数", valueNumeric: 6.3, unit: "10^9/L", referenceLow: 3.5, referenceHigh: 9.5),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "肌酐", valueNumeric: 68, unit: "umol/L", referenceLow: 41, referenceHigh: 81)
+        ], on: doc)
+        try ctx.save()
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [doc], isBatchImport: false))
+        vm.loadCandidates(context: ctx)
+        let id0 = vm.candidates[0].id, id1 = vm.candidates[1].id
+        vm.toggleEditing(id0, context: ctx)
+        #expect(vm.editingCandidateID == id0 && !ctx.hasChanges, "展开行不应写库触发刷新抖动")
+        vm.toggleEditing(id1, context: ctx)
+        #expect(vm.editingCandidateID == id1, "手风琴模式同一时间只展开一行")
+        vm.collapseEditing(context: ctx)
+        #expect(vm.editingCandidateID == nil)
+
+        // 构造上下限反了的候选：点确认后应给出可定位索引，点定位直接展开该项
+        vm.candidates[0].referenceLow = 10
+        vm.candidates[0].referenceHigh = 9
+        var advanced = false
+        vm.confirmAll(context: ctx) { advanced = true }
+        #expect(!advanced)
+        #expect(vm.confirmErrorIndex == 0)
+        #expect(vm.confirmError?.contains("参考范围反了") == true)
+        vm.revealErrorCandidate()
+        #expect(vm.editingCandidateID == id0)
+        try? repo.deleteMember(m)
+    }
 }

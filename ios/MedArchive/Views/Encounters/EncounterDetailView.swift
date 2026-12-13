@@ -34,6 +34,12 @@ struct EncounterDetailView: View {
     @State private var pendingViewerEditDoc: MedicalDocument?
     @State private var docToEdit: MedicalDocument?
     @State private var reviewSession: ReviewSession?
+    @State private var kindBatchFilter: KindBatchFilter?
+
+    private struct KindBatchFilter: Identifiable {
+        let kind: DocumentKind?
+        var id: String { kind?.rawValue ?? "unclassified" }
+    }
 
     init(encounter: Encounter) {
         self.encounter = encounter
@@ -80,7 +86,7 @@ struct EncounterDetailView: View {
                         .foregroundStyle(AppTheme.ink)
                 }
                 if (encounter.diagnosisText?.isEmpty != false) && (encounter.summaryText?.isEmpty != false) && encConditions.isEmpty {
-                    Text("暂无摘要，点右上角「···」编辑诊断，或点「补充」记指标、用药、费用和单据")
+                    Text("点右上角「···」补诊断，或点「+」添加单据")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
@@ -421,6 +427,17 @@ struct EncounterDetailView: View {
         .sheet(item: $docToEdit) { doc in
             DocumentReviewSheet(doc: doc)
         }
+        .sheet(item: $kindBatchFilter) { filter in
+            let matched = encounter.documents
+                .filter { $0.kind == filter.kind }
+                .sorted { $0.createdAt > $1.createdAt }
+            DocumentKindBatchSheet(
+                title: filter.kind?.label ?? "未分类单据",
+                docs: matched,
+                tintFor: { documentTint(for: $0) },
+                onClose: { kindBatchFilter = nil }
+            )
+        }
     }
 
 
@@ -444,23 +461,36 @@ struct EncounterDetailView: View {
         }
     }
 
-    /// 单据类型一览：顶部一排小标签直观展示本次看病包含哪些类型的单据、各有几份
+    /// 单据类型一览：顶部一排小标签直观展示类型分布，点按（尤其「未分类」）可直接弹出快速分类面板
     private func documentTypeSummaryRow(groups: ArchiveSummary.DocumentGroups) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(groups.kindCounts, id: \.kind?.rawValue) { entry in
                     let kind = entry.kind
                     let tint = documentTint(for: kind)
-                    HStack(spacing: 4) {
-                        Image(systemName: kind?.iconName ?? "doc")
-                            .font(.caption2)
-                        Text("\(kind?.label ?? "未分类") \(entry.count)")
-                            .font(.caption2.weight(.medium))
+                    Button {
+                        kindBatchFilter = KindBatchFilter(kind: kind)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: kind?.iconName ?? "doc.badge.plus")
+                                .font(.caption2)
+                            Text("\(kind?.label ?? "未分类") \(entry.count)")
+                                .font(.caption2.weight(.medium))
+                            if kind == nil {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                        }
+                        .foregroundStyle(tint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(tint.opacity(0.1), in: Capsule())
+                        .overlay(
+                            Capsule().stroke(tint.opacity(kind == nil ? 0.4 : 0), style: StrokeStyle(lineWidth: 0.8, dash: kind == nil ? [2, 2] : []))
+                        )
                     }
-                    .foregroundStyle(tint)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(tint.opacity(0.1), in: Capsule())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(kind?.label ?? "未分类") \(entry.count) 份，点按管理类型")
                     .accessibilityIdentifier("encounter_doc_kind_chip_\(kind?.rawValue ?? "unclassified")")
                 }
             }
@@ -470,35 +500,44 @@ struct EncounterDetailView: View {
     }
 
     private func encounterDocumentRow(_ doc: MedicalDocument, in sortedDocs: [MedicalDocument]) -> some View {
-        Button {
-            if let idx = sortedDocs.firstIndex(where: { $0.id == doc.id }) {
-                viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
-            }
-        } label: {
-            HStack(spacing: 12) {
-                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                    .frame(width: 44, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(doc.title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.ink)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        BadgeView(text: doc.kind?.label ?? "未分类", tint: documentTint(for: doc.kind))
+        VStack(alignment: .leading, spacing: 2) {
+            Button {
+                if let idx = sortedDocs.firstIndex(where: { $0.id == doc.id }) {
+                    viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                        .frame(width: 44, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(doc.title)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                            .lineLimit(1)
                         Text("点击查看原图")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.secondary)
                     }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
                 }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+
+            HStack(spacing: 6) {
+                DocumentKindPickerBadge(doc: doc, tint: documentTint(for: doc.kind))
+                if doc.kind == nil {
+                    Text("点标签选类型")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            }
+            .padding(.leading, 56)
         }
-        .buttonStyle(.plain)
+        .padding(.vertical, 3)
         .swipeActions(edge: .trailing) {
             Button("从这次看病移出") {
                 guard Persistence.update(context, { try ArchiveRepository(context: context).detachDocumentFromEncounter(doc) }) else { return }

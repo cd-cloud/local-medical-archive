@@ -92,7 +92,7 @@ struct QuickCaptureSheet: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("add_manual_visit")
 
-            Text("从相册选图无需授予完整相册权限；也可在微信或「文件」中直接分享报告到本 App")
+            Text("也可在微信里点「用其他应用打开」直接导入")
                 .font(.caption)
                 .foregroundStyle(AppTheme.secondary)
                 .multilineTextAlignment(.center)

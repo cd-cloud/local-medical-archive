@@ -637,6 +637,15 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["检验报告 1"].exists, "只有 1 份单据时不重复显示类型汇总胶囊")
         let docRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '点击查看原图'")).firstMatch
         XCTAssertTrue(docRow.waitForExistence(timeout: 3))
+        // 点单据类型小标签应直接弹出类型菜单并一键改类型，无需层层进编辑页
+        let kindBadge = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'doc_kind_badge_'")).firstMatch
+        XCTAssertTrue(kindBadge.waitForExistence(timeout: 2))
+        kindBadge.tap()
+        let invoiceOption = app.buttons["发票/费用清单"].firstMatch
+        XCTAssertTrue(invoiceOption.waitForExistence(timeout: 2))
+        invoiceOption.tap()
+        XCTAssertTrue(app.buttons["单据类型：发票/费用清单，点按修改"].waitForExistence(timeout: 2),
+                      "点类型小标签选择后应立即更新单据类型")
         docRow.tap()
         let shareBtn = app.buttons["share_original_doc"]
         XCTAssertTrue(shareBtn.waitForExistence(timeout: 3), "归档单据点开应直接进入原件查看器")

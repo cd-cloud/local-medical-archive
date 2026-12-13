@@ -139,6 +139,13 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
         }
     }
 
+    /// 同一单据内识别重复指标（如连续截图重叠区）的语义键：同标准名 + 同结果 + 同单位即视为同一项，不因一侧参考范围被截断而重复统计
+    var observationDedupKey: String? {
+        guard kind == .observation else { return nil }
+        let val = "\(valueNumeric.map(String.init(describing:)) ?? "")|\(valueText ?? "")"
+        return "obs:\(name ?? "")|\(val)|\(unit ?? "")"
+    }
+
     /// 用于重新识别后继承人工确认/忽略状态的稳定指纹(按语义内容而非数组下标)
     var fingerprint: String {
         switch kind {

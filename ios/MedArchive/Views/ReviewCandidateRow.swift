@@ -5,27 +5,27 @@ struct CandidateRow: View {
     @Binding var candidate: ParsedCandidate
     let isConfirmed: Bool
     let isRejected: Bool
-    var startEditing: Bool = false
-    let onSaveDraft: () -> Void
+    let isEditing: Bool
+    let onToggleEdit: () -> Void
+    let onCollapseEdit: () -> Void
     let onReject: () -> Void
     var onTapConfirmed: ((CandidateKind) -> Void)? = nil
     var suggestionHistory: [String: SuggestionHistoryStat] = [:]
 
-    @State private var editing: Bool
-
     init(candidate: Binding<ParsedCandidate>, isConfirmed: Bool, isRejected: Bool,
-         startEditing: Bool = false, onSaveDraft: @escaping () -> Void, onReject: @escaping () -> Void,
+         isEditing: Bool, onToggleEdit: @escaping () -> Void, onCollapseEdit: @escaping () -> Void,
+         onReject: @escaping () -> Void,
          onTapConfirmed: ((CandidateKind) -> Void)? = nil,
          suggestionHistory: [String: SuggestionHistoryStat] = [:]) {
         self._candidate = candidate
         self.isConfirmed = isConfirmed
         self.isRejected = isRejected
-        self.startEditing = startEditing
-        self.onSaveDraft = onSaveDraft
+        self.isEditing = isEditing
+        self.onToggleEdit = onToggleEdit
+        self.onCollapseEdit = onCollapseEdit
         self.onReject = onReject
         self.suggestionHistory = suggestionHistory
         self.onTapConfirmed = onTapConfirmed
-        _editing = State(initialValue: startEditing)
     }
 
     private var kindLabel: String {
@@ -51,8 +51,7 @@ struct CandidateRow: View {
                     if isConfirmed {
                         onTapConfirmed?(candidate.kind)
                     } else {
-                        if editing { onSaveDraft() }
-                        withAnimation(.easeInOut(duration: 0.18)) { editing.toggle() }
+                        onToggleEdit()
                     }
                 } label: {
                     HStack(spacing: 8) {
@@ -89,7 +88,7 @@ struct CandidateRow: View {
                 }
             }
 
-            if !isConfirmed && !isRejected && editing {
+            if !isConfirmed && !isRejected && isEditing {
                 VStack(alignment: .leading, spacing: 8) {
                     editFields
                     HStack {
@@ -101,13 +100,10 @@ struct CandidateRow: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 6)
                         Spacer()
-                        Button("收起") {
-                            onSaveDraft()
-                            withAnimation { editing = false }
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(AppTheme.primary)
-                        .padding(.vertical, 6)
+                        Button("收起", action: onCollapseEdit)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .padding(.vertical, 6)
                     }
                 }
                 .padding(.top, 4)

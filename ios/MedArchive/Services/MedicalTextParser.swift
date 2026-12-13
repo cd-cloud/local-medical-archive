@@ -93,7 +93,9 @@ struct MedicalTextParser: Sendable {
     private static let enLabHeadRegex = rx(
         #"^(?:\d{1,3}\s+)?([A-Za-zαβγ][A-Za-z0-9\-#%/()]{0,13})\s+((?:<=|>=|<|>|≤|≥))?\s*([-+]?\d+(?:[.,]\d+)?)(?![\-~～—\d.,])(.*)$"#
     )
-    private static let refInRestRegex = rx(#"([-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*([-+]?\d+(?:[.,]\d+)?)"#)
+    private static let refInRestRegex = rx(#"([-+]?\d+(?:[.,]\d+)?)\s*[\-~～—–]\s*([-+]?\d+(?:[.,]\d+)?)"#)
+    private static let sciHyphenUnitRegex = rx(#"(10)[\-~～—](9|12)(?=\s*/\s*[Ll])"#, caseInsensitive: true)
+    private static let doubleHyphenRangeRegex = rx(#"(\d)\s*-\s*-(?=\s*\d)"#)
     private static let oneSidedRefRegex = rx(#"(<=|>=|<|>|≤|≥)\s*([-+]?\d+(?:[.,]\d+)?)"#)
     private static let unitTokenRegex = rx(#"^[a-zA-Zμµ/%\.\^°*×²⁹0-9\]\[“"()]+$"#)
     private static let letterOrPercentRegex = rx(#"[a-zA-Zμµ%]"#)
@@ -142,6 +144,22 @@ struct MedicalTextParser: Sendable {
     private static let drugSuffixes: [String] = sharedRules?.drug_form_suffixes ?? [
         "片", "胶囊", "颗粒", "丸", "散", "膏", "栓", "口服液", "注射液", "注射用", "针", "喷雾", "滴眼液", "滴鼻液", "洗剂", "贴剂", "混悬液", "糖浆", "管",
     ]
+    /// 体格检查/超声/内镜描述中的解剖与体征名词：词典未命中时不作为检验指标（避免「阴毛 正常」「精神状态 正常」混入指标曲线）
+    private static let nonLabAnatomyNames: Set<String> = [
+        "阴毛", "精神状态", "精神", "神志", "意识", "发育", "营养", "体位", "步态", "面容",
+        "皮肤", "黏膜", "巩膜", "口唇", "咽部", "扁桃体", "淋巴结", "浅表淋巴结", "颈部", "颈静脉", "气管",
+        "胸部", "胸廓", "肺部", "双肺", "肺", "呼吸音", "心界", "心率", "心律", "心音", "心脏", "心包",
+        "腹部", "腹壁", "肝", "肝脏", "胆囊", "胆总管", "脾", "脾脏", "胰腺", "胰", "肾", "双肾", "左肾", "右肾",
+        "输尿管", "膀胱", "子宫", "宫体", "宫颈", "内膜", "子宫内膜", "附件", "双侧附件", "卵巢", "左卵巢", "右卵巢",
+        "前列腺", "睾丸", "附睾", "阴囊", "外阴", "阴道", "乳房", "双侧乳腺", "乳腺", "甲状腺", "甲状旁腺",
+        "脊柱", "四肢", "关节", "肌力", "肌张力", "生理反射", "病理反射", "反射", "瞳孔", "眼球", "视力", "听力",
+        "外耳道", "鼓膜", "鼻腔", "鼻窦", "口腔", "牙齿", "牙龈", "舌", "颈部血管", "血管杂音", "肠鸣音", "移动性浊音",
+        "胃", "食管", "十二指肠", "结肠", "直肠", "阑尾", "头颅", "脑", "脑实质", "脑室", "中线结构", "骨", "骨质",
+        "胸腔", "腹腔", "盆腔", "胸水", "腹水", "心电", "窦性心律"
+    ]
+    private static let drugBoxMarkerRegex = rx(#"国药准字|OTC|非处方药|处方药|【药品名称】|药品通用名称|【用法用量】|【规格】|【成份】|【适应症】|批准文号"#)
+    private static let drugBoxSpecLabelRegex = rx(#"(?:【?规格】?|【?包装规格】?)[:：]?\s*([0-9.]+\s*(?:mg|g|μg|ug|ml|mL|IU|U|万单位|单位|%)(?:\s*[×x*\/]\s*[^\s，,；;]{1,14}){0,2})"#, caseInsensitive: true)
+    private static let drugBoxNameLabelRegex = rx(#"(?:【?药品名称】?|【?通用名称】?|通用名|商品名)[:：]?\s*([^\n【】]{2,40})"#)
     private static let guidanceTitleRegex = rx(#"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单"#)
 
     private static let drugFeeRegex = rx(
@@ -151,8 +169,9 @@ struct MedicalTextParser: Sendable {
         #"^(?:\d{1,2}\s*[\.、）\)](?!\d)\s*)?((?:\d+(?:\.\d+)?\s*%\s*)?[^\s:：\d][^\n:：]{1,38}?(?:缓释片|控释片|肠溶片|分散片|咀嚼片|含片|软胶囊|胶囊|颗粒|丸|口服液|注射液|注射用[^\s×*]{0,12}|粉针|片|散|膏|栓|针|喷雾|滴眼液|滴鼻液|洗剂|贴剂|混悬液|糖浆|溶液))(?:\s*([\d\.]+\s*(?:mg|g|μg|ug|ml|mL|IU|U|万单位|单位|%)(?:\s*[×x*\/]\s*[^\s×x*]{1,12}){0,2}))?(?:\s+(.*))?$"#,
         caseInsensitive: true
     )
-    private static let usageLabelRegex = rx(#"^(?:用法用量|用法|用量|Sig\.?|用法与用量)[:：]?\s*(.+)$"#, caseInsensitive: true)
-    private static let eachDoseRegex = rx(#"每次\s*([^\s，,；;]+)"#)
+    private static let usageLabelRegex = rx(#"^(?:【?用法用量】?|【?用法】?|【?用量】?|Sig\.?|用法与用量)[:：]?\s*(.+)$"#, caseInsensitive: true)
+    private static let eachDoseRegex = rx(#"每次\s*([^\s，,；;。]+)"#)
+    private static let onceDoseRegex = rx(#"一次\s*([^\s，,；;。]+)"#)
     private static let durationRegex = rx(#"(?:共|连用|服用|疗程)\s*(\d+\s*(?:天|日|周|个月|月))"#)
 
     /// 永不匹配的兜底正则（`$` 后再要求行首 `^`），用于跨端正则语法差异时安全降级而非启动即崩
@@ -196,6 +215,9 @@ struct MedicalTextParser: Sendable {
                     return (kind, scope.substring(nsRange: m.range))
                 }
             }
+        }
+        if let dm = Self.drugBoxMarkerRegex.firstMatch(in: text, range: text.fullNSRange) {
+            return (.prescription, text.substring(nsRange: dm.range))
         }
         return nil
     }
@@ -292,23 +314,41 @@ struct MedicalTextParser: Sendable {
     }
 
     private func extractMedications(in text: String, docKind: DocumentKind?) -> [ParsedCandidate] {
-        let looksLikeRx = docKind == .prescription
+        let isDrugBox = Self.drugBoxMarkerRegex.firstMatch(in: text, range: text.fullNSRange) != nil
+        let looksLikeRx = docKind == .prescription || isDrugBox
             || text.range(of: #"\bRp\.?|用法用量|用法[:：]"#, options: .regularExpression) != nil
         guard looksLikeRx else { return [] }
 
         let skipWords = ["姓名", "性别", "年龄", "科室", "诊断", "日期", "门诊号", "住院号", "医师", "医生", "药师", "审核", "金额", "费用", "处方笺", "注意", "Rp", "rp"]
+        let boxNoiseWords = ["国药准字", "批准文号", "生产企业", "生产地址", "产品批号", "生产日期", "有效期", "贮藏", "包装", "成份", "性状", "适应症", "禁忌", "不良反应", "注意事项", "药物相互作用", "药理毒理", "药代动力学", "执行标准", "说明书", "OTC", "注册商标"]
         let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
         var out: [ParsedCandidate] = []
         var seen = Set<String>()
 
-        for (idx, line) in lines.enumerated() {
-            guard (4...160).contains(line.count), !skipWords.contains(where: { line.contains($0) }) else { continue }
+        for (idx, rawLine) in lines.enumerated() {
+            var line = rawLine
+            if let nm = Self.drugBoxNameLabelRegex.firstMatch(in: line, range: line.fullNSRange) {
+                let extracted = line.substring(nsRange: nm.range(at: 1))
+                if let specM = Self.drugBoxSpecLabelRegex.firstMatch(in: line, range: line.fullNSRange) {
+                    let spec = line.substring(nsRange: specM.range(at: 1))
+                    line = "\(extracted) \(spec)"
+                } else {
+                    line = extracted
+                }
+            }
+            guard (4...160).contains(line.count),
+                  !skipWords.contains(where: { line.contains($0) }),
+                  !boxNoiseWords.contains(where: { line.hasPrefix($0) }) else { continue }
             guard let m = Self.drugLineRegex.firstMatch(in: line, range: line.fullNSRange) else { continue }
             var drugName = line.substring(nsRange: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
             drugName = drugName.replacingOccurrences(of: #"^[\[【(（][甲乙丙\d]+[\]】)）]\s*"#, with: "", options: .regularExpression)
             drugName = drugName.replacingOccurrences(of: #"^\d+(?:\.\d+)?\s*%\s*"#, with: "", options: .regularExpression)
+            drugName = drugName.replacingOccurrences(of: #"^(?:【?药品名称】?|【?通用名称】?|通用名|商品名)[:：]?\s*"#, with: "", options: .regularExpression)
+            drugName = drugName.replacingOccurrences(of: #"[®™©]"#, with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: " （(【[®™"))
             guard (2...36).contains(drugName.count),
-                  !Self.noiseTokens.contains(where: { drugName.contains($0) }) else { continue }
+                  !Self.noiseTokens.contains(where: { drugName.contains($0) }),
+                  !boxNoiseWords.contains(where: { drugName.contains($0) }) else { continue }
 
             let spec = m.range(at: 2).location != NSNotFound
                 ? line.substring(nsRange: m.range(at: 2)).trimmingCharacters(in: .whitespaces) : ""
@@ -316,40 +356,60 @@ struct MedicalTextParser: Sendable {
                 ? line.substring(nsRange: m.range(at: 3)).trimmingCharacters(in: .whitespaces) : ""
 
             var usageParts: [String] = []
-            if inlineRest.range(of: #"每次|每日|一天|口服|外用|皮下|静脉|qd|bid|tid"#, options: .regularExpression) != nil {
+            if inlineRest.range(of: #"每次|每日|一天|一次|一日|口服|外用|皮下|静脉|qd|bid|tid"#, options: .regularExpression) != nil {
                 usageParts.append(inlineRest)
             }
             if idx + 1 < lines.count {
-                for nextIdx in (idx + 1)...min(idx + 2, lines.count - 1) {
+                let lookAheadEnd = isDrugBox ? min(idx + 5, lines.count - 1) : min(idx + 2, lines.count - 1)
+                for nextIdx in (idx + 1)...lookAheadEnd {
                     let next = lines[nextIdx]
                     if next.isEmpty { continue }
                     if let um = Self.usageLabelRegex.firstMatch(in: next, range: next.fullNSRange) {
-                        usageParts.append(next.substring(nsRange: um.range(at: 1)))
+                        var usageLine = next.substring(nsRange: um.range(at: 1))
+                        if isDrugBox, nextIdx + 1 < lines.count, !usageLine.hasSuffix("。"), usageLine.count < 18 {
+                            let cont = lines[nextIdx + 1]
+                            if !cont.isEmpty, cont.range(of: #"^(?:口服|外用|成人|儿童|一次|一日|每日|每次|温开水)"#, options: .regularExpression) != nil {
+                                usageLine += cont
+                            }
+                        }
+                        usageParts.append(usageLine)
                         break
                     }
-                    if next.range(of: #"^(?:每次|每日|一天|口服|外用)"#, options: .regularExpression) != nil {
+                    if next.range(of: #"^(?:每次|每日|一天|一次|一日|口服|外用)"#, options: .regularExpression) != nil {
                         usageParts.append(next)
                         break
+                    }
+                    // 药盒包装上【成份】【适应症】【规格】等栏目可能排在【用法用量】之前，跨栏继续找；普通处方仍只看紧邻行
+                    if isDrugBox && (boxNoiseWords.contains(where: { next.hasPrefix($0) }) || next.hasPrefix("【")) {
+                        continue
                     }
                     break
                 }
             }
 
             let isNumbered = line.range(of: #"^\d{1,2}\s*[\.、）\)](?!\d)"#, options: .regularExpression) != nil
-            guard !usageParts.isEmpty || isNumbered else { continue }
+            // 药盒拍摄：有明确药品名+规格或国药准字标识即可建档，不强制要求处方编号
+            guard !usageParts.isEmpty || isNumbered || (isDrugBox && !spec.isEmpty) else { continue }
 
             let usage = usageParts.joined(separator: " ")
+                .replacingOccurrences(of: #"【|】"#, with: "", options: .regularExpression)
             var dosage = Self.eachDoseRegex.firstMatch(in: usage, range: usage.fullNSRange)
                 .map { usage.substring(nsRange: $0.range(at: 1)) }
+            if dosage == nil, let onceM = Self.onceDoseRegex.firstMatch(in: usage, range: usage.fullNSRange) {
+                dosage = usage.substring(nsRange: onceM.range(at: 1))
+            }
             if dosage == nil, !spec.isEmpty, !spec.contains("×"), !spec.contains("x"), !spec.contains("*"),
-               !usage.isEmpty {
+               (!usage.isEmpty || isDrugBox) {
                 dosage = spec
             }
-            var frequency = usage.replacingOccurrences(of: #"每次\s*[^\s，,；;]+"#, with: "", options: .regularExpression)
-                .trimmingCharacters(in: CharacterSet(charactersIn: " ，,；;"))
+            var frequency = usage.replacingOccurrences(of: #"(?:每次|一次)\s*[^\s，,；;。]+"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ，,；;。"))
             if !frequency.isEmpty {
                 for (en, zh) in [("qd", "每日1次"), ("bid", "每日2次"), ("tid", "每日3次"), ("qid", "每日4次"), ("po", "口服"), ("ih", "皮下注射"), ("iv", "静脉注射")] {
                     frequency = frequency.replacingOccurrences(of: #"\b"# + en + #"\b"#, with: zh, options: [.regularExpression, .caseInsensitive])
+                }
+                for (cn, zh) in [("一日1次", "每日1次"), ("一日2次", "每日2次"), ("一日3次", "每日3次"), ("一日4次", "每日4次"), ("一天1次", "每日1次"), ("一天2次", "每日2次"), ("一天3次", "每日3次")] {
+                    frequency = frequency.replacingOccurrences(of: cn, with: zh)
                 }
                 frequency = frequency.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression)
             }
@@ -358,7 +418,7 @@ struct MedicalTextParser: Sendable {
 
             let key = "\(drugName)|\(dosage ?? "")|\(frequency)"
             guard seen.insert(key).inserted else { continue }
-            let snip = ([line] + usageParts).joined(separator: " ")
+            let snip = ([rawLine] + usageParts).joined(separator: " ")
             out.append(ParsedCandidate(
                 kind: .medication, provider: "swift_rules",
                 name: drugName,
@@ -433,11 +493,20 @@ struct MedicalTextParser: Sendable {
                 let key = "num|\(parsed.candidate.name ?? "")|\(parsed.candidate.valueNumeric ?? -999999)|\(parsed.candidate.unit ?? "")"
                 if seenLineKeys.insert(key).inserted {
                     out.append(parsed.candidate)
+                } else if let existingIdx = out.firstIndex(where: {
+                    $0.kind == .observation && $0.name == parsed.candidate.name
+                        && $0.valueNumeric == parsed.candidate.valueNumeric && ($0.unit ?? "") == (parsed.candidate.unit ?? "")
+                }) {
+                    // 连续截图重叠区域重复识别到同一指标时，合并更完整的参考范围与异常标记，不重复添加
+                    let existing = out[existingIdx]
+                    let richer = (parsed.candidate.referenceLow != nil || parsed.candidate.referenceHigh != nil)
+                        && existing.referenceLow == nil && existing.referenceHigh == nil
+                    if richer { out[existingIdx] = parsed.candidate }
                 }
                 segment = parsed.nextSegment
             }
             for qm in Self.qualLineRegex.matches(in: line, range: line.fullNSRange) {
-                guard let cand = buildQualitativeObservation(match: qm, in: line) else { continue }
+                guard let cand = buildQualitativeObservation(match: qm, in: line, docKind: detected?.0) else { continue }
                 let key = "qual|\(cand.name ?? "")|\(cand.valueText ?? "")"
                 if seenLineKeys.insert(key).inserted {
                     out.append(cand)
@@ -615,6 +684,14 @@ struct MedicalTextParser: Sendable {
             s = String(s.dropFirst()).trimmingCharacters(in: .whitespaces)
         }
 
+        // 等长规范化（保持 NSRange 不偏移）：
+        // 1) OCR 常把科学计数单位 10^9/L 误读为 10-9/L，先还原为 10^9/L，避免被当成参考范围 10–9
+        // 2) 国内化验单常见双横线参考区间（如 3.5--9.5），第二个横线不是负号，规范为 3.5– 9.5
+        let mutable = NSMutableString(string: s)
+        sciHyphenUnitRegex.replaceMatches(in: mutable, range: s.fullNSRange, withTemplate: "$1^$2")
+        doubleHyphenRangeRegex.replaceMatches(in: mutable, range: NSRange(location: 0, length: mutable.length), withTemplate: "$1– ")
+        s = mutable as String
+
         let rm = refInRestRegex.firstMatch(in: s, range: s.fullNSRange)
         let om = oneSidedRefRegex.firstMatch(in: s, range: s.fullNSRange)
 
@@ -623,7 +700,9 @@ struct MedicalTextParser: Sendable {
             let lowRaw = s.substring(nsRange: rm.range(at: 1)).replacingOccurrences(of: ",", with: ".")
             let highRaw = s.substring(nsRange: rm.range(at: 2)).replacingOccurrences(of: ",", with: ".")
             let (unit, flag) = extractUnitAndFlag(from: between, initialFlag: explicitFlag)
-            return (unit, Double(lowRaw), Double(highRaw), "\(lowRaw)-\(highRaw)", flag, s[rr.upperBound...])
+            var lo = Double(lowRaw), hi = Double(highRaw)
+            if let l = lo, let h = hi, l > h { swap(&lo, &hi) }
+            return (unit, lo, hi, "\(lowRaw)-\(highRaw)", flag, s[rr.upperBound...])
         }
 
         if let om, let or = Range(om.range, in: s) {
@@ -643,7 +722,7 @@ struct MedicalTextParser: Sendable {
         return (unit, nil, nil, nil, flag, "")
     }
 
-    private func buildQualitativeObservation(match m: NSTextCheckingResult, in line: String) -> ParsedCandidate? {
+    private func buildQualitativeObservation(match m: NSTextCheckingResult, in line: String, docKind: DocumentKind?) -> ParsedCandidate? {
         let rawName = line.substring(nsRange: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
         let lowerName = rawName.lowercased()
         if Self.vitalNames.contains(lowerName) || Self.noiseTokens.contains(where: { rawName.contains($0) }) {
@@ -655,6 +734,12 @@ struct MedicalTextParser: Sendable {
             : nil
         let hasHan = rawName.range(of: #"\p{Han}"#, options: .regularExpression) != nil
         let seed = Self.matchIndicatorSeed(code: hasHan ? nil : rawName, name: rawName)
+        if seed == nil {
+            if Self.nonLabAnatomyNames.contains(rawName) { return nil }
+            // 非检验单（超声/病历/导引单等）中词典外的「XX 正常 / XX 异常」多为体格检查或影像描述，不作为检验指标；
+            // 但「支原体 阴性」「真菌 未检出」等明确检验定性词仍保留
+            if (valText == "正常" || valText == "异常"), docKind != .labReport { return nil }
+        }
         // 纯英文缩写（如 HPV 检出、HPV-16 阳性、HBsAg 阴性）：须命中指标词典或常见病原体/筛查缩写且结果为明确中文定性词，防止误抓英文普通单词
         if !hasHan && seed == nil {
             let upper = rawName.uppercased()

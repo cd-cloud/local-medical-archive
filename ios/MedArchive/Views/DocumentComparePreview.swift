@@ -111,7 +111,10 @@ struct DocumentComparePreview: View {
                 if tab == .image || (doc.ocrText ?? "").isEmpty {
                     Group {
                         if let originalData {
-                            DocumentPreview(data: originalData, mimeType: doc.mimeType)
+                            DocumentPreview(
+                                data: originalData, mimeType: doc.mimeType,
+                                cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-compare"
+                            )
                         } else if didLoadOriginal {
                             ContentUnavailableView(
                                 "无法读取原件", systemImage: "doc.questionmark",

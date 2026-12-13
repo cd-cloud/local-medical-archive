@@ -8,7 +8,7 @@ struct AISettingsPage: View {
     var body: some View {
         Form {
             Section {
-                Text("不开启 AI 也能正常拍照存档、自动提取常见化验指标。开启后可辅助提取复杂单据、批量整理既往看病记录，所有结果都需你核对确认后才会写入档案。")
+                Text("不开 AI 也能识别常见指标；开启后可整理复杂单据，结果均需你确认。")
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondary)
             }

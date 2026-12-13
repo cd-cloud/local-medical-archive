@@ -63,6 +63,31 @@
       "expected_expense": null,
       "expected_conditions": ["甲状腺右叶结节1.2cm", "轻度脂肪肝"],
       "expected_observations": []
+    },
+    {
+      "id": "sci_unit_hyphen_and_double_hyphen_reference",
+      "text": "某市第一医院 检验报告单\n报告日期：2026-09-07\n白细胞计数 6.3 10-9/L 3.5--9.5\n嗜酸性粒细胞百分比 0.3 % ↓ 0.4--8.0\n",
+      "expected_document_type": "lab_report",
+      "expected_date": "2026-09-07",
+      "expected_hospital": "某市第一医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "白细胞计数", "value_numeric": 6.3, "value_text": null, "unit": "10^9/L", "reference_low": 3.5, "reference_high": 9.5, "is_abnormal": false},
+        {"name": "嗜酸性粒细胞百分比", "value_numeric": 0.3, "value_text": null, "unit": "%", "reference_low": 0.4, "reference_high": 8.0, "is_abnormal": true}
+      ]
+    },
+    {
+      "id": "physical_exam_qualitative_excluded",
+      "text": "某市人民医院 超声检查报告\n检查日期：2026-09-07\n阴毛 正常\n精神状态 正常\n双肾 正常\n支原体 阴性\n",
+      "expected_document_type": "imaging_report",
+      "expected_date": "2026-09-07",
+      "expected_hospital": "某市人民医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "支原体", "value_numeric": null, "value_text": "阴性", "unit": null, "reference_low": null, "reference_high": null, "is_abnormal": false}
+      ]
     }
   ]
 }

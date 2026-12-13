@@ -72,7 +72,7 @@ struct SettingsView: View {
             } header: {
                 Text("示例档案与关于")
             } footer: {
-                Text("本系统只做个人医疗资料整理、检索与展示，不提供诊断、治疗或用药建议。数据保存在当前 iPhone 本机，卸载 App 会删除本机档案，建议定期通过「备份与恢复」导出加密备份包。")
+                Text("仅作个人病历整理，不做诊断或用药建议。数据仅存本机，卸载会删除，请定期备份。")
             }
         }
         .appListBackground()

@@ -83,7 +83,7 @@ struct IndicatorManageSheet: View {
                 } header: {
                     Text("添加别名")
                 } footer: {
-                    Text("添加后，今后拍照识别到这种写法会自动归入「\(source.canonicalName)」；若已存在同名指标会自动合并。")
+                    Text("今后识别到该叫法，会自动归入「\(source.canonicalName)」")
                 }
 
                 if !otherIndicators.isEmpty {
@@ -113,7 +113,7 @@ struct IndicatorManageSheet: View {
                     } header: {
                         Text("或把「\(source.canonicalName)」合并到已有指标")
                     } footer: {
-                        Text("仅适用于同一项检查被误建成了两个指标：合并后历史记录会归入所选指标，当前名称会保留为别名。")
+                        Text("同一项检查被拆成两条曲线时，可合并为一条")
                     }
                 }
             }

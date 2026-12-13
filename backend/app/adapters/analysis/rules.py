@@ -65,7 +65,21 @@ _EN_LAB_HEAD_RE = re.compile(
     r"(?P<rest>.*)$"
 )
 # 双边参考区间(如 4.00~9.20 / 3.5-9.5) 与 单边参考区间(如 <3.4 / <=5.0 / ≥1.04 / >60)
-_REF_IN_REST_RE = re.compile(r"(?P<low>[-+]?\d+(?:[.,]\d+)?)\s*[\-~～—]\s*(?P<high>[-+]?\d+(?:[.,]\d+)?)")
+_REF_IN_REST_RE = re.compile(r"(?P<low>[-+]?\d+(?:[.,]\d+)?)\s*[\-~～—–]\s*(?P<high>[-+]?\d+(?:[.,]\d+)?)")
+_SCI_HYPHEN_UNIT_RE = re.compile(r"(10)[\-~～—](9|12)(?=\s*/\s*[Ll])", re.IGNORECASE)
+_DOUBLE_HYPHEN_RANGE_RE = re.compile(r"(\d)\s*-\s*-(?=\s*\d)")
+_NON_LAB_ANATOMY_NAMES = {
+    "阴毛", "精神状态", "精神", "神志", "意识", "发育", "营养", "体位", "步态", "面容",
+    "皮肤", "黏膜", "巩膜", "口唇", "咽部", "扁桃体", "淋巴结", "浅表淋巴结", "颈部", "颈静脉", "气管",
+    "胸部", "胸廓", "肺部", "双肺", "肺", "呼吸音", "心界", "心率", "心律", "心音", "心脏", "心包",
+    "腹部", "腹壁", "肝", "肝脏", "胆囊", "胆总管", "脾", "脾脏", "胰腺", "胰", "肾", "双肾", "左肾", "右肾",
+    "输尿管", "膀胱", "子宫", "宫体", "宫颈", "内膜", "子宫内膜", "附件", "双侧附件", "卵巢", "左卵巢", "右卵巢",
+    "前列腺", "睾丸", "附睾", "阴囊", "外阴", "阴道", "乳房", "双侧乳腺", "乳腺", "甲状腺", "甲状旁腺",
+    "脊柱", "四肢", "关节", "肌力", "肌张力", "生理反射", "病理反射", "反射", "瞳孔", "眼球", "视力", "听力",
+    "外耳道", "鼓膜", "鼻腔", "鼻窦", "口腔", "牙齿", "牙龈", "舌", "颈部血管", "血管杂音", "肠鸣音", "移动性浊音",
+    "胃", "食管", "十二指肠", "结肠", "直肠", "阑尾", "头颅", "脑", "脑实质", "脑室", "中线结构", "骨", "骨质",
+    "胸腔", "腹腔", "盆腔", "胸水", "腹水", "心电", "窦性心律",
+}
 _ONE_SIDED_REF_RE = re.compile(r"(?P<op><=|>=|<|>|≤|≥)\s*(?P<bound>[-+]?\d+(?:[.,]\d+)?)")
 _UNIT_TOKEN_RE = re.compile(r"^[a-zA-Zμµ/%\.\^°*×²⁹0-9\]\[“\"()]+$")
 _FLAG_ONLY_TOKENS = {"↑", "↓", "↑↑", "↓↓", "+", "-", "*", "H", "L", "h", "l", "1", "I", "|", "!", "高", "低", "偏高", "偏低"}
@@ -359,6 +373,10 @@ def _parse_rest_for_unit_and_ref(
         offset += len(s) - len(trimmed)
         s = trimmed
 
+    # 等长规范化：10-9/L → 10^9/L（防止科学计数单位被误拆成参考范围）；3.5--9.5 → 3.5– 9.5（双横线区间分隔符）
+    s = _SCI_HYPHEN_UNIT_RE.sub(r"\1^\2", s)
+    s = _DOUBLE_HYPHEN_RANGE_RE.sub(r"\1– ", s)
+
     rm = _REF_IN_REST_RE.search(s)
     om = _ONE_SIDED_REF_RE.search(s)
     # 优先选更靠左的参考范围(双边优先于同位置单边)
@@ -367,6 +385,8 @@ def _parse_rest_for_unit_and_ref(
         ref_low = float(rm.group("low").replace(",", "."))
         ref_high = float(rm.group("high").replace(",", "."))
         ref_text = f"{rm.group('low').replace(',', '.')}-{rm.group('high').replace(',', '.')}"
+        if ref_low > ref_high:
+            ref_low, ref_high = ref_high, ref_low
         unit, explicit_flag = _extract_unit_and_flag_from_between(between, explicit_flag)
         return unit, ref_low, ref_high, ref_text, explicit_flag, offset + rm.end()
 
@@ -722,6 +742,11 @@ class RuleBasedMedicalAnalysisAdapter:
                     continue
                 has_han = re.search(r"[一-龥]", name) is not None
                 seed = match_indicator_seed(None if has_han else name, name)
+                if seed is None:
+                    if name in _NON_LAB_ANATOMY_NAMES:
+                        continue
+                    if val in ("正常", "异常") and current_doc_type != "lab_report":
+                        continue
                 if not has_han and seed is None:
                     if val not in _CHINESE_QUAL_VALUES or not _matches_pathogen_abbrev(name):
                         continue

@@ -334,7 +334,7 @@ struct HomeView: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
 
-            Text("支持拍照扫描、相册选图、导入 PDF，也可从微信直接转发")
+            Text("拍照、选图或导入 PDF，也可从微信转发")
                 .font(.caption)
                 .foregroundStyle(AppTheme.secondary)
                 .multilineTextAlignment(.center)
