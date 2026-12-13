@@ -65,9 +65,16 @@ _EN_LAB_HEAD_RE = re.compile(
     r"(?P<rest>.*)$"
 )
 # 双边参考区间(如 4.00~9.20 / 3.5-9.5) 与 单边参考区间(如 <3.4 / <=5.0 / ≥1.04 / >60)
-_REF_IN_REST_RE = re.compile(r"(?P<low>[-+]?\d+(?:[.,]\d+)?)\s*[\-~～—–]\s*(?P<high>[-+]?\d+(?:[.,]\d+)?)")
+_REF_IN_REST_RE = re.compile(r"(?P<low>[-+]?\d+(?:[.,]\d+)?\.?)\s*[\-~～—–]\s*(?P<high>[-+]?\d+(?:[.,]\d+)?)")
 _SCI_HYPHEN_UNIT_RE = re.compile(r"(10)[\-~～—](9|12)(?=\s*/\s*[Ll])", re.IGNORECASE)
+_SCI_GLUED_UNIT_RE = re.compile(r"(?<![\d.])([x×*]?\s*10)(9|12)(?=\s*/\s*[Ll])", re.IGNORECASE)
+_SCI_SPACED_UNIT_RE = re.compile(r"([x×*]?\s*10)\s+(9|12)\s*(?=\s*/\s*[Ll])", re.IGNORECASE)
+_SCI_SLASH_SPACE_RE = re.compile(r"(10[\^°*]?(?:9|12))\s+/\s*([Ll])(?=\s|$|[\d.,\-~～—–])", re.IGNORECASE)
 _DOUBLE_HYPHEN_RANGE_RE = re.compile(r"(\d)\s*-\s*-(?=\s*\d)")
+_LEADING_PREV_VALUE_RE = re.compile(r"^[-+]?\d+(?:[.,]\d+)?\s+(?=[A-Za-zμµ%(]|10[\^°*]?(?:9|12))")
+_HISTORY_COLUMN_RE = re.compile(r"上次结果|历史结果|前次结果|上次值|既往结果|上次检测|对比结果")
+_LEADING_TAIL_TOKEN_RE = re.compile(r"^\s*(\S+)(?:\s+|$)")
+_TRAILING_NAME_FLAG_RE = re.compile(r"\s+([HLhl↑↓])$")
 _NON_LAB_ANATOMY_NAMES = {
     "阴毛", "精神状态", "精神", "神志", "意识", "发育", "营养", "体位", "步态", "面容",
     "皮肤", "黏膜", "巩膜", "口唇", "咽部", "扁桃体", "淋巴结", "浅表淋巴结", "颈部", "颈静脉", "气管",
@@ -156,7 +163,7 @@ def observation_flag(
 
 # 诊断 / 影像印象 / 超声提示 / 体检结论
 _DIAGNOSIS_RE = re.compile(
-    r"(?:初步诊断|临床诊断|出院诊断|主要诊断|门急诊诊断|超声提示|彩超提示|影像印象|影像诊断|检查提示|检查结论|镜下诊断|病理诊断|体检结论|主要阳性发现|诊断)[:：]\s*([^\n]+)"
+    r"(?:初步诊断|临床诊断|出院诊断|主要诊断|门急诊诊断|超声提示|彩超提示|超声印象|影像印象|影像诊断|检查提示|检查结论|检查诊断|诊断意见|诊断结论|内镜诊断|镜下诊断|病理诊断|总检结论|体检结论|体检综述|主要阳性发现|阳性体征|异常结果汇总|印象|诊断)[:：]\s*([^\n]+)"
 )
 
 # 复查/随访待办提取(如 "3个月后复查甲状腺彩超" / "1周后复诊" / "2026-12-20复查血常规")
@@ -176,6 +183,25 @@ _TOTAL_PRIMARY_RE = re.compile(_SHARED["expense_patterns"].get("total_primary") 
 _TOTAL_RE = re.compile(_SHARED["expense_patterns"]["total"])
 _SELF_PAY_RE = re.compile(_SHARED["expense_patterns"]["self_pay"])
 _INSURANCE_RE = re.compile(_SHARED["expense_patterns"]["insurance"])
+_OTHER_INSURANCE_RE = re.compile(
+    _SHARED["expense_patterns"].get("other_insurance")
+    or r"(?:其他支付|大病保险支付|大病统筹支付|大病保险|公务员医疗补助|公务员补助|医疗救助支付|医疗救助|补充医疗保险|退休互助|其他保险支付)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"
+)
+_ACCOUNT_PAY_RE = re.compile(
+    _SHARED["expense_patterns"].get("account_pay")
+    or r"(?:个人账户支付|个人医保账户支付|医保个人账户支付|个账支付)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"
+)
+_CASH_PAY_RE = re.compile(
+    _SHARED["expense_patterns"].get("cash_pay")
+    or r"(?:个人现金支付|本次现金支付|现金支付|现金自付)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"
+)
+_SELF_FEE_RE = re.compile(
+    _SHARED["expense_patterns"].get("self_fee")
+    or r"(?:个人自费|全自费|自费金额)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"
+)
+_SELF_ZIFU_RE = re.compile(
+    r"(?:个人自付|自付一|自付二|分类自负|个人自理|自付)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"
+)
 _NOISE_NAMES = set(_SHARED["noise_lab_tokens"])
 _VITAL_NAMES = set(_SHARED["vital_names"])
 _DRUG_SUFFIXES = tuple(_SHARED.get("drug_form_suffixes", []))
@@ -360,35 +386,82 @@ def _extract_unit_and_flag_from_between(between: str, explicit_flag: str | None)
     return unit, flag
 
 
+def _is_trailing_unit_candidate(tok: str) -> bool:
+    """后置单位白名单校验：指标英文缩写（PCT/RBC 等）或全大写仪器参数代号（DIFF 等）不得被当成单位。"""
+    if not _is_valid_unit_token(tok):
+        return False
+    if match_indicator_seed(tok, None) is not None:
+        return False
+    if len(tok) >= 3 and tok.isalpha() and tok.isupper():
+        return False
+    return True
+
+
+def _consume_trailing_unit_and_flag(
+    next_text: str, unit: str | None, flag: str | None
+) -> tuple[str | None, str | None, str]:
+    """兼容「350 320--360 g/L」「4.0-10.0 ↑」等参考区间右侧带单位或报警标记的版式。"""
+    remaining = next_text
+    for _ in range(2):
+        tm = _LEADING_TAIL_TOKEN_RE.match(remaining)
+        if not tm:
+            break
+        tok = tm.group(1)
+        if tok in _FLAG_ONLY_TOKENS:
+            if flag is None:
+                if tok in _HIGH_FLAGS:
+                    flag = "↑"
+                elif tok in _LOW_FLAGS:
+                    flag = "↓"
+            remaining = remaining[tm.end() :]
+        elif unit is None and _is_trailing_unit_candidate(tok):
+            unit = tok
+            remaining = remaining[tm.end() :]
+        else:
+            break
+    return unit, flag, remaining
+
+
 def _parse_rest_for_unit_and_ref(
     rest: str,
-) -> tuple[str | None, float | None, float | None, str | None, str | None, int]:
-    """解析数值右侧文本,返回 (unit_raw, ref_low, ref_high, ref_text, explicit_flag, ref_end_idx)。"""
+    *,
+    has_history_column: bool = False,
+    initial_flag: str | None = None,
+) -> tuple[str | None, float | None, float | None, str | None, str | None, str]:
+    """解析数值右侧文本,返回 (unit_raw, ref_low, ref_high, ref_text, explicit_flag, remaining_text)。"""
     s = rest.strip()
-    offset = len(rest) - len(rest.lstrip())
-    explicit_flag = None
+    explicit_flag = initial_flag
     if s and s[0] in ("↑", "↓"):
         explicit_flag = s[0]
-        trimmed = s[1:].lstrip()
-        offset += len(s) - len(trimmed)
-        s = trimmed
+        s = s[1:].lstrip()
 
-    # 等长规范化：10-9/L → 10^9/L（防止科学计数单位被误拆成参考范围）；3.5--9.5 → 3.5– 9.5（双横线区间分隔符）
+    # 科学计数单位与双横线区间规范化：10-9/L / 109/L / 10 9 /L → 10^9/L；3.5--9.5 → 3.5– 9.5
+    s = _SCI_SPACED_UNIT_RE.sub(r"\1^\2", s)
     s = _SCI_HYPHEN_UNIT_RE.sub(r"\1^\2", s)
+    s = _SCI_GLUED_UNIT_RE.sub(r"\1^\2", s)
+    s = _SCI_SLASH_SPACE_RE.sub(r"\1/\2", s)
     s = _DOUBLE_HYPHEN_RANGE_RE.sub(r"\1– ", s)
+
+    if has_history_column:
+        pm = _LEADING_PREV_VALUE_RE.match(s)
+        if pm:
+            s = s[pm.end() :]
 
     rm = _REF_IN_REST_RE.search(s)
     om = _ONE_SIDED_REF_RE.search(s)
     # 优先选更靠左的参考范围(双边优先于同位置单边)
     if rm and (not om or rm.start() <= om.start()):
         between = s[: rm.start()].strip(" •·\t")
-        ref_low = float(rm.group("low").replace(",", "."))
-        ref_high = float(rm.group("high").replace(",", "."))
-        ref_text = f"{rm.group('low').replace(',', '.')}-{rm.group('high').replace(',', '.')}"
+        low_raw = rm.group("low").replace(",", ".").rstrip(".")
+        high_raw = rm.group("high").replace(",", ".")
+        ref_low = float(low_raw)
+        ref_high = float(high_raw)
+        ref_text = f"{low_raw}-{high_raw}"
         if ref_low > ref_high:
             ref_low, ref_high = ref_high, ref_low
         unit, explicit_flag = _extract_unit_and_flag_from_between(between, explicit_flag)
-        return unit, ref_low, ref_high, ref_text, explicit_flag, offset + rm.end()
+        unit, explicit_flag, remaining = _consume_trailing_unit_and_flag(s[rm.end() :], unit, explicit_flag)
+        return unit, ref_low, ref_high, ref_text, explicit_flag, remaining
 
     if om:
         between = s[: om.start()].strip(" •·\t")
@@ -396,13 +469,14 @@ def _parse_rest_for_unit_and_ref(
         bound_str = om.group("bound").replace(",", ".")
         bound = float(bound_str)
         unit, explicit_flag = _extract_unit_and_flag_from_between(between, explicit_flag)
+        unit, explicit_flag, remaining = _consume_trailing_unit_and_flag(s[om.end() :], unit, explicit_flag)
         if op in ("<", "<=", "≤"):
-            return unit, None, bound, f"{op}{bound_str}", explicit_flag, offset + om.end()
-        return unit, bound, None, f"{op}{bound_str}", explicit_flag, offset + om.end()
+            return unit, None, bound, f"{op}{bound_str}", explicit_flag, remaining
+        return unit, bound, None, f"{op}{bound_str}", explicit_flag, remaining
 
     # 无参考区间:尝试提取单位与异常标志
     unit, explicit_flag = _extract_unit_and_flag_from_between(" ".join(s.split()[:3]), explicit_flag)
-    return unit, None, None, None, explicit_flag, 0
+    return unit, None, None, None, explicit_flag, ""
 
 
 def _pick_best_amount(pattern: re.Pattern[str], text: str, *, prefer_last: bool = False) -> tuple[str, str] | None:
@@ -416,38 +490,82 @@ def _pick_best_amount(pattern: re.Pattern[str], text: str, *, prefer_last: bool 
     return _clean_yuan(chosen.group(1)), chosen.group(0)
 
 
+def _decimal_str(d: Decimal) -> str:
+    return str(d.quantize(Decimal("0.01")))
+
+
 def _extract_expense(text: str) -> tuple[dict, str] | None:
-    """优先高权重总计关键词(医疗费总额/费用合计/金额合计),防正文小计抢占;无总计时用自付+医保推断。"""
+    """按全国财政医疗票据两大平衡关系提取并交叉补全：
+    金额合计 = 统筹 + 其他支付 + 个人账户 + 现金；个人承担（自付 + 自费） = 个人账户 + 现金。
+    """
     total_pick = _pick_best_amount(_TOTAL_PRIMARY_RE, text, prefer_last=True) or _pick_best_amount(
         _TOTAL_RE, text, prefer_last=True
     )
-    self_pick = _pick_best_amount(_SELF_PAY_RE, text, prefer_last=True)
     ins_pick = _pick_best_amount(_INSURANCE_RE, text, prefer_last=True)
+    other_raw = _pick_best_amount(_OTHER_INSURANCE_RE, text, prefer_last=True)
+    other_pick = other_raw if (other_raw and (not ins_pick or other_raw[1] != ins_pick[1])) else None
+    zifu_pick = _pick_best_amount(_SELF_ZIFU_RE, text, prefer_last=True)
+    fee_pick = _pick_best_amount(_SELF_FEE_RE, text, prefer_last=True)
+    self_pick = _pick_best_amount(_SELF_PAY_RE, text, prefer_last=True)
+    account_pick = _pick_best_amount(_ACCOUNT_PAY_RE, text, prefer_last=True)
+    cash_pick = _pick_best_amount(_CASH_PAY_RE, text, prefer_last=True)
 
-    snippets: list[str] = []
-    value: dict = {}
-    if total_pick:
-        value["amount_yuan"] = total_pick[0]
-        snippets.append(total_pick[1])
-    if self_pick:
-        value["self_pay_yuan"] = self_pick[0]
-        snippets.append(self_pick[1])
-    if ins_pick:
-        value["insurance_paid_yuan"] = ins_pick[0]
-        snippets.append(ins_pick[1])
+    ins_str = ins_pick[0] if ins_pick else None
+    d_ins_base = _yuan_decimal(ins_pick[0]) if ins_pick else None
+    d_ins_other = _yuan_decimal(other_pick[0]) if other_pick else None
+    if d_ins_base is not None and d_ins_other is not None:
+        ins_str = _decimal_str(d_ins_base + d_ins_other)
+    elif ins_str is None and other_pick:
+        ins_str = other_pick[0]
 
-    if "amount_yuan" not in value:
-        d_self = _yuan_decimal(value.get("self_pay_yuan"))
-        d_ins = _yuan_decimal(value.get("insurance_paid_yuan"))
+    self_str: str | None = None
+    d_zifu = _yuan_decimal(zifu_pick[0]) if zifu_pick else None
+    d_fee = _yuan_decimal(fee_pick[0]) if fee_pick else None
+    d_acc = _yuan_decimal(account_pick[0]) if account_pick else None
+    d_cash = _yuan_decimal(cash_pick[0]) if cash_pick else None
+    if d_zifu is not None and d_fee is not None:
+        self_str = _decimal_str(d_zifu + d_fee)
+    elif self_pick:
+        self_str = self_pick[0]
+    elif d_acc is not None and d_cash is not None:
+        self_str = _decimal_str(d_acc + d_cash)
+    elif account_pick:
+        self_str = account_pick[0]
+    elif cash_pick:
+        self_str = cash_pick[0]
+
+    total_str = total_pick[0] if total_pick else None
+    if total_str is None:
+        d_self = _yuan_decimal(self_str)
+        d_ins = _yuan_decimal(ins_str)
         if d_self is not None and d_ins is not None:
-            value["amount_yuan"] = str((d_self + d_ins).quantize(Decimal("0.01")))
+            total_str = _decimal_str(d_self + d_ins)
         elif d_self is not None and d_self > 0:
-            value["amount_yuan"] = value["self_pay_yuan"]
+            total_str = self_str
         elif d_ins is not None and d_ins > 0:
-            value["amount_yuan"] = value["insurance_paid_yuan"]
+            total_str = ins_str
         else:
             return None
 
+    d_total = _yuan_decimal(total_str)
+    d_ins_val = _yuan_decimal(ins_str)
+    if self_str is None and d_total is not None and d_ins_val is not None and d_total >= d_ins_val:
+        self_str = _decimal_str(d_total - d_ins_val)
+    if ins_str is None and d_total is not None:
+        d_self_final = _yuan_decimal(self_str)
+        if d_self_final is not None and d_total > d_self_final:
+            ins_str = _decimal_str(d_total - d_self_final)
+
+    value: dict = {"amount_yuan": total_str}
+    if self_str is not None:
+        value["self_pay_yuan"] = self_str
+    if ins_str is not None:
+        value["insurance_paid_yuan"] = ins_str
+    snippets = [
+        p[1]
+        for p in (total_pick, ins_pick, other_pick, zifu_pick or self_pick, fee_pick, account_pick, cash_pick)
+        if p is not None
+    ]
     return value, "; ".join(snippets)
 
 
@@ -647,6 +765,7 @@ class RuleBasedMedicalAnalysisAdapter:
                     )
                 )
 
+        has_history_col = _HISTORY_COLUMN_RE.search(text) is not None
         for line in _merge_orphan_label_lines(text.splitlines()):
             if len(line) < 4 or len(line) > 320:
                 continue
@@ -660,18 +779,36 @@ class RuleBasedMedicalAnalysisAdapter:
                     break
                 code1 = (head.groupdict().get("code") or "").strip()
                 code2 = (head.groupdict().get("code2") or "").strip()
-                code = code1 or code2
+                pre_flag = None
+                if code2 in _FLAG_ONLY_TOKENS:
+                    if code2 in _HIGH_FLAGS:
+                        pre_flag = "↑"
+                    elif code2 in _LOW_FLAGS:
+                        pre_flag = "↓"
+                    code = code1
+                else:
+                    code = code1 or code2
                 cname = (head.groupdict().get("name1") or head.groupdict().get("name2") or code).strip()
+                tf = _TRAILING_NAME_FLAG_RE.search(cname)
+                if tf:
+                    f = tf.group(1)
+                    if f in _HIGH_FLAGS:
+                        pre_flag = pre_flag or "↑"
+                    elif f in _LOW_FLAGS:
+                        pre_flag = pre_flag or "↓"
+                    cname = _TRAILING_NAME_FLAG_RE.sub("", cname)
                 if code1 and cname != code1:
                     raw_label = f"{code1} {cname}".strip()
-                elif code2:
+                elif code2 and code2 not in _FLAG_ONLY_TOKENS:
                     raw_label = f"{cname} {code2}".strip()
                 else:
                     raw_label = cname
                 lower_name = cname.lower()
                 rest = head.group("rest") or ""
-                unit_raw, ref_low, ref_high, ref_text, flag, ref_end = _parse_rest_for_unit_and_ref(rest)
-                segment = rest[ref_end:] if ref_end > 0 else ""
+                unit_raw, ref_low, ref_high, ref_text, flag, remaining = _parse_rest_for_unit_and_ref(
+                    rest, has_history_column=has_history_col, initial_flag=pre_flag
+                )
+                segment = remaining
 
                 seed = match_indicator_seed(code or None, cname, unit=unit_raw)
                 if seed is None and (
@@ -692,6 +829,8 @@ class RuleBasedMedicalAnalysisAdapter:
                     continue
 
                 canonical_name = seed["canonical"] if seed else cname
+                if canonical_name in ("身高", "体重", "腰围") and current_doc_type in ("prescription", "invoice", "guidance"):
+                    continue
                 unit = normalize_ocr_unit(unit_raw, canonical_name)
                 if not unit and seed and len(seed.get("units") or []) == 1:
                     unit = seed["units"][0]

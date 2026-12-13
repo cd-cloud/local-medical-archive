@@ -577,4 +577,48 @@ struct ArchitectureBaselineTests {
         #expect(vm.editingCandidateID == id0)
         try? repo.deleteMember(m)
     }
+
+    @Test func realWorldPrescriptionLatinAbbreviationsAndFindingsAutoSummary() throws {
+        let parser = MedicalTextParser()
+        let rxText = """
+        某大学附属医院门诊处方笺
+        开具日期：2026-12-05
+        Rp.
+        1. 阿莫西林胶囊 0.25g×24粒×2盒
+           Sig. 0.5g p.o. b.i.d.
+        2. 维生素C片 0.1g×30片
+           用法：0.1g t.i.d. p.c.
+        """
+        let meds = parser.parse(text: rxText).filter { $0.kind == .medication }
+        #expect(meds.count == 2)
+        #expect(meds[0].name == "阿莫西林胶囊" && meds[0].dosage == "0.5g")
+        #expect(meds[0].frequency?.contains("每日2次") == true && meds[0].frequency?.contains("口服") == true)
+        #expect(meds[1].name == "维生素C片" && meds[1].dosage == "0.1g")
+        #expect(meds[1].frequency?.contains("每日3次") == true && meds[1].frequency?.contains("餐后") == true)
+
+        // 超声报告「所见 → 就诊摘要、诊断意见 → 诊断」归档自动填写
+        let c = try makeMemoryContainer()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        let m = FamilyMember(displayName: "本人")
+        ctx.insert(m)
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in
+            UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 20, height: 20))
+        }.pngData()!
+        let doc = try repo.ingest(data: png, originalFileName: "us.png", mimeType: "image/png", member: m)
+        doc.isReady = true
+        doc.ocrText = """
+        某市中心医院 彩色多普勒超声检查报告
+        检查日期：2026-11-10
+        超声所见：甲状腺大小形态正常，右叶内可见6×5mm低回声结节，边界清晰。
+        诊断意见：甲状腺右叶结节（TI-RADS 3类）。
+        """
+        let cands = parser.parse(text: doc.ocrText!)
+        try repo.saveCandidates(cands, on: doc)
+        #expect(repo.confirmAll(on: doc).isEmpty)
+        let enc = try repo.organize(documents: [doc], member: m, draft: OrganizeDraft())
+        #expect(enc.diagnosisText?.contains("甲状腺右叶结节") == true)
+        #expect(enc.summaryText?.hasPrefix("超声所见：甲状腺大小形态正常") == true, "实际摘要：\(enc.summaryText ?? "nil")")
+        try? repo.deleteMember(m)
+    }
 }

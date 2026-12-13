@@ -182,6 +182,14 @@ extension ArchiveRepository {
             }
 
             let summary = summarizeBatch(documents)
+            var findingsParts: [String] = []
+            for doc in documents {
+                if let ocr = doc.ocrText, let findings = MedicalTextParser.extractReportSummary(from: ocr),
+                   !findingsParts.contains(findings) {
+                    findingsParts.append(findings)
+                }
+            }
+            let autoSummary = findingsParts.isEmpty ? nil : String(findingsParts.joined(separator: "；").prefix(300))
             let target: Encounter
             if let encID = draft.encounterID {
                 let descriptor = FetchDescriptor<Encounter>(predicate: #Predicate { $0.id == encID })
@@ -196,6 +204,9 @@ extension ArchiveRepository {
                         target.diagnosisText = diag
                     }
                 }
+                if target.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false, let autoSummary {
+                    target.summaryText = autoSummary
+                }
             } else {
                 let inferredDate = draft.date ?? summary.date ?? documents.compactMap(\.documentDate).first
                 let inferredHospital = draft.hospital?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -209,7 +220,8 @@ extension ArchiveRepository {
                 target = Encounter(
                     member: member, encounterDate: inferredDate, hospital: inferredHospital,
                     department: draft.department?.nilIfEmpty, kind: draft.kind,
-                    diagnosisText: inferredDiagnosis
+                    diagnosisText: inferredDiagnosis,
+                    summaryText: autoSummary
                 )
                 context.insert(target)
             }

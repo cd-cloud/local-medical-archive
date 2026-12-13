@@ -88,6 +88,71 @@
       "expected_observations": [
         {"name": "支原体", "value_numeric": null, "value_text": "阴性", "unit": null, "reference_low": null, "reference_high": null, "is_abnormal": false}
       ]
+    },
+    {
+      "id": "three_part_cbc_pre_flag_spaced_unit_and_trailing_dot_range",
+      "text": "某市中医院 血液检验报告单\n检验日期：2026-09-07\nWBC 白细胞数目 L 3.4 10 9/L 4.0-10.0\nMid# 中间细胞数目 0.3 109/L 0.1-0.9\nLymph% 淋巴细胞百分比 43.1 H % 20.-40.0\nGran% 中性细胞比率 49.8 % 50.0-70.0\n嗜酸粒细胞比值 0.2 % ↓ 0.4--8.0\n",
+      "expected_document_type": "lab_report",
+      "expected_date": "2026-09-07",
+      "expected_hospital": "某市中医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "白细胞计数", "value_numeric": 3.4, "value_text": null, "unit": "10^9/L", "reference_low": 4.0, "reference_high": 10.0, "is_abnormal": true},
+        {"name": "中间细胞计数", "value_numeric": 0.3, "value_text": null, "unit": "10^9/L", "reference_low": 0.1, "reference_high": 0.9, "is_abnormal": false},
+        {"name": "淋巴细胞百分比", "value_numeric": 43.1, "value_text": null, "unit": "%", "reference_low": 20.0, "reference_high": 40.0, "is_abnormal": true},
+        {"name": "中性粒细胞百分比", "value_numeric": 49.8, "value_text": null, "unit": "%", "reference_low": 50.0, "reference_high": 70.0, "is_abnormal": true},
+        {"name": "嗜酸性粒细胞百分比", "value_numeric": 0.2, "value_text": null, "unit": "%", "reference_low": 0.4, "reference_high": 8.0, "is_abnormal": true}
+      ]
+    },
+    {
+      "id": "reference_before_unit_two_column",
+      "text": "某市人民医院 生化检验报告单\n报告日期：2026-10-12\n平均血红蛋白浓度 350 320--360 g/L 甘油三脂 2.35 ↑ 0.45--1.70 mmol/L\n高密度脂蛋白 1.92 ↑ mmol/L >1.04\n",
+      "expected_document_type": "lab_report",
+      "expected_date": "2026-10-12",
+      "expected_hospital": "某市人民医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "平均红细胞血红蛋白浓度", "value_numeric": 350.0, "value_text": null, "unit": "g/L", "reference_low": 320.0, "reference_high": 360.0, "is_abnormal": false},
+        {"name": "甘油三酯", "value_numeric": 2.35, "value_text": null, "unit": "mmol/L", "reference_low": 0.45, "reference_high": 1.70, "is_abnormal": true},
+        {"name": "高密度脂蛋白胆固醇", "value_numeric": 1.92, "value_text": null, "unit": "mmol/L", "reference_low": 1.04, "reference_high": null, "is_abnormal": true}
+      ]
+    },
+    {
+      "id": "checkup_general_vitals_and_history_comparison",
+      "text": "美年大健康体检中心 健康体检报告\n体检日期：2026-11-15\n项目名称 本次结果 上次结果 单位 参考范围\n身高 165.0 cm\n体重 68.5 kg\n体质指数 25.2 ↑ kg/m^2 18.5-23.9\n总胆固醇 5.82 ↑ 5.40 mmol/L <5.20\n总检结论：1. 超重；2. 总胆固醇偏高。\n",
+      "expected_document_type": "outpatient_record",
+      "expected_date": "2026-11-15",
+      "expected_hospital": "美年大健康体检中心",
+      "expected_expense": null,
+      "expected_conditions": ["超重", "总胆固醇偏高"],
+      "expected_observations": [
+        {"name": "身高", "value_numeric": 165.0, "value_text": null, "unit": "cm", "reference_low": null, "reference_high": null, "is_abnormal": false},
+        {"name": "体重", "value_numeric": 68.5, "value_text": null, "unit": "kg", "reference_low": null, "reference_high": null, "is_abnormal": false},
+        {"name": "体质指数", "value_numeric": 25.2, "value_text": null, "unit": "kg/m^2", "reference_low": 18.5, "reference_high": 23.9, "is_abnormal": true},
+        {"name": "总胆固醇", "value_numeric": 5.82, "value_text": null, "unit": "mmol/L", "reference_low": null, "reference_high": 5.2, "is_abnormal": true}
+      ]
+    },
+    {
+      "id": "national_invoice_balance_equations",
+      "text": "北京市医疗门诊收费票据\n开票日期：2026-11-25\n金额合计(小写)：¥1,201.30\n医保统筹基金支付：650.50\n其他支付：150.25\n个人自付：320.45\n个人自费：80.10\n",
+      "expected_document_type": "invoice",
+      "expected_date": "2026-11-25",
+      "expected_hospital": null,
+      "expected_expense": {"total_yuan": "1201.30", "self_pay_yuan": "400.55", "insurance_paid_yuan": "800.75"},
+      "expected_conditions": [],
+      "expected_observations": []
+    },
+    {
+      "id": "endoscopy_diagnosis_opinion",
+      "text": "某大学附属医院 电子肠镜诊断报告单\n检查日期：2026-09-10\n内镜诊断：1. 结肠息肉；2. 慢性结直肠炎。\n",
+      "expected_document_type": "imaging_report",
+      "expected_date": "2026-09-10",
+      "expected_hospital": "某大学附属医院",
+      "expected_expense": null,
+      "expected_conditions": ["结肠息肉", "慢性结直肠炎"],
+      "expected_observations": []
     }
   ]
 }
