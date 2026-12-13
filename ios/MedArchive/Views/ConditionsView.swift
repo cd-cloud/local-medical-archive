@@ -25,66 +25,12 @@ struct ConditionsView: View {
 
     var body: some View {
         List {
-            if isAddingCondition {
-                Section {
-                    HStack(alignment: .top) {
-                        SmartSuggestField(
-                            placeholder: "疾病名称（如：高血压）",
-                            text: $newName,
-                            kind: .condition,
-                            history: condHist,
-                            onPick: addCondition
-                        )
-                        Button("添加", action: addCondition)
-                            .padding(.top, 2)
-                            .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-            }
-
-            if activeConditions.isEmpty && !isAddingCondition {
-                Section {
-                    EmptyStateView(
-                        icon: "cross.case",
-                        title: "还没有疾病分类",
-                        hint: "拍病历识别出的诊断会自动归入这里；也可点右上角「新建」手动添加慢病分类。",
-                        buttonTitle: "新建疾病分类",
-                        action: { isAddingCondition = true }
-                    )
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
-                }
-            } else {
-                ForEach(activeConditions, id: \.id) { tag in
-                    let encCount = member == nil ? tag.encounterIDs.count : tag.encounterIDs.filter { memberEncounterIDs.contains($0) }.count
-                    let docCount = member == nil ? tag.documentIDs.count : tag.documentIDs.filter { memberDocumentIDs.contains($0) }.count
-                    NavigationLink(destination: ConditionDetailView(tag: tag, member: member)) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(tag.name).font(.headline)
-                            Text("关联 \(encCount) 次看病 · \(docCount) 份单据")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .onDelete { idxSet in
-                    let active = activeConditions
-                    guard Persistence.update(context, {
-                        for i in idxSet { context.delete(active[i]) }
-                    }) else { return }
-                }
-            }
+            listSections
         }
         .appListBackground()
         .navigationTitle("疾病档案")
         .safeAreaInset(edge: .bottom) {
-            if !activeConditions.isEmpty {
-                Text("把多次看病归到同一个疾病下，方便连续观察慢病变化；点疾病可查看历次看病与单据。")
-                    .font(.caption2)
-                    .foregroundStyle(AppTheme.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 8)
-            }
+            footerHint
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
@@ -102,6 +48,90 @@ struct ConditionsView: View {
         .onChange(of: conditions.count) { _, _ in refreshCondHistory() }
         .onChange(of: member?.id) { _, _ in refreshCondHistory() }
         .onChange(of: encounters.map(\.id)) { _, _ in refreshCondHistory() }
+    }
+
+    @ViewBuilder
+    private var listSections: some View {
+        if isAddingCondition {
+            Section {
+                HStack(alignment: .top) {
+                    SmartSuggestField(
+                        placeholder: "疾病名称（如：高血压）",
+                        text: $newName,
+                        kind: .condition,
+                        history: condHist,
+                        onPick: addCondition
+                    )
+                    Button("添加", action: addCondition)
+                        .padding(.top, 2)
+                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+
+        if activeConditions.isEmpty && !isAddingCondition {
+            Section {
+                EmptyStateView(
+                    icon: "cross.case",
+                    title: "还没有疾病分类",
+                    hint: "拍病历识别出的诊断会自动归入这里；也可点右上角「新建」手动添加慢病分类。",
+                    buttonTitle: "新建疾病分类",
+                    action: { isAddingCondition = true }
+                )
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            }
+        } else {
+            ForEach(activeConditions, id: \.id) { tag in
+                conditionRow(for: tag)
+            }
+            .onDelete(perform: deleteConditions)
+        }
+    }
+
+    @ViewBuilder
+    private var footerHint: some View {
+        if !activeConditions.isEmpty {
+            Text("把多次看病归到同一个疾病下，方便连续观察慢病变化；点疾病可查看历次看病与单据。")
+                .font(.caption2)
+                .foregroundStyle(AppTheme.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+        }
+    }
+
+    private func encounterCount(for tag: ConditionTag) -> Int {
+        guard member != nil else { return tag.encounterIDs.count }
+        let ids = memberEncounterIDs
+        return tag.encounterIDs.filter { ids.contains($0) }.count
+    }
+
+    private func documentCount(for tag: ConditionTag) -> Int {
+        guard member != nil else { return tag.documentIDs.count }
+        let ids = memberDocumentIDs
+        return tag.documentIDs.filter { ids.contains($0) }.count
+    }
+
+    private func conditionRow(for tag: ConditionTag) -> some View {
+        let encCount = encounterCount(for: tag)
+        let docCount = documentCount(for: tag)
+        let subtitle = "关联 \(encCount) 次看病 · \(docCount) 份单据"
+        return NavigationLink(destination: ConditionDetailView(tag: tag, member: member)) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(tag.name).font(.headline)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func deleteConditions(at idxSet: IndexSet) {
+        let active = activeConditions
+        _ = Persistence.update(context, {
+            for i in idxSet { context.delete(active[i]) }
+        })
     }
 
     private func refreshCondHistory() {

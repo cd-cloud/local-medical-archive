@@ -214,8 +214,9 @@ struct OCRService: Sendable {
     /// 评估 90° 旋转候选文本：优先看能否解析出指标/就诊字段，其次惩罚以单位或参考区间开头的倒序行、奖励顶部标题行。
     private static func rotatedReconstructionScore(_ text: String) -> Double {
         let candidates = MedicalTextParser().parse(text: text)
-        var score = Double(candidates.filter { $0.kind == .observation }.count) * 10.0
-            + Double(candidates.filter { $0.kind == .conditionLink || $0.kind == .medication || $0.kind == .expense }.count) * 3.0
+        let obsCount = candidates.filter { $0.kind == .observation }.count
+        let fieldCount = candidates.filter { $0.kind == .conditionLink || $0.kind == .medication || $0.kind == .expense }.count
+        var score = Double(obsCount) * 10.0 + Double(fieldCount) * 3.0
         let lines = text.components(separatedBy: .newlines).filter { !$0.isEmpty }
         for (idx, line) in lines.enumerated() {
             let range = NSRange(location: 0, length: (line as NSString).length)
