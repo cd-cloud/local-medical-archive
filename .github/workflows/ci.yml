@@ -78,6 +78,8 @@ jobs:
               except Exception as exc:
                   print(f"Skip {app}: {exc}")
           print(f"Using DEVELOPER_DIR={best_app} version={best_ver}")
+          ver_out = subprocess.check_output(["xcodebuild", "-version"], env={**os.environ, "DEVELOPER_DIR": best_app}, text=True).replace("\n", " | ")
+          print(f"::notice::Selected toolchain: {best_app} ({ver_out})")
           with open(os.environ["GITHUB_ENV"], "a") as fp:
               fp.write(f"DEVELOPER_DIR={best_app}\n")
           PYXCODE
@@ -98,42 +100,62 @@ jobs:
                         if d.get("isAvailable") and d["name"].startswith("iPhone")]
           if not candidates:
               raise SystemExit("No available iPhone runtime: native tests cannot be verified")
-          preferred = next(((rt, d) for rt, d in candidates if "SE" not in d["name"] and "Max" not in d["name"]), candidates[0])
-          runtime, device = preferred
-          udid = device["udid"]
-          print(f"Selected simulator: {device['name']} ({runtime}) {udid}")
-
-          dev_dir = os.path.expanduser(f"~/Library/Developer/CoreSimulator/Devices/{udid}")
-          with open(os.path.join(dev_dir, "device.plist"), "rb") as fp:
-              meta = plistlib.load(fp)
+          preferred = [x for x in candidates if "SE" not in x[1]["name"] and "Max" not in x[1]["name"]] or candidates
+          ordered = preferred + [x for x in candidates if x not in preferred]
+          domain = "com.apple.PosterBoard.unprotectedUserDefaults"
           rt_raw = simctl_json("runtime", "list")
           rt_list = rt_raw.values() if isinstance(rt_raw, dict) else rt_raw
-          build = next((r["build"] for r in rt_list if r.get("runtimeIdentifier") == meta.get("runtime")), None)
-          model = next((d["modelIdentifier"] for d in simctl_json("list", "devicetypes")["devicetypes"]
-                        if d.get("identifier") == meta.get("deviceType")), None)
-          domain = "com.apple.PosterBoard.unprotectedUserDefaults"
-          pairs = [("KEYNOTE_MODE", "-bool", "true"), ("PBF_RESET_FILE_PROTECTIONS", "-bool", "false"),
-                   ("PBF_LOCALE_DID_CHANGE", "-bool", "false")]
-          if build:
-              pairs.append(("SnapshotsBuildVersion", "-string", build))
-          if model:
-              pairs.append(("StashedDeviceType", "-string", model))
-          plist = os.path.join(dev_dir, "data", "Library", "Preferences", f"{domain}.plist")
-          os.makedirs(os.path.dirname(plist), exist_ok=True)
-          if not os.path.exists(plist):
-              subprocess.run(["plutil", "-create", "binary1", plist], check=True)
-          for key, typ, val in pairs:
-              subprocess.run(["plutil", "-replace", key, typ,
-                              "YES" if val == "true" else "NO" if val == "false" else val, plist], check=True)
-
-          subprocess.run(["xcrun", "simctl", "boot", udid], check=False)
-          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=180)
-          for key, typ, val in pairs:
-              subprocess.run(["xcrun", "simctl", "spawn", udid, "defaults", "write", domain, key, typ, val], check=True)
-          subprocess.run(["xcrun", "simctl", "spawn", udid, "killall", "-9", "PosterBoard"], check=False)
-          time.sleep(2)
+          devtypes = simctl_json("list", "devicetypes")["devicetypes"]
+          booted_udid = None
+          last_err = None
+          for runtime, device in ordered[:3]:
+              udid = device["udid"]
+              print(f"::notice::Trying simulator {device['name']} ({runtime}) {udid}")
+              try:
+                  dev_dir = os.path.expanduser(f"~/Library/Developer/CoreSimulator/Devices/{udid}")
+                  with open(os.path.join(dev_dir, "device.plist"), "rb") as fp:
+                      meta = plistlib.load(fp)
+                  build = next((r["build"] for r in rt_list if r.get("runtimeIdentifier") == meta.get("runtime")), None)
+                  model = next((d["modelIdentifier"] for d in devtypes if d.get("identifier") == meta.get("deviceType")), None)
+                  pairs = [("KEYNOTE_MODE", "-bool", "true"), ("PBF_RESET_FILE_PROTECTIONS", "-bool", "false"),
+                           ("PBF_LOCALE_DID_CHANGE", "-bool", "false")]
+                  if build:
+                      pairs.append(("SnapshotsBuildVersion", "-string", build))
+                  if model:
+                      pairs.append(("StashedDeviceType", "-string", model))
+                  plist = os.path.join(dev_dir, "data", "Library", "Preferences", f"{domain}.plist")
+                  os.makedirs(os.path.dirname(plist), exist_ok=True)
+                  if not os.path.exists(plist):
+                      subprocess.run(["plutil", "-create", "binary1", plist], check=True)
+                  for key, typ, val in pairs:
+                      subprocess.run(["plutil", "-replace", key, typ,
+                                      "YES" if val == "true" else "NO" if val == "false" else val, plist], check=True)
+                  for attempt in range(2):
+                      try:
+                          subprocess.run(["xcrun", "simctl", "boot", udid], check=False, timeout=60)
+                          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=240)
+                          break
+                      except Exception as boot_exc:
+                          last_err = boot_exc
+                          print(f"Boot attempt {attempt + 1} failed for {udid}: {boot_exc}")
+                          subprocess.run(["xcrun", "simctl", "shutdown", udid], check=False, timeout=60)
+                          time.sleep(5)
+                  else:
+                      continue
+                  for key, typ, val in pairs:
+                      subprocess.run(["xcrun", "simctl", "spawn", udid, "defaults", "write", domain, key, typ, val], check=False)
+                  subprocess.run(["xcrun", "simctl", "spawn", udid, "killall", "-9", "PosterBoard"], check=False)
+                  time.sleep(2)
+                  booted_udid = udid
+                  break
+              except Exception as exc:
+                  last_err = exc
+                  print(f"Simulator {udid} setup failed: {exc}")
+          if not booted_udid:
+              print(f"::error::Failed to boot any iOS simulator: {last_err}")
+              raise SystemExit(1)
           with open(os.environ["GITHUB_ENV"], "a") as output:
-              output.write("LMA_SIMULATOR_ID=" + udid + "\n")
+              output.write("LMA_SIMULATOR_ID=" + booted_udid + "\n")
           PYDEVICE
       - name: Debug build for testing
         shell: bash
@@ -234,9 +256,19 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
-            -configuration Release -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build 2>&1 | tee ios-release.log
+          build_release() {
+            xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+              -configuration Release -destination 'generic/platform=iOS' \
+              CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES build 2>&1 | tee ios-release.log
+          }
+          if ! build_release; then
+            echo "=== First Release build errors ==="
+            grep -E "error:|xcodebuild: error|not supported|Unable to" ios-release.log | head -n 30 | while IFS= read -r line; do
+              echo "$line"
+              echo "::error::${line}"
+            done
+            exit 1
+          fi
       - name: Preserve native results
         if: always()
         uses: actions/upload-artifact@v4
