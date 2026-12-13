@@ -27,6 +27,9 @@ _SHARED = load_shared_rules()
 _DOC_TYPE_RULES: list[tuple[str, str]] = [
     (item["pattern"], item["type"]) for item in _SHARED["doc_type_rules"]
 ]
+_HEADER_SHORT_RULES: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(item["pattern"]), item["type"]) for item in _SHARED.get("header_short_rules", [])
+]
 _INDICATOR_SEEDS = load_shared_indicators()
 
 _DATE_CORE = r"(20\d{2})\s*[年\-/\.]\s*(\d{1,2})\s*[月\-/\.]\s*(\d{1,2})\s*日?"
@@ -205,7 +208,52 @@ _SELF_ZIFU_RE = re.compile(
 _NOISE_NAMES = set(_SHARED["noise_lab_tokens"])
 _VITAL_NAMES = set(_SHARED["vital_names"])
 _DRUG_SUFFIXES = tuple(_SHARED.get("drug_form_suffixes", []))
-_GUIDANCE_TITLE_RE = re.compile(r"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单")
+_GUIDANCE_TITLE_RE = re.compile(
+    r"导引单|导诊单|申请单|预约单|预约通知|挂号单|报到单|指引单|候诊凭条|取号凭条|分诊单|入院通知单|住院通知单|检查通知单"
+)
+_HEADER_METADATA_LABEL_RE = re.compile(
+    r"姓名|性别|年龄|科室|病区|床号|门诊号|住院号|病历号|病案号|就诊号|检查号|检验号|患者编号|标本|样本|"
+    r"送检|申请单号|处方号|费别|电话|手机|身份证|条码|编号|流水号|申请医生|送检医生|审核|检验者|检查者|"
+    r"打印时间|打印日期|开票日期|就诊日期|检验日期|检查日期|报告日期|采样时间|接收时间|临床诊断|医嘱执行"
+)
+_HEADER_METADATA_PREFIX_RE = re.compile(
+    r"^(?:姓名|患者|病人|性别|年龄|门诊号|住院号|病历号|病案号|就诊号|检查号|检验号|标本号|样本号|条码号|"
+    r"申请单号|申请医生|送检医生|处方号|费别|临床诊断|医嘱执行|打印时间|打印日期|开票日期|就诊日期|"
+    r"检验日期|检查日期|报告日期|采样时间|接收时间|预约时间|检查时间|检查地点|报到时间)\s*[:：]"
+)
+_HEADER_DOC_TYPE_FIELD_PREFIX_RE = re.compile(r"^(?:单据类型|报告类型|文件类型)\s*[:：]")
+_HEADER_TITLE_SUFFIX_RE = re.compile(
+    r"(?:报告单|检验报告|检查报告|检测报告|收费票据|电子票据|医疗收据|处方笺|处方单|门诊病历|急诊病历|"
+    r"出院小结|出院记录|入院记录|病案首页|导引单|导诊单|申请单|预约单|预约通知单|通知单|发票|收费凭条|"
+    r"缴费凭条|诊断证明书?|体检报告|费用清单|结算单)$"
+)
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+_TITLE_OCR_FIXES: tuple[tuple[str, str], ...] = (
+    ("捡验", "检验"), ("拣验", "检验"), ("捡查", "检查"), ("检査", "检查"),
+    ("门珍", "门诊"), ("急珍", "急诊"), ("处万", "处方"), ("处力", "处方"),
+    ("票椐", "票据"), ("报告単", "报告单"), ("诊斷", "诊断"), ("珍断", "诊断"),
+    ("彩起", "彩超"), ("申請", "申请"), ("預約", "预约"), ("導引", "导引"),
+    ("單", "单"), ("書", "书"), ("證", "证"), ("費", "费"), ("據", "据"),
+    ("檢", "检"), ("醫", "医"), ("藥", "药"), ("結", "结"),
+)
+_BODY_PATHOLOGY_STRONG_RE = re.compile(r"病理号|病理诊断|免疫组化|送检组织|TCT\s*诊断|液基细胞")
+_BODY_PATHOLOGY_WEAK_RE = re.compile(r"镜下所见|大体所见")
+_BODY_DISCHARGE_ADVICE_RE = re.compile(r"出院医嘱")
+_BODY_DISCHARGE_COURSE_RE = re.compile(r"入院情况|诊疗经过")
+_BODY_OUTPATIENT_SUMMARY_RE = re.compile(r"总检结论|体检综述|科室小结")
+_BODY_CHIEF_COMPLAINT_RE = re.compile(r"主诉\s*[:：]")
+_BODY_PRESENT_ILLNESS_RE = re.compile(r"现病史\s*[:：]")
+_BODY_IMAGING_STRONG_RE = re.compile(
+    r"超声所见|超声提示|彩超提示|超声诊断|影像所见|影像诊断|内镜所见|内镜诊断|镜下诊断|放射学表现|放射学诊断"
+)
+_BODY_IMAGING_WEAK_RE = re.compile(r"检查所见|检查提示|CDFI|TI-RADS|BI-RADS")
+_BODY_INVOICE_TOKENS = (
+    "金额合计", "医保统筹", "个人自付", "个人现金", "票据代码", "票据号码",
+    "校验码", "价税合计", "合计金额", "收款单位", "开票人",
+)
+_BODY_PRESCRIPTION_HINT_RE = re.compile(r"(?<![A-Za-z])(?:Rp|Sig)\.?[:：]?|用法用量\s*[:：]|每日[一二三四1234]\d*次")
+_BODY_LAB_HEADER_RE = re.compile(r"参考范围|参考区间|参考值")
+_NON_LAB_VITAL_NAMES = frozenset({"收缩压", "舒张压", "血压", "身高", "体重", "腰围", "体质指数", "脉搏", "心率", "体温", "呼吸"})
 
 
 def _strip_parens_code(name: str) -> tuple[str, str | None]:
@@ -302,25 +350,132 @@ def _yuan_decimal(raw: str | None) -> Decimal | None:
         return None
 
 
+def _normalize_title_ocr(text: str) -> str:
+    out = text
+    for src, dst in _TITLE_OCR_FIXES:
+        if src in out:
+            out = out.replace(src, dst)
+    return out
+
+
+def _compact_header(line: str) -> str:
+    return _WHITESPACE_RUN_RE.sub("", line)
+
+
+def _is_patient_metadata_line(normalized: str, compact: str) -> bool:
+    if len(compact) <= 32 and _HEADER_TITLE_SUFFIX_RE.search(compact):
+        return False
+    if len(_HEADER_METADATA_LABEL_RE.findall(normalized)) >= 2:
+        return True
+    if _HEADER_METADATA_PREFIX_RE.search(normalized):
+        return True
+    if _HEADER_DOC_TYPE_FIELD_PREFIX_RE.search(normalized):
+        return False
+    return ":" in normalized or "：" in normalized
+
+
 def _detect_doc_type(text: str) -> tuple[str, str] | None:
-    """标题区(前 2 个非空行)优先匹配单据类型,其次前 6 行,最后全文兜底。"""
+    """第一层(顶部非患者栏标题纠错/短标题) + 第二层(全文严格单据标题),排除正文弱提及误判。"""
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    header6 = "\n".join(lines[:6])
-    gm = _GUIDANCE_TITLE_RE.search(header6)
-    if gm:
-        return "guidance", gm.group(0)
-    scopes = [
-        "\n".join(lines[:2]),
-        header6,
-        text,
-    ]
-    for scope in scopes:
-        if not scope:
+    header_variants: list[str] = []
+    compact_short_lines: list[str] = []
+    for raw in lines[:8]:
+        norm = _normalize_title_ocr(raw)
+        compact = _compact_header(norm)
+        if _is_patient_metadata_line(norm, compact):
             continue
+        header_variants.append(norm)
+        if compact and len(compact) <= 36 and compact != norm:
+            header_variants.append(compact)
+        if compact and len(compact) <= 20:
+            compact_short_lines.append(compact)
+
+    header_scope = "\n".join(header_variants)
+    if header_scope:
+        gm = _GUIDANCE_TITLE_RE.search(header_scope)
+        if gm:
+            return "guidance", gm.group(0)
         for pattern, doc_type in _DOC_TYPE_RULES:
-            m = re.search(pattern, scope)
+            m = re.search(pattern, header_scope)
             if m:
                 return doc_type, m.group(0)
+        for compact in compact_short_lines:
+            for regex, doc_type in _HEADER_SHORT_RULES:
+                m = regex.search(compact)
+                if m:
+                    return doc_type, m.group(0)
+
+    normalized_full = _normalize_title_ocr(text)
+    gm = _GUIDANCE_TITLE_RE.search(normalized_full)
+    if gm:
+        return "guidance", gm.group(0)
+    for pattern, doc_type in _DOC_TYPE_RULES:
+        m = re.search(pattern, normalized_full)
+        if m:
+            return doc_type, m.group(0)
+    return None
+
+
+def _detect_text_body_hint_kind(text: str) -> str | None:
+    norm = _normalize_title_ocr(text)
+    if _BODY_PATHOLOGY_STRONG_RE.search(norm):
+        return "pathology_report"
+    if sum(1 for tok in _BODY_INVOICE_TOKENS if tok in norm) >= 2:
+        return "invoice"
+    if _BODY_PRESCRIPTION_HINT_RE.search(norm):
+        return "prescription"
+    if _BODY_LAB_HEADER_RE.search(norm):
+        return "lab_report"
+    return None
+
+
+def _detect_body_fallback_doc_type(
+    text: str, observation_count: int, observations_with_ref: int, medication_count: int = 0
+) -> tuple[str, str] | None:
+    """第三层：无标题截图按正文结构化字段与已提取指标/药品兜底分类。"""
+    norm = _normalize_title_ocr(text)
+    m = _BODY_PATHOLOGY_STRONG_RE.search(norm)
+    if m:
+        return "pathology_report", m.group(0)
+    weak_path = _BODY_PATHOLOGY_WEAK_RE.findall(norm)
+    if len(weak_path) >= 2:
+        return "pathology_report", weak_path[0]
+
+    has_admit_dx = "入院诊断" in norm
+    has_discharge_dx = "出院诊断" in norm
+    advice = _BODY_DISCHARGE_ADVICE_RE.search(norm)
+    if (has_admit_dx and has_discharge_dx) or advice:
+        return "discharge_summary", advice.group(0) if advice else "出院诊断"
+    if has_admit_dx and _BODY_DISCHARGE_COURSE_RE.search(norm):
+        return "discharge_summary", "入院诊断"
+
+    summary = _BODY_OUTPATIENT_SUMMARY_RE.search(norm)
+    if summary:
+        return "outpatient_record", summary.group(0)
+    chief = _BODY_CHIEF_COMPLAINT_RE.search(norm)
+    if chief and _BODY_PRESENT_ILLNESS_RE.search(norm):
+        return "outpatient_record", chief.group(0)
+
+    invoice_hits = [tok for tok in _BODY_INVOICE_TOKENS if tok in norm]
+    if len(invoice_hits) >= 2:
+        return "invoice", invoice_hits[0]
+
+    imaging = _BODY_IMAGING_STRONG_RE.search(norm)
+    if imaging:
+        return "imaging_report", imaging.group(0)
+    weak_img = _BODY_IMAGING_WEAK_RE.search(norm)
+    if weak_img:
+        return "imaging_report", weak_img.group(0)
+
+    rx_hint = _BODY_PRESCRIPTION_HINT_RE.search(norm)
+    if medication_count >= 1 and rx_hint:
+        return "prescription", rx_hint.group(0)
+
+    lab_header = _BODY_LAB_HEADER_RE.search(norm)
+    if observation_count >= 1 and lab_header:
+        return "lab_report", lab_header.group(0)
+    if observations_with_ref >= 2 or observation_count >= 3:
+        return "lab_report", "检验指标"
     return None
 
 
@@ -693,6 +848,9 @@ class RuleBasedMedicalAnalysisAdapter:
         candidates: list[Candidate] = []
         detected_type = _detect_doc_type(text)
         current_doc_type = detected_type[0] if detected_type else None
+        effective_doc_type = current_doc_type or (
+            _detect_text_body_hint_kind(text) if detected_type is None else None
+        )
         if detected_type is not None:
             doc_type, snippet = detected_type
             candidates.append(
@@ -829,11 +987,11 @@ class RuleBasedMedicalAnalysisAdapter:
 
                 if not (unit_raw or has_ref):
                     continue
-                if current_doc_type != "lab_report" and not has_ref and seed is None:
+                if effective_doc_type != "lab_report" and not has_ref and seed is None:
                     continue
 
                 canonical_name = seed["canonical"] if seed else cname
-                if canonical_name in ("身高", "体重", "腰围") and current_doc_type in ("prescription", "invoice", "guidance"):
+                if canonical_name in ("身高", "体重", "腰围") and effective_doc_type in ("prescription", "invoice", "guidance"):
                     continue
                 unit = normalize_ocr_unit(unit_raw, canonical_name)
                 if not unit and seed and len(seed.get("units") or []) == 1:
@@ -888,7 +1046,7 @@ class RuleBasedMedicalAnalysisAdapter:
                 if seed is None:
                     if name in _NON_LAB_ANATOMY_NAMES:
                         continue
-                    if val in ("正常", "异常") and current_doc_type != "lab_report":
+                    if val in ("正常", "异常") and effective_doc_type != "lab_report":
                         continue
                 if not has_han and seed is None:
                     if val not in _CHINESE_QUAL_VALUES or not _matches_pathogen_abbrev(name):
@@ -968,6 +1126,33 @@ class RuleBasedMedicalAnalysisAdapter:
                     source=SourceSpan(snippet=snippet[:120]),
                 )
             )
+
+        if detected_type is None:
+            non_vital_obs = [
+                c.value for c in candidates
+                if c.kind == "observation"
+                and (c.value.get("canonical_name") or c.value.get("name") or "") not in _NON_LAB_VITAL_NAMES
+            ]
+            obs_with_ref = sum(
+                1 for v in non_vital_obs
+                if v.get("reference_low") is not None or v.get("reference_high") is not None
+            )
+            med_count = sum(1 for c in candidates if c.kind == "medication")
+            fallback = _detect_body_fallback_doc_type(
+                text, observation_count=len(non_vital_obs), observations_with_ref=obs_with_ref, medication_count=med_count
+            )
+            if fallback is not None:
+                doc_type, snippet = fallback
+                candidates.insert(
+                    0,
+                    Candidate(
+                        kind="document_type",
+                        value={"document_type": doc_type},
+                        provider="rule_body",
+                        provider_version=PROVIDER_VERSION,
+                        source=SourceSpan(snippet=snippet),
+                    ),
+                )
 
         return AnalysisResult(
             run_id=run_id,

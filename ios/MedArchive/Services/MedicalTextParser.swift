@@ -15,6 +15,7 @@ private struct SharedRulesPayload: Codable {
     }
 
     let doc_type_rules: [DocTypeRule]
+    let header_short_rules: [DocTypeRule]?
     let ocr_unit_fixes: [UnitFix]
     let noise_lab_tokens: [String]
     let drug_form_suffixes: [String]?
@@ -45,16 +46,35 @@ struct MedicalTextParser: Sendable {
             }
         }
         return [
-            (rx(#"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单"#), .guidance),
-            (rx(#"发票|收费票据|电子票据|缴费凭条|收费凭条|结算凭条|预交金|门诊收费|住院收费|费用清单|收费明细|结算单|缴费回执|支付凭证|门诊收据|住院收据|医疗收据"#), .invoice),
-            (rx(#"检验科报告|检验报告单|检验报告|化验单|检验单|检验结果报告|临床检验报告|生化报告|血常规报告|尿常规报告"#), .labReport),
-            (rx(#"门诊病历|门诊记录|门急诊病历|体检报告|健康体检报告"#), .outpatientRecord),
-            (rx(#"急诊病历|急诊记录"#), .emergencyRecord),
-            (rx(#"出院小结|出院记录|住院病历|入院记录|住院病案|出院诊断证明|出院证明"#), .dischargeSummary),
-            (rx(#"处方笺|处方单|处方|医嘱单|医嘱|用药指导单"#), .prescription),
-            (rx(#"影像诊断报告|影像报告|CT报告|MRI报告|磁共振报告|超声检查报告|超声报告|彩超报告|B超报告|X线报告|DR报告|心电图报告|内镜报告|胃镜报告|肠镜报告|骨密度报告|磁共振|彩超|影像|CT|MRI|超声|X线"#), .imagingReport),
-            (rx(#"病理诊断报告|病理报告|病理检查|活检报告|病理"#), .pathologyReport),
-            (rx(#"医保结算单|异地就医结算|报销单|理赔单|理赔通知书|报销|医保结算|异地就医|理赔"#), .reimbursement),
+            (rx(#"导引单|导诊单|申请单|预约单|预约通知|挂号单|报到单|指引单|候诊凭条|取号凭条|分诊单|入院通知单|住院通知单|检查通知单"#), .guidance),
+            (rx(#"收费票据|电子票据|增值税[^\n]{0,8}发票|电子发票|发票|缴费凭条|收费凭条|结算凭条|预交金|门诊收费|住院收费|费用清单|收费明细|费用汇总清单|结算单|缴费回执|支付凭证|门诊收据|住院收据|医疗收据|诊间支付|自助缴费"#), .invoice),
+            (rx(#"病理[^\n]{0,6}(?:报告|诊断|会诊)|细胞病理|液基细胞|TCT[^\n]{0,6}报告|免疫组化[^\n]{0,6}报告|冰冻[^\n]{0,6}病理报告|活检报告"#), .pathologyReport),
+            (rx(#"检验[^\n]{0,8}报告|化验[^\n]{0,6}(?:单|报告)|检验单|检测报告单?|检查检验报告|血常规报告|尿常规报告|便常规报告|生化[^\n]{0,6}(?:检验|报告)|免疫[^\n]{0,6}检验|血液学检验|微生物检验|分子生物[^\n]{0,6}报告|核酸检测报告|血气分析报告|过敏原[^\n]{0,6}报告"#), .labReport),
+            (rx(#"门诊病历|门诊记录|门[（(]?急[)）]?诊病历|门诊就诊记录|门诊诊疗记录|体检报告|健康体检报告|健康检查报告|入职体检报告|年度体检报告|体检总结报告"#), .outpatientRecord),
+            (rx(#"急诊病历|急诊记录|急诊留观|门[（(]?急[)）]?诊抢救记录"#), .emergencyRecord),
+            (rx(#"出院小结|出院记录|住院病历|入院记录|住院病案|病案首页|出院诊断证明|出院证明|诊断证明书?|疾病诊断证明|手术记录|麻醉记录|病程记录|24小时内入出院"#), .dischargeSummary),
+            (rx(#"处方笺|处方单|门诊处方|急诊处方|儿科处方|中药处方|长期医嘱单|临时医嘱单|医嘱单|用药指导单|出院带药|用药清单|取药凭证|配药清单"#), .prescription),
+            (rx(#"影像[^\n]{0,6}报告|CT[^\n]{0,6}报告|CT检查单|MR[^\n]{0,6}报告|MRI[^\n]{0,6}报告|磁共振[^\n]{0,6}报告|超声[^\n]{0,6}报告|彩超[^\n]{0,6}报告|B超[^\n]{0,6}报告|X线[^\n]{0,6}报告|DR[^\n]{0,6}报告|放射[^\n]{0,6}报告|数字化摄影[^\n]{0,4}报告|心电图[^\n]{0,6}报告|脑电图[^\n]{0,6}报告|肌电图[^\n]{0,6}报告|内镜[^\n]{0,6}(?:报告|诊断)|胃镜[^\n]{0,6}报告|肠镜[^\n]{0,6}报告|电子(?:胃|肠)镜[^\n]{0,4}(?:报告|诊断)|支气管镜[^\n]{0,6}报告|宫腔镜[^\n]{0,6}报告|喉镜[^\n]{0,6}报告|骨密度[^\n]{0,6}报告|肺功能[^\n]{0,6}报告"#), .imagingReport),
+            (rx(#"医保结算单|异地就医结算|报销单|理赔单|理赔通知书|医保费用结算|门诊慢特病结算"#), .reimbursement),
+        ]
+    }()
+
+    private static let headerShortRules: [(NSRegularExpression, DocumentKind)] = {
+        if let rules = sharedRules?.header_short_rules {
+            return rules.compactMap { item in
+                guard let kind = DocumentKind(rawValue: item.type) else { return nil }
+                return (rx(item.pattern), kind)
+            }
+        }
+        return [
+            (rx(#"导引|导诊|申请|预约|挂号|报到|候诊|取号|分诊"#), .guidance),
+            (rx(#"(?:^|[\s医院大学中心市省县区])(?:病理|免疫组化|TCT)(?:$|[\s单报告检查])"#), .pathologyReport),
+            (rx(#"(?:血常规|尿常规|便常规|生化全套|肝功能|肾功能|血脂四项|甲功五项|性激素六项|糖耐量|凝血四项|乙肝五项|肿瘤标志物)(?:$|[\s单报告检查])"#), .labReport),
+            (rx(#"(?:^|[\s医院大学中心市省县区])(?:CT|MRI|MR|彩超|B超|超声|心电图|脑电图|胃镜|肠镜|X线|DR)(?:$|[\s单报告检查])|^(?:胸部|腹部|头颅|颈椎|腰椎|盆腔|甲状腺|乳腺|心脏|妇科|泌尿系)(?:CT|MR|MRI|彩超|B超|超声)(?:平扫|增强)?$"#), .imagingReport),
+            (rx(#"(?:处方|医嘱|带药)(?:$|[\s单笺])"#), .prescription),
+            (rx(#"出院|病案首页"#), .dischargeSummary),
+            (rx(#"^急诊$"#), .emergencyRecord),
+            (rx(#"^(?:门诊|体检|健康检查)$"#), .outpatientRecord),
         ]
     }()
 
@@ -193,7 +213,47 @@ struct MedicalTextParser: Sendable {
     private static let drugBoxMarkerRegex = rx(#"国药准字|OTC|非处方药|处方药|【药品名称】|药品通用名称|【用法用量】|【规格】|【成份】|【适应症】|批准文号"#)
     private static let drugBoxSpecLabelRegex = rx(#"(?:【?规格】?|【?包装规格】?)[:：]?\s*([0-9.]+\s*(?:mg|g|μg|ug|ml|mL|IU|U|万单位|单位|%)(?:\s*[×x*\/]\s*[^\s，,；;]{1,14}){0,2})"#, caseInsensitive: true)
     private static let drugBoxNameLabelRegex = rx(#"(?:【?药品名称】?|【?通用名称】?|通用名|商品名)[:：]?\s*([^\n【】]{2,40}?)(?=\s*(?:【?(?:规格|包装规格|包装|成份|性状|适应症|用法用量|用法|用量|数量|生产企业|批准文号|国药准字)】?[:：]|$))"#)
-    private static let guidanceTitleRegex = rx(#"导引单|导诊单|申请单|预约单|挂号单|报到单|指引单"#)
+    private static let guidanceTitleRegex = rx(#"导引单|导诊单|申请单|预约单|预约通知|挂号单|报到单|指引单|候诊凭条|取号凭条|分诊单|入院通知单|住院通知单|检查通知单"#)
+    private static let headerMetadataLabelRegex = rx(
+        #"姓名|性别|年龄|科室|病区|床号|门诊号|住院号|病历号|病案号|就诊号|检查号|检验号|患者编号|标本|样本|送检|申请单号|处方号|费别|电话|手机|身份证|条码|编号|流水号|申请医生|送检医生|审核|检验者|检查者|打印时间|打印日期|开票日期|就诊日期|检验日期|检查日期|报告日期|采样时间|接收时间|临床诊断|医嘱执行"#
+    )
+    private static let headerMetadataPrefixRegex = rx(
+        #"^(?:姓名|患者|病人|性别|年龄|门诊号|住院号|病历号|病案号|就诊号|检查号|检验号|标本号|样本号|条码号|申请单号|申请医生|送检医生|处方号|费别|临床诊断|医嘱执行|打印时间|打印日期|开票日期|就诊日期|检验日期|检查日期|报告日期|采样时间|接收时间|预约时间|检查时间|检查地点|报到时间)\s*[:：]"#
+    )
+    private static let headerDocTypeFieldPrefixRegex = rx(#"^(?:单据类型|报告类型|文件类型)\s*[:：]"#)
+    private static let headerTitleSuffixRegex = rx(
+        #"(?:报告单|检验报告|检查报告|检测报告|收费票据|电子票据|医疗收据|处方笺|处方单|门诊病历|急诊病历|出院小结|出院记录|入院记录|病案首页|导引单|导诊单|申请单|预约单|预约通知单|通知单|发票|收费凭条|缴费凭条|诊断证明书?|体检报告|费用清单|结算单)$"#
+    )
+    private static let whitespaceRunRegex = rx(#"\s+"#)
+    private static let titleOCRFixes: [(String, String)] = [
+        ("捡验", "检验"), ("拣验", "检验"), ("捡查", "检查"), ("检査", "检查"),
+        ("门珍", "门诊"), ("急珍", "急诊"), ("处万", "处方"), ("处力", "处方"),
+        ("票椐", "票据"), ("报告単", "报告单"), ("诊斷", "诊断"), ("珍断", "诊断"),
+        ("彩起", "彩超"), ("申請", "申请"), ("預約", "预约"), ("導引", "导引"),
+        ("單", "单"), ("書", "书"), ("證", "证"), ("費", "费"), ("據", "据"),
+        ("檢", "检"), ("醫", "医"), ("藥", "药"), ("結", "结"),
+    ]
+
+    private static let bodyPathologyStrongRegex = rx(#"病理号|病理诊断|免疫组化|送检组织|TCT\s*诊断|液基细胞"#)
+    private static let bodyPathologyWeakRegex = rx(#"镜下所见|大体所见"#)
+    private static let bodyDischargeBothRegex = rx(#"入院诊断"#)
+    private static let bodyDischargeOutRegex = rx(#"出院诊断"#)
+    private static let bodyDischargeAdviceRegex = rx(#"出院医嘱"#)
+    private static let bodyDischargeCourseRegex = rx(#"入院情况|诊疗经过"#)
+    private static let bodyOutpatientSummaryRegex = rx(#"总检结论|体检综述|科室小结"#)
+    private static let bodyChiefComplaintRegex = rx(#"主诉\s*[:：]"#)
+    private static let bodyPresentIllnessRegex = rx(#"现病史\s*[:：]"#)
+    private static let bodyImagingStrongRegex = rx(#"超声所见|超声提示|彩超提示|超声诊断|影像所见|影像诊断|内镜所见|内镜诊断|镜下诊断|放射学表现|放射学诊断"#)
+    private static let bodyImagingWeakRegex = rx(#"检查所见|检查提示|CDFI|TI-RADS|BI-RADS"#)
+    private static let bodyInvoiceTokens = [
+        "金额合计", "医保统筹", "个人自付", "个人现金", "票据代码", "票据号码",
+        "校验码", "价税合计", "合计金额", "收款单位", "开票人",
+    ]
+    private static let bodyPrescriptionHintRegex = rx(#"(?<![A-Za-z])(?:Rp|Sig)\.?[:：]?|用法用量\s*[:：]|每日[一二三四1234]\d*次"#)
+    private static let bodyLabHeaderRegex = rx(#"参考范围|参考区间|参考值"#)
+    private static let nonLabVitalNames: Set<String> = [
+        "收缩压", "舒张压", "血压", "身高", "体重", "腰围", "体质指数", "脉搏", "心率", "体温", "呼吸",
+    ]
 
     private static let drugFeeRegex = rx(
         #"(?:药费金额|药费合计|药品金额|药品总额|药费)[:：]?\s*[¥￥]?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)\s*元?"#
@@ -239,28 +299,168 @@ struct MedicalTextParser: Sendable {
         return Decimal(string: cleanYuan(raw))
     }
 
+    private static func normalizeTitleOCR(_ text: String) -> String {
+        var out = text
+        for (from, to) in titleOCRFixes where out.contains(from) {
+            out = out.replacingOccurrences(of: from, with: to)
+        }
+        return out
+    }
+
+    private static func compactHeader(_ line: String) -> String {
+        whitespaceRunRegex.stringByReplacingMatches(
+            in: line, options: [], range: line.fullNSRange, withTemplate: ""
+        )
+    }
+
+    private static func isPatientMetadataLine(_ normalized: String, compact: String) -> Bool {
+        if compact.count <= 32,
+           headerTitleSuffixRegex.firstMatch(in: compact, range: compact.fullNSRange) != nil {
+            return false
+        }
+        let labelCount = headerMetadataLabelRegex.matches(in: normalized, range: normalized.fullNSRange).count
+        if labelCount >= 2 { return true }
+        if headerMetadataPrefixRegex.firstMatch(in: normalized, range: normalized.fullNSRange) != nil {
+            return true
+        }
+        if headerDocTypeFieldPrefixRegex.firstMatch(in: normalized, range: normalized.fullNSRange) != nil {
+            return false
+        }
+        if normalized.contains(":") || normalized.contains("：") { return true }
+        return false
+    }
+
+    /// 第一层(顶部非患者栏标题纠错与短标题) + 第二层(全文严格单据标题/药盒标记)。
+    /// 只认印刷标题与药盒专有标识，不再把正文里顺带提到的「CT检查」「病理反射」「处方号」当成单据类型。
     private func detectDocType(in text: String) -> (DocumentKind, String)? {
         let nonEmpty = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-        let header6 = nonEmpty.prefix(6).joined(separator: "\n")
-        if let gm = Self.guidanceTitleRegex.firstMatch(in: header6, range: header6.fullNSRange) {
-            return (.guidance, header6.substring(nsRange: gm.range))
+        var headerVariants: [String] = []
+        var compactShortLines: [String] = []
+        for raw in nonEmpty.prefix(8) {
+            let norm = Self.normalizeTitleOCR(raw)
+            let compact = Self.compactHeader(norm)
+            if Self.isPatientMetadataLine(norm, compact: compact) { continue }
+            headerVariants.append(norm)
+            if !compact.isEmpty, compact.count <= 36, compact != norm {
+                headerVariants.append(compact)
+            }
+            if !compact.isEmpty, compact.count <= 20 {
+                compactShortLines.append(compact)
+            }
         }
-        let scopes = [
-            nonEmpty.prefix(2).joined(separator: "\n"),
-            header6,
-            text,
-        ]
-        for scope in scopes where !scope.isEmpty {
+        let headerScope = headerVariants.joined(separator: "\n")
+        if !headerScope.isEmpty {
+            if let gm = Self.guidanceTitleRegex.firstMatch(in: headerScope, range: headerScope.fullNSRange) {
+                return (.guidance, headerScope.substring(nsRange: gm.range))
+            }
             for (regex, kind) in Self.docTypeRules {
-                if let m = regex.firstMatch(in: scope, range: scope.fullNSRange) {
-                    return (kind, scope.substring(nsRange: m.range))
+                if let m = regex.firstMatch(in: headerScope, range: headerScope.fullNSRange) {
+                    return (kind, headerScope.substring(nsRange: m.range))
                 }
+            }
+            for compact in compactShortLines {
+                for (regex, kind) in Self.headerShortRules {
+                    if let m = regex.firstMatch(in: compact, range: compact.fullNSRange) {
+                        return (kind, compact.substring(nsRange: m.range))
+                    }
+                }
+            }
+        }
+
+        let normalizedFull = Self.normalizeTitleOCR(text)
+        if let gm = Self.guidanceTitleRegex.firstMatch(in: normalizedFull, range: normalizedFull.fullNSRange) {
+            return (.guidance, normalizedFull.substring(nsRange: gm.range))
+        }
+        for (regex, kind) in Self.docTypeRules {
+            if let m = regex.firstMatch(in: normalizedFull, range: normalizedFull.fullNSRange) {
+                return (kind, normalizedFull.substring(nsRange: m.range))
             }
         }
         if let dm = Self.drugBoxMarkerRegex.firstMatch(in: text, range: text.fullNSRange) {
             return (.prescription, text.substring(nsRange: dm.range))
+        }
+        return nil
+    }
+
+    /// 无印刷标题时的轻量预判，仅用于引导后续指标/费用/药品提取(如有「参考范围」表头按检验单提取无单位指标)。
+    private func detectTextBodyHintKind(in text: String) -> DocumentKind? {
+        let norm = Self.normalizeTitleOCR(text)
+        if Self.bodyPathologyStrongRegex.firstMatch(in: norm, range: norm.fullNSRange) != nil {
+            return .pathologyReport
+        }
+        let invoiceHits = Self.bodyInvoiceTokens.filter { norm.contains($0) }.count
+        if invoiceHits >= 2 { return .invoice }
+        if Self.bodyPrescriptionHintRegex.firstMatch(in: norm, range: norm.fullNSRange) != nil {
+            return .prescription
+        }
+        if Self.bodyLabHeaderRegex.firstMatch(in: norm, range: norm.fullNSRange) != nil {
+            return .labReport
+        }
+        return nil
+    }
+
+    /// 第三层：小程序截图/裁剪截图缺少标题时，按正文结构化字段与已提取指标/药品综合兜底分类。
+    private func detectBodyFallbackDocType(
+        in text: String, observationCount: Int, observationsWithRef: Int, medicationCount: Int
+    ) -> (DocumentKind, String)? {
+        let norm = Self.normalizeTitleOCR(text)
+        let range = norm.fullNSRange
+        func firstSnippet(_ regex: NSRegularExpression) -> String? {
+            guard let m = regex.firstMatch(in: norm, range: range) else { return nil }
+            return norm.substring(nsRange: m.range)
+        }
+
+        if let s = firstSnippet(Self.bodyPathologyStrongRegex) {
+            return (.pathologyReport, s)
+        }
+        if Self.bodyPathologyWeakRegex.matches(in: norm, range: range).count >= 2,
+           let s = firstSnippet(Self.bodyPathologyWeakRegex) {
+            return (.pathologyReport, s)
+        }
+
+        let hasAdmitDx = Self.bodyDischargeBothRegex.firstMatch(in: norm, range: range) != nil
+        let hasDischargeDx = Self.bodyDischargeOutRegex.firstMatch(in: norm, range: range) != nil
+        if (hasAdmitDx && hasDischargeDx) || Self.bodyDischargeAdviceRegex.firstMatch(in: norm, range: range) != nil {
+            let s = firstSnippet(Self.bodyDischargeAdviceRegex)
+                ?? firstSnippet(Self.bodyDischargeOutRegex) ?? "出院记录"
+            return (.dischargeSummary, s)
+        }
+        if hasAdmitDx, Self.bodyDischargeCourseRegex.firstMatch(in: norm, range: range) != nil {
+            return (.dischargeSummary, "入院诊断")
+        }
+
+        if let s = firstSnippet(Self.bodyOutpatientSummaryRegex) {
+            return (.outpatientRecord, s)
+        }
+        if let s = firstSnippet(Self.bodyChiefComplaintRegex),
+           Self.bodyPresentIllnessRegex.firstMatch(in: norm, range: range) != nil {
+            return (.outpatientRecord, s)
+        }
+
+        if let token = Self.bodyInvoiceTokens.first(where: { norm.contains($0) }),
+           Self.bodyInvoiceTokens.filter({ norm.contains($0) }).count >= 2 {
+            return (.invoice, token)
+        }
+
+        if let s = firstSnippet(Self.bodyImagingStrongRegex) {
+            return (.imagingReport, s)
+        }
+        if Self.bodyImagingWeakRegex.firstMatch(in: norm, range: range) != nil,
+           let s = firstSnippet(Self.bodyImagingWeakRegex) {
+            return (.imagingReport, s)
+        }
+
+        if medicationCount >= 1, let s = firstSnippet(Self.bodyPrescriptionHintRegex) {
+            return (.prescription, s)
+        }
+
+        if observationCount >= 1, let s = firstSnippet(Self.bodyLabHeaderRegex) {
+            return (.labReport, s)
+        }
+        if observationsWithRef >= 2 || observationCount >= 3 {
+            return (.labReport, "检验指标")
         }
         return nil
     }
@@ -557,6 +757,7 @@ struct MedicalTextParser: Sendable {
         var out: [ParsedCandidate] = []
 
         let detected = detectDocType(in: trimmed)
+        let effectiveDocKind = detected?.0 ?? detectTextBodyHintKind(in: trimmed)
         if let (kind, snippet) = detected {
             out.append(ParsedCandidate(
                 kind: .documentType, provider: "swift_rules", documentType: kind.rawValue,
@@ -612,7 +813,7 @@ struct MedicalTextParser: Sendable {
             while !segment.isEmpty {
                 let current = String(segment).trimmingCharacters(in: .whitespaces)
                 if current.isEmpty { break }
-                guard let parsed = buildNumericObservation(from: current, docKind: detected?.0, hasHistoryColumn: hasHistoryCol) else { break }
+                guard let parsed = buildNumericObservation(from: current, docKind: effectiveDocKind, hasHistoryColumn: hasHistoryCol) else { break }
                 let key = "num|\(parsed.candidate.name ?? "")|\(parsed.candidate.valueNumeric ?? -999999)|\(parsed.candidate.unit ?? "")"
                 if seenLineKeys.insert(key).inserted {
                     out.append(parsed.candidate)
@@ -629,7 +830,7 @@ struct MedicalTextParser: Sendable {
                 segment = parsed.nextSegment
             }
             for qm in Self.qualLineRegex.matches(in: line, range: line.fullNSRange) {
-                guard let cand = buildQualitativeObservation(match: qm, in: line, docKind: detected?.0) else { continue }
+                guard let cand = buildQualitativeObservation(match: qm, in: line, docKind: effectiveDocKind) else { continue }
                 let key = "qual|\(cand.name ?? "")|\(cand.valueText ?? "")"
                 if seenLineKeys.insert(key).inserted {
                     out.append(cand)
@@ -637,11 +838,11 @@ struct MedicalTextParser: Sendable {
             }
         }
 
-        if let expense = extractExpense(in: trimmed, docKind: detected?.0) {
+        if let expense = extractExpense(in: trimmed, docKind: effectiveDocKind) {
             out.append(expense)
         }
 
-        out.append(contentsOf: extractMedications(in: trimmed, docKind: detected?.0))
+        out.append(contentsOf: extractMedications(in: trimmed, docKind: effectiveDocKind))
 
         var seenConds = Set<String>()
         for m in Self.diagnosisRegex.matches(in: trimmed, range: trimmed.fullNSRange) {
@@ -669,6 +870,22 @@ struct MedicalTextParser: Sendable {
                         kind: .conditionLink, provider: "swift_rules", name: name, snippet: String(body.prefix(120))
                     ))
                 }
+            }
+        }
+
+        if detected == nil {
+            let nonVitalObs = out.filter {
+                $0.kind == .observation && !Self.nonLabVitalNames.contains($0.name ?? "")
+            }
+            let obsWithRef = nonVitalObs.filter { $0.referenceLow != nil || $0.referenceHigh != nil }.count
+            let medCount = out.filter { $0.kind == .medication }.count
+            if let (kind, snippet) = detectBodyFallbackDocType(
+                in: trimmed, observationCount: nonVitalObs.count, observationsWithRef: obsWithRef, medicationCount: medCount
+            ) {
+                out.insert(ParsedCandidate(
+                    kind: .documentType, provider: "swift_rules_body", documentType: kind.rawValue,
+                    snippet: snippet
+                ), at: 0)
             }
         }
 

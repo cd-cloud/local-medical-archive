@@ -167,6 +167,82 @@
         {"name": "淋巴细胞百分比", "value_numeric": 45.8, "value_text": null, "unit": "%", "reference_low": 20.0, "reference_high": 40.0, "is_abnormal": true},
         {"name": "中性粒细胞百分比", "value_numeric": 43.4, "value_text": null, "unit": "%", "reference_low": 50.0, "reference_high": 70.0, "is_abnormal": true}
       ]
+    },
+    {
+      "id": "ultrasound_booking_notice_is_guidance",
+      "text": "北京大学第三医院\n超声检查预约通知单\n预约时间：2026-12-18 09:30\n检查项目：肝胆胰脾彩超\n注意事项：检查前需空腹8小时。\n",
+      "expected_document_type": "guidance",
+      "expected_date": "2026-12-18",
+      "expected_hospital": "北京大学第三医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": []
+    },
+    {
+      "id": "spaced_title_and_ocr_typo_lab_report",
+      "text": "某市人民医院\n姓名：张三 性别：男 年龄：35岁 科室：心内科\n检 验 报 告 単\n检验日期：2026-12-01\n项目名称 结果 单位 参考范围\n白细胞计数 6.50 10^9/L 3.5-9.5\n血红蛋白 142 g/L 130-175\n",
+      "expected_document_type": "lab_report",
+      "expected_date": "2026-12-01",
+      "expected_hospital": "某市人民医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "白细胞计数", "value_numeric": 6.5, "value_text": null, "unit": "10^9/L", "reference_low": 3.5, "reference_high": 9.5, "is_abnormal": false},
+        {"name": "血红蛋白", "value_numeric": 142.0, "value_text": null, "unit": "g/L", "reference_low": 130.0, "reference_high": 175.0, "is_abnormal": false}
+      ]
+    },
+    {
+      "id": "untitled_cbc_screenshot_body_fallback",
+      "text": "姓名：李女士 性别：女 年龄：29岁\n项目名称 结果 单位 参考值\n白细胞计数 11.20 ↑ 10^9/L 3.5-9.5\n血红蛋白 138 g/L 115-150\n",
+      "expected_document_type": "lab_report",
+      "expected_date": null,
+      "expected_hospital": null,
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "白细胞计数", "value_numeric": 11.2, "value_text": null, "unit": "10^9/L", "reference_low": 3.5, "reference_high": 9.5, "is_abnormal": true},
+        {"name": "血红蛋白", "value_numeric": 138.0, "value_text": null, "unit": "g/L", "reference_low": 115.0, "reference_high": 150.0, "is_abnormal": false}
+      ]
+    },
+    {
+      "id": "untitled_outpatient_recommending_ct_and_biopsy",
+      "text": "姓名：王先生 性别：男 年龄：52岁\n主诉：反复上腹痛1个月。\n现病史：1个月前无明显诱因出现上腹隐痛，进食后加重。\n初步诊断：慢性胃炎\n处理意见：建议行胸部CT检查及皮肤活检病理检查，择期电子胃镜检查。\n",
+      "expected_document_type": "outpatient_record",
+      "expected_date": null,
+      "expected_hospital": null,
+      "expected_expense": null,
+      "expected_conditions": ["慢性胃炎"],
+      "expected_observations": []
+    },
+    {
+      "id": "checkup_pathological_reflex_not_pathology",
+      "text": "美年大健康体检中心\n姓名：赵女士 性别：女 年龄：41岁\n科室小结\n神经反射：生理反射存在，病理反射未引出。\n总检结论：未见明显异常。\n",
+      "expected_document_type": "outpatient_record",
+      "expected_date": null,
+      "expected_hospital": "美年大健康体检中心",
+      "expected_expense": null,
+      "expected_conditions": ["未见明显异常"],
+      "expected_observations": []
+    },
+    {
+      "id": "tct_liquid_based_cytology_is_pathology",
+      "text": "某市妇幼保健院\n姓名：陈女士 性别：女 年龄：34岁\n液基细胞学检查报告单\n报告日期：2026-12-03\n病理诊断：未见上皮内病变及恶性细胞（NILM）。\n",
+      "expected_document_type": "pathology_report",
+      "expected_date": "2026-12-03",
+      "expected_hospital": "某市妇幼保健院",
+      "expected_expense": null,
+      "expected_conditions": ["未见上皮内病变及恶性细胞（NILM）"],
+      "expected_observations": []
+    },
+    {
+      "id": "electronic_general_vat_invoice",
+      "text": "电子发票（普通发票）\n开票日期：2026-12-06\n购买方名称：张三\n销售方名称：某健康药业有限公司\n价税合计（小写）¥286.00\n",
+      "expected_document_type": "invoice",
+      "expected_date": "2026-12-06",
+      "expected_hospital": null,
+      "expected_expense": {"total_yuan": "286.00", "self_pay_yuan": null, "insurance_paid_yuan": null},
+      "expected_conditions": [],
+      "expected_observations": []
     }
   ]
 }

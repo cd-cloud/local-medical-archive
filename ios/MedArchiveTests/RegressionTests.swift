@@ -211,6 +211,9 @@ struct RegressionTests {
             for item in obj["doc_type_rules"] as? [[String: String]] ?? [] {
                 #expect((try? NSRegularExpression(pattern: item["pattern"] ?? "")) != nil)
             }
+            for item in obj["header_short_rules"] as? [[String: String]] ?? [] {
+                #expect((try? NSRegularExpression(pattern: item["pattern"] ?? "")) != nil)
+            }
             for item in obj["ocr_unit_fixes"] as? [[String: String]] ?? [] {
                 #expect((try? NSRegularExpression(pattern: item["pattern"] ?? "")) != nil)
             }
@@ -1688,6 +1691,54 @@ struct RegressionTests {
             return (0, 0, 0, 0)
         }
         return (data[0], data[1], data[2], data[3])
+    }
+
+    @Test func docTypeClassifierHandlesShortTitlesOCRTyposDrugBoxAndAIMergeProtection() {
+        let parser = MedicalTextParser()
+        let samples: [(String, DocumentKind, String)] = [
+            ("北京大学医院\n姓名：张三 性别：男\n血常规\n白细胞计数 6.5 10^9/L 3.5-9.5\n", .labReport, "swift_rules"),
+            ("某市人民医院\n胸部CT平扫\n检查所见：双肺纹理清晰。\n", .imagingReport, "swift_rules"),
+            ("上海瑞金医院\n门珍病历\n主诉：咽痛2天。\n", .outpatientRecord, "swift_rules"),
+            ("北京大学医院\n处万笺\n布洛芬缓释胶囊 0.3g × 1盒\n", .prescription, "swift_rules"),
+            ("某医院\n姓名：李四 科室：皮肤科\n捡验报告单\n", .labReport, "swift_rules"),
+            ("某市人民医院\n报告类型：门诊处方笺\n", .prescription, "swift_rules"),
+            ("检查所见：右肺上叶见磨玻璃结节影。\n", .imagingReport, "swift_rules_body"),
+            ("OTC\n【药品名称】布洛芬缓释胶囊\n【规格】0.3g\n国药准字H10900089\n【用法用量】口服，一次1粒，一日2次。\n", .prescription, "swift_rules"),
+            ("检查项目：胸部CT平扫\n检查地点：门诊二层\n", .other, "none"),
+            ("姓名：王五 性别：男\n血压 128/82 mmHg\n身高 172 cm\n体重 70 kg\n", .other, "none"),
+        ]
+        for (text, expectedKind, expectedProvider) in samples {
+            let cands = parser.parse(text: text)
+            let typeCand = cands.first { $0.kind == .documentType }
+            if expectedProvider == "none" {
+                #expect(typeCand == nil, "不应误分类: \(text)")
+            } else {
+                #expect(typeCand?.documentType == expectedKind.rawValue, "分类错误: \(text)")
+                #expect(typeCand?.provider == expectedProvider, "来源层级错误: \(text)")
+            }
+            if typeCand != nil {
+                #expect(cands.first?.kind == .documentType, "documentType 必须位于首候选")
+            }
+        }
+
+        let guidanceRule = parser.parse(text: "某市人民医院 超声检查导引单\n检查项目：甲状腺彩超\n")
+        let aiGuessImaging = [ParsedCandidate(kind: .documentType, provider: "ai:stub", documentType: "imaging_report")]
+        let mergedStrong = AIService.mergeCandidates(rule: guidanceRule, ai: aiGuessImaging)
+        #expect(mergedStrong.first { $0.kind == .documentType }?.documentType == "guidance")
+
+        let manualInvoice = [ParsedCandidate(kind: .documentType, provider: "manual_add", documentType: "invoice")]
+        let mergedManual = AIService.mergeCandidates(rule: manualInvoice, ai: aiGuessImaging)
+        #expect(mergedManual.first { $0.kind == .documentType }?.documentType == "invoice")
+
+        let userPicked = [ParsedCandidate(kind: .documentType, provider: "user_picked", documentType: "pathology_report")]
+        let mergedPicked = AIService.mergeCandidates(rule: userPicked, ai: aiGuessImaging)
+        #expect(mergedPicked.first { $0.kind == .documentType }?.documentType == "pathology_report")
+
+        let untitledLab = parser.parse(text: "项目名称 结果 参考值\n白细胞计数 6.5 3.5-9.5\n")
+        #expect(untitledLab.first { $0.kind == .documentType }?.provider == "swift_rules_body")
+        let aiOutpatient = [ParsedCandidate(kind: .documentType, provider: "ai:stub", documentType: "outpatient_record")]
+        let mergedWeak = AIService.mergeCandidates(rule: untitledLab, ai: aiOutpatient)
+        #expect(mergedWeak.first { $0.kind == .documentType }?.documentType == "outpatient_record")
     }
 }
 

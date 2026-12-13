@@ -349,7 +349,10 @@ extension ArchiveRepository {
                 case .hospital:
                     if let cleanedHospital { list[idx].hospital = cleanedHospital }
                 case .documentType:
-                    if let kind { list[idx].documentType = kind.rawValue }
+                    if let kind {
+                        list[idx].documentType = kind.rawValue
+                        list[idx].provider = "user_picked"
+                    }
                 default:
                     break
                 }

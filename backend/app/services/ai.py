@@ -230,7 +230,24 @@ def merge_ai_and_rule_candidates(rule_out: dict, ai_cands: list[dict]) -> dict:
     merged: list[dict] = []
     covered_kinds: set[str] = set()
     seen: set[str] = set()
+
+    confirmed_idx_set = set(rule_out.get("confirmed_indices") or [])
+    strong_rule_type = next(
+        (
+            c for idx, c in enumerate(old_cands)
+            if c.get("kind") == "document_type"
+            and (idx in confirmed_idx_set or (c.get("provider") == "rule" and (c.get("value") or {}).get("document_type") not in (None, "other")))
+        ),
+        None,
+    )
+    if strong_rule_type is not None:
+        merged.append(strong_rule_type)
+        covered_kinds.add("document_type")
+        seen.add(candidate_fingerprint(strong_rule_type))
+
     for kind in ("document_type", "date", "hospital"):
+        if kind in covered_kinds:
+            continue
         chosen = next((c for c in ai_cands if c["kind"] == kind), None)
         if chosen is not None:
             merged.append(chosen)

@@ -118,7 +118,10 @@ struct CandidateRow: View {
         case .documentType:
             Picker("单据类型", selection: Binding(
                 get: { DocumentKind(rawValue: candidate.documentType ?? "") ?? .other },
-                set: { candidate.documentType = $0.rawValue }
+                set: {
+                    candidate.documentType = $0.rawValue
+                    candidate.provider = "user_picked"
+                }
             )) {
                 ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
             }

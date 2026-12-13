@@ -12,7 +12,6 @@ from app.adapters.archive.fake import FakeAdapter
 from app.db import Base, get_db, make_engine
 from app.deps import get_archive_adapter
 from app.main import app
-from app.services import ai as ai_svc
 from app.services.ai import extract_document_candidates, merge_ai_and_rule_candidates
 from app.services.analysis import candidate_fingerprint
 
@@ -440,3 +439,33 @@ def test_deepseek_error_codes_and_response_guards(monkeypatch):
     ))
     with pytest.raises(AIUnavailableError, match="被截断"):
         provider.propose("connection_test", {"prompt": "hi"}, {})
+
+
+def test_merge_ai_and_rule_preserves_printed_title_but_allows_ai_on_body_fallback():
+    ai_cands = [{"kind": "document_type", "value": {"document_type": "imaging_report"}, "provider": "ai"}]
+
+    strong_rule = {
+        "candidates": [
+            {"kind": "document_type", "value": {"document_type": "guidance"}, "provider": "rule"},
+        ]
+    }
+    merged = merge_ai_and_rule_candidates(strong_rule, ai_cands)["candidates"]
+    assert merged[0]["value"]["document_type"] == "guidance"
+
+    weak_body = {
+        "candidates": [
+            {"kind": "document_type", "value": {"document_type": "lab_report"}, "provider": "rule_body"},
+        ]
+    }
+    merged_weak = merge_ai_and_rule_candidates(weak_body, ai_cands)["candidates"]
+    assert merged_weak[0]["value"]["document_type"] == "imaging_report"
+
+    confirmed_other = {
+        "candidates": [
+            {"kind": "document_type", "value": {"document_type": "invoice"}, "provider": "rule"},
+        ],
+        "confirmed_indices": [0],
+    }
+    confirmed_result = merge_ai_and_rule_candidates(confirmed_other, ai_cands)
+    assert confirmed_result["candidates"][0]["value"]["document_type"] == "invoice"
+    assert confirmed_result["confirmed_indices"] == [0]

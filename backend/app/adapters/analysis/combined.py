@@ -52,10 +52,11 @@ class CombinedMedicalAnalysisAdapter:
             p = next((c for c in p_cands if c.kind == kind), None)
             r = next((c for c in r_cands if c.kind == kind), None)
             if kind == "document_type" and r is not None:
-                # MedMe 无发票/报销类型,常误判为 lab_report;规则识别为票据时优先规则
+                # 规则命中明确印刷标题(provider=="rule" 且非 other)时以印刷标题为准,避免被模型猜测覆盖;
+                # 仅正文弱兜底(rule_body)或规则未识别时优先模型语义判断
                 r_type = r.value.get("document_type")
                 p_type = p.value.get("document_type") if p else None
-                if r_type in ("invoice", "reimbursement") or p_type in (None, "other"):
+                if (r.provider == "rule" and r_type not in (None, "other")) or r_type in ("invoice", "reimbursement") or p_type in (None, "other"):
                     return r
             return p or r
 

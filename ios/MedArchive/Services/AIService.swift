@@ -464,8 +464,26 @@ struct AIService: Sendable {
         var seenTypes = Set<String>()
         var seenFingerprints = Set<String>()
 
-        // 单据类型/日期/医院优先采用 AI(语义理解更准),若无则回退规则
-        for kind in [CandidateKind.documentType, .date, .hospital] {
+        // 单据类型:若规则已命中明确印刷标题(swift_rules 且非 other)或用户手动指定(manual_add),
+        // 以印刷标题/用户选择为准,避免 AI 把「导引单」「收费票据」按正文项目猜成检验/影像报告;
+        // 若规则未识别或仅为正文弱兜底(swift_rules_body),则优先采用 AI 语义判断。
+        let strongRuleDocType = rule.first {
+            $0.kind == .documentType
+                && ($0.provider == "manual_add" || $0.provider == "user_picked"
+                    || ($0.provider == "swift_rules" && $0.documentType != nil && $0.documentType != "other"))
+        }
+        if let strong = strongRuleDocType {
+            merged.append(strong)
+            seenTypes.insert(CandidateKind.documentType.rawValue)
+            seenFingerprints.insert(strong.fingerprint)
+        } else if let aiType = ai.first(where: { $0.kind == .documentType }) {
+            merged.append(aiType)
+            seenTypes.insert(CandidateKind.documentType.rawValue)
+            seenFingerprints.insert(aiType.fingerprint)
+        }
+
+        // 日期/医院优先采用 AI(语义理解更准),若无则回退规则
+        for kind in [CandidateKind.date, .hospital] {
             if let a = ai.first(where: { $0.kind == kind }) {
                 merged.append(a)
                 seenTypes.insert(kind.rawValue)
