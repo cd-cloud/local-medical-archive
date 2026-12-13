@@ -340,8 +340,10 @@ extension ArchiveRepository {
             if let kind { doc.kind = kind }
             Self.refreshAutoTitleIfGeneric(doc)
 
-            // 同步候选中的日期/医院/类型，避免下次打开核对页仍显示旧的误读内容
+            // 同步候选中的日期/医院/类型，避免下次打开核对页仍显示旧的误读内容；
+            // 仅在类型值确实被用户改变时标记 user_picked，避免只改医院/日期时误锁死后续 AI 分类
             var list = snapshot.items
+            var hasTypeCandidate = false
             for idx in list.indices {
                 switch list[idx].kind {
                 case .date:
@@ -349,13 +351,19 @@ extension ArchiveRepository {
                 case .hospital:
                     if let cleanedHospital { list[idx].hospital = cleanedHospital }
                 case .documentType:
-                    if let kind {
+                    hasTypeCandidate = true
+                    if let kind, list[idx].documentType != kind.rawValue {
                         list[idx].documentType = kind.rawValue
                         list[idx].provider = "user_picked"
                     }
                 default:
                     break
                 }
+            }
+            if let kind, kind != .other, !hasTypeCandidate {
+                list.insert(ParsedCandidate(
+                    kind: .documentType, provider: "user_picked", documentType: kind.rawValue
+                ), at: 0)
             }
             if !list.isEmpty {
                 doc.candidatesData = try JSONEncoder().encode(list)

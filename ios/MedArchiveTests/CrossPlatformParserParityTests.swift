@@ -61,9 +61,10 @@ struct CrossPlatformParserParityTests {
 
             let exp = parsed.first { $0.kind == .expense }
             if let expected = c.expected_expense {
-                #expect(exp?.amountYuan == expected.total_yuan, "\(c.id) total_yuan")
-                #expect(exp?.selfPayYuan == expected.self_pay_yuan, "\(c.id) self_pay_yuan")
-                #expect(exp?.insurancePaidYuan == expected.insurance_paid_yuan, "\(c.id) insurance_paid_yuan")
+                // 跨端金额按分做数值等价比较：Swift Decimal 加总会省略末尾 .00("300")，Python 保留两位小数("300.00")，入库分精度一致
+                #expect(MoneyParser.toCents(exp?.amountYuan) == MoneyParser.toCents(expected.total_yuan), "\(c.id) total_yuan")
+                #expect(MoneyParser.toCents(exp?.selfPayYuan) == MoneyParser.toCents(expected.self_pay_yuan), "\(c.id) self_pay_yuan")
+                #expect(MoneyParser.toCents(exp?.insurancePaidYuan) == MoneyParser.toCents(expected.insurance_paid_yuan), "\(c.id) insurance_paid_yuan")
             } else {
                 #expect(exp == nil, "\(c.id) expense should be nil")
             }

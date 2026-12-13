@@ -230,8 +230,9 @@ struct DocumentMetaEditSheet: View {
                             if let newOwner, ownerChanged {
                                 try repo.reassignDocument(doc, to: newOwner)
                             }
+                            let changedKind: DocumentKind? = kind.rawValue != doc.kindRaw ? kind : nil
                             try repo.updateDocumentMetadata(
-                                doc, date: hasDate ? date : nil, hospital: hospital, kind: kind
+                                doc, date: hasDate ? date : nil, hospital: hospital, kind: changedKind
                             )
                         }
                         if ok {

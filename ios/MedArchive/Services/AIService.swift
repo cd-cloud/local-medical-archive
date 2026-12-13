@@ -464,19 +464,26 @@ struct AIService: Sendable {
         var seenTypes = Set<String>()
         var seenFingerprints = Set<String>()
 
-        // 单据类型:若规则已命中明确印刷标题(swift_rules 且非 other)或用户手动指定(manual_add),
+        // 单据类型:若规则已命中明确印刷标题(swift_rules 且非 other)或用户手动指定(user_picked/manual_add 且非占位 other),
         // 以印刷标题/用户选择为准,避免 AI 把「导引单」「收费票据」按正文项目猜成检验/影像报告;
+        // 例外:规则判为 invoice 而 AI 识别为更具体的 reimbursement(医保结算/报销单)时允许细分;
         // 若规则未识别或仅为正文弱兜底(swift_rules_body),则优先采用 AI 语义判断。
         let strongRuleDocType = rule.first {
             $0.kind == .documentType
-                && ($0.provider == "manual_add" || $0.provider == "user_picked"
+                && ($0.provider == "user_picked"
+                    || ($0.provider == "manual_add" && $0.documentType != nil && $0.documentType != "other")
                     || ($0.provider == "swift_rules" && $0.documentType != nil && $0.documentType != "other"))
         }
+        let aiDocType = ai.first { $0.kind == .documentType }
         if let strong = strongRuleDocType {
-            merged.append(strong)
+            let refineToReimbursement = strong.provider == "swift_rules"
+                && strong.documentType == DocumentKind.invoice.rawValue
+                && aiDocType?.documentType == DocumentKind.reimbursement.rawValue
+            let chosen = (refineToReimbursement ? aiDocType : strong) ?? strong
+            merged.append(chosen)
             seenTypes.insert(CandidateKind.documentType.rawValue)
-            seenFingerprints.insert(strong.fingerprint)
-        } else if let aiType = ai.first(where: { $0.kind == .documentType }) {
+            seenFingerprints.insert(chosen.fingerprint)
+        } else if let aiType = aiDocType {
             merged.append(aiType)
             seenTypes.insert(CandidateKind.documentType.rawValue)
             seenFingerprints.insert(aiType.fingerprint)

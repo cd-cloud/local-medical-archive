@@ -469,3 +469,27 @@ def test_merge_ai_and_rule_preserves_printed_title_but_allows_ai_on_body_fallbac
     confirmed_result = merge_ai_and_rule_candidates(confirmed_other, ai_cands)
     assert confirmed_result["candidates"][0]["value"]["document_type"] == "invoice"
     assert confirmed_result["confirmed_indices"] == [0]
+
+
+def test_merge_ai_refines_invoice_to_reimbursement_and_respects_rejected_type():
+    ai_reimb = [{"kind": "document_type", "value": {"document_type": "reimbursement"}, "provider": "ai"}]
+    rule_invoice = {"candidates": [{"kind": "document_type", "value": {"document_type": "invoice"}, "provider": "rule"}]}
+    assert merge_ai_and_rule_candidates(rule_invoice, ai_reimb)["candidates"][0]["value"]["document_type"] == "reimbursement"
+
+    rejected_guidance = {
+        "candidates": [{"kind": "document_type", "value": {"document_type": "guidance"}, "provider": "rule"}],
+        "rejected_indices": [0],
+    }
+    merged = merge_ai_and_rule_candidates(rejected_guidance, ai_reimb)["candidates"]
+    assert merged[0]["value"]["document_type"] == "reimbursement"
+
+
+def test_shared_doc_type_regexes_compile_in_python_re():
+    import re
+    from app.shared_rules import load_shared_rules
+
+    shared = load_shared_rules()
+    for key in ("doc_type_rules", "header_short_rules"):
+        assert shared.get(key), f"{key} 不应为空"
+        for item in shared[key]:
+            re.compile(item["pattern"])

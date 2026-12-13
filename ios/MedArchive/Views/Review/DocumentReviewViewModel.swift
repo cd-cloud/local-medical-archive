@@ -363,7 +363,11 @@ final class DocumentReviewViewModel {
                 let result = try await AIService().extractDocument(ocrText: text)
                 guard self.currentDoc.id == targetID else { return }
                 let aiCands = AIService.candidates(from: result, provider: "ai:\(AISettingsStore.shared.model)")
-                let merged = AIService.mergeCandidates(rule: self.candidates, ai: aiCands)
+                let rejected = self.currentDoc.rejectedIndices
+                let ruleForMerge = self.candidates.enumerated().compactMap { idx, cand in
+                    (cand.kind == .documentType && rejected.contains(idx)) ? nil : cand
+                }
+                let merged = AIService.mergeCandidates(rule: ruleForMerge, ai: aiCands)
                 try ArchiveRepository(context: context).saveCandidates(merged, on: self.currentDoc)
                 self.candidates = merged
                 self.newlyAddedIndex = nil

@@ -1739,6 +1739,41 @@ struct RegressionTests {
         let aiOutpatient = [ParsedCandidate(kind: .documentType, provider: "ai:stub", documentType: "outpatient_record")]
         let mergedWeak = AIService.mergeCandidates(rule: untitledLab, ai: aiOutpatient)
         #expect(mergedWeak.first { $0.kind == .documentType }?.documentType == "outpatient_record")
+
+        let ruleInvoice = [ParsedCandidate(kind: .documentType, provider: "swift_rules", documentType: "invoice")]
+        let aiReimbursement = [ParsedCandidate(kind: .documentType, provider: "ai:stub", documentType: "reimbursement")]
+        #expect(AIService.mergeCandidates(rule: ruleInvoice, ai: aiReimbursement).first { $0.kind == .documentType }?.documentType == "reimbursement")
+        let userLockedInvoice = [ParsedCandidate(kind: .documentType, provider: "user_picked", documentType: "invoice")]
+        #expect(AIService.mergeCandidates(rule: userLockedInvoice, ai: aiReimbursement).first { $0.kind == .documentType }?.documentType == "invoice")
+        let placeholderOther = [ParsedCandidate(kind: .documentType, provider: "manual_add", documentType: "other")]
+        #expect(AIService.mergeCandidates(rule: placeholderOther, ai: aiReimbursement).first { $0.kind == .documentType }?.documentType == "reimbursement")
+    }
+
+    @Test func updateDocumentMetadataMarksUserPickedOnlyWhenTypeActuallyChanges() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+        let doc = MedicalDocument(member: member, title: "报告", storedFileName: "r.jpg",
+                                  originalFileName: "r.jpg", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        doc.isReady = true
+        context.insert(doc)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .documentType, provider: "swift_rules_body", documentType: "lab_report"),
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-12-01"),
+        ], on: doc)
+
+        // 仅修改医院(类型原样传入)不应把弱兜底候选提升为 user_picked
+        try repo.updateDocumentMetadata(doc, date: doc.documentDate, hospital: "新医院", kind: .labReport)
+        var cands = repo.candidates(of: doc)
+        #expect(cands.first { $0.kind == .documentType }?.provider == "swift_rules_body")
+
+        // 用户真正更改类型后才标记 user_picked
+        try repo.updateDocumentMetadata(doc, date: doc.documentDate, hospital: "新医院", kind: .imagingReport)
+        cands = repo.candidates(of: doc)
+        let typeCand = try #require(cands.first { $0.kind == .documentType })
+        #expect(typeCand.documentType == "imaging_report" && typeCand.provider == "user_picked")
     }
 }
 

@@ -15,9 +15,13 @@ def _load_cases() -> list[dict]:
 
 
 def _norm_amount(raw: str | None) -> str | None:
+    """跨端金额统一按分比较：Swift Decimal 加总省略末尾 .00('300')，Python 保留两位小数('300.00')。"""
     if raw is None:
         return None
-    return str(raw).replace(",", "").strip()
+    from decimal import Decimal
+
+    cents = (Decimal(str(raw).replace(",", "").strip()) * 100).quantize(Decimal("1"))
+    return str(int(cents))
 
 
 @pytest.mark.parametrize("case", _load_cases(), ids=lambda c: c["id"])
@@ -42,11 +46,16 @@ def test_python_parser_matches_shared_cross_platform_contract(case: dict):
         assert not exp_list
     else:
         exp = exp_list[0]
+        expected_exp = case["expected_expense"]
         assert {
             "total_yuan": _norm_amount(exp.get("amount_yuan")),
             "self_pay_yuan": _norm_amount(exp.get("self_pay_yuan")),
             "insurance_paid_yuan": _norm_amount(exp.get("insurance_paid_yuan")),
-        } == case["expected_expense"]
+        } == {
+            "total_yuan": _norm_amount(expected_exp["total_yuan"]),
+            "self_pay_yuan": _norm_amount(expected_exp["self_pay_yuan"]),
+            "insurance_paid_yuan": _norm_amount(expected_exp["insurance_paid_yuan"]),
+        }
 
     conditions = [c["name"] for c in by_kind.get("condition_link", [])]
     assert conditions == case["expected_conditions"]

@@ -243,6 +243,93 @@
       "expected_expense": {"total_yuan": "286.00", "self_pay_yuan": null, "insurance_paid_yuan": null},
       "expected_conditions": [],
       "expected_observations": []
+    },
+    {
+      "id": "header_position_beats_lower_incidental_keyword",
+      "text": "北京大学医院\n门诊病历\n姓名：张三 性别：男\n就诊日期：2026-12-10\n主诉：咳嗽3天\n处理意见\n费用清单见附页\n",
+      "expected_document_type": "outpatient_record",
+      "expected_date": "2026-12-10",
+      "expected_hospital": "北京大学医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": []
+    },
+    {
+      "id": "medical_insurance_settlement_is_reimbursement",
+      "text": "北京市医保门诊结算单\n结算日期：2026-12-08\n医保统筹支付：210.50元\n个人现金支付：89.50元\n",
+      "expected_document_type": "reimbursement",
+      "expected_date": "2026-12-08",
+      "expected_hospital": null,
+      "expected_expense": {"total_yuan": "300.00", "self_pay_yuan": "89.50", "insurance_paid_yuan": "210.50"},
+      "expected_conditions": [],
+      "expected_observations": []
+    },
+    {
+      "id": "untitled_checkup_vitals_with_daily_advice_kept",
+      "text": "姓名：张三 性别：男\n身高 172 cm\n体重 68 kg\n健康建议：每日1次散步30分钟，控制体重。\n",
+      "expected_document_type": null,
+      "expected_date": null,
+      "expected_hospital": null,
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "身高", "value_numeric": 172.0, "value_text": null, "unit": "cm", "reference_low": null, "reference_high": null, "is_abnormal": false},
+        {"name": "体重", "value_numeric": 68.0, "value_text": null, "unit": "kg", "reference_low": null, "reference_high": null, "is_abnormal": false}
+      ]
+    },
+    {
+      "id": "untitled_checkup_physical_exam_normal_excluded",
+      "text": "姓名：李四 性别：女\n双下肢 正常\n足背动脉 正常\n项目名称 结果 参考范围\n血红蛋白 130 g/L 115-150\n",
+      "expected_document_type": "lab_report",
+      "expected_date": null,
+      "expected_hospital": null,
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "血红蛋白", "value_numeric": 130.0, "value_text": null, "unit": "g/L", "reference_low": 115.0, "reference_high": 150.0, "is_abnormal": false}
+      ]
+    },
+    {
+      "id": "short_title_with_parenthesized_panel",
+      "text": "北京大学医院\n血常规（五分类）\n检验日期：2026-12-11\n白细胞计数 6.5 10^9/L 3.5-9.5\n",
+      "expected_document_type": "lab_report",
+      "expected_date": "2026-12-11",
+      "expected_hospital": "北京大学医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": [
+        {"name": "白细胞计数", "value_numeric": 6.5, "value_text": null, "unit": "10^9/L", "reference_low": 3.5, "reference_high": 9.5, "is_abnormal": false}
+      ]
+    },
+    {
+      "id": "followup_reminder_not_discharge_summary",
+      "text": "北京大学医院\n姓名：张三 性别：男\n出院后一周复查\n",
+      "expected_document_type": null,
+      "expected_date": null,
+      "expected_hospital": "北京大学医院",
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": []
+    },
+    {
+      "id": "untitled_rp_prescription_body_fallback",
+      "text": "Rp:\n阿司匹林肠溶片 100mg × 30片\nSig: 每日1次 口服\n",
+      "expected_document_type": "prescription",
+      "expected_date": null,
+      "expected_hospital": null,
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": []
+    },
+    {
+      "id": "drug_box_markers_are_prescription",
+      "text": "OTC\n【药品名称】布洛芬缓释胶囊\n【规格】0.3g\n国药准字H10900089\n【用法用量】口服，一次1粒，一日2次。\n",
+      "expected_document_type": "prescription",
+      "expected_date": null,
+      "expected_hospital": null,
+      "expected_expense": null,
+      "expected_conditions": [],
+      "expected_observations": []
     }
   ]
 }

@@ -232,18 +232,28 @@ def merge_ai_and_rule_candidates(rule_out: dict, ai_cands: list[dict]) -> dict:
     seen: set[str] = set()
 
     confirmed_idx_set = set(rule_out.get("confirmed_indices") or [])
+    rejected_idx_set = set(rule_out.get("rejected_indices") or [])
     strong_rule_type = next(
         (
             c for idx, c in enumerate(old_cands)
             if c.get("kind") == "document_type"
+            and idx not in rejected_idx_set
             and (idx in confirmed_idx_set or (c.get("provider") == "rule" and (c.get("value") or {}).get("document_type") not in (None, "other")))
         ),
         None,
     )
+    ai_doc_type = next((c for c in ai_cands if c["kind"] == "document_type"), None)
     if strong_rule_type is not None:
-        merged.append(strong_rule_type)
+        refine_to_reimbursement = (
+            strong_rule_type.get("provider") == "rule"
+            and (strong_rule_type.get("value") or {}).get("document_type") == "invoice"
+            and ai_doc_type is not None
+            and (ai_doc_type.get("value") or {}).get("document_type") == "reimbursement"
+        )
+        chosen_type = ai_doc_type if refine_to_reimbursement and ai_doc_type is not None else strong_rule_type
+        merged.append(chosen_type)
         covered_kinds.add("document_type")
-        seen.add(candidate_fingerprint(strong_rule_type))
+        seen.add(candidate_fingerprint(chosen_type))
 
     for kind in ("document_type", "date", "hospital"):
         if kind in covered_kinds:

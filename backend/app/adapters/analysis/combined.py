@@ -56,7 +56,12 @@ class CombinedMedicalAnalysisAdapter:
                 # 仅正文弱兜底(rule_body)或规则未识别时优先模型语义判断
                 r_type = r.value.get("document_type")
                 p_type = p.value.get("document_type") if p else None
-                if (r.provider == "rule" and r_type not in (None, "other")) or r_type in ("invoice", "reimbursement") or p_type in (None, "other"):
+                if r.provider == "rule" and r_type not in (None, "other"):
+                    if not (r_type == "invoice" and p_type == "reimbursement"):
+                        return r
+                if r_type in ("invoice", "reimbursement") and p_type != "reimbursement":
+                    return r
+                if p_type in (None, "other"):
                     return r
             return p or r
 

@@ -251,7 +251,11 @@ _BODY_INVOICE_TOKENS = (
     "金额合计", "医保统筹", "个人自付", "个人现金", "票据代码", "票据号码",
     "校验码", "价税合计", "合计金额", "收款单位", "开票人",
 )
-_BODY_PRESCRIPTION_HINT_RE = re.compile(r"(?<![A-Za-z])(?:Rp|Sig)\.?[:：]?|用法用量\s*[:：]|每日[一二三四1234]\d*次")
+_BODY_PRESCRIPTION_HINT_RE = re.compile(r"^\s*(?:Rp|Sig)\.?\s*[:：]|^\s*用法用量\s*[:：]", re.MULTILINE)
+_BODY_REIMBURSEMENT_HINT_RE = re.compile(r"异地就医|医保[^\n]{0,4}结算|门诊慢特病|报销")
+_DRUG_BOX_MARKER_RE = re.compile(
+    r"国药准字|OTC|非处方药|处方药|【药品名称】|药品通用名称|【用法用量】|【规格】|【成份】|【适应症】|批准文号"
+)
 _BODY_LAB_HEADER_RE = re.compile(r"参考范围|参考区间|参考值")
 _NON_LAB_VITAL_NAMES = frozenset({"收缩压", "舒张压", "血压", "身高", "体重", "腰围", "体质指数", "脉搏", "心率", "体温", "呼吸"})
 
@@ -374,66 +378,53 @@ def _is_patient_metadata_line(normalized: str, compact: str) -> bool:
     return ":" in normalized or "：" in normalized
 
 
-def _detect_doc_type(text: str) -> tuple[str, str] | None:
-    """第一层(顶部非患者栏标题纠错/短标题) + 第二层(全文严格单据标题),排除正文弱提及误判。"""
+def _detect_doc_type(text: str) -> tuple[tuple[str, str] | None, str | None]:
+    """第一层(顶部非患者栏逐行标题纠错/短标题) + 第二层(全文严格单据标题/药盒标记)。
+    按行自上而下匹配，最靠上的真实印刷标题优先于下方附注里的宽泛词；全文纠错至多计算一次。
+    """
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    header_variants: list[str] = []
     compact_short_lines: list[str] = []
     for raw in lines[:8]:
         norm = _normalize_title_ocr(raw)
         compact = _compact_header(norm)
         if _is_patient_metadata_line(norm, compact):
             continue
-        header_variants.append(norm)
-        if compact and len(compact) <= 36 and compact != norm:
-            header_variants.append(compact)
-        if compact and len(compact) <= 20:
+        variants = [norm, compact] if (compact and len(compact) <= 36 and compact != norm) else [norm]
+        for line in variants:
+            gm = _GUIDANCE_TITLE_RE.search(line)
+            if gm:
+                return ("guidance", gm.group(0)), None
+            for pattern, doc_type in _DOC_TYPE_RULES:
+                m = re.search(pattern, line)
+                if m:
+                    return (doc_type, m.group(0)), None
+        if compact and len(compact) <= 24:
             compact_short_lines.append(compact)
 
-    header_scope = "\n".join(header_variants)
-    if header_scope:
-        gm = _GUIDANCE_TITLE_RE.search(header_scope)
-        if gm:
-            return "guidance", gm.group(0)
-        for pattern, doc_type in _DOC_TYPE_RULES:
-            m = re.search(pattern, header_scope)
+    for compact in compact_short_lines:
+        for regex, doc_type in _HEADER_SHORT_RULES:
+            m = regex.search(compact)
             if m:
-                return doc_type, m.group(0)
-        for compact in compact_short_lines:
-            for regex, doc_type in _HEADER_SHORT_RULES:
-                m = regex.search(compact)
-                if m:
-                    return doc_type, m.group(0)
+                return (doc_type, m.group(0)), None
 
     normalized_full = _normalize_title_ocr(text)
     gm = _GUIDANCE_TITLE_RE.search(normalized_full)
     if gm:
-        return "guidance", gm.group(0)
+        return ("guidance", gm.group(0)), normalized_full
     for pattern, doc_type in _DOC_TYPE_RULES:
         m = re.search(pattern, normalized_full)
         if m:
-            return doc_type, m.group(0)
-    return None
-
-
-def _detect_text_body_hint_kind(text: str) -> str | None:
-    norm = _normalize_title_ocr(text)
-    if _BODY_PATHOLOGY_STRONG_RE.search(norm):
-        return "pathology_report"
-    if sum(1 for tok in _BODY_INVOICE_TOKENS if tok in norm) >= 2:
-        return "invoice"
-    if _BODY_PRESCRIPTION_HINT_RE.search(norm):
-        return "prescription"
-    if _BODY_LAB_HEADER_RE.search(norm):
-        return "lab_report"
-    return None
+            return (doc_type, m.group(0)), normalized_full
+    dm = _DRUG_BOX_MARKER_RE.search(text)
+    if dm:
+        return ("prescription", dm.group(0)), normalized_full
+    return None, normalized_full
 
 
 def _detect_body_fallback_doc_type(
-    text: str, observation_count: int, observations_with_ref: int, medication_count: int = 0
+    norm: str, observation_count: int, observations_with_ref: int
 ) -> tuple[str, str] | None:
-    """第三层：无标题截图按正文结构化字段与已提取指标/药品兜底分类。"""
-    norm = _normalize_title_ocr(text)
+    """第三层：无标题截图按正文结构化字段与已提取指标兜底分类，不提前干预指标/体征过滤。"""
     m = _BODY_PATHOLOGY_STRONG_RE.search(norm)
     if m:
         return "pathology_report", m.group(0)
@@ -458,6 +449,9 @@ def _detect_body_fallback_doc_type(
 
     invoice_hits = [tok for tok in _BODY_INVOICE_TOKENS if tok in norm]
     if len(invoice_hits) >= 2:
+        reimb = _BODY_REIMBURSEMENT_HINT_RE.search(norm)
+        if reimb:
+            return "reimbursement", reimb.group(0)
         return "invoice", invoice_hits[0]
 
     imaging = _BODY_IMAGING_STRONG_RE.search(norm)
@@ -468,8 +462,8 @@ def _detect_body_fallback_doc_type(
         return "imaging_report", weak_img.group(0)
 
     rx_hint = _BODY_PRESCRIPTION_HINT_RE.search(norm)
-    if medication_count >= 1 and rx_hint:
-        return "prescription", rx_hint.group(0)
+    if rx_hint:
+        return "prescription", rx_hint.group(0).strip()
 
     lab_header = _BODY_LAB_HEADER_RE.search(norm)
     if observation_count >= 1 and lab_header:
@@ -846,11 +840,9 @@ class RuleBasedMedicalAnalysisAdapter:
             )
 
         candidates: list[Candidate] = []
-        detected_type = _detect_doc_type(text)
+        detected_type, normalized_full = _detect_doc_type(text)
         current_doc_type = detected_type[0] if detected_type else None
-        effective_doc_type = current_doc_type or (
-            _detect_text_body_hint_kind(text) if detected_type is None else None
-        )
+        effective_doc_type = current_doc_type
         if detected_type is not None:
             doc_type, snippet = detected_type
             candidates.append(
@@ -1137,9 +1129,10 @@ class RuleBasedMedicalAnalysisAdapter:
                 1 for v in non_vital_obs
                 if v.get("reference_low") is not None or v.get("reference_high") is not None
             )
-            med_count = sum(1 for c in candidates if c.kind == "medication")
             fallback = _detect_body_fallback_doc_type(
-                text, observation_count=len(non_vital_obs), observations_with_ref=obs_with_ref, medication_count=med_count
+                normalized_full if normalized_full is not None else text,
+                observation_count=len(non_vital_obs),
+                observations_with_ref=obs_with_ref,
             )
             if fallback is not None:
                 doc_type, snippet = fallback
