@@ -387,10 +387,11 @@ struct RegressionTests {
         let unfiled = try context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.encounter == nil }))
         #expect(unfiled.count == 2, "encounter == nil 谓词下推")
 
-        let memberExp = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate {
-            $0.encounter?.member?.id == mid1 || $0.document?.member?.id == mid1
-        }))
-        #expect(memberExp.count == 1, "跨级成员归属谓词下推")
+        // iOS ≤ 26 CoreData 不支持 encounter?.member?.id / document?.member?.id 双跳可选谓词（生成 TERNARY SQL 会抛 NSException），
+        // 生产统一走单跳查询 + ArchiveSummary.memberExpenses 内存归属过滤
+        let allExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        let memberExp = ArchiveSummary.memberExpenses(allExpenses, memberID: mid1, memberEncounterIDs: [eid1])
+        #expect(memberExp.count == 1, "单跳查询 + 内存成员归属过滤")
     }
 
     @Test func globalSearchEngineMatchesAcrossEntityTypesWithSnippets() {
@@ -441,20 +442,15 @@ struct RegressionTests {
         context.insert(encExp); context.insert(docExp); context.insert(orphanExp); context.insert(otherExp)
         try context.save()
 
-        // 1. member == nil 时哨兵 UUID 不会命中任何无归属（nil == nil）记录
-        let nilMid: UUID? = nil
-        let sentinel = nilMid.orUnmatchable
-        let nilEnc = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.encounter?.member?.id == sentinel }))
-        let nilDoc = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.document?.member?.id == sentinel }))
-        #expect(nilEnc.isEmpty && nilDoc.isEmpty, "无成员时不得通过 nil == nil 命中孤儿记录")
+        // iOS ≤ 26 禁用双跳可选谓词（encounter?.member?.id），使用单跳查询 + ArchiveSummary.memberExpenses
+        let allExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
+        let sentinel = UUID?.none.orUnmatchable
+        #expect(ArchiveSummary.memberExpenses(allExpenses, memberID: nil, memberEncounterIDs: [e1.id]).isEmpty, "无成员时不得命中孤儿记录")
+        #expect(ArchiveSummary.memberExpenses(allExpenses, memberID: sentinel, memberEncounterIDs: []).isEmpty, "哨兵 UUID 不得命中任何记录")
 
-        // 2. 两条单链查询分别覆盖 encounter != nil / document == nil 与 encounter == nil / document != nil
         let mid = m1.id
-        let byEnc = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.encounter?.member?.id == mid }))
-        let byDoc = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.document?.member?.id == mid }))
-        var seen = Set<UUID>()
-        let merged = (byEnc + byDoc).filter { seen.insert($0.id).inserted }
-        #expect(Set(merged.map(\.id)) == Set([encExp.id, docExp.id]), "应只合并出当前成员的就诊费用与单据费用")
+        let merged = ArchiveSummary.memberExpenses(allExpenses, memberID: mid, memberEncounterIDs: [e1.id])
+        #expect(Set(merged.map(\.id)) == Set([encExp.id, docExp.id]), "应只合并出当前成员的就诊费用与单据费用，不混入孤儿或他人费用")
     }
 
     @Test func redactorHandlesTrailingSpacesAndEmptyLabelLines() {

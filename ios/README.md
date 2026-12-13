@@ -266,7 +266,10 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - **R4 桌面上传前最终归属校验**：桌面端在调用 `adapter.upload_document` 前完成成员/就诊/单据最终映射，复用本地已有就诊或单据时若实际成员不一致立即中止并 `rollback`，数据库与 Paperless 归档库均零变更;
   - **R5 UUID 大小写规范化**：桌面端 `_id_key` 对合法 UUID 统一小写比较与存储（兼容旧式非 UUID 字符串），覆盖全部主外键与指纹，历史大小写重复记录明确提示核对；
   - **CI 与上限对齐**：iOS CI 自动探测最新稳定版 Xcode `DEVELOPER_DIR`，`build-for-testing` 失败时直接输出 `::error::` 编译注解；修复 `release-image.yml` 摘要行 YAML 解析；桌面上传上限与 `MAX_BACKUP_BYTES`（2 GiB）对齐
-- [x] **v0.2.63 原生 CI 编译兼容修复**：拆分 `ConditionsView` 列表行与 `OCRService` 旋转评分中的复合 SwiftUI/泛型表达式，消除旧版 Swift 编译器 `unable to type-check this expression in reasonable time` 超时；全工程生产代码通过 200ms 表达式类型推导耗时扫描
+- [x] **v0.2.63 原生 CI 编译兼容与 iOS ≤ 26 SwiftData 谓词红线**:
+  - 拆分 `ConditionsView` 列表行与 `OCRService` 旋转评分中的复合表达式，消除 Swift 类型推导超时；`BackupService` 嵌套函数改为显式传参静态方法，兼容 Xcode 26 Swift 6.0 并发检查;
+  - **iOS ≤ 26 `#Predicate` 红线**：严禁在 `#Predicate` / `@Query` 中使用双跳可选关系（`encounter?.member?.id`、`document?.member?.id`），否则 CoreData 生成 `TERNARY(...)` SQL 抛 `NSInvalidArgumentException` 崩溃（iOS 27 才放开）；统一走单跳谓词 + `ArchiveSummary` 内存过滤，并清理回归测试中的遗留双跳断言;
+  - **CI 稳定性**：单测宿主 App 在 XCTest 宿主模式下挂载空视图与内存库；`DocumentStore` 支持测试隔离目录；Stored ZIP 读取零拷贝切片；32×8 MiB 大包集成测试独立进程执行；新增 `scripts/report_xcode_test_failure.py` 自动提取根因报错与 `.ips` 崩溃栈
 - 2026-12-13 本机验证（Xcode 27.2，iPhone 17 模拟器）：150 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 51/51 + 共享资源一致性校验通过；Release 真机目标编译（不签名，`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）通过（零 Swift 警告）；后端 Pytest 239 通过（含跨端解析契约、时区与 R4～R7 备份恢复测试）。后续结果以实际 `.xcresult` 为准；真机换机恢复演练需在实体设备上另行验收。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
