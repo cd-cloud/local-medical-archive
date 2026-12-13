@@ -175,88 +175,68 @@ jobs:
             done
             exit 1
           fi
-      - name: Native unit tests
+      - name: Unit tests - parser and codec
         shell: bash
         run: |
           set -o pipefail
-          run_tests() {
+          run_group() {
             SIMCTL_CHILD_TZ=Asia/Shanghai SIMCTL_CHILD_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2 \
             xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
               -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
               -derivedDataPath artifacts/DerivedData \
-              -resultBundlePath artifacts/ios-unit.xcresult \
-              -test-timeouts-enabled YES -default-test-execution-time-allowance 90 \
-              test-without-building -only-testing:MedArchiveTests \
+              -resultBundlePath artifacts/ios-unit-core.xcresult \
+              test-without-building \
+              -only-testing:MedArchiveTests/MedicalTextParserTests \
+              -only-testing:MedArchiveTests/CrossPlatformParserParityTests \
+              -only-testing:MedArchiveTests/MoneyParserTests \
+              -only-testing:MedArchiveTests/OCRReconstructionTests \
+              -only-testing:MedArchiveTests/ZipArchiveTests \
               -skip-testing:MedArchiveTests/ZipArchiveTests/largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips \
-              2>&1 | tee ios-tests.log
+              2>&1 | tee ios-unit-core.log
           }
-          if ! run_tests; then
-            python3 - <<'PYFAIL'
-          import json, subprocess
-          def emit(msg):
-              line = (msg or "").replace("\r", " ").replace("\n", " | ")[:900]
-              print("FAILURE:", line)
-              print(f"::error::{line}")
-          try:
-              raw = subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "tests", "--path", "artifacts/ios-unit.xcresult"], stderr=subprocess.STDOUT)
-              def walk(n):
-                  if isinstance(n, dict):
-                      if n.get("result") == "Failed" and n.get("nodeType") == "Test Case":
-                          emit("FAILED CASE: " + str(n.get("name", "")))
-                      for k in ("message", "summary", "name"):
-                          v = n.get(k)
-                          if n.get("nodeType") in ("Failure Message", "Issue", "Error", "Crash") and v:
-                              emit(str(v))
-                      for v in n.values(): walk(v)
-                  elif isinstance(n, list):
-                      for x in n: walk(x)
-              walk(json.loads(raw))
-          except Exception as exc:
-              print("xcresulttool fallback:", exc)
-          import glob, os, time
-          now_ts = time.time()
-          ips_files = [p for p in glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/**/*.ips"), recursive=True) if now_ts - os.path.getmtime(p) < 600]
-          ips_files.sort(key=os.path.getmtime, reverse=True)
-          if ips_files:
-              try:
-                  with open(ips_files[0], errors="replace") as fp:
-                      lines_ips = fp.readlines()
-                  payload = json.loads("".join(lines_ips[1:])) if len(lines_ips) > 1 else {}
-                  emit(f"CRASH IPS {os.path.basename(ips_files[0])}: exception={payload.get('exception')} termination={payload.get('termination')} asi={payload.get('asi')}")
-                  crashed_idx = payload.get("faultingThread", 0)
-                  threads = payload.get("threads", [])
-                  if crashed_idx < len(threads):
-                      imgs = payload.get("usedImages", [])
-                      frames = threads[crashed_idx].get("frames", [])[:12]
-                      desc = [f"{imgs[f['imageIndex']].get('name', '?')}!{f.get('symbol', hex(f.get('imageOffset', 0)))}" for f in frames if "imageIndex" in f]
-                      emit("CRASH THREAD: " + " -> ".join(desc))
-              except Exception as ips_exc:
-                  print("ips parse error:", ips_exc)
-          with open("ios-tests.log", errors="replace") as fp:
-              lines = fp.readlines()
-          keys = ("✘", "failed", "Fatal error", "Terminating", "Killed", "error:", "Application Specific", "malloc:", "SIGABRT", "Crashed Thread", "timed out", "Exceeded timeout", "Last Exception")
-          hits = [ln.strip() for ln in lines if any(k in ln for k in keys) and "Test crashed with signal abrt." not in ln]
-          uniq = list(dict.fromkeys(hits))
-          for ln in uniq[:25]:
-              emit(ln)
-          for i, ln in enumerate(lines):
-              if any(k in ln for k in ("Fatal error", "Last Exception", "Crashed Thread", "Exceeded timeout", "Application Specific")):
-                  print(f"=== Crash context around line {i} ===")
-                  print("".join(lines[max(0, i - 5):i + 25]))
-                  break
-          print("=== Tail of ios-tests.log ===")
-          print("".join(lines[-60:]))
-          try:
-              sim_log = subprocess.check_output(
-                  ["xcrun", "simctl", "spawn", os.environ["LMA_SIMULATOR_ID"], "log", "show", "--last", "5m", "--style", "compact",
-                   "--predicate", 'process == "MedArchive" AND (messageType == 16 OR eventMessage CONTAINS[c] "error" OR eventMessage CONTAINS[c] "fatal" OR eventMessage CONTAINS[c] "crash")'],
-                  text=True, timeout=30, stderr=subprocess.DEVNULL,
-              )
-              print("=== Simulator MedArchive errors ===")
-              print("\n".join(sim_log.splitlines()[-40:]))
-          except Exception as sim_exc:
-              print("simctl log error:", sim_exc)
-          PYFAIL
+          if ! run_group; then
+            python3 scripts/report_xcode_test_failure.py ios-unit-core.log artifacts/ios-unit-core.xcresult
+            exit 1
+          fi
+      - name: Unit tests - SwiftData and repository
+        shell: bash
+        run: |
+          set -o pipefail
+          run_group() {
+            SIMCTL_CHILD_TZ=Asia/Shanghai SIMCTL_CHILD_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2 \
+            xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+              -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
+              -derivedDataPath artifacts/DerivedData \
+              -resultBundlePath artifacts/ios-unit-data.xcresult \
+              test-without-building \
+              -only-testing:MedArchiveTests/AppStateTests \
+              -only-testing:MedArchiveTests/ArchiveRepositoryTests \
+              -only-testing:MedArchiveTests/UXWalkthroughRegressionTests \
+              -only-testing:MedArchiveTests/ArchitectureBaselineTests \
+              -only-testing:MedArchiveTests/BackupAndShareTests \
+              -only-testing:MedArchiveTests/RegressionTests \
+              -only-testing:MedArchiveTests/SmartSuggestionAndAppLockTests \
+              2>&1 | tee ios-unit-data.log
+          }
+          if ! run_group; then
+            python3 scripts/report_xcode_test_failure.py ios-unit-data.log artifacts/ios-unit-data.xcresult
+            exit 1
+          fi
+      - name: Unit tests - Vision and PDF OCR integration
+        shell: bash
+        run: |
+          set -o pipefail
+          run_group() {
+            SIMCTL_CHILD_TZ=Asia/Shanghai SIMCTL_CHILD_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 \
+            xcodebuild -project ios/MedArchive.xcodeproj -scheme MedArchive \
+              -configuration Debug -destination "platform=iOS Simulator,id=$LMA_SIMULATOR_ID" \
+              -derivedDataPath artifacts/DerivedData \
+              -resultBundlePath artifacts/ios-unit-ocr.xcresult \
+              test-without-building -only-testing:MedArchiveTests/OCRPipelineIntegrationTests \
+              2>&1 | tee ios-unit-ocr.log
+          }
+          if ! run_group; then
+            python3 scripts/report_xcode_test_failure.py ios-unit-ocr.log artifacts/ios-unit-ocr.xcresult
             exit 1
           fi
       - name: Large encrypted backup integration test (32x8 MiB)
@@ -274,9 +254,7 @@ jobs:
               2>&1 | tee ios-large-backup.log
           }
           if ! run_large_test; then
-            grep -E "✘|failed|Fatal error|Killed|error:|SIGABRT|memory" ios-large-backup.log | tail -n 20 | while IFS= read -r line; do
-              echo "::error::${line}"
-            done
+            python3 scripts/report_xcode_test_failure.py ios-large-backup.log artifacts/ios-large-backup.xcresult
             exit 1
           fi
       - name: Native UI walkthrough tests
