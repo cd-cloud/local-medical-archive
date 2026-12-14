@@ -415,6 +415,103 @@ struct RegressionTests {
         #expect(GlobalSearchEngine.search(snapshot, query: "不存在的关键词", hospitalSynonyms: []).isEmpty)
     }
 
+    @Test func globalSearchEngineSupportsMultiTokenDateHospitalTypeCombinations() throws {
+        let d1 = UUID(), d2 = UUID(), d3 = UUID()
+        var snapshot = GlobalSearchSnapshot()
+        snapshot.documents = [
+            .init(id: d1, title: "2026-03-18 · 检验报告", hospital: "市一医院",
+                  ocrText: "血常规\n白细胞计数 6.5 10^9/L",
+                  documentDate: "2026-03-18", createdAt: "2026-03-18 10:00",
+                  kindRaw: "lab_report", kindLabel: "检验报告"),
+            .init(id: d2, title: "2026-03-18 · 检验报告", hospital: "市一医院",
+                  ocrText: "葡萄糖 5.6 mmol/L",
+                  documentDate: "2026-03-18", createdAt: "2026-03-19 09:00",
+                  kindRaw: "lab_report", kindLabel: "检验报告"),
+            .init(id: d3, title: "2026-09-12 · 发票", hospital: "市一医院",
+                  ocrText: nil,
+                  documentDate: "2026-09-12", createdAt: "2026-09-12 15:00",
+                  kindRaw: "invoice", kindLabel: "发票/费用清单"),
+        ]
+        func docHits(_ q: String, filter: GlobalSearchEngine.DocumentFilter = .init()) -> Set<UUID> {
+            Set(GlobalSearchEngine.search(snapshot, query: q, hospitalSynonyms: [], filter: filter).documentIDs)
+        }
+        #expect(docHits("市一医院") == [d1, d2, d3])
+        #expect(docHits("血常规") == [d1])
+        #expect(docHits("血糖") == [d2])
+        #expect(docHits("市一医院 血常规") == [d1], "医院 + 项目组合词必须同时命中不同字段")
+        #expect(docHits("3月 血常规") == [d1], "月份 + 项目组合必须命中 3 月血常规")
+        #expect(docHits("3月 血糖") == [d2], "月份 + 关联词组合必须命中 3 月葡萄糖报告")
+        #expect(docHits("2026-03") == [d1, d2])
+        #expect(docHits("9月 发票") == [d3], "无正文发票也应可按月份 + 类型找到")
+        #expect(docHits("发票") == [d3])
+        #expect(docHits("", filter: .init(kindRaw: "invoice")) == [d3], "无关键词按类型筛选")
+        #expect(docHits("", filter: .init(yearMonth: "2026-03")) == [d1, d2], "无关键词按年月浏览")
+        #expect(docHits("", filter: .init(hospital: "市一医院")) == [d1, d2, d3])
+
+        let d4 = UUID()
+        snapshot.documents.append(
+            .init(id: d4, title: "2026-03-20 · 检验报告", hospital: "市一医院",
+                  ocrText: "尿液分析\n白细胞 +\n红细胞 -",
+                  documentDate: "2026-03-20", createdAt: "2026-03-20 10:00",
+                  kindRaw: "lab_report", kindLabel: "检验报告")
+        )
+        #expect(docHits("血常规") == [d1], "搜血常规不应误命中含白细胞/红细胞的尿液分析")
+        #expect(docHits("尿常规") == [d4], "搜尿常规应命中写着尿液分析的报告")
+        #expect(docHits("白细胞") == [d1, d4], "搜单项指标只命中真正包含该指标的报告")
+
+        let dayFmt = DateFormatter()
+        dayFmt.locale = Locale(identifier: "en_US_POSIX")
+        dayFmt.timeZone = .current
+        dayFmt.dateFormat = "yyyy-MM-dd"
+        let refDay = try #require(dayFmt.date(from: "2026-12-14"))
+        #expect(docHits("", filter: .init(recentDays: 30, referenceDate: refDay)).isEmpty)
+        snapshot.documents[2].createdAt = "2026-12-10 09:00"
+        #expect(docHits("", filter: .init(recentDays: 30, referenceDate: refDay)) == [d3], "近30天保存应按保存时间而非报告日期判断")
+    }
+
+    @Test func batchReviewConflictDefaultsToSeparateSaveAndMissingDateNeverFallsBackToToday() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let store = DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-batch-\(UUID().uuidString)", isDirectory: true))
+        let repo = ArchiveRepository(context: ctx, store: store)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let d1 = try repo.ingest(data: Data("hosp-a-\(UUID().uuidString)".utf8), originalFileName: "a.jpg", mimeType: "image/jpeg", member: member)
+        d1.isReady = true
+        d1.documentDate = ArchiveRepository.parseISODate("2026-11-01")
+        d1.hospital = "甲医院"
+        try repo.saveCandidates([ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-11-01")], on: d1)
+        #expect(repo.confirmAll(on: d1).isEmpty)
+
+        let d2 = try repo.ingest(data: Data("hosp-b-\(UUID().uuidString)".utf8), originalFileName: "b.jpg", mimeType: "image/jpeg", member: member)
+        d2.isReady = true
+        d2.documentDate = nil
+        d2.hospital = "乙医院"
+        try repo.saveCandidates([ParsedCandidate(kind: .documentType, provider: "rules", documentType: "invoice")], on: d2)
+        #expect(repo.confirmAll(on: d2).isEmpty)
+        try ctx.save()
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
+        vm.currentIndex = 1
+        let summary = repo.summarizeBatch([d1, d2])
+        #expect(summary.hasConflict)
+        #expect(vm.effectiveArchiveChoice(summary: summary) == .leaveInInbox, "跨院/跨日批次必须默认分开保存")
+        vm.finishBatchArchive(unfiled: [d1, d2], deletedLastDoc: false, context: ctx, onToast: { _ in }, onDismiss: {})
+        #expect(d1.encounter == nil && d2.encounter == nil, "默认分开保存不得静默合并进同一次看病")
+
+        // 用户显式选择合并时才归入同一次看病
+        vm.archiveChoice = .newEncounter
+        vm.userExplicitlyChoseArchiveTarget = true
+        #expect(vm.effectiveArchiveChoice(summary: summary) == .newEncounter)
+
+        // 无报告日期时新建看病保留未定日期，绝不以今天兜底
+        let singleVM = DocumentReviewViewModel(session: ReviewSession(docs: [d2], isBatchImport: true))
+        singleVM.finishBatchArchive(unfiled: [d2], deletedLastDoc: false, context: ctx, onToast: { _ in }, onDismiss: {})
+        let enc = try #require(d2.encounter)
+        #expect(enc.encounterDate == nil && d2.documentDate == nil, "报告日期缺失时不应填入今天")
+    }
+
     @Test func globalSearchEngineUsesHospitalSynonymsForObservationsAndExpenses() {
         let obsID = UUID(), expID = UUID()
         let snapshot = GlobalSearchSnapshot(
@@ -1816,6 +1913,60 @@ struct RegressionTests {
         cands = repo.candidates(of: doc)
         let typeCand = try #require(cands.first { $0.kind == .documentType })
         #expect(typeCand.documentType == "imaging_report" && typeCand.provider == "user_picked")
+    }
+
+    @Test func duplicateImportWithoutCallbackSurfacesFallbackMessage() throws {
+        let container = try container()
+        let context = container.mainContext
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+        let payload = Data("dup-ingest-\(UUID().uuidString)".utf8)
+        let store = DocumentStore()
+        let saved = try store.save(data: payload, originalFileName: "dup.pdf")
+        defer { store.delete(storedFileName: saved.storedFileName) }
+        let existing = MedicalDocument(member: member, title: "dup", storedFileName: saved.storedFileName,
+                                       originalFileName: "dup.pdf", mimeType: "application/pdf", sha256: saved.sha256)
+        context.insert(existing)
+        try context.save()
+
+        var errorMessage: String?
+        DocumentIngestService.importAndRecognize(
+            data: payload, name: "dup.pdf", mime: "application/pdf", member: member, context: context,
+            onReady: { _ in Issue.record("重复导入不应触发识别回调") },
+            onError: { errorMessage = $0 }
+        )
+        #expect(errorMessage == "相同内容的原件已存在，已跳过")
+        #expect(try context.fetch(FetchDescriptor<MedicalDocument>()).count == 1)
+    }
+
+    @Test func undatedBatchSummaryStaysNilAndDecodesLegacyCandidatesFaultTolerantly() throws {
+        let container = try container()
+        let context = container.mainContext
+        let repo = ArchiveRepository(context: context)
+        let member = FamilyMember(displayName: "本人")
+        context.insert(member)
+        let doc = MedicalDocument(member: member, title: "无日期单据", storedFileName: "nodate.jpg",
+                                  originalFileName: "nodate.jpg", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        let legacyJSON = """
+        [
+          {"kind":"action_item","provider":"legacy","name":"3个月后复查"},
+          {"kind":"condition_link","provider":"rules","name":"高血压"}
+        ]
+        """
+        doc.candidatesData = Data(legacyJSON.utf8)
+        doc.confirmedIndices = [1]
+        context.insert(doc)
+        try context.save()
+
+        #expect((try? JSONDecoder().decode([ParsedCandidate].self, from: Data(legacyJSON.utf8))) == nil)
+        let unmappedSummary = ArchiveRepository.summarizeBatch([doc]) { ArchiveRepository.decodeSnapshot(of: $0).items }
+        #expect(unmappedSummary.diagnosis == nil, "跳过重映射下标会丢失已确认诊断")
+        let summary = ArchiveRepository.summarizeBatchFromSnapshots([doc])
+        #expect(summary.date == nil)
+        #expect(summary.diagnosis == "高血压")
+
+        let enc = try repo.organize(documents: [doc], member: member, draft: OrganizeDraft(date: summary.date, diagnosis: summary.diagnosis ?? ""))
+        #expect(enc.encounterDate == nil)
     }
 }
 

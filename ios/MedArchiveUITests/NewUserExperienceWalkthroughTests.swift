@@ -18,18 +18,20 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.launchArguments = ["-InMemoryStore"]
         app.launch()
 
-        // 1. 欢迎引导第 1 页
-        XCTAssertTrue(app.staticTexts["拍一张，自动整理病历"].waitForExistence(timeout: 5))
-        shot(app, "02-欢迎引导-第1页")
+        // 1. 首屏一步建档：直接询问「这份资料存给谁？」
+        XCTAssertTrue(app.staticTexts["这份资料存给谁？"].waitForExistence(timeout: 5))
+        shot(app, "02-首屏-这份资料存给谁")
 
-        // 2. 欢迎引导第 2 页（三步流程）
+        // 2. 可选查看使用指引（两页介绍后置，不阻塞首次保存）
+        app.buttons["onboarding_show_intro"].tap()
+        XCTAssertTrue(app.staticTexts["拍一张，自动整理病历"].waitForExistence(timeout: 5))
         app.buttons["onboarding_next"].tap()
         XCTAssertTrue(app.staticTexts["三步，把单据变成健康档案"].waitForExistence(timeout: 5))
-        shot(app, "03-欢迎引导-第2页")
+        shot(app, "03-可选使用指引")
+        app.buttons["onboarding_skip"].tap()
 
-        // 3. 创建第一位家庭成员
-        app.buttons["onboarding_next"].tap()
-        XCTAssertTrue(app.staticTexts["给谁建一份健康档案？"].waitForExistence(timeout: 5))
+        // 3. 回到一步建档页
+        XCTAssertTrue(app.staticTexts["这份资料存给谁？"].waitForExistence(timeout: 5))
         shot(app, "04-创建家庭成员")
 
         // 4. 点预设「妈妈」一键创建，进入空态首页
@@ -66,8 +68,8 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         shot(app, "10-演示首页-看病时间线")
 
         // 待整理 → 核对页
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '待整理'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["待整理单据"].waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["已保存 · 待核对"].waitForExistence(timeout: 5))
         shot(app, "11-待整理单据列表")
 
         app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
@@ -110,7 +112,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
         // 全局搜索
         app.buttons["搜索病历"].tap()
-        XCTAssertTrue(app.navigationBars["统一搜索"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["查找文件"].waitForExistence(timeout: 5))
         shot(app, "18-全局搜索-初始")
         let searchField = app.searchFields.firstMatch
         searchField.tap()
@@ -194,14 +196,14 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 5))
         shot(app, "30-深色-首页")
 
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '待整理'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch.tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
         shot(app, "31-深色-核对页")
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS '糖化血红蛋白'")).firstMatch.tap()
         try? await Task.sleep(for: .milliseconds(600))
         shot(app, "32-深色-展开编辑指标")
-        app.buttons["关闭"].tap()
+        app.buttons["完成，稍后整理"].tap()
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["指标"].tap()
@@ -214,5 +216,54 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 5))
         shot(app, "34-深色-我的")
+    }
+
+    func testRecentFilesCombinedSearchAndDirectOriginalViewer() async throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode"]
+        app.launch()
+
+        // 1. 首页聚焦：搜索胶囊 + 最近保存 + 全部文件入口，点最近保存直接打开原件阅读器而非核对表单
+        let capsule = app.buttons["home_search_capsule"]
+        XCTAssertTrue(capsule.waitForExistence(timeout: 5))
+        let allFiles = app.buttons["home_all_files_link"]
+        XCTAssertTrue(allFiles.exists)
+        app.staticTexts["最近保存"].firstMatch.tap()
+        let pendingRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '内分泌科复查单'")).firstMatch
+        XCTAssertTrue(pendingRow.waitForExistence(timeout: 3))
+        pendingRow.tap()
+
+        let shareBtn = app.buttons["share_original_doc"]
+        XCTAssertTrue(shareBtn.waitForExistence(timeout: 4), "最近保存点按应一步直达全屏原件并保留分享按钮")
+        XCTAssertTrue(app.buttons["review_from_viewer"].exists, "阅读器工具栏应保留「核对」入口")
+        XCTAssertFalse(app.buttons["confirm_review_button"].exists, "只想看原件时不应强迫进入核对表单")
+        shot(app, "35-最近保存直达原件")
+        app.navigationBars.buttons["关闭"].firstMatch.tap()
+
+        // 2. 全部文件浏览页
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 3))
+        allFiles.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '共 2 份'")).firstMatch.waitForExistence(timeout: 3))
+        shot(app, "36-全部文件列表")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        // 3. 多条件组合搜索（医院 + 医疗关联词）→ 点结果直达原件 → 返回保留搜索词
+        XCTAssertTrue(capsule.waitForExistence(timeout: 3))
+        capsule.tap()
+        XCTAssertTrue(app.navigationBars["查找文件"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["search_member_scope"].exists)
+        let field = app.searchFields.firstMatch
+        field.tap()
+        field.typeText("协和 血糖")
+        try? await Task.sleep(for: .milliseconds(700))
+        let hitRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '内分泌科检验报告'")).firstMatch
+        XCTAssertTrue(hitRow.waitForExistence(timeout: 4), "「协和 血糖」组合词应命中含葡萄糖的协和化验单")
+        shot(app, "37-组合搜索结果")
+        hitRow.tap()
+        XCTAssertTrue(shareBtn.waitForExistence(timeout: 4), "搜索结果点按应直接打开全屏原件")
+        app.navigationBars.buttons["关闭"].firstMatch.tap()
+        try? await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(hitRow.waitForExistence(timeout: 3), "从原件返回后应保留搜索条件与结果列表")
+        XCTAssertEqual(app.searchFields.firstMatch.value as? String, "协和 血糖")
     }
 }

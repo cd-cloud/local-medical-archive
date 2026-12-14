@@ -9,6 +9,7 @@ struct GlobalSearchSnapshot: Sendable {
         let diagnosisText: String?
         let summaryText: String?
         var conditionNames: String = ""
+        var encounterDate: String? = nil
     }
     struct MemberItem: Sendable {
         let id: UUID
@@ -21,6 +22,12 @@ struct GlobalSearchSnapshot: Sendable {
         let title: String
         let hospital: String?
         let ocrText: String?
+        var documentDate: String? = nil
+        var createdAt: String = ""
+        var kindRaw: String? = nil
+        var kindLabel: String = ""
+        var encounterDate: String? = nil
+        var encounterHospital: String? = nil
     }
     struct ObservationItem: Sendable {
         let id: UUID
@@ -28,6 +35,8 @@ struct GlobalSearchSnapshot: Sendable {
         let aliasText: String
         let valueText: String?
         let hospitalOrLab: String?
+        var observedAt: String? = nil
+        var documentID: UUID? = nil
     }
     struct MedicationItem: Sendable {
         let id: UUID
@@ -68,14 +77,30 @@ struct GlobalSearchResult: Sendable, Equatable {
 }
 
 enum GlobalSearchEngine {
-    /// 常见医疗关联词：让用户搜「血糖」也能找到写着「糖化血红蛋白 / 糖尿病」的记录
+    /// 轻量文件筛选：不记准确文件名时，按年月、医院、类型单独或组合缩小范围
+    struct DocumentFilter: Sendable, Hashable {
+        var yearMonth: String? = nil   // "2026-03"
+        var hospital: String? = nil
+        var kindRaw: String? = nil
+        var recentDays: Int? = nil
+        var referenceDate: Date = Date()
+
+        var isEmpty: Bool {
+            (yearMonth ?? "").isEmpty && (hospital ?? "").isEmpty && (kindRaw ?? "").isEmpty && recentDays == nil
+        }
+    }
+
+    /// 常见医疗关联词：让用户搜「血糖」也能找到写着「糖化血红蛋白 / 葡萄糖 / 糖尿病」的记录
     private static let medicalTermGroups: [[String]] = [
         ["血糖", "糖化血红蛋白", "葡萄糖", "hba1c", "糖耐量", "糖尿病"],
-        ["血压", "高血压", "收缩压", "舒张压"],
+        ["血压", "收缩压", "舒张压"],
         ["血脂", "总胆固醇", "甘油三酯", "低密度脂蛋白", "高密度脂蛋白"],
         ["转氨酶", "丙氨酸氨基转移酶", "天门冬氨酸氨基转移酶", "肝功能"],
         ["肌酐", "尿素氮", "肾功能"],
-        ["甲状腺", "甲功", "tsh", "ft3", "ft4"]
+        ["甲状腺", "甲功", "tsh", "ft3", "ft4"],
+        ["血常规", "血液常规", "全血细胞", "血细胞分析", "cbc"],
+        ["尿常规", "尿液分析", "尿分析", "尿十项", "尿十一项"],
+        ["发票", "收费票据", "电子票据", "费用清单", "缴费凭条"],
     ]
 
     nonisolated static func expandedTerms(for query: String) -> [String] {
@@ -87,70 +112,194 @@ enum GlobalSearchEngine {
         return terms
     }
 
-    nonisolated static func search(
-        _ snapshot: GlobalSearchSnapshot, query rawQuery: String, hospitalSynonyms: [String]
-    ) -> GlobalSearchResult {
-        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return GlobalSearchResult() }
-        let terms = expandedTerms(for: q)
-        func matchesText(_ raw: String?) -> Bool {
-            guard let raw, !raw.isEmpty else { return false }
-            return terms.contains { raw.localizedStandardContains($0) }
+    /// 将用户输入拆成独立线索：「市一医院 血常规」「3月 血糖」「2026-03 发票」按词分别匹配不同字段（词间 AND、同义词间 OR）
+    nonisolated static func tokenize(_ rawQuery: String) -> [String] {
+        rawQuery.replacingOccurrences(of: "　", with: " ")
+            .split(whereSeparator: \.isWhitespace)
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 归一化常见中文/数字时间写法：2026-03、2026年3月、3月、3月18日、2026-03-18、2026年
+    nonisolated static func datePrefixes(for token: String) -> (year: String?, yearMonth: String?, fullDate: String?, month: String?)? {
+        let t = token.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ".", with: "-")
+        if let m = t.wholeMatch(of: #/^(20\d{2})年?(?:-(\d{1,2})月?(?:-(\d{1,2})日?)?)?$/#) {
+            let year = String(m.1)
+            guard let monRaw = m.2 else { return (year, nil, nil, nil) }
+            let mon = String(format: "%02d", Int(monRaw) ?? 0)
+            let ym = "\(year)-\(mon)"
+            guard let dayRaw = m.3 else { return (year, ym, nil, mon) }
+            let day = String(format: "%02d", Int(dayRaw) ?? 0)
+            return (year, ym, "\(ym)-\(day)", mon)
         }
-        func matchesHospital(_ raw: String?) -> Bool {
-            guard let raw, !raw.isEmpty else { return false }
-            return raw.localizedStandardContains(q)
-                || hospitalSynonyms.contains(where: { raw.localizedStandardContains($0) })
+        if let m = t.wholeMatch(of: #/^(20\d{2})年(\d{1,2})月(?:(\d{1,2})[日号])?$/#) {
+            let year = String(m.1)
+            let mon = String(format: "%02d", Int(m.2) ?? 0)
+            let ym = "\(year)-\(mon)"
+            guard let dayRaw = m.3 else { return (year, ym, nil, mon) }
+            let day = String(format: "%02d", Int(dayRaw) ?? 0)
+            return (year, ym, "\(ym)-\(day)", mon)
+        }
+        if let m = t.wholeMatch(of: #/^(\d{1,2})月(?:(\d{1,2})[日号])?$/#) {
+            guard let monNum = Int(m.1), (1...12).contains(monNum) else { return nil }
+            let mon = String(format: "%02d", monNum)
+            if let dayRaw = m.2 {
+                let day = String(format: "%02d", Int(dayRaw) ?? 0)
+                return (nil, nil, nil, "\(mon)-\(day)")
+            }
+            return (nil, nil, nil, mon)
+        }
+        return nil
+    }
+
+    private nonisolated static func matchesDateToken(_ dateStr: String?, clue: (year: String?, yearMonth: String?, fullDate: String?, month: String?)) -> Bool {
+        guard let dateStr, dateStr.count >= 4 else { return false }
+        let normalized = String(dateStr.prefix(10)).replacingOccurrences(of: "/", with: "-")
+        if let full = clue.fullDate { return normalized == full }
+        if let ym = clue.yearMonth { return normalized.hasPrefix(ym) }
+        if let year = clue.year { return normalized.hasPrefix(year) }
+        if let mon = clue.month {
+            if normalized.count >= 10, normalized[normalized.index(normalized.startIndex, offsetBy: 4)] == "-" {
+                let mmdd = String(normalized.dropFirst(5))
+                return mmdd == mon || mmdd.hasPrefix("\(mon)-")
+            }
+        }
+        return false
+    }
+
+    private nonisolated static func matchesFilter(_ doc: GlobalSearchSnapshot.DocumentItem, filter: DocumentFilter) -> Bool {
+        if let kind = filter.kindRaw, !kind.isEmpty, doc.kindRaw != kind { return false }
+        if let hosp = filter.hospital?.trimmingCharacters(in: .whitespaces), !hosp.isEmpty {
+            let hit = (doc.hospital ?? "").localizedStandardContains(hosp)
+                || (doc.encounterHospital ?? "").localizedStandardContains(hosp)
+            if !hit { return false }
+        }
+        if let ym = filter.yearMonth, !ym.isEmpty {
+            let clue = (year: String?.none, yearMonth: ym, fullDate: String?.none, month: String?.none)
+            let hit = matchesDateToken(doc.documentDate, clue: clue)
+                || matchesDateToken(doc.encounterDate, clue: clue)
+                || matchesDateToken(doc.createdAt, clue: clue)
+            if !hit { return false }
+        }
+        if let days = filter.recentDays {
+            let rawDate = doc.createdAt.isEmpty ? (doc.documentDate ?? "") : doc.createdAt
+            guard let d = parseFlexibleDate(rawDate) else { return false }
+            let startOfToday = Calendar.current.startOfDay(for: filter.referenceDate)
+            let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: startOfToday) ?? .distantPast
+            if d < cutoff { return false }
+        }
+        return true
+    }
+
+    private nonisolated static func parseFlexibleDate(_ raw: String) -> Date? {
+        guard raw.count >= 10 else { return nil }
+        let dayPart = String(raw.prefix(10))
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: dayPart)
+    }
+
+    nonisolated static func search(
+        _ snapshot: GlobalSearchSnapshot,
+        query rawQuery: String,
+        hospitalSynonyms: [String],
+        filter: DocumentFilter = DocumentFilter()
+    ) -> GlobalSearchResult {
+        let tokens = tokenize(rawQuery)
+        if tokens.isEmpty {
+            var result = GlobalSearchResult()
+            if !filter.isEmpty {
+                result.documentIDs = snapshot.documents.filter { matchesFilter($0, filter: filter) }.map(\.id)
+            }
+            return result
+        }
+
+        let expandedByToken: [[String]] = tokens.map { token in
+            datePrefixes(for: token) == nil ? expandedTerms(for: token) : [token]
+        }
+
+        func tokenMatches(_ idx: Int, dates: [String?], fields: [String?], hospitalFields: [String?] = []) -> Bool {
+            let token = tokens[idx]
+            if let clue = datePrefixes(for: token) {
+                return dates.contains { matchesDateToken($0, clue: clue) }
+                    || fields.contains { ($0 ?? "").localizedStandardContains(token) }
+            }
+            let terms = expandedByToken[idx]
+            for field in fields {
+                guard let field, !field.isEmpty else { continue }
+                if terms.contains(where: { field.localizedStandardContains($0) }) { return true }
+            }
+            for hosp in hospitalFields {
+                guard let hosp, !hosp.isEmpty else { continue }
+                if terms.contains(where: { hosp.localizedStandardContains($0) })
+                    || hospitalSynonyms.contains(where: { hosp.localizedStandardContains($0) }) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        func allTokensMatch(dates: [String?], fields: [String?], hospitalFields: [String?] = []) -> Bool {
+            tokens.indices.allSatisfy { tokenMatches($0, dates: dates, fields: fields, hospitalFields: hospitalFields) }
         }
 
         var result = GlobalSearchResult()
         result.encounterIDs = snapshot.encounters.filter {
-            matchesHospital($0.hospital)
-                || matchesText($0.department)
-                || matchesText($0.diagnosisText)
-                || matchesText($0.summaryText)
-                || matchesText($0.conditionNames)
+            allTokensMatch(
+                dates: [$0.encounterDate],
+                fields: [$0.department, $0.diagnosisText, $0.summaryText, $0.conditionNames],
+                hospitalFields: [$0.hospital]
+            )
         }.map(\.id)
 
-        // 急诊/复诊时可直接搜过敏史、血型等成员备注
-        result.memberIDs = snapshot.members.filter {
-            matchesText($0.displayName)
-                || matchesText($0.notes)
-                || ($0.birthYear.map { matchesText(String($0)) } ?? false)
-        }.map(\.id)
+        if tokens.count == 1 {
+            // 仅在单词查询时附带匹配成员过敏史/血型等备注，避免多词文件检索混入无关入口
+            result.memberIDs = snapshot.members.filter {
+                allTokensMatch(dates: [], fields: [$0.displayName, $0.notes, $0.birthYear.map(String.init)])
+            }.map(\.id)
+        }
 
-        for doc in snapshot.documents {
-            let hit = matchesText(doc.title)
-                || matchesHospital(doc.hospital)
-                || matchesText(doc.ocrText)
+        for doc in snapshot.documents where matchesFilter(doc, filter: filter) {
+            let hit = allTokensMatch(
+                dates: [doc.documentDate, doc.encounterDate, doc.createdAt],
+                fields: [doc.title, doc.kindLabel, doc.ocrText],
+                hospitalFields: [doc.hospital, doc.encounterHospital]
+            )
             if hit {
                 result.documentIDs.append(doc.id)
-                if let matchedTerm = terms.first(where: { (doc.ocrText ?? "").localizedStandardContains($0) }),
-                   let snip = snippet(for: doc.ocrText, matching: matchedTerm) {
-                    result.documentSnippets[doc.id] = snip
+                if let ocr = doc.ocrText, !ocr.isEmpty {
+                    for (idx, token) in tokens.enumerated() where datePrefixes(for: token) == nil {
+                        if let matchedTerm = expandedByToken[idx].first(where: { ocr.localizedStandardContains($0) }),
+                           let snip = snippet(for: ocr, matching: matchedTerm) {
+                            result.documentSnippets[doc.id] = snip
+                            break
+                        }
+                    }
                 }
             }
         }
 
         result.observationIDs = snapshot.observations.filter {
-            matchesText($0.indicatorName)
-                || matchesText($0.aliasText)
-                || matchesText($0.valueText)
-                || matchesHospital($0.hospitalOrLab)
+            allTokensMatch(
+                dates: [$0.observedAt],
+                fields: [$0.indicatorName, $0.aliasText, $0.valueText],
+                hospitalFields: [$0.hospitalOrLab]
+            )
         }.map(\.id)
 
         result.medicationIDs = snapshot.medications.filter {
-            matchesText($0.drugName)
-                || matchesText($0.dosage)
-                || matchesText($0.frequency)
-                || matchesText($0.notes)
+            allTokensMatch(dates: [], fields: [$0.drugName, $0.dosage, $0.frequency, $0.notes])
         }.map(\.id)
 
         result.expenseIDs = snapshot.expenses.filter {
-            matchesText($0.notes)
-                || $0.statusLabel.localizedStandardContains(q)
-                || $0.formattedTotal.localizedStandardContains(q)
-                || matchesHospital($0.encounterHospital)
+            allTokensMatch(
+                dates: [],
+                fields: [$0.notes, $0.statusLabel, $0.formattedTotal],
+                hospitalFields: [$0.encounterHospital]
+            )
         }.map(\.id)
 
         return result

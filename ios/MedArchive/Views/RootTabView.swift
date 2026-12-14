@@ -44,6 +44,7 @@ struct RootTabView: View {
                                 switch dest {
                                 case .inbox: InboxView(member: currentMember).navigationBarHidden(false)
                                 case .search: GlobalSearchView(member: currentMember).navigationBarHidden(false)
+                                case .documents: MemberDocumentsView(member: currentMember).navigationBarHidden(false)
                                 case .encounter(let id): EncounterRouteView(encounterID: id)
                                 }
                             }

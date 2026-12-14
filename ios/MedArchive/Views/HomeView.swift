@@ -13,10 +13,14 @@ struct HomeView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil })
     private var inboxDocs: [MedicalDocument]
+    @Query private var allDocuments: [MedicalDocument]
     @Query private var encounters: [Encounter]
     @Query private var observations: [ObservationRecord]
 
     @State private var showManualEncounter = false
+    @State private var viewerRequest: DocumentViewerRequest?
+    @State private var pendingViewerEditDoc: MedicalDocument?
+    @State private var reviewDoc: MedicalDocument?
 
     init(member: FamilyMember?, onAddMember: (() -> Void)? = nil) {
         self.member = member
@@ -42,6 +46,13 @@ struct HomeView: View {
         inboxDocs.reduce(0) { $1.member?.id == member?.id ? $0 + 1 : $0 }
     }
 
+    private var recentDocuments: [MedicalDocument] {
+        ArchiveSummary.memberDocuments(
+            allDocuments, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
+        )
+        .sorted { $0.createdAt > $1.createdAt }
+    }
+
     /// 单遍统计各就诊异常指标数（统一收口至 `ArchiveSummary`）
     private var abnormalCountsByEncounter: [UUID: Int] {
         ArchiveSummary.abnormalCountsByEncounter(observations)
@@ -50,6 +61,9 @@ struct HomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             topHeader
+            if member != nil && state.recordsSubTab == .encounters {
+                searchCapsule
+            }
 
             if member == nil {
                 noMemberView
@@ -66,6 +80,47 @@ struct HomeView: View {
                 EncounterEditSheet(member: member) { showManualEncounter = false }
             }
         }
+        .sheet(item: $viewerRequest, onDismiss: {
+            if let target = pendingViewerEditDoc {
+                pendingViewerEditDoc = nil
+                reviewDoc = target
+            }
+        }) { req in
+            DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
+                pendingViewerEditDoc = target
+            }
+        }
+        .sheet(item: $reviewDoc) { doc in
+            DocumentReviewSheet(doc: doc)
+        }
+    }
+
+    private var searchCapsule: some View {
+        Button {
+            state.recordsPath.append(.search)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.secondary)
+                Text("找报告、病历、发票")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                Spacer()
+                Text("可按 3月 · 医院 · 项目 找")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.45)))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .accessibilityIdentifier("home_search_capsule")
     }
 
     // MARK: - 极简顶栏：成员切换 | 看病/指标 | 搜索（大字体放不下时自动折为两行，绝不横向溢出）
@@ -176,6 +231,7 @@ struct HomeView: View {
     // MARK: - 看病主时间线（空态极致聚焦；有数据时只显必要动态提醒）
     private var encountersFeed: some View {
         let abnormalCounts = abnormalCountsByEncounter
+        let recentDocs = recentDocuments
         return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if member?.isDemo == true {
@@ -205,7 +261,7 @@ struct HomeView: View {
                     .accessibilityIdentifier("exit_demo_create_own")
                 }
 
-                if memberEncounters.isEmpty && inboxCount == 0 {
+                if memberEncounters.isEmpty && recentDocs.isEmpty {
                     freshEmptyHero
                     Button {
                         guard state.guardWritableArchive() else { return }
@@ -229,47 +285,46 @@ struct HomeView: View {
                         Button {
                             state.navigateToInbox()
                         } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "tray.and.arrow.down.fill")
-                                    .font(.headline)
-                                    .foregroundStyle(.orange)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("有 \(inboxCount) 张单据待整理")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.ink)
-                                    Text("核对后归入看病记录，自动汇总指标与费用")
-                                        .font(.caption)
-                                        .foregroundStyle(AppTheme.secondary)
-                                }
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.primary)
+                                Text("有 \(inboxCount) 份文件已保存 · 待核对")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.ink)
                                 Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.orange)
+                                Text("去核对 ›")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.primary)
                             }
-                            .padding(14)
-                            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.orange.opacity(0.3)))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 9)
+                            .background(AppTheme.primarySoft.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
 
+                    if !recentDocs.isEmpty {
+                        recentSavedSection(docs: recentDocs)
+                    }
+
                     if memberEncounters.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: "clock.arrow.circlepath")
-                                .font(.system(size: 32))
-                                .foregroundStyle(AppTheme.primary.opacity(0.75))
-                            Text("还没有看病记录")
-                                .font(.subheadline.weight(.semibold))
-                            Text("点上方「待整理单据」归档，或点底部「+」拍一张新单据")
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.shield")
+                                .foregroundStyle(AppTheme.primary)
+                            Text("原件已存好，点上方即可查看或转发给医生。")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondary)
-                                .multilineTextAlignment(.center)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
-                        .padding(.horizontal, 20)
-                        .appCardBackground(cornerRadius: 16)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .appCardBackground(cornerRadius: 14)
                     } else {
+                        Text("按次就诊")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondary)
+                            .padding(.leading, 4)
+                            .padding(.top, 4)
                         ForEach(groupedByYear, id: \.year) { group in
                             VStack(alignment: .leading, spacing: 10) {
                                 Text(group.year)
@@ -342,6 +397,40 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 20)
+    }
+
+    private func recentSavedSection(docs: [MedicalDocument]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("最近保存")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(AppTheme.secondary)
+                    .padding(.leading, 4)
+                Spacer()
+                NavigationLink(value: RecordsDestination.documents) {
+                    Text("全部文件（\(docs.count)） ›")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                }
+                .accessibilityIdentifier("home_all_files_link")
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(docs.prefix(3).enumerated()), id: \.element.id) { idx, doc in
+                    Button {
+                        viewerRequest = DocumentViewerRequest(docs: docs, initialIndex: idx)
+                    } label: {
+                        DocumentRowCard(doc: doc)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.plain)
+                    if idx < min(3, docs.count) - 1 {
+                        Divider().padding(.leading, 66)
+                    }
+                }
+            }
+            .appCardBackground(cornerRadius: 16)
+        }
     }
 
     private func encounterCard(_ enc: Encounter, abnormalCount abnormal: Int) -> some View {

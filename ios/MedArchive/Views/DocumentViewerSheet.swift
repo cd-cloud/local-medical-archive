@@ -26,6 +26,21 @@ struct DocumentViewerSheet: View {
         docs.indices.contains(index) ? docs[index] : docs.first
     }
 
+    private var reviewStatusNotice: String? {
+        guard let doc = currentDoc else { return nil }
+        if !doc.isReady && doc.recognitionError == nil {
+            return "原件已保存 · 后台识别中，可直接阅读或分享"
+        }
+        if doc.recognitionError != nil {
+            return "原件已保存 · 未识别出文字，可直接阅读或分享"
+        }
+        let snapshot = ArchiveRepository.decodeSnapshot(of: doc)
+        let hasPending = snapshot.items.indices.contains {
+            !snapshot.confirmedIndices.contains($0) && !snapshot.rejectedIndices.contains($0)
+        }
+        return hasPending ? "原件已保存 · 识别内容待核对" : nil
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -34,6 +49,14 @@ struct DocumentViewerSheet: View {
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                         .padding(.vertical, 6)
+                }
+                if let notice = reviewStatusNotice {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.primarySoft.opacity(0.45))
                 }
                 TabView(selection: $index) {
                     ForEach(Array(docs.enumerated()), id: \.element.id) { idx, doc in
@@ -59,6 +82,14 @@ struct DocumentViewerSheet: View {
                         }
                         .accessibilityLabel("分享原件")
                         .accessibilityIdentifier("share_original_doc")
+
+                        if let onEdit {
+                            Button("核对") {
+                                onEdit(doc)
+                                dismiss()
+                            }
+                            .accessibilityIdentifier("review_from_viewer")
+                        }
 
                         Menu {
                             Button {

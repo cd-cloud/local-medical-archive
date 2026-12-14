@@ -17,6 +17,7 @@ enum DocumentIngestService {
         onStart: (() -> Void)? = nil,
         onFinish: (() -> Void)? = nil,
         onIngested: ((MedicalDocument) -> Void)? = nil,
+        onDuplicate: (() -> Void)? = nil,
         onReady: @escaping (MedicalDocument) -> Void,
         onError: @escaping (String) -> Void
     ) {
@@ -35,7 +36,11 @@ enum DocumentIngestService {
             onStart?()
             recognizeExisting(doc, context: context, onFinish: onFinish, onReady: onReady)
         } catch RepositoryError.duplicateDocument {
-            onError("相同内容的原件已存在，已跳过")
+            if let onDuplicate {
+                onDuplicate()
+            } else {
+                onError("相同内容的原件已存在，已跳过")
+            }
         } catch {
             onError(error.localizedDescription)
         }

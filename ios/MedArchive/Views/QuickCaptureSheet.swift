@@ -73,7 +73,7 @@ struct QuickCaptureSheet: View {
                 .buttonStyle(.plain)
 
                 Button(action: onPDF) {
-                    Label("导入 PDF", systemImage: "doc.fill")
+                    Label("从文件导入", systemImage: "folder.fill")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.ink)
                         .frame(maxWidth: .infinity)

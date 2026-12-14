@@ -41,12 +41,8 @@ final class MedArchiveUITests: XCTestCase {
             welcome.waitForExistence(timeout: 3),
             "全新安装、尚无家庭成员时，应自动弹出「欢迎使用就诊档案」引导页"
         )
-        let next = app.buttons["onboarding_next"]
-        XCTAssertTrue(next.waitForExistence(timeout: 3))
-        next.tap()
-        XCTAssertTrue(app.staticTexts["三步，把单据变成健康档案"].waitForExistence(timeout: 3))
-        next.tap()
-
+        // 首屏直接询问「这份资料存给谁？」，无需先翻两页介绍
+        XCTAssertTrue(app.staticTexts["这份资料存给谁？"].waitForExistence(timeout: 3))
         let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
         XCTAssertTrue(nameField.waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons["onboarding_restore_from_files"].exists, "新手机首启页应提供从备份包恢复入口，无需先建假成员")
@@ -68,9 +64,7 @@ final class MedArchiveUITests: XCTestCase {
         app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-ResetOnboardingState"]
         app.launch()
 
-        let skip = app.buttons["onboarding_skip"]
-        XCTAssertTrue(skip.waitForExistence(timeout: 3))
-        skip.tap()
+        XCTAssertTrue(app.staticTexts["这份资料存给谁？"].waitForExistence(timeout: 3))
         app.buttons["本人"].tap()
         app.buttons["创建并开始使用"].tap()
 
@@ -134,7 +128,7 @@ final class MedArchiveUITests: XCTestCase {
         app.launch()
 
         // 演示数据包含 1 份已归档单据与 1 份待整理单据,首页不再弹悬浮气泡或重复手动建档按钮
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch.exists)
         sleep(1)
         XCTAssertFalse(app.buttons["去添加"].exists, "已有记录的首页不应再弹「添加第一张单据」气泡")
@@ -158,11 +152,11 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["添加就诊或单据"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍照扫描单据'")).firstMatch.exists)
         XCTAssertTrue(app.buttons["从相册选图"].exists)
-        XCTAssertTrue(app.buttons["导入 PDF"].exists)
+        XCTAssertTrue(app.buttons["从文件导入"].exists)
         XCTAssertTrue(app.buttons["add_manual_visit"].exists)
         XCTAssertFalse(app.buttons["enable_screenshot_sense"].exists, "截图感知已移除,不再索取完整相册权限")
         // 1b. 点「导入 PDF」必须在录入面板收起后真正弹出系统文件选择器，不得静默无响应
-        app.buttons["导入 PDF"].tap()
+        app.buttons["从文件导入"].tap()
         let pickerCancel = app.buttons["取消"].firstMatch.waitForExistence(timeout: 5)
             || app.buttons["Cancel"].firstMatch.waitForExistence(timeout: 1)
         XCTAssertTrue(pickerCancel || app.navigationBars.element(boundBy: 0).waitForExistence(timeout: 2),
@@ -268,15 +262,15 @@ final class MedArchiveUITests: XCTestCase {
         let app = launchApp(extraArgs: ["-DemoMode"])
 
         // 1. 有待整理单据时顶部出现轻量动态提醒条，点进待整理后返回应直接回到病历页
-        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch
+        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch
         XCTAssertTrue(inboxBanner.waitForExistence(timeout: 3))
         inboxBanner.tap()
-        XCTAssertTrue(app.navigationBars["待整理单据"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["已保存 · 待核对"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["tab_add"].exists, "进入二级页时底部三格导航栏应自动隐藏")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         // 2. 点进就诊详情页，底栏应自动隐藏，返回后底栏恢复
-        let encCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院'")).firstMatch
+        let encCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院' AND label CONTAINS '份单据'")).firstMatch
         XCTAssertTrue(encCard.waitForExistence(timeout: 3))
         encCard.tap()
         XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
@@ -288,7 +282,7 @@ final class MedArchiveUITests: XCTestCase {
         let searchBtn = app.buttons["搜索病历"]
         XCTAssertTrue(searchBtn.waitForExistence(timeout: 3))
         searchBtn.tap()
-        XCTAssertTrue(app.navigationBars["统一搜索"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["查找文件"].waitForExistence(timeout: 3))
     }
 
     func testPrivacyOverlayCoversPresentedSheetWhenBackgrounded() {
@@ -352,7 +346,7 @@ final class MedArchiveUITests: XCTestCase {
                       "就诊详情中超出参考范围的指标必须显示异常箭头")
         app.buttons["BackButton"].tap()
 
-        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch
+        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch
         XCTAssertTrue(inboxBanner.waitForExistence(timeout: 4))
         inboxBanner.tap()
         let pendingDoc = app.buttons.matching(NSPredicate(format: "label CONTAINS '待核对'")).firstMatch
@@ -487,7 +481,7 @@ final class MedArchiveUITests: XCTestCase {
     func testReviewInlineArchiveAndManualAddRegressions() throws {
         let app = launchApp(extraArgs: ["-DemoMode"])
         XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 5))
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '待整理'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch.tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
 
@@ -669,12 +663,10 @@ final class MedArchiveUITests: XCTestCase {
     func testOnboardingDemoSwitchMemberCardAndConditionTagNavigation() {
         let app = launchApp()
 
-        // 1. 首启点「跳过 → 先看看演示效果」应直接进入演示成员的看病时间线
-        XCTAssertTrue(app.buttons["onboarding_skip"].waitForExistence(timeout: 4))
-        app.buttons["onboarding_skip"].tap()
-        XCTAssertTrue(app.buttons["onboarding_try_demo"].waitForExistence(timeout: 3))
+        // 1. 首屏直接点「先看看演示效果」应直接进入演示成员的看病时间线
+        XCTAssertTrue(app.buttons["onboarding_try_demo"].waitForExistence(timeout: 4))
         app.buttons["onboarding_try_demo"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch.waitForExistence(timeout: 5),
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch.waitForExistence(timeout: 5),
                       "首启点「先看看演示效果」应直接展示示例档案时间线")
         XCTAssertTrue(app.buttons["exit_demo_create_own"].exists, "演示档案首页应提供一键建自己档案的出口")
 
@@ -710,16 +702,15 @@ final class MedArchiveUITests: XCTestCase {
         confirmClear.tap()
         let loadBtn = app.buttons["load_demo_archive"]
         XCTAssertTrue(loadBtn.waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["onboarding_skip"].exists, "使用中清空示例后不应再次弹出首启欢迎页盖住设置")
+        XCTAssertFalse(app.buttons["onboarding_try_demo"].exists, "使用中清空示例后不应再次弹出首启欢迎页盖住设置")
         loadBtn.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '有 1 张单据待整理'")).firstMatch.waitForExistence(timeout: 5),
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch.waitForExistence(timeout: 5),
                       "设置里载入示例档案后应直接切换到示例看病时间线")
     }
 
     func testManualEncounterQuickExpenseAndMedicationAppearInSummaries() {
         let app = launchApp()
-        XCTAssertTrue(app.buttons["onboarding_skip"].waitForExistence(timeout: 4))
-        app.buttons["onboarding_skip"].tap()
+        XCTAssertTrue(app.staticTexts["这份资料存给谁？"].waitForExistence(timeout: 4))
         app.buttons["本人"].tap()
         app.buttons["创建并开始使用"].tap()
 

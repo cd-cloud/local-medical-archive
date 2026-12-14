@@ -40,6 +40,8 @@ final class DocumentReviewViewModel {
     var inlineOriginalData: Data?
     var showNormalObs = false
     var archiveChoice: ArchiveTarget = .newEncounter
+    /// 批量单据日期或医院冲突时默认分开保存；仅用户主动确认「新建一次看病」才合并
+    var userExplicitlyChoseArchiveTarget = false
     var showCustomOrganize = false
     var showDocMetaEdit = false
     var showEncounterPicker = false
@@ -129,18 +131,25 @@ final class DocumentReviewViewModel {
             .flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    func effectiveArchiveChoice(summary: ArchiveRepository.BatchSummary) -> ArchiveTarget {
+        if session.isBatchImport && archiveChoice == .newEncounter && summary.hasConflict && !userExplicitlyChoseArchiveTarget {
+            return .leaveInInbox
+        }
+        return archiveChoice
+    }
+
     func archiveTargetTitle(summary: ArchiveRepository.BatchSummary, encounters: [Encounter]) -> String {
-        switch archiveChoice {
+        switch effectiveArchiveChoice(summary: summary) {
         case .newEncounter:
-            let dateStr = (summary.date ?? currentCandidateDate)?.medicalDateString
+            let dateStr = (summary.date ?? currentCandidateDate)?.medicalDateString ?? "报告日期待补"
             let hospital = summary.hospital ?? currentCandidateHospital
             let parts = [dateStr, hospital].compactMap { $0 }
-            return parts.isEmpty ? "新建一次看病" : "新建看病 · \(parts.joined(separator: " · "))"
+            return "新建看病 · \(parts.joined(separator: " · "))"
         case .existingEncounter(let id):
             guard let enc = encounters.first(where: { $0.id == id }) else { return "选择已有看病记录" }
-            return "并入：\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")"
+            return "加到：\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")"
         case .leaveInInbox:
-            return "留在待整理（稍后归档）"
+            return "先分开保存，稍后再整理"
         }
     }
 
@@ -158,10 +167,10 @@ final class DocumentReviewViewModel {
         if !pendingIndices.isEmpty {
             if remaining > 0 { return "确认本张（还剩 \(remaining) 张）" }
             if session.isBatchImport {
-                switch archiveChoice {
+                switch effectiveArchiveChoice(summary: ArchiveRepository(context: context).summarizeBatch(unfiledSessionDocs)) {
                 case .newEncounter: return "确认并记为一次看病"
-                case .existingEncounter: return "确认并并入看病记录"
-                case .leaveInInbox: return "确认保存（留在待整理）"
+                case .existingEncounter: return "加到这次就诊"
+                case .leaveInInbox: return "确认保存（稍后整理）"
                 }
             }
             return "确认保存"
@@ -531,10 +540,11 @@ final class DocumentReviewViewModel {
         }
         let summary = repo.summarizeBatch(unfiled)
         let prefix = deletedLastDoc ? "单据已删除，其余已核对单据" : "已确认并"
-        switch archiveChoice {
+        switch effectiveArchiveChoice(summary: summary) {
         case .newEncounter:
+            // 看不清报告日期时标「未定日期」，保留真实保存时间，绝不静默填入今天
             let draft = OrganizeDraft(
-                date: summary.date ?? unfiled.compactMap(\.documentDate).first ?? Date(),
+                date: summary.date ?? unfiled.compactMap(\.documentDate).first,
                 hospital: summary.hospital ?? unfiled.compactMap(\.hospital).first,
                 diagnosis: summary.diagnosis
             )
@@ -544,11 +554,15 @@ final class DocumentReviewViewModel {
             }
         case .existingEncounter(let encID):
             if Persistence.update(context, { _ = try repo.organize(documents: unfiled, member: member, draft: OrganizeDraft(encounterID: encID)) }) {
-                onToast("\(prefix)并入看病记录")
+                onToast("\(prefix)加到这次就诊")
                 onDismiss()
             }
         case .leaveInInbox:
-            onToast(deletedLastDoc ? "单据已删除，其余已核对单据留在待整理" : "已保存，留在待整理可随时归档")
+            if summary.hasConflict && !userExplicitlyChoseArchiveTarget {
+                onToast("本批单据日期或医院不同，已分别保存在档案中，可稍后再分批归入就诊")
+            } else {
+                onToast(deletedLastDoc ? "单据已删除，其余已保存" : "已保存到档案，可随时查看或稍后整理")
+            }
             onDismiss()
         }
     }

@@ -270,7 +270,13 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - 拆分 `ConditionsView` 列表行与 `OCRService` 旋转评分中的复合表达式，消除 Swift 类型推导超时；`BackupService` 嵌套函数改为显式传参静态方法，兼容 Xcode 26 Swift 6.0 并发检查;
   - **iOS ≤ 26 `#Predicate` 红线**：严禁在 `#Predicate` / `@Query` 中使用双跳可选关系（`encounter?.member?.id`、`document?.member?.id`），否则 CoreData 生成 `TERNARY(...)` SQL 抛 `NSInvalidArgumentException` 崩溃（iOS 27 才放开）；统一走单跳谓词 + `ArchiveSummary` 内存过滤，并清理回归测试中的遗留双跳断言;
   - **CI 稳定性**：单测宿主 App 在 XCTest 宿主模式下挂载空视图与内存库；`DocumentStore` 支持测试隔离目录；Stored ZIP 读取零拷贝切片；32×8 MiB 大包集成测试独立进程执行；新增 `scripts/report_xcode_test_failure.py` 自动提取根因报错与 `.ips` 崩溃栈
-- 2026-12-13 本机验证（Xcode 27.2，iPhone 17 模拟器）：150 项 Swift Testing 单元测试与 21 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 51/51 + 共享资源一致性校验通过；Release 真机目标编译（不签名，`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）通过（零 Swift 警告）；后端 Pytest 239 通过（含跨端解析契约、时区与 R4～R7 备份恢复测试）。后续结果以实际 `.xcresult` 为准；真机换机恢复演练需在实体设备上另行验收。
+- [x] **v0.2.64 产品体验做减法：随手存好 · 马上找到（产品审阅四大优先项）**:
+  - **保存即刻确认**：拍照、相册、文件导入落库后立即弹出「已保存到XX的档案 · N 份」，可点「完成」放心退出（OCR 后台继续，未确认内容不入趋势），也可「查看原件」或「核对指标」；部分成功明确列出成功/重复/失败数;
+  - **多线索组合搜索**：`GlobalSearchEngine` 支持空格分词跨字段 AND 匹配（如「市一医院 血常规」「3月 血糖」「9月 发票」），自动识别中文/数字年月日线索并匹配报告日期/就诊日期/保存时间；搜索页首行明确「正在查谁」（切换成员保留条件），提供时间/医院/类型轻量筛选与无关键词最近/全部浏览;
+  - **搜到单据直达原件**：最近保存、全部文件、搜索结果统一点开全屏原件阅读器（保留「分享」「核对」与轻量待核对提示），指标结果支持「看原件」，返回保留搜索词与筛选;
+  - **首页聚焦与首启精简**：首页新增「找报告、病历、发票」搜索胶囊与「最近保存 · 全部文件 ›」；有文件时不再显示「还没有看病记录」；首屏一步询问「这份资料存给谁？」（介绍后置为可选），微信带文件首启建档后自动接续导入；统一「从文件导入」「完成，稍后整理」「已保存 · 待核对」「加到这次就诊」「相关文件」文案;
+  - **批量与误删保护**：跨院/跨日批次默认分开保存（需用户显式确认才合并），报告日期缺失标「报告日期待补」不以今天兜底；全部文件页左滑删除带二次确认
+- 2026-12-14 本机验证（Xcode 27.2，iPhone 17 模拟器）：155 项 Swift Testing 单元测试与 22 项 XCUITest 界面走查全部实际通过（0 跳过）；`verify_ios_core.sh` 51/51 + 共享资源一致性校验通过；Release 真机目标编译（不签名，`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）通过（零 Swift 警告）；后端 Pytest 239 通过。真人计时可用性测试（5 人小样本）需在真机上另行组织验收。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
 ## 修复后的核心流程与验证

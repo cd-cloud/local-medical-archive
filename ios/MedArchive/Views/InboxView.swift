@@ -86,7 +86,7 @@ struct InboxView: View {
             .padding(16)
         }
         .background(AppTheme.bg)
-        .navigationTitle("待整理单据")
+        .navigationTitle("已保存 · 待核对")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: member?.id) { _, _ in
             reviewSession = nil
@@ -261,14 +261,11 @@ struct OrganizeSheet: View {
         _allEncounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _allDocuments = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid })
-        let summary = ArchiveRepository.summarizeBatch(docs) { doc in
-            guard let data = doc.candidatesData else { return [] }
-            return (try? JSONDecoder().decode([ParsedCandidate].self, from: data)) ?? []
-        }
+        let summary = ArchiveRepository.summarizeBatchFromSnapshots(docs)
         self.distinctDates = summary.distinctDates.compactMap { ArchiveRepository.parseISODate($0) }
         self.distinctHospitals = summary.distinctHospitals
         _date = State(initialValue: summary.date ?? Date())
-        _hasDate = State(initialValue: true)
+        _hasDate = State(initialValue: summary.date != nil)
         _hospital = State(initialValue: summary.hospital ?? "")
         _diagnosis = State(initialValue: summary.diagnosis ?? "")
     }

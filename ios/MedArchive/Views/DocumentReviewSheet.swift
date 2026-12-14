@@ -229,7 +229,7 @@ struct DocumentReviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") {
+                    Button("完成，稍后整理") {
                         guard vm.saveDrafts(context: context) else { return }
                         dismiss()
                     }
@@ -642,16 +642,23 @@ struct DocumentReviewSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                 Menu {
-                    Button { vm.archiveChoice = .newEncounter } label: {
-                        Label("新建一次看病", systemImage: vm.archiveChoice == .newEncounter ? "checkmark" : "plus.circle")
+                    Button {
+                        vm.archiveChoice = .newEncounter
+                        vm.userExplicitlyChoseArchiveTarget = true
+                    } label: {
+                        Label(summary.hasConflict ? "确认是同一次看病，合并归档" : "新建一次看病",
+                              systemImage: vm.effectiveArchiveChoice(summary: summary) == .newEncounter ? "checkmark" : "plus.circle")
                     }
                     if !memberEncounters.isEmpty {
                         Divider()
                         ForEach(memberEncounters.prefix(5), id: \.id) { enc in
-                            Button { vm.archiveChoice = .existingEncounter(enc.id) } label: {
+                            Button {
+                                vm.archiveChoice = .existingEncounter(enc.id)
+                                vm.userExplicitlyChoseArchiveTarget = true
+                            } label: {
                                 Label(
                                     "\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")",
-                                    systemImage: vm.archiveChoice == .existingEncounter(enc.id) ? "checkmark" : "calendar"
+                                    systemImage: vm.effectiveArchiveChoice(summary: summary) == .existingEncounter(enc.id) ? "checkmark" : "calendar"
                                 )
                             }
                         }
@@ -666,8 +673,12 @@ struct DocumentReviewSheet: View {
                     Button { vm.openCustomOrganize(context: context) } label: {
                         Label("修改日期 / 医院后归档…", systemImage: "pencil")
                     }
-                    Button { vm.archiveChoice = .leaveInInbox } label: {
-                        Label("先放一边，留在待整理", systemImage: vm.archiveChoice == .leaveInInbox ? "checkmark" : "tray")
+                    Button {
+                        vm.archiveChoice = .leaveInInbox
+                        vm.userExplicitlyChoseArchiveTarget = true
+                    } label: {
+                        Label("先分开保存，稍后再整理",
+                              systemImage: vm.effectiveArchiveChoice(summary: summary) == .leaveInInbox ? "checkmark" : "tray")
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -685,7 +696,9 @@ struct DocumentReviewSheet: View {
                 Spacer(minLength: 0)
             }
             if summary.hasConflict {
-                Text("日期或医院不同，非同次看病请分开存放")
+                Text(vm.effectiveArchiveChoice(summary: summary) == .newEncounter
+                     ? "已选择合并为同一次看病；若非同日同院就诊请改为分开保存"
+                     : "本批日期或医院不同，已默认分开保存，不会混入同一次看病")
                     .font(.caption2)
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -4,12 +4,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VisionKit
 
-struct DocumentViewerRequest: Identifiable {
-    let id = UUID()
-    let docs: [MedicalDocument]
-    let initialIndex: Int
-}
-
 struct EncounterDetailView: View {
     @Bindable var encounter: Encounter
     @Environment(\.modelContext) private var context
@@ -598,6 +592,7 @@ struct EncounterDetailView: View {
             data: data, name: name, mime: mime, member: member, encounter: encounter, context: context,
             onStart: { state.toastMessage = "已加入本次就诊，正在本机识别…" },
             onIngested: onIngested,
+            onDuplicate: { state.toastMessage = "相同内容的原件已存在，已跳过" },
             onReady: { _ in },
             onError: { state.toastMessage = $0 }
         )

@@ -108,6 +108,10 @@ extension ArchiveRepository {
     }
 
     func summarizeBatch(_ docs: [MedicalDocument]) -> BatchSummary {
+        Self.summarizeBatchFromSnapshots(docs)
+    }
+
+    static func summarizeBatchFromSnapshots(_ docs: [MedicalDocument]) -> BatchSummary {
         let snapshots = docs.map { Self.decodeSnapshot(of: $0) }
         return Self.summarizeBatch(docs: docs, confirmedDiagnoses: {
             docs.indices.flatMap { i in

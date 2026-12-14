@@ -11,39 +11,35 @@ struct OnboardingSheet: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @State private var saved = false
-    @State private var showCreateStep = false
+    @State private var showIntro = false
     @State private var name = ""
     @State private var birthYear = ""
     @State private var notes = ""
     @State private var errorMessage: String?
 
-    private let quickPresets = ["本人", "妈妈", "爸爸", "宝宝"]
+    private let quickPresets = ["本人", "妈妈", "爸爸", "家人"]
 
     var body: some View {
         NavigationStack {
-            if isInitial && !showCreateStep {
+            if isInitial && showIntro {
                 OnboardingIntroPager {
-                    withAnimation { showCreateStep = true }
+                    withAnimation { showIntro = false }
                 }
                 .background(AppTheme.bg)
-                .navigationTitle("欢迎使用就诊档案")
+                .navigationTitle("使用指引")
                 .navigationBarTitleDisplayMode(.inline)
-                .interactiveDismissDisabled(true)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button("跳过") { withAnimation { showCreateStep = true } }
+                        Button("返回建档") { withAnimation { showIntro = false } }
                             .foregroundStyle(AppTheme.secondary)
                             .accessibilityIdentifier("onboarding_skip")
                     }
                 }
             } else if isInitial {
                 initialWelcomeBody
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("上一步") { withAnimation { showCreateStep = false } }
-                                .foregroundStyle(AppTheme.secondary)
-                        }
-                    }
+                    .navigationTitle("欢迎使用就诊档案")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .interactiveDismissDisabled(true)
             } else {
                 addMemberFormBody
             }
@@ -65,10 +61,10 @@ struct OnboardingSheet: View {
                 .padding(.top, 28)
 
                 VStack(spacing: 8) {
-                    Text("给谁建一份健康档案？")
+                    Text("这份资料存给谁？")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(AppTheme.ink)
-                    Text("拍照存化验单、自动记指标与费用，全部仅存本机")
+                    Text("把全家人的医院资料随手存好，需要时马上找到\n全部仅存本机 · 无需注册")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
                         .multilineTextAlignment(.center)
@@ -144,6 +140,13 @@ struct OnboardingSheet: View {
                             .foregroundStyle(AppTheme.primary)
                             .accessibilityIdentifier("onboarding_restore_from_files")
                     }
+
+                    Button("了解使用指引") {
+                        withAnimation { showIntro = true }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityIdentifier("onboarding_show_intro")
 
                     Button("先看看演示效果") {
                         guard state.guardWritableArchive() else { return }

@@ -47,6 +47,14 @@ struct CaptureAndReviewModifier: ViewModifier {
         let data: Data
     }
 
+    private struct SavedConfirmation: Identifiable {
+        let id = UUID()
+        let memberName: String
+        let docs: [MedicalDocument]
+        let duplicates: Int
+        let failures: Int
+    }
+
     private static let backupContentTypes: [UTType] = [
         UTType(exportedAs: "com.cdcloud.localmedicalarchive.backup"), .zip, .data
     ]
@@ -65,6 +73,14 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var showPhotoPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var reviewSession: ReviewSession?
+    @State private var savedConfirmation: SavedConfirmation?
+    @State private var savedActionAfterDismiss: PendingSavedAction?
+    @State private var savedViewerRequest: DocumentViewerRequest?
+
+    private enum PendingSavedAction {
+        case view([MedicalDocument])
+        case review([MedicalDocument])
+    }
 
     private var isFileImporterPresented: Binding<Bool> {
         Binding(
@@ -168,6 +184,43 @@ struct CaptureAndReviewModifier: ViewModifier {
             .sheet(item: $reviewSession) { session in
                 DocumentReviewSheet(session: session)
             }
+            .sheet(item: $savedConfirmation, onDismiss: {
+                guard let action = savedActionAfterDismiss else { return }
+                savedActionAfterDismiss = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    switch action {
+                    case .view(let docs):
+                        savedViewerRequest = DocumentViewerRequest(docs: docs, initialIndex: 0)
+                    case .review(let docs):
+                        openBatchReview(docs)
+                    }
+                }
+            }) { info in
+                SavedFilesConfirmationSheet(
+                    memberName: info.memberName,
+                    savedDocs: info.docs,
+                    duplicateCount: info.duplicates,
+                    failedCount: info.failures,
+                    onDone: { savedConfirmation = nil },
+                    onViewOriginals: {
+                        savedActionAfterDismiss = .view(info.docs)
+                        savedConfirmation = nil
+                    },
+                    onReview: {
+                        savedActionAfterDismiss = .review(info.docs)
+                        savedConfirmation = nil
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $savedViewerRequest) { req in
+                DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        openBatchReview([target])
+                    }
+                }
+            }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingSheet(
                     isInitial: true,
@@ -227,7 +280,7 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onChange(of: showOnboarding) { _, showing in
                 if !showing {
                     handleIncomingBackupIfNeeded()
-                    consumeAutoReviewIfNeeded()
+                    consumePendingSharedInboxAfterOnboarding()
                 }
             }
             .onChange(of: members.isEmpty, initial: true) { _, isEmpty in
@@ -248,10 +301,12 @@ struct CaptureAndReviewModifier: ViewModifier {
         if pages.count > 1 {
             state.toastMessage = "已扫描 \(pages.count) 张单据，正在本机识别…"
         }
-        // 连拍的每张默认存为独立单据（化验单/处方/发票各自识别类型），整批连续核对后一次归入同一次看病；
-        // 若确为同一份多页报告，可在核对页点「与上一张合并」合成一份 PDF。
+        // 连拍的每张默认存为独立单据（化验单/处方/发票各自识别类型）；原件先落库并立即反馈已保存，
+        // 用户可放心退出，也可再进入核对归档；多页报告可在核对页点「与上一张合并」。
         Task { @MainActor in
             var batch: [MedicalDocument] = []
+            var duplicates = 0
+            var failures = 0
             for (idx, rawPage) in pages.enumerated() {
                 let data = await Task.detached(priority: .userInitiated) {
                     OCRService.normalizePhotoToJPEG(rawPage) ?? rawPage
@@ -260,14 +315,15 @@ struct CaptureAndReviewModifier: ViewModifier {
                     data: data, name: "扫描单据-\(idx + 1).jpg", mime: "image/jpeg",
                     member: member, context: context,
                     onIngested: { batch.append($0) },
+                    onDuplicate: { duplicates += 1 },
                     onReady: { _ in },
-                    onError: { state.toastMessage = $0 }
+                    onError: { _ in failures += 1 }
                 )
             }
-            if !batch.isEmpty {
-                try? await Task.sleep(for: .milliseconds(350))
-                openBatchReview(batch)
-            }
+            presentSavedConfirmation(
+                docs: batch, duplicates: duplicates, failures: failures,
+                memberName: member.displayName
+            )
         }
     }
 
@@ -288,6 +344,8 @@ struct CaptureAndReviewModifier: ViewModifier {
                 state.toastMessage = "已自动拼接 \(stitchResult.mergedScreenshotCount) 张重叠截图为长报告"
             }
             var batch: [MedicalDocument] = []
+            var duplicates = 0
+            var failures = 0
             for (idx, raw) in stitchResult.images.enumerated() {
                 let data = await Task.detached(priority: .userInitiated) {
                     OCRService.normalizePhotoToJPEG(raw) ?? raw
@@ -298,14 +356,15 @@ struct CaptureAndReviewModifier: ViewModifier {
                     data: data, name: name, mime: "image/jpeg",
                     member: member, context: context,
                     onIngested: { batch.append($0) },
+                    onDuplicate: { duplicates += 1 },
                     onReady: { _ in },
-                    onError: { state.toastMessage = $0 }
+                    onError: { _ in failures += 1 }
                 )
             }
-            if !batch.isEmpty {
-                try? await Task.sleep(for: .milliseconds(350))
-                openBatchReview(batch)
-            }
+            presentSavedConfirmation(
+                docs: batch, duplicates: duplicates, failures: failures,
+                memberName: member.displayName
+            )
         }
     }
 
@@ -373,20 +432,62 @@ struct CaptureAndReviewModifier: ViewModifier {
                     state.toastMessage = "有 \(urls.count - loaded.count) 份文件未能读取（可检查是否已下载到本机），其余正在识别"
                 }
                 var batch: [MedicalDocument] = []
+                var duplicates = 0
+                var failures = urls.count - loaded.count
                 for file in loaded {
                     DocumentIngestService.importAndRecognize(
                         data: file.data, name: file.name, mime: file.mime,
                         member: member, context: context,
                         onIngested: { batch.append($0) },
+                        onDuplicate: { duplicates += 1 },
                         onReady: { _ in },
-                        onError: { state.toastMessage = $0 }
+                        onError: { _ in failures += 1 }
                     )
                 }
-                if !batch.isEmpty {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    openBatchReview(batch)
-                }
+                presentSavedConfirmation(
+                    docs: batch, duplicates: duplicates, failures: failures,
+                    memberName: member.displayName
+                )
             }
+        }
+    }
+
+    private func presentSavedConfirmation(
+        docs: [MedicalDocument], duplicates: Int, failures: Int, memberName: String
+    ) {
+        if docs.isEmpty {
+            if duplicates > 0 {
+                state.toastMessage = "\(duplicates) 份相同内容原件已在档案中，未重复保存"
+            } else if failures > 0 {
+                state.toastMessage = "文件未能保存，请检查手机存储空间，或确认文件已下载到本机后重试"
+            }
+            return
+        }
+        let info = SavedConfirmation(
+            memberName: memberName, docs: docs, duplicates: duplicates, failures: failures
+        )
+        // 等待系统相机/相册/文件选择器收起动画完成后再弹出保存确认页，避免真机转场期间被 UIKit 丢弃
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            guard reviewSession == nil, savedViewerRequest == nil, savedConfirmation == nil else { return }
+            savedConfirmation = info
+        }
+    }
+
+    /// 首启选择「这份资料存给谁」后，自动接续导入从微信/相册分享进来的待收文件，无需用户再选一次
+    private func consumePendingSharedInboxAfterOnboarding() {
+        guard !lockService.isLocked, !state.isInMemoryFallback,
+              UIApplication.shared.isProtectedDataAvailable, currentMember != nil else { return }
+        let imported = SharedInboxService.processPendingOnForeground(context: context) { docs in
+            let name = docs.first?.member?.displayName ?? currentMember?.displayName ?? ""
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                presentSavedConfirmation(
+                    docs: docs, duplicates: SharedInboxService.lastDuplicateCount,
+                    failures: SharedInboxService.lastFailureCount, memberName: name
+                )
+            }
+        }
+        if imported == 0 {
+            consumeAutoReviewIfNeeded()
         }
     }
 

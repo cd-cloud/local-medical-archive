@@ -1,29 +1,336 @@
 import SwiftData
 import SwiftUI
 
+/// 统一查找入口：首行明确「正在查谁」，切换成员保留搜索词与筛选；支持多词组合、时间/医院/类型筛选及无关键词浏览。
 struct GlobalSearchView: View {
-    let member: FamilyMember?
-    @Query private var encounters: [Encounter]
-    @Query private var allDocuments: [MedicalDocument]
-    @Query private var observations: [ObservationRecord]
-    @Query private var allExpenses: [ExpenseRecord]
-    @Query private var medications: [MedicationRecord]
-    @Query private var allConditions: [ConditionTag]
     @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
-    @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
-    @State private var query = ""
-    @State private var searchResult = GlobalSearchResult()
-    @State private var isSearching = false
-    @State private var completedQuery = ""
-    @State private var editRefreshToken = 0
+    @State private var activeMemberID: UUID?
+    @State private var query: String
+    @State private var filter = GlobalSearchEngine.DocumentFilter()
+    @State private var viewerRequest: DocumentViewerRequest?
+    @State private var pendingViewerEditDoc: MedicalDocument?
     @State private var reviewDoc: MedicalDocument?
     @State private var editingObs: ObservationRecord?
     @State private var editingExp: ExpenseRecord?
     @State private var editingMed: MedicationRecord?
 
     init(member: FamilyMember?) {
+        _activeMemberID = State(initialValue: member?.id)
+        _query = State(initialValue: "")
+    }
+
+    private var realMembers: [FamilyMember] { allMembers.filter { !$0.isDemo } }
+    private var currentMember: FamilyMember? {
+        allMembers.first { $0.id == activeMemberID } ?? allMembers.first { $0.id == state.selectedMemberID }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            memberScopeBar
+            filterBar
+            GlobalSearchMemberResults(
+                member: currentMember,
+                allMembers: realMembers,
+                query: $query,
+                filter: $filter,
+                onSwitchMember: { selectMember($0) },
+                onOpenDocuments: { docs, idx in
+                    viewerRequest = DocumentViewerRequest(docs: docs, initialIndex: idx)
+                },
+                onEditObservation: { editingObs = $0 },
+                onEditExpense: { editingExp = $0 },
+                onEditMedication: { editingMed = $0 }
+            )
+            .id(currentMember?.id)
+        }
+        .background(AppTheme.bg)
+        .navigationTitle("查找文件")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "找报告、病历、发票（如：3月 市一医院 血常规）"
+        )
+        .sheet(item: $viewerRequest, onDismiss: {
+            if let target = pendingViewerEditDoc {
+                pendingViewerEditDoc = nil
+                reviewDoc = target
+            }
+        }) { req in
+            DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
+                pendingViewerEditDoc = target
+            }
+        }
+        .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
+        .sheet(item: $editingObs) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }
+        .sheet(item: $editingExp) { exp in ExpenseEditSheet(exp: exp) { editingExp = nil } }
+        .sheet(item: $editingMed) { med in
+            if let m = med.member {
+                MedicationEditSheet(member: m, encounter: med.encounter, existing: med) { editingMed = nil }
+            }
+        }
+    }
+
+    private var memberScopeBar: some View {
+        HStack(spacing: 8) {
+            Text("正在查")
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.secondary)
+            Menu {
+                ForEach(realMembers, id: \.id) { m in
+                    Button {
+                        selectMember(m)
+                    } label: {
+                        if m.id == currentMember?.id {
+                            Label(m.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(m.displayName)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "person.crop.circle.fill")
+                    Text(currentMember?.displayName ?? "未选择成员")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                }
+                .foregroundStyle(AppTheme.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(AppTheme.primarySoft, in: Capsule())
+            }
+            .accessibilityIdentifier("search_member_scope")
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private var filterBar: some View {
+        if currentMember != nil {
+            GlobalSearchFilterBar(
+                memberID: currentMember?.id,
+                filter: $filter,
+                hasKeyword: !GlobalSearchEngine.tokenize(query).isEmpty,
+                onClearKeyword: { query = "" }
+            )
+        }
+    }
+
+    private func selectMember(_ m: FamilyMember) {
+        activeMemberID = m.id
+        state.selectedMemberID = m.id
+    }
+}
+
+/// 三个轻量筛选（时间 / 医院 / 类型）+ 无结果时可单独移除的条件胶囊
+private struct GlobalSearchFilterBar: View {
+    let memberID: UUID?
+    @Binding var filter: GlobalSearchEngine.DocumentFilter
+    let hasKeyword: Bool
+    let onClearKeyword: () -> Void
+
+    @Query private var encounters: [Encounter]
+    @Query private var allDocuments: [MedicalDocument]
+
+    init(memberID: UUID?, filter: Binding<GlobalSearchEngine.DocumentFilter>, hasKeyword: Bool, onClearKeyword: @escaping () -> Void) {
+        self.memberID = memberID
+        _filter = filter
+        self.hasKeyword = hasKeyword
+        self.onClearKeyword = onClearKeyword
+        let mid: UUID = memberID.orUnmatchable
+        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
+    }
+
+    private var documents: [MedicalDocument] {
+        ArchiveSummary.memberDocuments(allDocuments, memberID: memberID, memberEncounterIDs: Set(encounters.map(\.id)))
+    }
+
+    @State private var availableHospitals: [String] = []
+    @State private var availableMonths: [String] = []
+
+    private var optionsRevision: Int {
+        var hasher = Hasher()
+        for doc in documents {
+            hasher.combine(doc.id)
+            hasher.combine(doc.hospital)
+            hasher.combine(doc.encounter?.hospital)
+            hasher.combine(doc.documentDate)
+            hasher.combine(doc.createdAt)
+        }
+        return hasher.finalize()
+    }
+
+    private func refreshOptions() {
+        let docs = documents
+        var seen = Set<String>()
+        var hospitals: [String] = []
+        var months = Set<String>()
+        let cal = Calendar.current
+        for doc in docs {
+            if let h = (doc.hospital?.isEmpty == false ? doc.hospital : doc.encounter?.hospital), !seen.contains(h) {
+                seen.insert(h)
+                hospitals.append(h)
+            }
+            let d = doc.documentDate ?? doc.createdAt
+            months.insert(String(format: "%04d-%02d", cal.component(.year, from: d), cal.component(.month, from: d)))
+        }
+        availableHospitals = hospitals.sorted()
+        availableMonths = months.sorted(by: >).prefix(12).map { $0 }
+    }
+
+    private var timeLabel: String {
+        if let ym = filter.yearMonth { return ym }
+        if let days = filter.recentDays { return "近\(days)天" }
+        return "时间"
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if hasKeyword {
+                    removableChip(title: "关键词", active: true, action: onClearKeyword)
+                }
+
+                Menu {
+                    Button { filter.yearMonth = nil; filter.recentDays = nil } label: {
+                        Label("全部时间", systemImage: filter.yearMonth == nil && filter.recentDays == nil ? "checkmark" : "circle")
+                    }
+                    Button { filter.yearMonth = nil; filter.recentDays = 30 } label: {
+                        Label("近30天保存", systemImage: filter.recentDays == 30 ? "checkmark" : "circle")
+                    }
+                    Button { filter.yearMonth = nil; filter.recentDays = 90 } label: {
+                        Label("近90天保存", systemImage: filter.recentDays == 90 ? "checkmark" : "circle")
+                    }
+                    if !availableMonths.isEmpty {
+                        Divider()
+                        ForEach(availableMonths, id: \.self) { ym in
+                            Button { filter.recentDays = nil; filter.yearMonth = ym } label: {
+                                Label(ym, systemImage: filter.yearMonth == ym ? "checkmark" : "calendar")
+                            }
+                        }
+                    }
+                } label: {
+                    filterChipLabel(title: timeLabel, active: filter.yearMonth != nil || filter.recentDays != nil)
+                }
+                .accessibilityIdentifier("search_filter_time")
+
+                Menu {
+                    Button { filter.hospital = nil } label: {
+                        Label("全部医院", systemImage: filter.hospital == nil ? "checkmark" : "circle")
+                    }
+                    ForEach(availableHospitals, id: \.self) { h in
+                        Button { filter.hospital = h } label: {
+                            Label(h, systemImage: filter.hospital == h ? "checkmark" : "circle")
+                        }
+                    }
+                } label: {
+                    filterChipLabel(title: filter.hospital ?? "医院", active: filter.hospital != nil)
+                }
+                .accessibilityIdentifier("search_filter_hospital")
+
+                Menu {
+                    Button { filter.kindRaw = nil } label: {
+                        Label("全部类型", systemImage: filter.kindRaw == nil ? "checkmark" : "circle")
+                    }
+                    ForEach(DocumentKind.allCases.filter { $0 != .other }) { kind in
+                        Button { filter.kindRaw = kind.rawValue } label: {
+                            Label(kind.label, systemImage: filter.kindRaw == kind.rawValue ? "checkmark" : kind.iconName)
+                        }
+                    }
+                } label: {
+                    let label = filter.kindRaw.flatMap(DocumentKind.init(rawValue:))?.label ?? "类型"
+                    filterChipLabel(title: label, active: filter.kindRaw != nil)
+                }
+                .accessibilityIdentifier("search_filter_kind")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+        .onAppear(perform: refreshOptions)
+        .onChange(of: optionsRevision) { _, _ in refreshOptions() }
+    }
+
+    private func filterChipLabel(title: String, active: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(active ? AppTheme.primary : AppTheme.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(active ? AppTheme.primarySoft : AppTheme.surface, in: Capsule())
+        .overlay(Capsule().stroke(active ? AppTheme.primary.opacity(0.35) : AppTheme.line.opacity(0.45)))
+    }
+
+    private func removableChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title).font(.caption.weight(.medium))
+                Image(systemName: "xmark.circle.fill").font(.caption2)
+            }
+            .foregroundStyle(active ? AppTheme.primary : AppTheme.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(AppTheme.primarySoft, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// 按成员隔离的搜索与浏览结果视图：成员切换时仅重建查询作用域，搜索词与筛选条件由父视图保留
+private struct GlobalSearchMemberResults: View {
+    let member: FamilyMember?
+    let allMembers: [FamilyMember]
+    @Binding var query: String
+    @Binding var filter: GlobalSearchEngine.DocumentFilter
+    let onSwitchMember: (FamilyMember) -> Void
+    let onOpenDocuments: ([MedicalDocument], Int) -> Void
+    let onEditObservation: (ObservationRecord) -> Void
+    let onEditExpense: (ExpenseRecord) -> Void
+    let onEditMedication: (MedicationRecord) -> Void
+
+    @Query private var encounters: [Encounter]
+    @Query private var allDocuments: [MedicalDocument]
+    @Query private var observations: [ObservationRecord]
+    @Query private var allExpenses: [ExpenseRecord]
+    @Query private var medications: [MedicationRecord]
+    @Query private var allConditions: [ConditionTag]
+    @State private var searchResult = GlobalSearchResult()
+    @State private var isSearching = false
+    @State private var completedKey = ""
+    @State private var editRefreshToken = 0
+
+    init(
+        member: FamilyMember?,
+        allMembers: [FamilyMember],
+        query: Binding<String>,
+        filter: Binding<GlobalSearchEngine.DocumentFilter>,
+        onSwitchMember: @escaping (FamilyMember) -> Void,
+        onOpenDocuments: @escaping ([MedicalDocument], Int) -> Void,
+        onEditObservation: @escaping (ObservationRecord) -> Void,
+        onEditExpense: @escaping (ExpenseRecord) -> Void,
+        onEditMedication: @escaping (MedicationRecord) -> Void
+    ) {
         self.member = member
+        self.allMembers = allMembers
+        _query = query
+        _filter = filter
+        self.onSwitchMember = onSwitchMember
+        self.onOpenDocuments = onOpenDocuments
+        self.onEditObservation = onEditObservation
+        self.onEditExpense = onEditExpense
+        self.onEditMedication = onEditMedication
         let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
@@ -31,25 +338,20 @@ struct GlobalSearchView: View {
     }
 
     private var documents: [MedicalDocument] {
-        ArchiveSummary.memberDocuments(
-            allDocuments, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
-        )
+        ArchiveSummary.memberDocuments(allDocuments, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id)))
     }
 
     private var expenses: [ExpenseRecord] {
-        ArchiveSummary.memberExpenses(
-            allExpenses, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
-        )
+        ArchiveSummary.memberExpenses(allExpenses, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id)))
     }
 
     private struct SearchTrigger: Hashable {
         let query: String
+        let filter: GlobalSearchEngine.DocumentFilter
         let dataSignature: Int
         let editRefreshToken: Int
     }
 
-    /// 轻量变更指纹：仅哈希 ID 与文本长度（O(N) 整数），后台 OCR 完成或增删记录时自动重搜；
-    /// 同长度文本编辑由返回本页（onAppear）与弹窗关闭（onDismiss）触发刷新，避免敲字时哈希整份 OCR 原文。
     private var dataSignature: Int {
         var hasher = Hasher()
         hasher.combine(encounters.count)
@@ -57,19 +359,28 @@ struct GlobalSearchView: View {
         hasher.combine(medications.count)
         for enc in encounters {
             hasher.combine(enc.persistentModelID)
+            hasher.combine(enc.hospital)
+            hasher.combine(enc.department)
             hasher.combine(enc.diagnosisText?.count ?? 0)
-            hasher.combine(enc.summaryText?.count ?? 0)
         }
         for doc in documents {
             hasher.combine(doc.persistentModelID)
             hasher.combine(doc.title.count)
+            hasher.combine(doc.hospital)
+            hasher.combine(doc.encounter?.hospital)
             hasher.combine(doc.ocrText?.count ?? 0)
-        }
-        for exp in expenses {
-            hasher.combine(exp.persistentModelID)
-            hasher.combine(exp.totalCents)
+            hasher.combine(doc.kindRaw)
+            hasher.combine(doc.documentDate)
         }
         return hasher.finalize()
+    }
+
+    private static func isoDay(_ date: Date?) -> String? { date?.medicalDateString }
+    private static func savedStamp(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: date)
     }
 
     private func makeSnapshot() -> GlobalSearchSnapshot {
@@ -79,228 +390,253 @@ struct GlobalSearchView: View {
                 conditionNamesByEncounter[encID, default: []].append(tag.name)
             }
         }
+        let encByID = Dictionary(encounters.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return GlobalSearchSnapshot(
             encounters: encounters.map {
                 .init(id: $0.id, hospital: $0.hospital, department: $0.department,
                       diagnosisText: $0.diagnosisText, summaryText: $0.summaryText,
-                      conditionNames: (conditionNamesByEncounter[$0.id] ?? []).joined(separator: " "))
+                      conditionNames: (conditionNamesByEncounter[$0.id] ?? []).joined(separator: " "),
+                      encounterDate: Self.isoDay($0.encounterDate))
             },
             documents: documents.map {
-                .init(id: $0.id, title: $0.title, hospital: $0.hospital, ocrText: $0.ocrText)
+                .init(id: $0.id, title: $0.title, hospital: $0.hospital, ocrText: $0.ocrText,
+                      documentDate: Self.isoDay($0.documentDate), createdAt: Self.savedStamp($0.createdAt),
+                      kindRaw: $0.kindRaw, kindLabel: $0.kind?.label ?? "未分类",
+                      encounterDate: Self.isoDay($0.encounter?.encounterDate),
+                      encounterHospital: $0.encounter?.hospital)
             },
             observations: observations.map {
                 .init(id: $0.id, indicatorName: $0.indicator?.canonicalName ?? "",
                       aliasText: ($0.indicator?.aliases ?? []).joined(separator: " "),
-                      valueText: $0.valueText, hospitalOrLab: $0.hospitalOrLab)
+                      valueText: $0.valueText, hospitalOrLab: $0.hospitalOrLab,
+                      observedAt: Self.isoDay($0.observedAt), documentID: $0.document?.id)
             },
             medications: medications.map {
                 .init(id: $0.id, drugName: $0.drugName, dosage: $0.dosage, frequency: $0.frequency, notes: $0.notes)
             },
             expenses: expenses.map {
                 .init(id: $0.id, notes: $0.notes, statusLabel: $0.status.label,
-                      formattedTotal: MoneyParser.formatYuan($0.totalCents), encounterHospital: $0.encounter?.hospital)
+                      formattedTotal: MoneyParser.formatYuan($0.totalCents), encounterHospital: encByID[$0.encounter?.id ?? UUID()]?.hospital)
             },
-            members: allMembers.filter { !$0.isDemo }.map {
+            members: allMembers.map {
                 .init(id: $0.id, displayName: $0.displayName, notes: $0.notes, birthYear: $0.birthYear)
             }
         )
     }
 
     var body: some View {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isBrowseMode = trimmedQuery.isEmpty && filter.isEmpty
         let encByID = Dictionary(encounters.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let docByID = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let obsByID = Dictionary(observations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let medByID = Dictionary(medications.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let expByID = Dictionary(expenses.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let matchedEncounters = searchResult.encounterIDs.compactMap { encByID[$0] }
-            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+        let memberByID = Dictionary(allMembers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+
+        let browseDocs: [MedicalDocument] = isBrowseMode ? documents.sorted { $0.createdAt > $1.createdAt } : []
         let matchedDocs = searchResult.documentIDs.compactMap { docByID[$0] }
             .sorted { ($0.documentDate ?? $0.createdAt) > ($1.documentDate ?? $1.createdAt) }
+        let matchedEncounters = searchResult.encounterIDs.compactMap { encByID[$0] }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
         let matchedObs = searchResult.observationIDs.compactMap { obsByID[$0] }
             .sorted { $0.observedAt > $1.observedAt }
         let matchedMeds = searchResult.medicationIDs.compactMap { medByID[$0] }
             .sorted { ($0.startDate ?? $0.createdAt) > ($1.startDate ?? $1.createdAt) }
         let matchedExps = searchResult.expenseIDs.compactMap { expByID[$0] }
             .sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
-        let memberByID = Dictionary(allMembers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let matchedMembers = searchResult.memberIDs.compactMap { memberByID[$0] }
+        let currentKey = "\(trimmedQuery)|\(filter.yearMonth ?? "")|\(filter.hospital ?? "")|\(filter.kindRaw ?? "")|\(filter.recentDays ?? 0)"
 
         List {
-            if !matchedMembers.isEmpty {
-                Section("家庭成员(\(matchedMembers.count))") {
-                    ForEach(matchedMembers, id: \.id) { m in
-                        Button {
-                            state.selectedMemberID = m.id
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "person.crop.circle.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(AppTheme.primary)
+            if isBrowseMode {
+                if browseDocs.isEmpty {
+                    ContentUnavailableView(
+                        "还没有保存的文件",
+                        systemImage: "doc.text.magnifyingglass",
+                        description: Text("保存后可按医院、月份、类型或正文关键词查找，无需记住文件名")
+                    )
+                    .listRowBackground(Color.clear)
+                } else {
+                    Section("最近保存") {
+                        ForEach(Array(browseDocs.prefix(3).enumerated()), id: \.element.id) { idx, doc in
+                            Button { onOpenDocuments(browseDocs, idx) } label: {
+                                DocumentRowCard(doc: doc)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if browseDocs.count > 3 {
+                        Section("全部文件（\(browseDocs.count)）") {
+                            ForEach(Array(browseDocs.dropFirst(3).enumerated()), id: \.element.id) { offset, doc in
+                                Button { onOpenDocuments(browseDocs, offset + 3) } label: {
+                                    DocumentRowCard(doc: doc)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            } else if isSearching && completedKey != currentKey && searchResult.isEmpty {
+                ProgressView("正在查找…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                    .listRowBackground(Color.clear)
+            } else if searchResult.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("没有找到匹配的文件")
+                            .font(.headline)
+                            .foregroundStyle(AppTheme.ink)
+                        Text("当前只查「\(member?.displayName ?? "未选择成员")」；可移除上方某个条件，或换个写法（如「3月 血常规」）。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    .padding(.vertical, 8)
+                }
+                .listRowBackground(Color.clear)
+            } else {
+                if !matchedDocs.isEmpty {
+                    Section("相关文件（\(matchedDocs.count)）") {
+                        ForEach(Array(matchedDocs.enumerated()), id: \.element.id) { idx, doc in
+                            Button { onOpenDocuments(matchedDocs, idx) } label: {
+                                DocumentRowCard(doc: doc, snippet: searchResult.documentSnippets[doc.id])
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if !matchedMembers.isEmpty {
+                    Section("家庭成员（\(matchedMembers.count)）") {
+                        ForEach(matchedMembers, id: \.id) { m in
+                            Button { onSwitchMember(m) } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "person.crop.circle.fill").foregroundStyle(AppTheme.primary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(m.displayName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
+                                        if let notes = m.notes, !notes.isEmpty {
+                                            Text(notes).font(.caption).foregroundStyle(AppTheme.primary).lineLimit(2)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text(m.id == member?.id ? "当前" : "切换到TA").font(.caption).foregroundStyle(AppTheme.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if !matchedEncounters.isEmpty {
+                    Section("按次就诊（\(matchedEncounters.count)）") {
+                        ForEach(matchedEncounters, id: \.id) { enc in
+                            NavigationLink(destination: EncounterDetailView(encounter: enc)) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.displayName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
-                                    if let notes = m.notes, !notes.isEmpty {
-                                        Text(notes).font(.caption).foregroundStyle(AppTheme.primary).lineLimit(2)
-                                    } else if let y = m.birthYear {
-                                        Text(verbatim: "\(y) 年生").font(.caption).foregroundStyle(.secondary)
+                                    Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
+                                        .font(.subheadline.weight(.medium))
+                                    if let diag = enc.diagnosisText, !diag.isEmpty {
+                                        Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 }
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                             }
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-            }
-            if !matchedEncounters.isEmpty {
-                Section("就诊(\(matchedEncounters.count))") {
-                    ForEach(matchedEncounters, id: \.id) { enc in
-                        NavigationLink(destination: EncounterDetailView(encounter: enc)) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")")
-                                    .font(.subheadline.weight(.medium))
-                                if let diag = enc.diagnosisText, !diag.isEmpty {
-                                    Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if !matchedObs.isEmpty {
+                    Section("指标记录（\(matchedObs.count)）") {
+                        ForEach(matchedObs, id: \.id) { obs in
+                            let flag = ObservationAbnormality.flag(
+                                valueNumeric: obs.valueNumeric, valueText: obs.valueText,
+                                referenceLow: obs.referenceLow, referenceHigh: obs.referenceHigh
+                            )
+                            let tint: Color = flag == "↓" ? .orange : (flag != nil ? AppTheme.abnormal : AppTheme.ink)
+                            HStack {
+                                Button { onEditObservation(obs) } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(obs.indicator?.canonicalName ?? "指标").font(.subheadline).foregroundStyle(AppTheme.ink)
+                                            Text(obs.observedAt.medicalDateString).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")\(flag.map { " \($0)" } ?? "")")
+                                            .font(.subheadline.weight(.semibold)).foregroundStyle(tint)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                if let srcDoc = obs.document {
+                                    Button("看原件") {
+                                        onOpenDocuments([srcDoc], 0)
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.primary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(AppTheme.primarySoft, in: Capsule())
+                                    .buttonStyle(.plain)
                                 }
                             }
                         }
                     }
                 }
-            }
-            if !matchedDocs.isEmpty {
-                Section("单据全文(\(matchedDocs.count))") {
-                    ForEach(matchedDocs, id: \.id) { doc in
-                        Button { reviewDoc = doc } label: {
-                            VStack(alignment: .leading, spacing: 4) {
+                if !matchedMeds.isEmpty {
+                    Section("用药记录（\(matchedMeds.count)）") {
+                        ForEach(matchedMeds, id: \.id) { med in
+                            Button { onEditMedication(med) } label: {
                                 HStack {
-                                    Text(doc.title).font(.subheadline).foregroundStyle(AppTheme.ink).lineLimit(1)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(med.drugName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
+                                        Text([med.dosage, med.frequency].compactMap { $0 }.joined(separator: " · "))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
                                     Spacer()
-                                    Text(doc.documentDate?.medicalDateString ?? "").font(.caption).foregroundStyle(.secondary)
-                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                                }
-                                if let snip = searchResult.documentSnippets[doc.id] {
-                                    Text(snip).font(.caption2).foregroundStyle(AppTheme.primary).lineLimit(2)
+                                    if !med.isActive { Text("已停药").font(.caption2).foregroundStyle(.secondary) }
                                 }
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
-            }
-            if !matchedObs.isEmpty {
-                Section("指标记录(\(matchedObs.count))") {
-                    ForEach(matchedObs, id: \.id) { obs in
-                        let flag = ObservationAbnormality.flag(
-                            valueNumeric: obs.valueNumeric, valueText: obs.valueText,
-                            referenceLow: obs.referenceLow, referenceHigh: obs.referenceHigh
-                        )
-                        let tint: Color = flag == "↓" ? .orange : (flag != nil ? AppTheme.abnormal : AppTheme.ink)
-                        Button { editingObs = obs } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(obs.indicator?.canonicalName ?? "指标").font(.subheadline).foregroundStyle(AppTheme.ink)
-                                    Text(obs.observedAt.medicalDateString).font(.caption).foregroundStyle(.secondary)
+                if !matchedExps.isEmpty {
+                    Section("费用与报销（\(matchedExps.count)）") {
+                        ForEach(matchedExps, id: \.id) { x in
+                            Button { onEditExpense(x) } label: {
+                                HStack {
+                                    Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
+                                    BadgeView(text: x.status.label)
+                                    Spacer()
+                                    Text(MoneyParser.formatYuan(x.totalCents)).font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
                                 }
-                                Spacer()
-                                Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")\(flag.map { " \($0)" } ?? "")")
-                                    .font(.subheadline.weight(.semibold)).foregroundStyle(tint)
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
-            }
-            if !matchedMeds.isEmpty {
-                Section("用药记录(\(matchedMeds.count))") {
-                    ForEach(matchedMeds, id: \.id) { med in
-                        Button { editingMed = med } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(med.drugName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
-                                    Text([med.dosage, med.frequency].compactMap { $0 }.joined(separator: " · "))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if !med.isActive {
-                                    Text("已停药").font(.caption2).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            if !matchedExps.isEmpty {
-                Section("费用与报销(\(matchedExps.count))") {
-                    ForEach(matchedExps, id: \.id) { x in
-                        Button { editingExp = x } label: {
-                            HStack {
-                                Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
-                                BadgeView(text: x.status.label)
-                                Spacer()
-                                Text(MoneyParser.formatYuan(x.totalCents)).font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
-                            }
-                        }
-                    }
-                }
-            }
-            let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedQuery.isEmpty {
-                ContentUnavailableView(
-                    "搜索本机病历",
-                    systemImage: "magnifyingglass",
-                    description: Text("可搜医院、疾病、药名、指标、费用或过敏史")
-                )
-                .listRowBackground(Color.clear)
-            } else if isSearching || completedQuery != trimmedQuery {
-                if searchResult.isEmpty {
-                    ProgressView("正在搜索…")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                        .listRowBackground(Color.clear)
-                }
-            } else if searchResult.isEmpty {
-                ContentUnavailableView.search(text: query)
             }
         }
         .appListBackground()
-        .navigationTitle("统一搜索")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "医院、疾病、药名、指标、过敏史")
-        .task(id: SearchTrigger(query: query, dataSignature: dataSignature, editRefreshToken: editRefreshToken)) {
+        .task(id: SearchTrigger(query: query, filter: filter, dataSignature: dataSignature, editRefreshToken: editRefreshToken)) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
+            if trimmed.isEmpty && filter.isEmpty {
                 searchResult = GlobalSearchResult()
-                completedQuery = ""
+                completedKey = ""
                 isSearching = false
                 return
             }
             isSearching = true
-            // 连续输入时 220ms 防抖，取消上一次未触发的搜索
-            try? await Task.sleep(for: .milliseconds(220))
+            try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
             let snapshot = makeSnapshot()
-            let synonyms = SmartSuggestionService.shared.canonicalHospitals(matching: trimmed)
+            let tokens = GlobalSearchEngine.tokenize(trimmed)
+            let synonyms = tokens.flatMap { SmartSuggestionService.shared.canonicalHospitals(matching: $0) }
+            var activeFilter = filter
+            activeFilter.referenceDate = Date()
             let computed = await Task.detached(priority: .userInitiated) {
-                GlobalSearchEngine.search(snapshot, query: trimmed, hospitalSynonyms: synonyms)
+                GlobalSearchEngine.search(snapshot, query: trimmed, hospitalSynonyms: synonyms, filter: activeFilter)
             }.value
             guard !Task.isCancelled else { return }
             searchResult = computed
-            completedQuery = trimmed
+            completedKey = currentKey
             isSearching = false
         }
-        .onAppear {
-            // 从 NavigationLink 推进的就诊详情编辑返回时刷新搜索结果
-            editRefreshToken += 1
-        }
-        .sheet(item: $reviewDoc, onDismiss: { editRefreshToken += 1 }) { doc in DocumentReviewSheet(doc: doc) }
-        .sheet(item: $editingObs, onDismiss: { editRefreshToken += 1 }) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }
-        .sheet(item: $editingExp, onDismiss: { editRefreshToken += 1 }) { exp in ExpenseEditSheet(exp: exp) { editingExp = nil } }
-        .sheet(item: $editingMed, onDismiss: { editRefreshToken += 1 }) { med in
-            if let m = med.member {
-                MedicationEditSheet(member: m, encounter: med.encounter, existing: med) { editingMed = nil }
-            }
-        }
+        .onAppear { editRefreshToken += 1 }
     }
 }

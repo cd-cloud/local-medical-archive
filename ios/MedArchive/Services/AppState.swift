@@ -6,7 +6,7 @@ enum MoreDestination: Hashable {
 }
 
 enum RecordsDestination: Hashable {
-    case inbox, search, encounter(UUID)
+    case inbox, search, documents, encounter(UUID)
 }
 
 enum RecordsSubTab: String, Hashable {
