@@ -108,15 +108,30 @@ fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeTimelineScreen(vm: MainViewModel, onOpenInbox: () -> Unit, onOpenEncounter: (String) -> Unit, onOpenSearch: () -> Unit, onAdd: () -> Unit) {
+fun HomeTimelineScreen(
+    vm: MainViewModel,
+    recordsSub: Int,
+    onRecordsSubChange: (Int) -> Unit,
+    onOpenInbox: () -> Unit,
+    onOpenAllFiles: () -> Unit,
+    onOpenDoc: (String) -> Unit,
+    onOpenEncounter: (String) -> Unit,
+    onOpenSearch: () -> Unit,
+    onReview: (String) -> Unit,
+    onAdd: () -> Unit
+) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val encounters by vm.encounters.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
     val observations by vm.observations.collectAsStateWithLifecycle()
 
     val memberEncounters = remember(encounters, member) { encounters.filter { it.memberId == member?.id } }
-    val inboxDocs = remember(docs, member) { docs.filter { it.memberId == member?.id && it.encounterId == null } }
+    val memberDocs = remember(docs, member) {
+        docs.filter { it.memberId == member?.id }.sortedByDescending { it.createdAt }
+    }
+    val inboxDocs = remember(memberDocs) { memberDocs.filter { it.encounterId == null } }
     val abnormalByEnc = remember(observations) {
         observations.groupBy { it.encounterId }.mapValues { (_, list) -> list.count {
             ObservationAbnormality.isAbnormal(it.valueNumeric, it.valueText, it.referenceLow, it.referenceHigh)
@@ -130,47 +145,78 @@ fun HomeTimelineScreen(vm: MainViewModel, onOpenInbox: () -> Unit, onOpenEncount
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("就诊档案", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    if (member?.isDemo == true) {
-                        Text("正在浏览虚构演示数据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                MemberSwitcherMenu(vm = vm, current = member)
+                Spacer(Modifier.width(8.dp))
+                if (member?.isDemo == true) {
+                    Text("虚构演示数据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+        item {
+            Surface(
+                onClick = onOpenSearch,
+                shape = MaterialTheme.shapes.large,
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            ) {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Text("搜索报告、病历、发票", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        if (memberDocs.isNotEmpty()) {
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("最近保存", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onOpenAllFiles, contentPadding = PaddingValues(0.dp)) {
+                        Text("全部文件 (${memberDocs.size}) ›", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                IconButton(onClick = onOpenSearch) { Icon(Icons.Default.Search, contentDescription = "搜索病历") }
-                MemberSwitcherMenu(vm = vm, current = member)
+            }
+            items(memberDocs.take(3), key = { "recent_${it.id}" }) { doc ->
+                RecentDocCard(vm = vm, doc = doc, onOpen = { onOpenDoc(doc.id) }, onReview = { onReview(doc.id) })
             }
         }
         if (inboxDocs.isNotEmpty()) {
             item {
-                Card(
-                    onClick = onOpenInbox,
-                    colors = CardDefaults.cardColors(containerColor = Brand.primarySoft),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Inbox, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text("有 ${inboxDocs.size} 张单据待整理", fontWeight = FontWeight.SemiBold)
-                            Text("核对后归入看病记录", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+                TextButton(onClick = onOpenInbox, contentPadding = PaddingValues(0.dp)) {
+                    Icon(Icons.Default.Inbox, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("待整理 ${inboxDocs.size} 份 ›", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
-        if (memberEncounters.isEmpty()) {
+        if (memberEncounters.isEmpty() && memberDocs.isEmpty()) {
             item {
-                Card(Modifier.fillMaxWidth().padding(top = 24.dp)) {
+                Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                     Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("拍下第一张化验单", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(8.dp))
-                        Text("拍照、选图或导入 PDF，也可从微信转发", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("拍照、选图或导入 PDF，保存后随时可慢慢整理", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(16.dp))
                         Button(onClick = onAdd) { Text("拍第一张单据或传报告") }
                     }
                 }
             }
         } else {
+            item {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                    SegmentedButton(selected = recordsSub == 0, onClick = { onRecordsSubChange(0) }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) {
+                        Text("按次就诊")
+                    }
+                    SegmentedButton(selected = recordsSub == 1, onClick = { onRecordsSubChange(1) }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) {
+                        Text("指标趋势")
+                    }
+                }
+            }
+            if (memberEncounters.isEmpty()) {
+                item {
+                    Text("还没有看病记录，可从「待整理」把单据归入看病，或点上方「指标趋势」手动记指标。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             val grouped = memberEncounters.groupBy { enc ->
                 enc.encounterDate?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).year } ?: 0
             }.toSortedMap(compareByDescending { it })
@@ -206,6 +252,57 @@ fun HomeTimelineScreen(vm: MainViewModel, onOpenInbox: () -> Unit, onOpenEncount
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, onOpen: () -> Unit, onReview: () -> Unit) {
+    val kindLabel = com.cdcloud.medarchive.core.model.DocumentKind.fromRaw(doc.documentType)?.label ?: "单据"
+    val dateLabel = doc.documentDate?.let { ArchiveRepository.formatDate(it) } ?: "报告日期待补"
+    val reviewComplete = remember(doc.id, doc.candidatesJson, doc.confirmedIndices, doc.rejectedIndices, doc.isReady) {
+        vm.repo.isReviewComplete(doc)
+    }
+    val needsReview = doc.isReady && !reviewComplete && doc.encounterId == null
+    Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    listOfNotNull(kindLabel, doc.hospital?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                Text(
+                    dateLabel + (if (!doc.isReady) " · 已存原件，识别未完成也可查看" else ""),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (needsReview) {
+                TextButton(onClick = onReview) { Text("核对") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AllFilesScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit) {
+    val member by vm.currentMember.collectAsStateWithLifecycle()
+    val docs by vm.documents.collectAsStateWithLifecycle()
+    val memberDocs = remember(docs, member) {
+        docs.filter { it.memberId == member?.id }.sortedByDescending { it.createdAt }
+    }
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("全部文件（${memberDocs.size}）") },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } }
+        )
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (memberDocs.isEmpty()) {
+                item { Text("还没有保存文件", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+            items(memberDocs, key = { it.id }) { doc ->
+                RecentDocCard(vm = vm, doc = doc, onOpen = { onOpenDoc(doc.id) }, onReview = { vm.enqueueReview(listOf(doc.id)) })
             }
         }
     }

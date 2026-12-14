@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -174,33 +175,44 @@ fun DocumentKindBadge(doc: DocumentEntity, onPick: (DocumentKind) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InboxScreen(vm: MainViewModel, onBack: () -> Unit) {
+fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
     val encounters by vm.encounters.collectAsStateWithLifecycle()
-    val inbox = docs.filter { it.memberId == member?.id && it.encounterId == null }
+    val inbox = docs.filter { it.memberId == member?.id && it.encounterId == null }.sortedByDescending { it.createdAt }
     var organizing by remember { mutableStateOf<DocumentEntity?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("待整理单据") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } })
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Text("原件都已安全保存。「核对」用于确认指标，「归入看病」只决定按哪次看病分组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (inbox.isEmpty()) {
-                item { Text("所有单据都已整理完", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item { Text("所有单据都已归入看病记录", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             items(inbox, key = { it.id }) { doc ->
-                Card(Modifier.fillMaxWidth()) {
+                val reviewed = remember(doc.id, doc.candidatesJson, doc.confirmedIndices, doc.rejectedIndices, doc.isReady) {
+                    vm.repo.isReviewComplete(doc)
+                }
+                Card(onClick = { onOpenDoc(doc.id) }, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(doc.title, fontWeight = FontWeight.SemiBold)
                         Text(
-                            doc.recognitionError ?: (if (doc.isReady) "待核对" else "识别中…"),
+                            "原件已保存 · " + when {
+                                !doc.isReady && doc.recognitionError == null -> "正在识别文字…"
+                                !doc.isReady -> "未识别出文字（可直接查看原件）"
+                                reviewed -> "指标已核对，待归入看病"
+                                else -> "待核对指标"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (doc.isReady) Color(0xFF2E7D32.toInt()) else Color(0xFFE65100.toInt())
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             DocumentKindBadge(doc = doc, onPick = { vm.setDocumentKind(doc.id, it) })
                             Spacer(Modifier.weight(1f))
-                            Button(onClick = { vm.enqueueReview(listOf(doc.id)) }) { Text("去核对") }
-                            OutlinedButton(onClick = { organizing = doc }) { Text("归档") }
+                            TextButton(onClick = { vm.enqueueReview(listOf(doc.id)) }) { Text("核对") }
+                            TextButton(onClick = { organizing = doc }) { Text("归入看病") }
                         }
                     }
                 }
@@ -216,15 +228,24 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit) {
                 LazyColumn {
                     item {
                         TextButton(onClick = {
+                            val d = doc
                             organizing = null
-                            vm.enqueueReview(listOf(doc.id))
-                        }) { Text("+ 核对并记为一次新看病") }
+                            vm.viewModelScope.launch {
+                                val mid = member?.id ?: return@launch
+                                runCatching {
+                                    vm.repo.organizeDocuments(listOf(d.id), mid, d.documentDate, d.hospital, null, null)
+                                    vm.toast("已记为一次新看病")
+                                }.onFailure { vm.toast("操作失败：${it.message}") }
+                            }
+                        }) { Text("+ 记为一次新看病") }
                     }
                     items(memberEncounters, key = { it.id }) { enc ->
                         TextButton(onClick = {
                             vm.viewModelScope.launch {
-                                vm.repo.organizeDocuments(listOf(doc.id), enc.memberId, enc.encounterDate, enc.hospital, null, enc.id)
-                                vm.toast("已并入看病记录")
+                                runCatching {
+                                    vm.repo.organizeDocuments(listOf(doc.id), enc.memberId, enc.encounterDate, enc.hospital, null, enc.id)
+                                    vm.toast("已并入看病记录")
+                                }.onFailure { vm.toast("操作失败：${it.message}") }
                             }
                             organizing = null
                         }) {
@@ -243,49 +264,121 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit) {
 fun DocumentViewerScreen(vm: MainViewModel, docId: String?, onBack: () -> Unit) {
     val docs by vm.documents.collectAsStateWithLifecycle()
     val doc = docs.firstOrNull { it.id == docId }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text(doc?.title ?: "查看原件", maxLines = 1) },
+            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
+            actions = {
+                if (doc != null) {
+                    IconButton(onClick = {
+                        scope.launch {
+                            val ok = shareOriginal(context, vm.repo, doc)
+                            if (!ok) vm.toast("暂时无法分享该原件")
+                        }
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = "分享原件")
+                    }
+                }
+            }
+        )
+        DocumentViewerBody(vm = vm, doc = doc, docsLoaded = vm.documentsLoaded.collectAsStateWithLifecycle().value, onBack = onBack, modifier = Modifier.fillMaxWidth().weight(1f))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DocumentViewerDialog(vm: MainViewModel, docId: String, onClose: () -> Unit) {
+    val docs by vm.documents.collectAsStateWithLifecycle()
+    val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
+    val doc = docs.firstOrNull { it.id == docId }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = if (lockEnabled) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit
+        )
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                TopAppBar(
+                    title = { Text(doc?.title ?: "查看原件", maxLines = 1) },
+                    navigationIcon = { TextButton(onClick = onClose) { Text("返回核对") } },
+                    actions = {
+                        if (doc != null) {
+                            IconButton(onClick = {
+                                scope.launch {
+                                    val ok = shareOriginal(context, vm.repo, doc)
+                                    if (!ok) vm.toast("暂时无法分享该原件")
+                                }
+                            }) {
+                                Icon(Icons.Default.Share, contentDescription = "分享原件")
+                            }
+                        }
+                    }
+                )
+                DocumentViewerBody(vm = vm, doc = doc, docsLoaded = true, onBack = onClose, modifier = Modifier.fillMaxWidth().weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DocumentViewerBody(vm: MainViewModel, doc: DocumentEntity?, docsLoaded: Boolean, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    val docId = doc?.id
     var bitmap by remember(docId) { mutableStateOf<Bitmap?>(null) }
-    var pageCount by remember(docId) { mutableStateOf(0) }
-    var pageIdx by remember(docId) { mutableStateOf(0) }
-    var pdfFile by remember(docId) { mutableStateOf<File?>(null) }
+    var pageCount by remember(docId) { mutableIntStateOf(0) }
+    var pageIdx by remember(docId) { mutableIntStateOf(0) }
+    var loadFailed by remember(docId) { mutableStateOf(false) }
+    var reloadTick by remember(docId) { mutableIntStateOf(0) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(docId, pageIdx) {
+    LaunchedEffect(docId, pageIdx, reloadTick) {
         val d = doc ?: return@LaunchedEffect
-        val file = vm.repo.originalFile(d)
-        if (!file.exists()) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            if (d.mimeType == "application/pdf") {
-                pdfFile = file
-                runCatching {
+        loadFailed = false
+        val rendered = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = vm.repo.originalFile(d)
+                if (!file.exists()) return@runCatching null
+                if (d.mimeType == "application/pdf") {
                     ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                         PdfRenderer(pfd).use { r ->
-                            pageCount = r.pageCount
-                            r.openPage(pageIdx.coerceIn(0, (r.pageCount - 1).coerceAtLeast(0))).use { page ->
-                                val bmp = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                            val count = r.pageCount
+                            if (count <= 0) return@runCatching null
+                            r.openPage(pageIdx.coerceIn(0, count - 1)).use { page ->
+                                val bmp = Bitmap.createBitmap((page.width * 2).coerceAtLeast(1), (page.height * 2).coerceAtLeast(1), Bitmap.Config.ARGB_8888)
                                 bmp.eraseColor(android.graphics.Color.WHITE)
                                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bitmap = bmp
+                                count to bmp
                             }
                         }
                     }
+                } else {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2200) sample *= 2
+                    val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+                        ?: return@runCatching null
+                    1 to bmp
                 }
-            } else {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 2200) sample *= 2
-                bitmap = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-            }
+            }.getOrNull()
+        }
+        if (rendered != null) {
+            pageCount = rendered.first
+            bitmap = rendered.second
+            scale = 1f; offsetX = 0f; offsetY = 0f
+        } else {
+            loadFailed = true
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text(doc?.title ?: "查看原件") },
-            navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } }
-        )
+    Column(modifier) {
         Box(
             modifier = Modifier.fillMaxWidth().weight(1f).pointerInput(Unit) {
                 detectTransformGestures { _, pan, zoom, _ ->
@@ -296,18 +389,26 @@ fun DocumentViewerScreen(vm: MainViewModel, docId: String?, onBack: () -> Unit) 
             },
             contentAlignment = Alignment.Center
         ) {
-            bitmap?.let { bmp ->
-                Image(
-                    bitmap = bmp.asImageBitmap(), contentDescription = null,
+            when {
+                bitmap != null -> Image(
+                    bitmap = bitmap!!.asImageBitmap(), contentDescription = "单据原件",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize().graphicsLayer(
                         scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY
                     )
                 )
-            } ?: CircularProgressIndicator()
+                loadFailed || (doc == null && docsLoaded) -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(if (doc == null) "未找到该单据记录" else "原件暂时无法打开", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (doc != null) OutlinedButton(onClick = { reloadTick++ }) { Text("重试") }
+                        Button(onClick = onBack) { Text("返回") }
+                    }
+                }
+                else -> CircularProgressIndicator()
+            }
         }
         if (pageCount > 1) {
-            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(12.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { if (pageIdx > 0) pageIdx-- }, enabled = pageIdx > 0) { Text("上一页") }
                 Text("${pageIdx + 1} / $pageCount 页")
                 TextButton(onClick = { if (pageIdx < pageCount - 1) pageIdx++ }, enabled = pageIdx < pageCount - 1) { Text("下一页") }
@@ -315,6 +416,28 @@ fun DocumentViewerScreen(vm: MainViewModel, docId: String?, onBack: () -> Unit) 
         }
     }
 }
+
+private suspend fun shareOriginal(context: android.content.Context, repo: ArchiveRepository, doc: DocumentEntity): Boolean =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val src = repo.originalFile(doc)
+            if (!src.exists()) return@runCatching false
+            val exportDir = File(context.cacheDir, "share_exports").apply { mkdirs() }
+            val safeName = doc.originalFilename.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "单据原件" }
+            val dest = File(exportDir, "${System.currentTimeMillis()}_$safeName")
+            src.copyTo(dest, overwrite = true)
+            exportDir.listFiles()?.filter { it.name != dest.name && System.currentTimeMillis() - it.lastModified() > 3600_000 }?.forEach { it.delete() }
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dest)
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = doc.mimeType
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newRawUri(safeName, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(android.content.Intent.createChooser(intent, "分享原件").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    }
 
 @Composable
 fun ManualVisitDialog(onDismiss: () -> Unit, onSave: (Long?, String, String, String, String, String) -> Unit) {

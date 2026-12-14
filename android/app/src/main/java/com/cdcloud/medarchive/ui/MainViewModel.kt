@@ -32,8 +32,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val toastMessage = MutableStateFlow<String?>(null)
     val reviewDocIds = MutableStateFlow<List<String>>(emptyList())
     val seedReady = MutableStateFlow(false)
+    val documentsLoaded = MutableStateFlow(false)
     val pendingShareNeedsMember = MutableStateFlow(false)
     private var drainedPendingShare = false
+
+    // 搜索页状态放在 ViewModel：从原件/就诊返回时保留关键词、筛选与列表位置
+    val searchQuery = MutableStateFlow("")
+    val searchYear = MutableStateFlow<Int?>(null)
+    val searchHospital = MutableStateFlow<String?>(null)
+    val searchKindRaw = MutableStateFlow<String?>(null)
+    val searchUnrecognizedOnly = MutableStateFlow(false)
+    var searchScrollIndex = 0
+    var searchScrollOffset = 0
+    var lastSearchMemberId: String? = null
+
+    data class ImportBatchReport(
+        val memberName: String,
+        val summaryText: String,
+        val addedIds: List<String>,
+        val existing: List<Pair<String, String>>,
+        val failed: List<String>
+    )
+    val lastImportReport = MutableStateFlow<ImportBatchReport?>(null)
 
     val currentMember: StateFlow<MemberEntity?> = combine(members, selectedMemberId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
@@ -43,6 +63,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repo.ensureSeedIndicators() }
             seedReady.value = true
+        }
+        viewModelScope.launch {
+            repo.documents.first()
+            documentsLoaded.value = true
         }
         viewModelScope.launch {
             members.collect { list ->
@@ -111,14 +135,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             val ids = ArrayList<String>()
             for (p in prepared) {
-                val saved = runCatching { repo.ingestBytes(p.bytes, p.name, p.mime, memberId) }
-                if (saved.isSuccess) {
+                val saved = runCatching { repo.ingestBytesDetailed(p.bytes, p.name, p.mime, memberId) }
+                saved.onSuccess { outcome ->
                     p.sourcePaths.forEach { File(it).delete() }
-                    saved.getOrNull()?.let { doc ->
-                        ids.add(doc.id)
-                        application.recognizeDocumentInBackground(doc.id, p.bytes, p.mime)
+                    if (outcome is ArchiveRepository.IngestOutcome.Added) {
+                        ids.add(outcome.doc.id)
+                        application.recognizeDocumentInBackground(outcome.doc.id, p.bytes, p.mime)
                     }
-                } else {
+                }.onFailure {
                     failedCount += p.sourcePaths.size.coerceAtLeast(1)
                 }
             }
@@ -195,51 +219,85 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun ingestPreparedFiles(prepared: List<DocumentPipeline.PreparedFile>, memberId: String, memberName: String, failedNames: MutableList<String>, stitchedSources: Int = 0, stitchedOutputs: Int = 0): List<String> {
+        val addedIds = ArrayList<String>()
+        val existing = ArrayList<Pair<String, String>>()
+        for (f in prepared) {
+            runCatching { repo.ingestBytesDetailed(f.bytes, f.name, f.mime, memberId) }
+                .onSuccess { outcome ->
+                    when (outcome) {
+                        is ArchiveRepository.IngestOutcome.Added -> {
+                            addedIds.add(outcome.doc.id)
+                            application.recognizeDocumentInBackground(outcome.doc.id, f.bytes, f.mime)
+                        }
+                        is ArchiveRepository.IngestOutcome.Existing -> existing.add(outcome.doc.id to f.name)
+                    }
+                }
+                .onFailure { failedNames.add(it.message ?: f.name) }
+        }
+        val summary = com.cdcloud.medarchive.core.flow.ProductFlowHelpers.formatImportSummary(
+            memberName, addedIds.size, existing.size, failedNames.size, stitchedSources, stitchedOutputs
+        )
+        toast(summary)
+        if (existing.isNotEmpty() || failedNames.isNotEmpty()) {
+            // 有重复/失败件时先展示明细，不在背后叠加全屏核对页，由用户选择「打开已有原件 / 去核对新增 / 完成」
+            lastImportReport.value = ImportBatchReport(memberName, summary, addedIds.toList(), existing, failedNames.toList())
+        } else if (addedIds.isNotEmpty()) {
+            enqueueReview(addedIds)
+        }
+        return addedIds
+    }
+
     fun importUris(uris: List<Uri>) {
-        val memberId = currentMember.value?.id ?: return
+        val member = currentMember.value ?: return
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            toast("正在读取单据…")
+            val failedNames = ArrayList<String>()
             val prepared = withContext(Dispatchers.IO) {
                 val raw = uris.mapNotNull { uri ->
-                    DocumentPipeline.readUriDownsampled(getApplication(), uri, getApplication<Application>().contentResolver.getType(uri))
+                    val pf = runCatching {
+                        DocumentPipeline.readUriDownsampled(getApplication(), uri, getApplication<Application>().contentResolver.getType(uri))
+                    }.getOrNull()
+                    if (pf == null) failedNames.add("1 份文件（无法读取或格式不支持）")
+                    pf
                 }
                 DocumentPipeline.stitchConsecutiveImages(raw)
             }
-            val ids = ArrayList<String>()
-            val stitched = prepared.sumOf { it.mergedCount }
-            for (f in prepared) {
-                val doc = repo.ingestBytes(f.bytes, f.name, f.mime, memberId) ?: continue
-                ids.add(doc.id)
-                application.recognizeDocumentInBackground(doc.id, f.bytes, f.mime)
-            }
-            if (ids.isNotEmpty()) {
-                if (stitched > 0) toast("已自动拼接 $stitched 张重叠截图为长报告")
-                enqueueReview(ids)
-            } else {
-                toast("原件已存在或无法读取")
-            }
+            val stitchedSources = prepared.filter { it.mergedCount > 0 }.sumOf { it.mergedCount }
+            val stitchedOutputs = prepared.count { it.mergedCount > 0 }
+            ingestPreparedFiles(prepared, member.id, member.displayName, failedNames, stitchedSources, stitchedOutputs)
         }
     }
 
     fun importScannedPages(paths: List<String>) {
-        val memberId = currentMember.value?.id ?: return
+        val member = currentMember.value ?: return
         if (paths.isEmpty()) return
         viewModelScope.launch {
-            val ids = ArrayList<String>()
-            for ((idx, path) in paths.withIndex()) {
-                val file = File(path)
-                if (!file.exists()) continue
-                val bytes = withContext(Dispatchers.IO) {
-                    val bmp = DocumentPipeline.decodeDownsampled(file.readBytes(), 2800) ?: return@withContext null
-                    DocumentPipeline.toJpeg(bmp, 86)
-                } ?: continue
-                file.delete()
-                val doc = repo.ingestBytes(bytes, "扫描单据-${idx + 1}.jpg", "image/jpeg", memberId) ?: continue
-                ids.add(doc.id)
-                application.recognizeDocumentInBackground(doc.id, bytes, "image/jpeg")
+            val failedNames = ArrayList<String>()
+            val prepared = withContext(Dispatchers.IO) {
+                paths.mapIndexedNotNull { idx, path ->
+                    val file = File(path)
+                    val pf = runCatching {
+                        val bmp = DocumentPipeline.decodeDownsampled(file.readBytes(), 2800) ?: return@runCatching null
+                        DocumentPipeline.PreparedFile(DocumentPipeline.toJpeg(bmp, 86), "扫描单据-${idx + 1}.jpg", "image/jpeg")
+                    }.getOrNull()
+                    if (pf == null) failedNames.add("第 ${idx + 1} 张扫描件")
+                    pf
+                }
             }
-            if (ids.isNotEmpty()) enqueueReview(ids)
+            ingestPreparedFiles(prepared, member.id, member.displayName, failedNames)
+        }
+    }
+
+    fun retryRecognition(docId: String) {
+        val doc = documents.value.firstOrNull { it.id == docId } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bytes = repo.originalFile(doc).readBytes()
+                repo.markRecognitionPending(docId)
+                application.recognizeDocumentInBackground(docId, bytes, doc.mimeType)
+                toast("已重新提交识别，原件已保留")
+            }.onFailure { toast("无法读取原件：${it.message}") }
         }
     }
 

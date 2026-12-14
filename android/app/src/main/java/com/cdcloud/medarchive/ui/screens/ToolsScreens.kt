@@ -29,7 +29,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 @Composable
-fun OnboardingScreen(onCreate: (String) -> Unit, onDemo: () -> Unit) {
+fun OnboardingScreen(onCreate: (String) -> Unit, onDemo: () -> Unit, onRestoreBackup: () -> Unit = {}) {
     var name by remember { mutableStateOf("") }
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -58,6 +58,10 @@ fun OnboardingScreen(onCreate: (String) -> Unit, onDemo: () -> Unit) {
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = MaterialTheme.shapes.large
         ) { Text("开始建立我的档案") }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = onRestoreBackup, modifier = Modifier.fillMaxWidth().height(46.dp)) {
+            Text("从备份恢复旧档案")
+        }
         TextButton(onClick = onDemo) { Text("先看看演示效果") }
         Spacer(Modifier.height(12.dp))
         Text("100% 开源 · 零数据收集 · 默认仅存本机", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

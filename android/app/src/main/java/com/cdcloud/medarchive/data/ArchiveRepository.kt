@@ -173,20 +173,41 @@ class ArchiveRepository(private val context: Context) {
 
     private suspend fun membersSnapshot() = db.memberDao().all()
 
-    suspend fun ingestBytes(data: ByteArray, fileName: String, mime: String, memberId: String): DocumentEntity? =
+    sealed interface IngestOutcome {
+        data class Added(val doc: DocumentEntity) : IngestOutcome
+        data class Existing(val doc: DocumentEntity) : IngestOutcome
+    }
+
+    suspend fun ingestBytesDetailed(data: ByteArray, fileName: String, mime: String, memberId: String): IngestOutcome =
         withContext(Dispatchers.IO) {
             val sha = BackupArchiveCodec.sha256Hex(data)
-            db.documentDao().bySha(sha)?.let { return@withContext null }
+            db.documentDao().bySha(sha)?.let { existing ->
+                if (existing.memberId != null && existing.memberId != memberId) {
+                    throw IllegalStateException("「$fileName」已保存在另一位家人的档案中")
+                }
+                return@withContext IngestOutcome.Existing(existing)
+            }
             val stored = "${UUID.randomUUID()}.${if (mime == "application/pdf") "pdf" else "jpg"}"
             File(docsDir, stored).writeBytes(data)
-            val dateStr = todayIso()
+            // 报告日期尚未识别前先留空，避免把「导入当天」误当成报告日期；识别或核对后再补
             val doc = DocumentEntity(
-                memberId = memberId, title = dateStr, documentDate = parseIsoMillis(dateStr),
+                memberId = memberId, title = "新保存的单据", documentDate = null,
                 storedFileName = stored, originalFilename = fileName, mimeType = mime, sha256 = sha
             )
             db.documentDao().insert(doc)
-            doc
+            IngestOutcome.Added(doc)
         }
+
+    suspend fun ingestBytes(data: ByteArray, fileName: String, mime: String, memberId: String): DocumentEntity? =
+        when (val outcome = ingestBytesDetailed(data, fileName, mime, memberId)) {
+            is IngestOutcome.Added -> outcome.doc
+            is IngestOutcome.Existing -> null
+        }
+
+    suspend fun markRecognitionPending(docId: String) = withContext(Dispatchers.IO) {
+        val doc = db.documentDao().byId(docId) ?: return@withContext
+        db.documentDao().update(doc.copy(isReady = false, recognitionError = null))
+    }
 
     suspend fun saveRecognition(docId: String, text: String?, engine: String, error: String?) = withContext(Dispatchers.IO) {
         val doc = db.documentDao().byId(docId) ?: return@withContext
@@ -198,7 +219,7 @@ class ArchiveRepository(private val context: Context) {
             val kind = DocumentKind.fromRaw(typeCand?.documentType)
             val dateMillis = dateCand?.dateString?.let { parseIsoMillis(it) } ?: doc.documentDate
             val hospital = hospCand?.hospital ?: doc.hospital
-            val dateLabel = dateCand?.dateString ?: (doc.documentDate?.let { formatDate(it) } ?: todayIso())
+            val dateLabel = dateCand?.dateString ?: doc.documentDate?.let { formatDate(it) } ?: "日期待补"
             db.documentDao().update(
                 doc.copy(
                     ocrText = text, ocrEngine = engine, isReady = true, recognitionError = null,
@@ -206,7 +227,7 @@ class ArchiveRepository(private val context: Context) {
                     documentType = doc.documentType ?: kind?.raw,
                     documentDate = dateMillis,
                     hospital = hospital,
-                    title = listOfNotNull(dateLabel, kind?.label).joinToString(" · ")
+                    title = listOf(dateLabel, kind?.label ?: "单据").joinToString(" · ")
                 )
             )
         } else {
@@ -226,7 +247,14 @@ class ArchiveRepository(private val context: Context) {
 
     suspend fun saveDrafts(docId: String, updatedCandidates: List<ParsedCandidate>) = withContext(Dispatchers.IO) {
         val doc = db.documentDao().byId(docId) ?: return@withContext
+        // 识别尚未完成时绝不用空草稿覆盖库中内容，避免与后台 OCR 完成写入产生竞态
+        if (!doc.isReady && updatedCandidates.isEmpty()) return@withContext
         db.documentDao().update(doc.copy(candidatesJson = encodeCandidates(updatedCandidates)))
+    }
+
+    fun isReviewComplete(doc: DocumentEntity): Boolean {
+        if (!doc.isReady) return false
+        return CandidateListCodec.isReviewComplete(decodeCandidates(doc).size, doc.confirmedIndices, doc.rejectedIndices)
     }
 
     /**
@@ -406,7 +434,7 @@ class ArchiveRepository(private val context: Context) {
             existing
         } else {
             EncounterEntity(
-                memberId = memberId, encounterDate = dateMillis ?: System.currentTimeMillis(),
+                memberId = memberId, encounterDate = dateMillis,
                 hospital = hospital?.ifBlank { null }, diagnosisText = diagnosis?.ifBlank { null },
                 encounterType = encounterType, sourceType = "scan"
             ).also { db.encounterDao().upsert(it) }

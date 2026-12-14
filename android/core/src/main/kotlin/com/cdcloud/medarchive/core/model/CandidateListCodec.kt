@@ -41,4 +41,11 @@ object CandidateListCodec {
     }
 
     fun encode(list: List<ParsedCandidate>): String = json.encodeToString(list)
+
+    /** 仅当全部候选都已确认或忽略时才算核对完成；只处理了一部分时仍应保留「核对」入口 */
+    fun isReviewComplete(candidateCount: Int, confirmed: List<Int>, rejected: List<Int>): Boolean {
+        if (candidateCount <= 0) return true
+        val handled = (confirmed.toSet() + rejected.toSet()).count { it in 0 until candidateCount }
+        return handled >= candidateCount
+    }
 }
