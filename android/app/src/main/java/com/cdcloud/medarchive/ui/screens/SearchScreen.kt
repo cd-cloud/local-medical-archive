@@ -226,6 +226,9 @@ fun GlobalSearchScreen(
                 }
                 items(mDocs, key = { it.id }) { hit ->
                     val entity = docById[hit.id]
+                    val bySavedDate = hasKeyword && DocumentSearchEngine.matchedBySavedDateOnly(hit, query)
+                    val showSaveTime = DocumentSearchEngine.hasSimilarSibling(hit, searchable)
+                    val discriminator = DocumentSearchEngine.distinguishingLabel(hit)
                     Card(onClick = { onOpenDoc(hit.id) }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
@@ -235,17 +238,21 @@ fun GlobalSearchScreen(
                                 ).joinToString(" · "),
                                 fontWeight = FontWeight.SemiBold
                             )
+                            val dateLine = when {
+                                bySavedDate -> "报告日期待补 · 按保存日期 ${ArchiveRepository.formatDate(hit.createdAtEpochMillis)} 匹配"
+                                else -> hit.documentDateEpochMillis?.let { ArchiveRepository.formatDate(it) } ?: "报告日期待补"
+                            }
                             Text(
                                 listOfNotNull(
-                                    hit.documentDateEpochMillis?.let { ArchiveRepository.formatDate(it) } ?: "报告日期待补",
-                                    if (entity?.isReady != true) "未识别文字也可直接看原件" else null
+                                    dateLine,
+                                    if (showSaveTime) "存于 " + java.time.Instant.ofEpochMilli(hit.createdAtEpochMillis).atZone(ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) else null,
+                                    if (entity?.isReady != true) "未识别文字也可看原件" else null
                                 ).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (hasKeyword) {
-                                DocumentSearchEngine.snippet(hit, query)?.let { snip ->
-                                    Text(snip, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                            val snip = if (hasKeyword) DocumentSearchEngine.snippet(hit, query) else discriminator
+                            snip?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                             }
                         }
                     }

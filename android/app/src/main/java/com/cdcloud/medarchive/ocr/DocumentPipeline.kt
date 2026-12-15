@@ -115,7 +115,7 @@ object DocumentPipeline {
         return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
     }
 
-    private fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
+    fun queryDisplayName(context: Context, uri: Uri): String? = runCatching {
         context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }

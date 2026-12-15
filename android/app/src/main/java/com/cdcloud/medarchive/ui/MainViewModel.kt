@@ -33,8 +33,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val reviewDocIds = MutableStateFlow<List<String>>(emptyList())
     val seedReady = MutableStateFlow(false)
     val documentsLoaded = MutableStateFlow(false)
-    val pendingShareNeedsMember = MutableStateFlow(false)
-    private var drainedPendingShare = false
 
     // 搜索页状态放在 ViewModel：从原件/就诊返回时保留关键词、筛选与列表位置
     val searchQuery = MutableStateFlow("")
@@ -46,14 +44,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var searchScrollOffset = 0
     var lastSearchMemberId: String? = null
 
-    data class ImportBatchReport(
-        val memberName: String,
-        val summaryText: String,
-        val addedIds: List<String>,
-        val existing: List<Pair<String, String>>,
-        val failed: List<String>
-    )
-    val lastImportReport = MutableStateFlow<ImportBatchReport?>(null)
+    // 入库结果（应用内导入 / 外部分享共用）：全成功时轻提示，有重复/冲突/失败时展开明细
+    val lastIngestResult: StateFlow<IngestBatchResult?> = application.lastIngestResult
+    fun dismissIngestResult() { application.lastIngestResult.value = null }
+
+    data class PendingShareBatch(val id: String, val dir: File, val fileCount: Int, val createdAtMillis: Long)
+    val pendingShareBatches = MutableStateFlow<List<PendingShareBatch>>(emptyList())
+    val promptShareBatchId = MutableStateFlow<String?>(null)
+    private val importingBatchIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     val currentMember: StateFlow<MemberEntity?> = combine(members, selectedMemberId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
@@ -73,32 +71,99 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (list.isNotEmpty() && list.none { it.id == selectedMemberId.value }) {
                     selectMember(list.first().id)
                 }
-                if (!drainedPendingShare && hasPendingShareFiles()) {
-                    val realMembers = list.filter { !it.isDemo }
-                    val target = realMembers.firstOrNull { it.id == selectedMemberId.value } ?: realMembers.singleOrNull()
-                    when {
-                        target != null -> {
-                            drainedPendingShare = true
-                            pendingShareNeedsMember.value = false
-                            drainPendingShareInto(target.id)
-                        }
-                        realMembers.size > 1 -> pendingShareNeedsMember.value = true
-                    }
-                }
+                refreshPendingShares()
             }
         }
         resumePendingRecognition()
     }
 
-    fun hasPendingShareFiles(): Boolean = pendingShareDir(getApplication()).listFiles()?.isNotEmpty() == true
+    /** 扫描私有暂存区中的待分配分享批次：在启动、回到前台、解锁及收到新分享时调用 */
+    fun refreshPendingShares(promptNewest: Boolean = false) {
+        val root = pendingShareDir(getApplication())
+        val batches = ArrayList<PendingShareBatch>()
+        root.listFiles()?.forEach { entry ->
+            if (entry.isDirectory) {
+                val files = entry.listFiles()?.filter { it.isFile }.orEmpty()
+                if (files.isNotEmpty()) {
+                    val ts = entry.name.substringBefore('_').toLongOrNull() ?: entry.lastModified()
+                    batches.add(PendingShareBatch(entry.name, entry, files.size, ts))
+                } else {
+                    entry.deleteRecursively()
+                }
+            }
+        }
+        // 兼容旧版本直接散落在 pending_share 根目录的暂存文件
+        val loose = root.listFiles()?.filter { it.isFile }.orEmpty()
+        if (loose.isNotEmpty()) {
+            val legacyDir = File(root, "legacy").apply { mkdirs() }
+            loose.forEach { it.renameTo(File(legacyDir, it.name)) }
+            val moved = legacyDir.listFiles()?.filter { it.isFile }.orEmpty()
+            if (moved.isNotEmpty()) batches.add(PendingShareBatch("legacy", legacyDir, moved.size, moved.minOf { it.lastModified() }))
+        }
+        batches.sortBy { it.createdAtMillis }
+        pendingShareBatches.value = batches
+        if (batches.isEmpty()) {
+            promptShareBatchId.value = null
+            return
+        }
+        val realMembers = members.value.filter { !it.isDemo }
+        // 只有「仅有一位正式成员」时才自动归入；有多位家人时，已进入暂存的批次一律由用户逐批明确指定归属，
+        // 避免用户给第二批选了妈妈后，把第一批「稍后再选」的资料也误并给妈妈
+        val soleMember = realMembers.singleOrNull()
+        if (soleMember != null) {
+            promptShareBatchId.value = null
+            batches.forEach { importPendingBatch(it, soleMember) }
+        } else if (realMembers.size > 1) {
+            if (promptNewest) promptShareBatchId.value = batches.last().id
+            if (promptShareBatchId.value != null && batches.none { it.id == promptShareBatchId.value }) {
+                promptShareBatchId.value = null
+            }
+        } else {
+            promptShareBatchId.value = null
+        }
+    }
 
-    /** 多位正式成员且当前停留在演示档时，由用户明确选择分享单据归入哪位家人 */
-    fun resolvePendingShareTarget(memberId: String) {
+    fun dismissPendingBatchPrompt() { promptShareBatchId.value = null }
+
+    fun assignPendingBatchTo(batchId: String, memberId: String) {
         val target = members.value.firstOrNull { it.id == memberId && !it.isDemo } ?: return
-        pendingShareNeedsMember.value = false
-        if (!drainedPendingShare) {
-            drainedPendingShare = true
-            drainPendingShareInto(target.id)
+        val batch = pendingShareBatches.value.firstOrNull { it.id == batchId } ?: return
+        promptShareBatchId.value = null
+        selectMember(target.id)
+        importPendingBatch(batch, target)
+    }
+
+    private fun importPendingBatch(batch: PendingShareBatch, target: MemberEntity) {
+        if (!importingBatchIds.add(batch.id)) return
+        application.appScope.launch {
+            try {
+                val failedNames = ArrayList<String>()
+                val prepared = withContext(Dispatchers.IO) {
+                    val files = batch.dir.listFiles()?.sortedBy { it.name }.orEmpty()
+                    val raw = files.mapIndexedNotNull { idx, f ->
+                        val mime = if (f.extension.equals("pdf", ignoreCase = true)) "application/pdf" else "image/jpeg"
+                        val name = if (mime == "application/pdf") "分享报告-${idx + 1}.pdf" else "分享照片-${idx + 1}.jpg"
+                        val pf = DocumentPipeline.readStagedFileDownsampled(f, name, mime)
+                        if (pf == null) failedNames.add("第 ${idx + 1} 份文件（暂无法读取，已保留）")
+                        pf
+                    }
+                    DocumentPipeline.stitchConsecutiveImages(raw)
+                }
+                val result = IngestCoordinator.ingestPreparedFiles(
+                    app = application, prepared = prepared, memberId = target.id, memberName = target.displayName,
+                    preFailed = failedNames,
+                    stitchedSources = prepared.filter { it.mergedCount > 0 }.sumOf { it.mergedCount },
+                    stitchedOutputs = prepared.count { it.mergedCount > 0 },
+                    onFileSettled = { pf, settled ->
+                        if (settled) pf.sourcePaths.forEach { File(it).delete() }
+                    }
+                )
+                if (batch.dir.listFiles().isNullOrEmpty()) batch.dir.deleteRecursively()
+                application.lastIngestResult.value = result
+            } finally {
+                importingBatchIds.remove(batch.id)
+                refreshPendingShares()
+            }
         }
     }
 
@@ -113,49 +178,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val bytes = runCatching { file.readBytes() }.getOrNull() ?: continue
                 application.recognizeDocumentInBackground(doc.id, bytes, doc.mimeType)
             }
-        }
-    }
-
-    /** 从微信分享暂存的单据：归入明确的正式成员；仅删除确认入库（或原件已存在）的暂存文件，读取失败的保留待重试 */
-    private fun drainPendingShareInto(memberId: String) {
-        val dir = pendingShareDir(getApplication())
-        val files = dir.listFiles()?.sortedBy { it.name }.orEmpty()
-        if (files.isEmpty()) return
-        application.appScope.launch {
-            var failedCount = 0
-            val prepared = withContext(Dispatchers.IO) {
-                val raw = files.mapNotNull { f ->
-                    val mime = if (f.extension == "pdf") "application/pdf" else "image/jpeg"
-                    val name = if (mime == "application/pdf") "分享报告.pdf" else "分享照片.jpg"
-                    val pf = DocumentPipeline.readStagedFileDownsampled(f, name, mime)
-                    if (pf == null) failedCount++
-                    pf
-                }
-                DocumentPipeline.stitchConsecutiveImages(raw)
-            }
-            val ids = ArrayList<String>()
-            for (p in prepared) {
-                val saved = runCatching { repo.ingestBytesDetailed(p.bytes, p.name, p.mime, memberId) }
-                saved.onSuccess { outcome ->
-                    p.sourcePaths.forEach { File(it).delete() }
-                    if (outcome is ArchiveRepository.IngestOutcome.Added) {
-                        ids.add(outcome.doc.id)
-                        application.recognizeDocumentInBackground(outcome.doc.id, p.bytes, p.mime)
-                    }
-                }.onFailure {
-                    failedCount += p.sourcePaths.size.coerceAtLeast(1)
-                }
-            }
-            if (dir.listFiles().isNullOrEmpty()) dir.deleteRecursively()
-            val msg = buildString {
-                if (ids.isNotEmpty()) append("已导入 ${ids.size} 份分享的单据")
-                if (failedCount > 0) {
-                    if (isNotEmpty()) append("；")
-                    append("有 $failedCount 份文件暂无法读取，已保留待重试")
-                }
-            }
-            if (msg.isNotEmpty()) toast(msg)
-            if (ids.isNotEmpty()) enqueueReview(ids)
         }
     }
 
@@ -219,33 +241,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun ingestPreparedFiles(prepared: List<DocumentPipeline.PreparedFile>, memberId: String, memberName: String, failedNames: MutableList<String>, stitchedSources: Int = 0, stitchedOutputs: Int = 0): List<String> {
-        val addedIds = ArrayList<String>()
-        val existing = ArrayList<Pair<String, String>>()
-        for (f in prepared) {
-            runCatching { repo.ingestBytesDetailed(f.bytes, f.name, f.mime, memberId) }
-                .onSuccess { outcome ->
-                    when (outcome) {
-                        is ArchiveRepository.IngestOutcome.Added -> {
-                            addedIds.add(outcome.doc.id)
-                            application.recognizeDocumentInBackground(outcome.doc.id, f.bytes, f.mime)
-                        }
-                        is ArchiveRepository.IngestOutcome.Existing -> existing.add(outcome.doc.id to f.name)
-                    }
-                }
-                .onFailure { failedNames.add(it.message ?: f.name) }
-        }
-        val summary = com.cdcloud.medarchive.core.flow.ProductFlowHelpers.formatImportSummary(
-            memberName, addedIds.size, existing.size, failedNames.size, stitchedSources, stitchedOutputs
+    private suspend fun publishIngest(prepared: List<DocumentPipeline.PreparedFile>, member: MemberEntity, failedNames: List<String>, stitchedSources: Int = 0, stitchedOutputs: Int = 0) {
+        val result = IngestCoordinator.ingestPreparedFiles(
+            app = application, prepared = prepared, memberId = member.id, memberName = member.displayName,
+            preFailed = failedNames, stitchedSources = stitchedSources, stitchedOutputs = stitchedOutputs
         )
-        toast(summary)
-        if (existing.isNotEmpty() || failedNames.isNotEmpty()) {
-            // 有重复/失败件时先展示明细，不在背后叠加全屏核对页，由用户选择「打开已有原件 / 去核对新增 / 完成」
-            lastImportReport.value = ImportBatchReport(memberName, summary, addedIds.toList(), existing, failedNames.toList())
-        } else if (addedIds.isNotEmpty()) {
-            enqueueReview(addedIds)
-        }
-        return addedIds
+        application.lastIngestResult.value = result
     }
 
     fun importUris(uris: List<Uri>) {
@@ -254,18 +255,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val failedNames = ArrayList<String>()
             val prepared = withContext(Dispatchers.IO) {
-                val raw = uris.mapNotNull { uri ->
+                val raw = uris.mapIndexedNotNull { idx, uri ->
+                    val displayName = DocumentPipeline.queryDisplayName(getApplication(), uri) ?: "第 ${idx + 1} 份文件"
                     val pf = runCatching {
                         DocumentPipeline.readUriDownsampled(getApplication(), uri, getApplication<Application>().contentResolver.getType(uri))
                     }.getOrNull()
-                    if (pf == null) failedNames.add("1 份文件（无法读取或格式不支持）")
+                    if (pf == null) failedNames.add("$displayName（无法读取或格式不支持）")
                     pf
                 }
                 DocumentPipeline.stitchConsecutiveImages(raw)
             }
             val stitchedSources = prepared.filter { it.mergedCount > 0 }.sumOf { it.mergedCount }
             val stitchedOutputs = prepared.count { it.mergedCount > 0 }
-            ingestPreparedFiles(prepared, member.id, member.displayName, failedNames, stitchedSources, stitchedOutputs)
+            publishIngest(prepared, member, failedNames, stitchedSources, stitchedOutputs)
         }
     }
 
@@ -281,11 +283,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         val bmp = DocumentPipeline.decodeDownsampled(file.readBytes(), 2800) ?: return@runCatching null
                         DocumentPipeline.PreparedFile(DocumentPipeline.toJpeg(bmp, 86), "扫描单据-${idx + 1}.jpg", "image/jpeg")
                     }.getOrNull()
-                    if (pf == null) failedNames.add("第 ${idx + 1} 张扫描件")
+                    if (pf == null) failedNames.add("第 ${idx + 1} 张扫描件（读取失败）")
                     pf
                 }
             }
-            ingestPreparedFiles(prepared, member.id, member.displayName, failedNames)
+            publishIngest(prepared, member, failedNames)
         }
     }
 

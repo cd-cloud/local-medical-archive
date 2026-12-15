@@ -10,7 +10,7 @@ if [[ "${1:-}" == "--check" ]]; then
   CHECK_ONLY=1
 fi
 
-for name in rules.json indicators.json; do
+for name in rules.json indicators.json medical_suggestions.json search_synonyms.json; do
   for dst in "$ROOT/android/core/src/main/resources/$name" "$ROOT/android/app/src/main/assets/$name"; do
     if [[ "$CHECK_ONLY" == "1" ]]; then
       if ! cmp -s "$ROOT/shared/$name" "$dst"; then

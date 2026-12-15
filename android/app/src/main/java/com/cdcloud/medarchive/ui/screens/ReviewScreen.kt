@@ -239,7 +239,12 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                 modifier = Modifier.fillMaxWidth().height(50.dp),
                                 shape = MaterialTheme.shapes.large
                             ) {
-                                Text(if (index < activeIds.size - 1) "确认并保存本张（还剩 ${activeIds.size - 1 - index} 张）" else "确认并保存")
+                                val remaining = activeIds.size - 1 - index
+                                Text(when {
+                                    archiveTarget == "inbox" -> if (remaining > 0) "确认本张指标，下一张（$remaining）" else "确认指标（留在待整理）"
+                                    archiveTarget == "new" -> if (remaining > 0) "记为新看病，下一张（$remaining）" else "确认并记为一次看病"
+                                    else -> if (remaining > 0) "并入就诊，下一张（$remaining）" else "确认并并入这次看病"
+                                })
                             }
                         }
                     }

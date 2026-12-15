@@ -12,8 +12,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -23,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -39,19 +43,27 @@ import kotlinx.coroutines.launch
 class MainActivity : FragmentActivity() {
     private val incomingReviewIds = mutableStateOf<List<String>>(emptyList())
     private val incomingBackupUri = mutableStateOf<Uri?>(null)
+    private val incomingPendingShareTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             incomingReviewIds.value = intent?.getStringArrayListExtra(EXTRA_REVIEW_DOC_IDS)?.toList().orEmpty()
             if (intent?.action == Intent.ACTION_VIEW) incomingBackupUri.value = intent.data
+            if (intent?.getBooleanExtra(EXTRA_IMPORT_PENDING_SHARE, false) == true) incomingPendingShareTick.intValue++
         }
         enableEdgeToEdge()
         setContent {
             MedArchiveTheme {
                 val ids by incomingReviewIds
                 val backupUri by incomingBackupUri
-                RootHost(onNewIntentIds = ids, incomingBackupUri = backupUri, onBackupUriHandled = { incomingBackupUri.value = null })
+                val shareTick by incomingPendingShareTick
+                RootHost(
+                    onNewIntentIds = ids,
+                    incomingBackupUri = backupUri,
+                    onBackupUriHandled = { incomingBackupUri.value = null },
+                    pendingShareTick = shareTick
+                )
             }
         }
     }
@@ -62,11 +74,17 @@ class MainActivity : FragmentActivity() {
         val ids = intent.getStringArrayListExtra(EXTRA_REVIEW_DOC_IDS)?.toList().orEmpty()
         if (ids.isNotEmpty()) incomingReviewIds.value = ids
         if (intent.action == Intent.ACTION_VIEW && intent.data != null) incomingBackupUri.value = intent.data
+        if (intent.getBooleanExtra(EXTRA_IMPORT_PENDING_SHARE, false)) {
+            intent.removeExtra(EXTRA_IMPORT_PENDING_SHARE)
+            incomingPendingShareTick.intValue++
+        }
     }
 
     companion object {
         const val EXTRA_REVIEW_DOC_IDS = "review_doc_ids"
         const val EXTRA_IMPORT_PENDING_SHARE = "import_pending_share"
+        const val EXTRA_PENDING_BATCH_ID = "pending_batch_id"
+        const val EXTRA_SHOW_INGEST_RESULT = "show_ingest_result"
     }
 }
 
@@ -75,7 +93,12 @@ private data class NavEntry(val page: SubPage, val id: String? = null)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RootHost(onNewIntentIds: List<String>, incomingBackupUri: Uri? = null, onBackupUriHandled: () -> Unit = {}) {
+private fun RootHost(
+    onNewIntentIds: List<String>,
+    incomingBackupUri: Uri? = null,
+    onBackupUriHandled: () -> Unit = {},
+    pendingShareTick: Int = 0
+) {
     val vm: MainViewModel = viewModel()
     val context = LocalContext.current
     val activity = context as FragmentActivity
@@ -96,6 +119,9 @@ private fun RootHost(onNewIntentIds: List<String>, incomingBackupUri: Uri? = nul
     var showCapture by remember { mutableStateOf(false) }
     var showManualVisit by remember { mutableStateOf(false) }
     var showManualObs by remember { mutableStateOf(false) }
+    var showBatchList by remember { mutableStateOf(false) }
+    val pendingBatches by vm.pendingShareBatches.collectAsStateWithLifecycle()
+    val ingestResult by vm.lastIngestResult.collectAsStateWithLifecycle()
     var restoreSourceUri by remember { mutableStateOf<Uri?>(null) }
     var restorePassword by remember { mutableStateOf("") }
 
@@ -150,9 +176,17 @@ private fun RootHost(onNewIntentIds: List<String>, incomingBackupUri: Uri? = nul
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) vm.lockManager.onBackground()
+            if (event == Lifecycle.Event.ON_START && !vm.lockManager.isLocked.value) vm.refreshPendingShares()
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
+    LaunchedEffect(isLocked, lockEnabled) {
+        if (!(isLocked && lockEnabled)) vm.refreshPendingShares()
+    }
+    LaunchedEffect(pendingShareTick, isLocked) {
+        if (pendingShareTick > 0 && !isLocked) vm.refreshPendingShares(promptNewest = true)
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
@@ -281,6 +315,8 @@ private fun RootHost(onNewIntentIds: List<String>, incomingBackupUri: Uri? = nul
                                 onOpenEncounter = { navigate(SubPage.ENCOUNTER, it) },
                                 onOpenSearch = { navigate(SubPage.SEARCH) },
                                 onReview = { vm.enqueueReview(listOf(it)) },
+                                pendingShareBatchCount = pendingBatches.size,
+                                onOpenPendingShares = { showBatchList = true },
                                 onAdd = { showCapture = true }
                             )
                         } else {
@@ -314,6 +350,39 @@ private fun RootHost(onNewIntentIds: List<String>, incomingBackupUri: Uri? = nul
                     }
                 }
             }
+
+            // 全部保存成功时的非阻塞轻提示条：停在底栏上方，可直接点「查看原件」「核对指标」或关闭
+            val successResult = ingestResult?.takeIf { !it.hasIssues && it.added.isNotEmpty() }
+            if (successResult != null) {
+                LaunchedEffect(successResult) {
+                    kotlinx.coroutines.delay(12_000)
+                    if (vm.lastIngestResult.value === successResult) vm.dismissIngestResult()
+                }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp)
+                ) {
+                    Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(successResult.summaryText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TextButton(onClick = {
+                                    vm.dismissIngestResult()
+                                    successResult.added.firstOrNull()?.let { navigate(SubPage.VIEWER, it.first) }
+                                }, contentPadding = PaddingValues(0.dp)) { Text("查看原件") }
+                                TextButton(onClick = {
+                                    vm.dismissIngestResult()
+                                    vm.enqueueReview(successResult.added.map { it.first })
+                                }, contentPadding = PaddingValues(0.dp)) { Text("核对指标") }
+                            }
+                        }
+                        IconButton(onClick = { vm.dismissIngestResult() }) {
+                            Icon(Icons.Default.Close, contentDescription = "关闭提示")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -344,57 +413,101 @@ private fun RootHost(onNewIntentIds: List<String>, incomingBackupUri: Uri? = nul
         ReviewDialog(vm = vm, docIds = reviewIds, onClose = { vm.dismissReview() })
     }
 
-    val pendingShareNeedsMember by vm.pendingShareNeedsMember.collectAsStateWithLifecycle()
-    if (pendingShareNeedsMember && reviewIds.isEmpty()) {
-        val realMembers = members.filter { !it.isDemo }
-        if (realMembers.isNotEmpty()) {
-            AlertDialog(
-                onDismissRequest = { vm.pendingShareNeedsMember.value = false },
-                title = { Text("保存到哪位家人的档案？") },
-                text = {
-                    Column {
-                        Text("你从其他应用分享了单据，请选择归属：", style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(12.dp))
-                        realMembers.forEach { m ->
-                            TextButton(onClick = {
-                                vm.selectMember(m.id)
-                                vm.resolvePendingShareTarget(m.id)
-                            }, modifier = Modifier.fillMaxWidth()) {
-                                Text(m.displayName, modifier = Modifier.fillMaxWidth())
+    // 待分配的分享批次：收到新批次时弹出选择；点过「稍后再选」的批次仍可从首页横幅逐批找回
+    val promptBatchId by vm.promptShareBatchId.collectAsStateWithLifecycle()
+    val realMembers = members.filter { !it.isDemo }
+    val promptBatch = pendingBatches.firstOrNull { it.id == promptBatchId }
+    if (promptBatch != null && reviewIds.isEmpty() && realMembers.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissPendingBatchPrompt() },
+            title = { Text("保存到哪位家人的档案？") },
+            text = {
+                Column {
+                    Text("这批分享资料共 ${promptBatch.fileCount} 份，请选择归属（暂不选择也可稍后在首页处理）：", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(12.dp))
+                    realMembers.forEach { m ->
+                        TextButton(onClick = { vm.assignPendingBatchTo(promptBatch.id, m.id) }, modifier = Modifier.fillMaxWidth()) {
+                            Text(m.displayName, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { vm.dismissPendingBatchPrompt() }) { Text("稍后再选") } }
+        )
+    }
+    if (showBatchList && pendingBatches.isNotEmpty() && realMembers.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBatchList = false },
+            title = { Text("待选家人的分享资料（${pendingBatches.size} 批）") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    pendingBatches.forEachIndexed { idx, batch ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("第 ${idx + 1} 批 · ${batch.fileCount} 份文件", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    realMembers.forEach { m ->
+                                        OutlinedButton(onClick = {
+                                            vm.assignPendingBatchTo(batch.id, m.id)
+                                            if (pendingBatches.size <= 1) showBatchList = false
+                                        }) { Text("给${m.displayName}") }
+                                    }
+                                }
                             }
                         }
                     }
-                },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = { vm.pendingShareNeedsMember.value = false }) { Text("稍后再选") }
                 }
-            )
-        }
+            },
+            confirmButton = { TextButton(onClick = { showBatchList = false }) { Text("稍后处理") } }
+        )
     }
 
-    // 导入明细：新增、已存在、未读入的每份文件都有明确下一步
-    val importReport by vm.lastImportReport.collectAsStateWithLifecycle()
-    importReport?.let { report ->
+    // 有重复、跨家人冲突或读取失败时，展开可滚动明细，超过 5 项支持展开全部
+    val issueReport = ingestResult?.takeIf { it.hasIssues && reviewIds.isEmpty() }
+    issueReport?.let { report ->
+        var showAllItems by remember(report) { mutableStateOf(false) }
         AlertDialog(
-            onDismissRequest = { vm.lastImportReport.value = null },
+            onDismissRequest = { vm.dismissIngestResult() },
             title = { Text("导入结果") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(report.summaryText, style = MaterialTheme.typography.bodyMedium)
+                    if (report.added.isNotEmpty()) {
+                        Text("新保存 ${report.added.size} 份（已在本成员的「最近保存」中）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (report.existing.isNotEmpty()) {
-                        Text("已存在的原件：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        report.existing.take(5).forEach { (docId, name) ->
+                        Text("本成员已有：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        report.existing.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { (docId, name) ->
                             TextButton(onClick = {
-                                vm.lastImportReport.value = null
+                                vm.dismissIngestResult()
                                 navigate(SubPage.VIEWER, docId)
                             }, contentPadding = PaddingValues(0.dp)) { Text("打开：$name", maxLines = 1) }
                         }
                     }
+                    if (report.conflicts.isNotEmpty()) {
+                        Text("其他家人档案已有（未重复保存）：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        report.conflicts.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { (docId, name, ownerName) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("· $name（在「$ownerName」）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    members.firstOrNull { it.displayName == ownerName }?.let { vm.selectMember(it.id) }
+                                    vm.dismissIngestResult()
+                                    navigate(SubPage.VIEWER, docId)
+                                }, contentPadding = PaddingValues(0.dp)) { Text("查看") }
+                            }
+                        }
+                    }
                     if (report.failed.isNotEmpty()) {
-                        Text("未读入（原件未改动，可重新选择）：", style = MaterialTheme.typography.labelMedium, color = Brand.abnormal)
-                        report.failed.take(5).forEach { name ->
+                        Text("未读入（原文件未改动，可重新选择）：", style = MaterialTheme.typography.labelMedium, color = Brand.abnormal)
+                        report.failed.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { name ->
                             Text("· $name", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    val totalExtra = (report.existing.size + report.conflicts.size + report.failed.size)
+                    if (!showAllItems && totalExtra > 5) {
+                        TextButton(onClick = { showAllItems = true }, contentPadding = PaddingValues(0.dp)) {
+                            Text("展开全部 $totalExtra 项 ›")
                         }
                     }
                 }
@@ -403,15 +516,15 @@ private fun RootHost(onNewIntentIds: List<String>, incomingBackupUri: Uri? = nul
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (report.failed.isNotEmpty()) {
                         TextButton(onClick = {
-                            vm.lastImportReport.value = null
+                            vm.dismissIngestResult()
                             filePicker.launch(arrayOf("application/pdf", "image/*"))
                         }) { Text("重新选择") }
                     }
-                    TextButton(onClick = { vm.lastImportReport.value = null }) { Text("完成") }
+                    TextButton(onClick = { vm.dismissIngestResult() }) { Text("完成") }
                 }
             },
-            dismissButton = if (report.addedIds.isNotEmpty() && reviewIds.isEmpty()) {
-                { TextButton(onClick = { vm.lastImportReport.value = null; vm.enqueueReview(report.addedIds) }) { Text("去核对新增") } }
+            dismissButton = if (report.added.isNotEmpty()) {
+                { TextButton(onClick = { vm.dismissIngestResult(); vm.enqueueReview(report.added.map { it.first }) }) { Text("核对新增指标") } }
             } else null
         )
     }

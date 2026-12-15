@@ -120,6 +120,8 @@ fun HomeTimelineScreen(
     onOpenEncounter: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onReview: (String) -> Unit,
+    pendingShareBatchCount: Int = 0,
+    onOpenPendingShares: () -> Unit = {},
     onAdd: () -> Unit
 ) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
@@ -166,6 +168,25 @@ fun HomeTimelineScreen(
                 }
             }
         }
+        if (pendingShareBatchCount > 0) {
+            item {
+                Card(
+                    onClick = onOpenPendingShares,
+                    colors = CardDefaults.cardColors(containerColor = Brand.primarySoft),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Inbox, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "有 $pendingShareBatchCount 批分享资料待选家人 ›",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
         if (memberDocs.isNotEmpty()) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -177,7 +198,7 @@ fun HomeTimelineScreen(
                 }
             }
             items(memberDocs.take(3), key = { "recent_${it.id}" }) { doc ->
-                RecentDocCard(vm = vm, doc = doc, onOpen = { onOpenDoc(doc.id) }, onReview = { onReview(doc.id) })
+                RecentDocCard(vm = vm, doc = doc, siblings = memberDocs, onOpen = { onOpenDoc(doc.id) }, onReview = { onReview(doc.id) })
             }
         }
         if (inboxDocs.isNotEmpty()) {
@@ -258,11 +279,26 @@ fun HomeTimelineScreen(
 }
 
 @Composable
-private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, onOpen: () -> Unit, onReview: () -> Unit) {
-    val kindLabel = com.cdcloud.medarchive.core.model.DocumentKind.fromRaw(doc.documentType)?.label ?: "单据"
+private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, siblings: List<DocumentEntity>, onOpen: () -> Unit, onReview: () -> Unit) {
+    val kind = com.cdcloud.medarchive.core.model.DocumentKind.fromRaw(doc.documentType)
+    val kindLabel = kind?.label ?: "单据"
     val dateLabel = doc.documentDate?.let { ArchiveRepository.formatDate(it) } ?: "报告日期待补"
     val reviewComplete = remember(doc.id, doc.candidatesJson, doc.confirmedIndices, doc.rejectedIndices, doc.isReady) {
         vm.repo.isReviewComplete(doc)
+    }
+    val searchable = remember(doc.id, doc.title, doc.hospital, doc.ocrText, doc.documentDate, doc.originalFilename) {
+        com.cdcloud.medarchive.core.search.DocumentSearchEngine.SearchableDocument(
+            id = doc.id, title = doc.title, hospital = doc.hospital, documentTypeLabel = kindLabel,
+            originalFilename = doc.originalFilename, ocrText = doc.ocrText,
+            documentDateEpochMillis = doc.documentDate, createdAtEpochMillis = doc.createdAt, memberId = doc.memberId
+        )
+    }
+    val hasSimilar = remember(doc.id, doc.documentDate, doc.hospital, doc.documentType, siblings.size) {
+        siblings.any { it.id != doc.id && it.documentDate == doc.documentDate && it.hospital == doc.hospital && it.documentType == doc.documentType }
+    }
+    val discriminator = remember(searchable) { com.cdcloud.medarchive.core.search.DocumentSearchEngine.distinguishingLabel(searchable) }
+    val saveTime = remember(doc.createdAt) {
+        Instant.ofEpochMilli(doc.createdAt).atZone(ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
     }
     val needsReview = doc.isReady && !reviewComplete && doc.encounterId == null
     Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
@@ -273,9 +309,16 @@ private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, onOpen: () -> 
                     fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
                 Text(
-                    dateLabel + (if (!doc.isReady) " · 已存原件，识别未完成也可查看" else ""),
+                    listOfNotNull(
+                        dateLabel,
+                        if (hasSimilar) "存于 $saveTime" else null,
+                        if (!doc.isReady) "已存原件，识别未完成也可查看" else null
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (discriminator != null) {
+                    Text(discriminator, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                }
             }
             if (needsReview) {
                 TextButton(onClick = onReview) { Text("核对") }
@@ -302,7 +345,7 @@ fun AllFilesScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) ->
                 item { Text("还没有保存文件", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             items(memberDocs, key = { it.id }) { doc ->
-                RecentDocCard(vm = vm, doc = doc, onOpen = { onOpenDoc(doc.id) }, onReview = { vm.enqueueReview(listOf(doc.id)) })
+                RecentDocCard(vm = vm, doc = doc, siblings = memberDocs, onOpen = { onOpenDoc(doc.id) }, onReview = { vm.enqueueReview(listOf(doc.id)) })
             }
         }
     }

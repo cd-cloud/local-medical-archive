@@ -51,8 +51,41 @@ object SharedResources {
         error("Missing shared resource: $name")
     }
 
+    @Serializable
+    data class HospitalEntry(val name: String, val aliases: List<String> = emptyList())
+
+    @Serializable
+    data class MedicalSuggestionsPayload(
+        val hospitals: List<HospitalEntry> = emptyList(),
+        val departments: List<HospitalEntry> = emptyList(),
+        val conditions: List<HospitalEntry> = emptyList()
+    )
+
+    @Serializable
+    data class SearchSynonymsPayload(val groups: List<List<String>> = emptyList())
+
     val rules: SharedRulesPayload by lazy { json.decodeFromString(readText("rules.json")) }
     val indicators: List<IndicatorSeed> by lazy { json.decodeFromString(readText("indicators.json")) }
+    val medicalSuggestions: MedicalSuggestionsPayload by lazy {
+        runCatching { json.decodeFromString<MedicalSuggestionsPayload>(readText("medical_suggestions.json")) }
+            .getOrDefault(MedicalSuggestionsPayload())
+    }
+    val searchSynonymGroups: List<List<String>> by lazy {
+        runCatching { json.decodeFromString<SearchSynonymsPayload>(readText("search_synonyms.json")).groups }
+            .getOrDefault(emptyList())
+    }
+
+    private val hospitalAliasIndex: Map<String, List<String>> by lazy {
+        val map = HashMap<String, List<String>>()
+        for (h in medicalSuggestions.hospitals) {
+            val all = (listOf(h.name) + h.aliases).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            for (key in all) map[key.lowercase()] = all
+        }
+        map
+    }
+
+    fun hospitalVariants(token: String): List<String> =
+        hospitalAliasIndex[token.trim().lowercase()] ?: emptyList()
 
     private val lookupIndex: Map<String, List<IndicatorSeed>> by lazy {
         val map = HashMap<String, MutableList<IndicatorSeed>>()

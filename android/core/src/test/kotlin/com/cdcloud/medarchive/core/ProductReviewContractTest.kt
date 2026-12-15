@@ -74,11 +74,44 @@ class ProductReviewContractTest {
     }
 
     @Test
+    fun hospitalAliasesPanelSynonymsAndExactDaySearchWorkTogether() {
+        val bj3Docs = listOf(
+            sampleDocs[0].copy(id = "bj-cbc-18", hospital = "北京大学第三医院", ocrText = "血细胞分析 白细胞 6.3"),
+            sampleDocs[0].copy(id = "bj-cbc-19", hospital = "北京大学第三医院", ocrText = "血常规 白细胞 6.8", documentDateEpochMillis = millis("2026-03-19")),
+            sampleDocs[2].copy(id = "bj-inv", hospital = "北京大学第三医院")
+        )
+        fun hits(q: String) = DocumentSearchEngine.search(bj3Docs, q, memberId = "mom").map { it.id }
+        assertEquals(listOf("bj-cbc-19", "bj-cbc-18"), hits("北医三院 血常规"))
+        assertEquals(listOf("bj-cbc-19", "bj-cbc-18"), hits("北京大学第三医院 血常规"))
+        assertEquals(listOf("bj-cbc-19", "bj-cbc-18"), hits("北医三院 血细胞分析"))
+        assertEquals(listOf("bj-cbc-18"), DocumentSearchEngine.search(listOf(bj3Docs[0], bj3Docs[2]), "北医三院 血常规", "mom").map { it.id })
+        assertEquals(listOf("bj-cbc-19", "bj-cbc-18"), hits("3月 北医三院 血常规"))
+        // 指定 18 日时只命中 18 日，排除 19 日的报告
+        assertEquals(listOf("bj-cbc-18"), hits("3月18日 血常规"))
+        assertEquals(listOf("bj-cbc-18"), hits("2026年3月18日 北医三院"))
+
+        // 无报告日期、2026-09-20 保存的文件：输入「2026」与点「2026年」筛选结果一致，并标注是按保存时间召回
+        val undated = listOf(sampleDocs[2].copy(id = "undated", title = "日期待补 · 票据/发票", documentDateEpochMillis = null, createdAtEpochMillis = millis("2026-09-20")))
+        val undatedHits = DocumentSearchEngine.search(undated, "2026", memberId = "mom")
+        assertEquals(listOf("undated"), undatedHits.map { it.id })
+        assertEquals(true, DocumentSearchEngine.matchedBySavedDateOnly(undatedHits.first(), "2026"))
+        assertEquals(false, DocumentSearchEngine.matchedBySavedDateOnly(sampleDocs[0], "3月 血常规"))
+    }
+
+    @Test
     fun partialReviewDoesNotCountAsComplete() {
         val codec = com.cdcloud.medarchive.core.model.CandidateListCodec
         assertEquals(false, codec.isReviewComplete(15, confirmed = listOf(0, 1, 2), rejected = listOf(3, 4)))
         assertEquals(false, codec.isReviewComplete(15, confirmed = emptyList(), rejected = emptyList()))
         assertEquals(true, codec.isReviewComplete(3, confirmed = listOf(0, 1), rejected = listOf(2)))
         assertEquals(true, codec.isReviewComplete(0, confirmed = emptyList(), rejected = emptyList()))
+    }
+
+    @Test
+    fun crossMemberConflictSummaryKeepsSavedFilesClear() {
+        val msg = com.cdcloud.medarchive.core.flow.ProductFlowHelpers.formatDetailedSummary(
+            memberName = "妈妈", added = 2, existing = 0, conflictCount = 1, conflictOwnerNames = listOf("爸爸"), failed = 0
+        )
+        assertEquals("妈妈 · 已保存 2 份；另 1 份已在「爸爸」的档案中，未保存到妈妈", msg)
     }
 }

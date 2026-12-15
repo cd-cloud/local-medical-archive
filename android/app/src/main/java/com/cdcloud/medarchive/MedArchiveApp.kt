@@ -14,6 +14,7 @@ class MedArchiveApp : Application() {
         com.cdcloud.medarchive.security.AppLockManager(this)
     }
     private val ocrInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    val lastIngestResult = kotlinx.coroutines.flow.MutableStateFlow<com.cdcloud.medarchive.data.IngestBatchResult?>(null)
 
     override fun onCreate() {
         super.onCreate()

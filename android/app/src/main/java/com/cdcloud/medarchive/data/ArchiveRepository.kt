@@ -176,6 +176,7 @@ class ArchiveRepository(private val context: Context) {
     sealed interface IngestOutcome {
         data class Added(val doc: DocumentEntity) : IngestOutcome
         data class Existing(val doc: DocumentEntity) : IngestOutcome
+        data class CrossMemberConflict(val existingDocId: String, val ownerName: String) : IngestOutcome
     }
 
     suspend fun ingestBytesDetailed(data: ByteArray, fileName: String, mime: String, memberId: String): IngestOutcome =
@@ -183,7 +184,8 @@ class ArchiveRepository(private val context: Context) {
             val sha = BackupArchiveCodec.sha256Hex(data)
             db.documentDao().bySha(sha)?.let { existing ->
                 if (existing.memberId != null && existing.memberId != memberId) {
-                    throw IllegalStateException("「$fileName」已保存在另一位家人的档案中")
+                    val owner = db.memberDao().byId(existing.memberId!!)?.displayName ?: "另一位家人"
+                    return@withContext IngestOutcome.CrossMemberConflict(existing.id, owner)
                 }
                 return@withContext IngestOutcome.Existing(existing)
             }
@@ -199,10 +201,7 @@ class ArchiveRepository(private val context: Context) {
         }
 
     suspend fun ingestBytes(data: ByteArray, fileName: String, mime: String, memberId: String): DocumentEntity? =
-        when (val outcome = ingestBytesDetailed(data, fileName, mime, memberId)) {
-            is IngestOutcome.Added -> outcome.doc
-            is IngestOutcome.Existing -> null
-        }
+        (ingestBytesDetailed(data, fileName, mime, memberId) as? IngestOutcome.Added)?.doc
 
     suspend fun markRecognitionPending(docId: String) = withContext(Dispatchers.IO) {
         val doc = db.documentDao().byId(docId) ?: return@withContext
