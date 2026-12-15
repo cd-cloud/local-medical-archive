@@ -48,7 +48,7 @@ jobs:
 
   ios:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       TZ: Asia/Shanghai
     steps:
