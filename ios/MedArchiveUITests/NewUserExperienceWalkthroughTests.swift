@@ -68,8 +68,8 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         shot(app, "10-演示首页-看病时间线")
 
         // 待整理 → 核对页
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["已保存 · 待核对"].waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '份文件待整理'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["待整理文件"].waitForExistence(timeout: 5))
         shot(app, "11-待整理单据列表")
 
         app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
@@ -196,7 +196,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 5))
         shot(app, "30-深色-首页")
 
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '已保存 · 待核对'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '份文件待整理'")).firstMatch.tap()
         app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
         shot(app, "31-深色-核对页")
@@ -238,10 +238,10 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         XCTAssertTrue(app.buttons["review_from_viewer"].exists, "阅读器工具栏应保留「核对」入口")
         XCTAssertFalse(app.buttons["confirm_review_button"].exists, "只想看原件时不应强迫进入核对表单")
         shot(app, "35-最近保存直达原件")
-        app.navigationBars.buttons["关闭"].firstMatch.tap()
+        app.buttons["close_document_viewer"].tap()
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 3))
 
         // 2. 全部文件浏览页
-        XCTAssertTrue(allFiles.waitForExistence(timeout: 3))
         allFiles.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '共 2 份'")).firstMatch.waitForExistence(timeout: 3))
         shot(app, "36-全部文件列表")
@@ -261,9 +261,25 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         shot(app, "37-组合搜索结果")
         hitRow.tap()
         XCTAssertTrue(shareBtn.waitForExistence(timeout: 4), "搜索结果点按应直接打开全屏原件")
-        app.navigationBars.buttons["关闭"].firstMatch.tap()
-        try? await Task.sleep(for: .milliseconds(400))
+        let closeViewer = app.buttons["close_document_viewer"]
+        XCTAssertTrue(closeViewer.waitForExistence(timeout: 3))
+        closeViewer.tap()
+        XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 4), "点关闭后原件阅读器应收起")
         XCTAssertTrue(hitRow.waitForExistence(timeout: 3), "从原件返回后应保留搜索条件与结果列表")
         XCTAssertEqual(app.searchFields.firstMatch.value as? String, "协和 血糖")
+
+        // 4. 医院同义词不得掩盖项目词不匹配：清空当前词后输入「协和 不存在XYZ」必须零命中
+        let clearText = app.buttons["清除文本"]
+        XCTAssertTrue(clearText.waitForExistence(timeout: 3))
+        clearText.tap()
+        let freshField = app.searchFields.firstMatch
+        freshField.tap()
+        if (freshField.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+            freshField.tap()
+        }
+        freshField.typeText("协和 不存在XYZ")
+        let emptyHint = app.staticTexts["没有找到匹配的文件"]
+        XCTAssertTrue(emptyHint.waitForExistence(timeout: 4), "医院命中不得让不存在的项目词通过")
+        XCTAssertFalse(hitRow.exists, "不存在的项目词不应返回任何报告")
     }
 }

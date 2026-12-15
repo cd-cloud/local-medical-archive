@@ -646,7 +646,7 @@ struct DocumentReviewSheet: View {
                         vm.archiveChoice = .newEncounter
                         vm.userExplicitlyChoseArchiveTarget = true
                     } label: {
-                        Label(summary.hasConflict ? "确认是同一次看病，合并归档" : "新建一次看病",
+                        Label((summary.hasConflict || vm.lacksVisitClues(summary: summary)) ? "确认是同一次看病，合并归档" : "新建一次看病",
                               systemImage: vm.effectiveArchiveChoice(summary: summary) == .newEncounter ? "checkmark" : "plus.circle")
                     }
                     if !memberEncounters.isEmpty {
@@ -695,14 +695,24 @@ struct DocumentReviewSheet: View {
                 .accessibilityIdentifier("inline_archive_target")
                 Spacer(minLength: 0)
             }
-            if summary.hasConflict {
-                Text(vm.effectiveArchiveChoice(summary: summary) == .newEncounter
-                     ? "已选择合并为同一次看病；若非同日同院就诊请改为分开保存"
-                     : "本批日期或医院不同，已默认分开保存，不会混入同一次看病")
+            if summary.hasConflict || vm.lacksVisitClues(summary: summary) {
+                Text(archiveConflictHint(summary: summary))
                     .font(.caption2)
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func archiveConflictHint(summary: ArchiveRepository.BatchSummary) -> String {
+        let merged = vm.effectiveArchiveChoice(summary: summary) == .newEncounter
+        if summary.hasConflict {
+            return merged
+                ? "已选择合并为同一次看病；若非同日同院就诊请改为分开保存"
+                : "本批日期或医院不同，已默认分开保存，不会混入同一次看病"
+        }
+        return merged
+            ? "已选择合并为同一次看病"
+            : "本批未识别到日期和医院，已默认分开保存；若确为同一次看病可手动合并"
     }
 }

@@ -72,6 +72,7 @@ struct DocumentViewerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                        .accessibilityIdentifier("close_document_viewer")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if let doc = currentDoc {

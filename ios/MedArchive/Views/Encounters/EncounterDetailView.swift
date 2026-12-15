@@ -592,7 +592,12 @@ struct EncounterDetailView: View {
             data: data, name: name, mime: mime, member: member, encounter: encounter, context: context,
             onStart: { state.toastMessage = "已加入本次就诊，正在本机识别…" },
             onIngested: onIngested,
-            onDuplicate: { state.toastMessage = "相同内容的原件已存在，已跳过" },
+            onDuplicate: { existing in
+                let owner = existing.member?.displayName ?? member.displayName
+                state.toastMessage = existing.member?.id == member.id
+                    ? "相同内容的原件已在本次就诊档案中，已跳过"
+                    : "这份文件已在「\(owner)」的档案中，未重复加入"
+            },
             onReady: { _ in },
             onError: { state.toastMessage = $0 }
         )

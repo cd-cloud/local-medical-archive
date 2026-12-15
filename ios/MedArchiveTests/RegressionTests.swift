@@ -403,16 +403,16 @@ struct RegressionTests {
             medications: [.init(id: medID, drugName: "盐酸二甲双胍缓释片", dosage: "0.5g", frequency: "每日2次", notes: nil)],
             expenses: [.init(id: expID, notes: "门诊抽血", statusLabel: "未报销", formattedTotal: "¥486.50", encounterHospital: nil)]
         )
-        #expect(GlobalSearchEngine.search(snapshot, query: "   ", hospitalSynonyms: []).isEmpty)
-        let r1 = GlobalSearchEngine.search(snapshot, query: "北医三院", hospitalSynonyms: ["北京大学第三医院"])
+        #expect(GlobalSearchEngine.search(snapshot, query: "   ").isEmpty)
+        let r1 = GlobalSearchEngine.search(snapshot, query: "北医三院", hospitalSynonymsByToken: [["北京大学第三医院"]])
         #expect(r1.encounterIDs == [encID] && r1.documentIDs == [docID])
-        let r2 = GlobalSearchEngine.search(snapshot, query: "糖化血红蛋白", hospitalSynonyms: [])
+        let r2 = GlobalSearchEngine.search(snapshot, query: "糖化血红蛋白")
         #expect(r2.documentIDs == [docID] && r2.observationIDs == [obsID])
         #expect(r2.documentSnippets[docID]?.contains("7.8") == true)
-        #expect(GlobalSearchEngine.search(snapshot, query: "HbA1c", hospitalSynonyms: []).observationIDs == [obsID])
-        #expect(GlobalSearchEngine.search(snapshot, query: "二甲双胍", hospitalSynonyms: []).medicationIDs == [medID])
-        #expect(GlobalSearchEngine.search(snapshot, query: "486.50", hospitalSynonyms: []).expenseIDs == [expID])
-        #expect(GlobalSearchEngine.search(snapshot, query: "不存在的关键词", hospitalSynonyms: []).isEmpty)
+        #expect(GlobalSearchEngine.search(snapshot, query: "HbA1c").observationIDs == [obsID])
+        #expect(GlobalSearchEngine.search(snapshot, query: "二甲双胍").medicationIDs == [medID])
+        #expect(GlobalSearchEngine.search(snapshot, query: "486.50").expenseIDs == [expID])
+        #expect(GlobalSearchEngine.search(snapshot, query: "不存在的关键词").isEmpty)
     }
 
     @Test func globalSearchEngineSupportsMultiTokenDateHospitalTypeCombinations() throws {
@@ -433,7 +433,7 @@ struct RegressionTests {
                   kindRaw: "invoice", kindLabel: "发票/费用清单"),
         ]
         func docHits(_ q: String, filter: GlobalSearchEngine.DocumentFilter = .init()) -> Set<UUID> {
-            Set(GlobalSearchEngine.search(snapshot, query: q, hospitalSynonyms: [], filter: filter).documentIDs)
+            Set(GlobalSearchEngine.search(snapshot, query: q, filter: filter).documentIDs)
         }
         #expect(docHits("市一医院") == [d1, d2, d3])
         #expect(docHits("血常规") == [d1])
@@ -510,6 +510,19 @@ struct RegressionTests {
         singleVM.finishBatchArchive(unfiled: [d2], deletedLastDoc: false, context: ctx, onToast: { _ in }, onDismiss: {})
         let enc = try #require(d2.encounter)
         #expect(enc.encounterDate == nil && d2.documentDate == nil, "报告日期缺失时不应填入今天")
+
+        // 多张单据日期与医院均缺失时同样默认分开保存，由用户显式确认是否同一次就诊
+        let d3 = try repo.ingest(data: Data("nodate-a-\(UUID().uuidString)".utf8), originalFileName: "na.jpg", mimeType: "image/jpeg", member: member)
+        let d4 = try repo.ingest(data: Data("nodate-b-\(UUID().uuidString)".utf8), originalFileName: "nb.jpg", mimeType: "image/jpeg", member: member)
+        d3.isReady = true; d4.isReady = true
+        try ctx.save()
+        let unknownVM = DocumentReviewViewModel(session: ReviewSession(docs: [d3, d4], isBatchImport: true))
+        unknownVM.currentIndex = 1
+        let unknownSummary = repo.summarizeBatch([d3, d4])
+        #expect(unknownVM.lacksVisitClues(summary: unknownSummary))
+        #expect(unknownVM.effectiveArchiveChoice(summary: unknownSummary) == .leaveInInbox, "日期与医院均缺失的多张单据不得默认合并")
+        unknownVM.userExplicitlyChoseArchiveTarget = true
+        #expect(unknownVM.effectiveArchiveChoice(summary: unknownSummary) == .newEncounter)
     }
 
     @Test func globalSearchEngineUsesHospitalSynonymsForObservationsAndExpenses() {
@@ -518,7 +531,7 @@ struct RegressionTests {
             observations: [.init(id: obsID, indicatorName: "肌酐", aliasText: "", valueText: nil, hospitalOrLab: "北京大学第三医院")],
             expenses: [.init(id: expID, notes: nil, statusLabel: "未报销", formattedTotal: "¥50.00", encounterHospital: "北京大学第三医院")]
         )
-        let r = GlobalSearchEngine.search(snapshot, query: "北医三院", hospitalSynonyms: ["北京大学第三医院"])
+        let r = GlobalSearchEngine.search(snapshot, query: "北医三院", hospitalSynonymsByToken: [["北京大学第三医院"]])
         #expect(r.observationIDs == [obsID] && r.expenseIDs == [expID])
     }
 
@@ -1152,11 +1165,11 @@ struct RegressionTests {
                                      diagnosisText: "2型糖尿病", summaryText: "3个月后复查糖化血红蛋白")]
         snapshot.observations = [.init(id: obsID, indicatorName: "糖化血红蛋白", aliasText: "HbA1c",
                                        valueText: nil, hospitalOrLab: "某医院")]
-        let hit = GlobalSearchEngine.search(snapshot, query: "血糖", hospitalSynonyms: [])
+        let hit = GlobalSearchEngine.search(snapshot, query: "血糖")
         #expect(hit.encounterIDs == [encID], "搜「血糖」应能带出写着糖化血红蛋白/糖尿病的看病记录")
         #expect(hit.observationIDs == [obsID])
 
-        let miss = GlobalSearchEngine.search(snapshot, query: "骨科", hospitalSynonyms: [])
+        let miss = GlobalSearchEngine.search(snapshot, query: "骨科")
         #expect(miss.isEmpty)
     }
 
@@ -1289,8 +1302,8 @@ struct RegressionTests {
         snapshot.encounters = [enc]
         snapshot.members = [.init(id: memberID, displayName: "爸爸", notes: "青霉素过敏，A型血", birthYear: 1960)]
 
-        #expect(GlobalSearchEngine.search(snapshot, query: "高血压", hospitalSynonyms: []).encounterIDs == [encID])
-        let allergyHit = GlobalSearchEngine.search(snapshot, query: "青霉素", hospitalSynonyms: [])
+        #expect(GlobalSearchEngine.search(snapshot, query: "高血压").encounterIDs == [encID])
+        let allergyHit = GlobalSearchEngine.search(snapshot, query: "青霉素")
         #expect(allergyHit.memberIDs == [memberID])
     }
 
@@ -1913,6 +1926,106 @@ struct RegressionTests {
         cands = repo.candidates(of: doc)
         let typeCand = try #require(cands.first { $0.kind == .documentType })
         #expect(typeCand.documentType == "imaging_report" && typeCand.provider == "user_picked")
+    }
+
+    @Test func globalSearchDoesNotLetHospitalSynonymSatisfyOtherTokens() {
+        let d1 = UUID(), d2 = UUID(), d3 = UUID()
+        var snapshot = GlobalSearchSnapshot()
+        snapshot.documents = [
+            .init(id: d1, title: "2026-03-18 · 检验报告", hospital: "北京大学第三医院",
+                  ocrText: "血常规\n白细胞计数 6.5 10^9/L",
+                  documentDate: "2026-03-18", createdAt: "2026-09-20 10:00",
+                  kindRaw: "lab_report", kindLabel: "检验报告"),
+            .init(id: d2, title: "2026-03-18 · 检验报告", hospital: "北京大学第三医院",
+                  ocrText: "葡萄糖 5.6 mmol/L",
+                  documentDate: "2026-03-18", createdAt: "2026-09-20 10:01",
+                  kindRaw: "lab_report", kindLabel: "检验报告"),
+            .init(id: d3, title: "2026-09-12 · 发票", hospital: "北京大学第三医院",
+                  ocrText: nil,
+                  documentDate: "2026-09-12", createdAt: "2026-09-20 10:02",
+                  kindRaw: "invoice", kindLabel: "发票/费用清单"),
+        ]
+        func replay(_ query: String) -> GlobalSearchResult {
+            let tokens = GlobalSearchEngine.tokenize(query)
+            let synonyms = tokens.map {
+                GlobalSearchEngine.datePrefixes(for: $0) == nil
+                    ? SmartSuggestionService.shared.hospitalSearchTerms(matching: $0)
+                    : []
+            }
+            return GlobalSearchEngine.search(snapshot, query: query, hospitalSynonymsByToken: synonyms)
+        }
+        #expect(GlobalSearchEngine.tokenize("市一医院，血常规") == ["市一医院", "血常规"])
+        #expect(GlobalSearchEngine.tokenize("市一医院、血常规") == ["市一医院", "血常规"])
+        #expect(SmartSuggestionService.shared.hospitalSearchTerms(matching: "北医三院").contains("北京大学第三医院"))
+        #expect(SmartSuggestionService.shared.hospitalSearchTerms(matching: "北京大学第三医院").contains("北医三院"))
+
+        for query in ["北京大学第三医院 血常规", "北医三院 血常规", "3月 北医三院 血常规", "北医三院，血常规"] {
+            let r = replay(query)
+            #expect(r.documentIDs == [d1], "\(query) 应只命中血常规")
+            #expect(!r.documentIDs.contains(d2) && !r.documentIDs.contains(d3), "\(query) 不得包含葡萄糖报告与发票")
+            #expect(r.documentIDs.count == 1)
+        }
+        let nonexistent = replay("北医三院 不存在XYZ")
+        #expect(nonexistent.documentIDs.isEmpty, "医院别名不得满足其他不存在的项目词")
+
+        let bySavedMonth = replay("9月 血常规")
+        #expect(bySavedMonth.documentIDs == [d1])
+        #expect(bySavedMonth.documentDateNotes[d1] == "9月保存 · 3月检查")
+        let byReportMonth = replay("3月 血常规")
+        #expect(byReportMonth.documentIDs == [d1])
+        #expect(byReportMonth.documentDateNotes[d1] == nil)
+    }
+
+    @Test func importOutcomeHeadlineExplainsStitchAndReportsBothDuplicatesAndFailures() {
+        var stitched = ImportOutcomeSummary(savedDocumentIDs: [UUID()], stitchedSourceCount: 3)
+        #expect(stitched.failures.isEmpty)
+        #expect(stitched.headline(memberName: "妈妈") == "3 张截图已合成 1 份，已保存到妈妈")
+
+        stitched.failures.append(.init(itemLabel: "第 4 张照片", reason: "照片读取失败"))
+        #expect(stitched.failures.count == 1 && stitched.failures[0].itemLabel == "第 4 张照片")
+
+        let mixed = ImportOutcomeSummary(
+            duplicates: [.init(documentID: UUID(), fileName: "a.pdf", ownerID: UUID(), ownerName: "爸爸", targetMemberID: UUID())],
+            failures: [.init(itemLabel: "b.pdf", reason: "无法读取")]
+        )
+        #expect(mixed.hasAnyActivity)
+        #expect(mixed.headline(memberName: "妈妈") == "1 份已存在 · 1 份未能保存")
+    }
+
+    @Test func duplicateImportDistinguishesSameMemberFromCrossMemberWithoutAutoMoving() throws {
+        let container = try container()
+        let context = container.mainContext
+        let dad = FamilyMember(displayName: "爸爸")
+        let mom = FamilyMember(displayName: "妈妈")
+        context.insert(dad); context.insert(mom)
+        let payload = Data("cross-member-dup-\(UUID().uuidString)".utf8)
+        let store = DocumentStore()
+        let saved = try store.save(data: payload, originalFileName: "report.pdf")
+        defer { store.delete(storedFileName: saved.storedFileName) }
+        let dadDoc = MedicalDocument(member: dad, title: "report", storedFileName: saved.storedFileName,
+                                     originalFileName: "report.pdf", mimeType: "application/pdf", sha256: saved.sha256)
+        context.insert(dadDoc)
+        try context.save()
+
+        var sameMemberDup: MedicalDocument?
+        DocumentIngestService.importAndRecognize(
+            data: payload, name: "report.pdf", mime: "application/pdf", member: dad, context: context,
+            onDuplicate: { sameMemberDup = $0 },
+            onReady: { _ in }, onError: { _ in }
+        )
+        let sameInfo = try #require(sameMemberDup.map { DuplicateDocumentInfo(existing: $0, targetMemberID: dad.id) })
+        #expect(sameInfo.isSameMember && sameInfo.ownerName == "爸爸")
+
+        var crossMemberDup: MedicalDocument?
+        DocumentIngestService.importAndRecognize(
+            data: payload, name: "report.pdf", mime: "application/pdf", member: mom, context: context,
+            onDuplicate: { crossMemberDup = $0 },
+            onReady: { _ in }, onError: { _ in }
+        )
+        let crossInfo = try #require(crossMemberDup.map { DuplicateDocumentInfo(existing: $0, targetMemberID: mom.id) })
+        #expect(!crossInfo.isSameMember && crossInfo.ownerName == "爸爸")
+        #expect(dadDoc.member?.id == dad.id, "跨成员重复不得自动移动或关联他人原件")
+        #expect(try context.fetch(FetchDescriptor<MedicalDocument>()).count == 1)
     }
 
     @Test func duplicateImportWithoutCallbackSurfacesFallbackMessage() throws {

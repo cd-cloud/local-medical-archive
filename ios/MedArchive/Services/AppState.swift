@@ -50,6 +50,8 @@ final class AppState {
     }
     var autoReviewDocID: UUID?
     var pendingReviewBatchIDs: [UUID] = []
+    /// 外部分享已产生待展示的保存/重复/失败结果（即使新增为 0 也需完整交代）
+    var hasPendingSharedOutcome = false
     var pendingBackupURL: URL?
     /// 文档扫描相机打开期间标记,供隐私遮罩判断是否为首次相机权限弹窗
     var isScannerActive = false

@@ -130,15 +130,19 @@ struct HomeView: View {
                 MemberSwitcher(current: member)
                 Spacer(minLength: 4)
                 recordsSubTabPicker
-                Spacer(minLength: 4)
-                searchButton
+                if state.recordsSubTab == .indicators {
+                    Spacer(minLength: 4)
+                    searchButton
+                }
             }
 
             VStack(spacing: 8) {
                 HStack {
                     MemberSwitcher(current: member)
                     Spacer()
-                    searchButton
+                    if state.recordsSubTab == .indicators {
+                        searchButton
+                    }
                 }
                 recordsSubTabPicker
             }
@@ -289,11 +293,11 @@ struct HomeView: View {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.subheadline)
                                     .foregroundStyle(AppTheme.primary)
-                                Text("有 \(inboxCount) 份文件已保存 · 待核对")
+                                Text("有 \(inboxCount) 份文件待整理")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(AppTheme.ink)
                                 Spacer()
-                                Text("去核对 ›")
+                                Text("去整理 ›")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(AppTheme.primary)
                             }

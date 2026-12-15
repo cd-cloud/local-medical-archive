@@ -221,29 +221,11 @@ struct MedArchiveApp: App {
     @MainActor
     private func processSharedInboxIfUnlocked() {
         guard !lockService.isLocked, !isInMemoryFallback, UIApplication.shared.isProtectedDataAvailable else { return }
-        let sharedCount = SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
+        SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
             appState.pendingReviewBatchIDs = docs.map(\.id)
             appState.selectedTab = .records
-            appState.autoReviewDocID = docs[0].id
-        }
-        if sharedCount > 0 {
-            let name = SharedInboxService.lastTargetMemberName ?? "当前成员"
-            let dup = SharedInboxService.lastDuplicateCount
-            let dupHint = dup > 0 ? "（另有 \(dup) 份重复原件已跳过）" : ""
-            let stitched = SharedInboxService.lastStitchedScreenshotCount
-            let stitchHint = stitched > 0 ? "，\(stitched) 张重叠截图已拼为长报告" : ""
-            appState.toastMessage = "已接收 \(sharedCount) 份分享单据\(stitchHint)，正在归入「\(name)」\(dupHint)"
-        } else if SharedInboxService.lastDuplicateCount > 0 {
-            appState.toastMessage = "分享的 \(SharedInboxService.lastDuplicateCount) 份原件已存在（单一原件库），已跳过重复导入"
-        }
-        let failed = SharedInboxService.lastFailureCount
-        let discarded = SharedInboxService.lastDiscardedCount
-        if failed > 0 && discarded > 0 {
-            PersistenceErrors.shared.message = "\(failed) 份分享文件未能入库（原件仍保留在投递箱，可重试）；另有 \(discarded) 份损坏或不完整的分享缓存已清理，请从原 App 重新分享。"
-        } else if failed > 0 {
-            PersistenceErrors.shared.message = "有 \(failed) 份分享文件未能入库，原件仍保留在投递箱。请检查手机空间后返回 App 重试。"
-        } else if discarded > 0 {
-            PersistenceErrors.shared.message = "有 \(discarded) 份损坏或不完整的分享缓存已自动清理，请从原 App 重新分享。"
+            appState.hasPendingSharedOutcome = true
+            appState.autoReviewDocID = docs.first?.id ?? UUID()
         }
     }
 }

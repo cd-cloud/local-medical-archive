@@ -11,6 +11,7 @@ struct DocumentViewerRequest: Identifiable {
 struct DocumentRowCard: View {
     let doc: MedicalDocument
     var snippet: String? = nil
+    var dateNote: String? = nil
     var showReviewState: Bool = true
 
     private var statusText: String? {
@@ -57,6 +58,13 @@ struct DocumentRowCard: View {
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondary)
                     .lineLimit(2)
+
+                if let dateNote, !dateNote.isEmpty {
+                    Text(dateNote)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .lineLimit(1)
+                }
 
                 if let snippet, !snippet.isEmpty {
                     Text(snippet)
@@ -182,61 +190,170 @@ struct MemberDocumentsView: View {
     }
 }
 
-/// 保存即刻确认弹窗：原件落库后立即给出确定反馈，可随时完成退出，OCR 在后台继续
+/// 保存即刻确认弹窗：原件落库后立即给出确定反馈，可随时完成退出；拼接、重复归属与读取/落盘失败逐项如实交代
 struct SavedFilesConfirmationSheet: View {
     let memberName: String
     let savedDocs: [MedicalDocument]
-    let duplicateCount: Int
-    let failedCount: Int
+    let outcome: ImportOutcomeSummary
     let onDone: () -> Void
     let onViewOriginals: () -> Void
     let onReview: () -> Void
+    let onOpenDuplicate: (DuplicateDocumentInfo) -> Void
+    let onMoveDuplicate: (DuplicateDocumentInfo) -> Void
+    let onRetry: (ImportRetrySource) -> Void
+
+    private var hasSaved: Bool { !savedDocs.isEmpty }
+    private var headerIcon: String {
+        if hasSaved { return "checkmark.circle.fill" }
+        if !outcome.duplicates.isEmpty { return "doc.on.doc.fill" }
+        return "exclamationmark.triangle.fill"
+    }
+    private var headerTint: Color {
+        if hasSaved { return AppTheme.primary }
+        if !outcome.duplicates.isEmpty { return AppTheme.primary }
+        return .orange
+    }
+    private var subtitle: String {
+        if hasSaved { return "原件已存好，可随时退出；稍后在首页「最近保存」查看。" }
+        if !outcome.duplicates.isEmpty && !outcome.failures.isEmpty {
+            return "已存在的原件与未保存的文件明细如下，可分别处理。"
+        }
+        if !outcome.duplicates.isEmpty {
+            return "相同内容的原件全库只存一份，可打开已有原件或重新选择归属。"
+        }
+        return "请检查文件是否已下载到本机或手机存储空间，然后重新选择。"
+    }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                Spacer(minLength: 12)
-                ZStack {
-                    Circle()
-                        .fill(AppTheme.primarySoft)
-                        .frame(width: 76, height: 76)
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 44))
-                        .foregroundStyle(AppTheme.primary)
-                }
-
-                VStack(spacing: 8) {
-                    Text("已保存到\(memberName)的档案 · \(savedDocs.count) 份")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(AppTheme.ink)
-                        .multilineTextAlignment(.center)
-                    Text("原件已存好，可随时退出；稍后在首页「最近保存」查看。")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 12)
-                }
-
-                if duplicateCount > 0 || failedCount > 0 {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if duplicateCount > 0 {
-                            Label("\(duplicateCount) 份相同内容原件已存在，已自动跳过", systemImage: "doc.on.doc")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.secondary)
+            VStack(spacing: 16) {
+                ScrollView {
+                    VStack(spacing: 16) {
+                        ZStack {
+                            Circle()
+                                .fill(headerTint.opacity(0.12))
+                                .frame(width: 68, height: 68)
+                            Image(systemName: headerIcon)
+                                .font(.system(size: 38))
+                                .foregroundStyle(headerTint)
                         }
-                        if failedCount > 0 {
-                            Label("\(failedCount) 份未能保存，请检查手机存储空间，或确认文件已下载到本机后重试", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
+                        .padding(.top, 8)
+
+                        VStack(spacing: 8) {
+                            Text(outcome.headline(memberName: memberName))
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(AppTheme.ink)
+                                .multilineTextAlignment(.center)
+                            Text(subtitle)
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.secondary)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 8)
+                        }
+
+                        if !outcome.duplicates.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(Array(outcome.duplicates.enumerated()), id: \.offset) { idx, dup in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        if dup.isSameMember {
+                                            Label("\(dup.fileName) 已在「\(dup.ownerName)」的档案中", systemImage: "checkmark.circle")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.ink)
+                                            Button {
+                                                onOpenDuplicate(dup)
+                                            } label: {
+                                                Text("打开已有原件")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(AppTheme.primary)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 6)
+                                                    .background(AppTheme.primarySoft, in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityIdentifier("saved_dup_open_\(idx)")
+                                        } else {
+                                            Label("这份文件已存在于「\(dup.ownerName)」的档案，本次未存到\(memberName)", systemImage: "person.crop.circle.badge.exclamationmark")
+                                                .font(.caption.weight(.medium))
+                                                .foregroundStyle(AppTheme.ink)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            Text("不会自动移动他人原件；若之前存错了人，可重新选择归属。")
+                                                .font(.caption2)
+                                                .foregroundStyle(AppTheme.secondary)
+                                            HStack(spacing: 8) {
+                                                Button {
+                                                    onOpenDuplicate(dup)
+                                                } label: {
+                                                    Text("查看\(dup.ownerName)的原件")
+                                                        .font(.caption.weight(.semibold))
+                                                        .foregroundStyle(AppTheme.secondary)
+                                                        .padding(.horizontal, 10)
+                                                        .padding(.vertical, 6)
+                                                        .background(AppTheme.bg, in: Capsule())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .accessibilityIdentifier("saved_dup_open_owner_\(idx)")
+
+                                                Button {
+                                                    onMoveDuplicate(dup)
+                                                } label: {
+                                                    Text("转到\(memberName)名下")
+                                                        .font(.caption.weight(.semibold))
+                                                        .foregroundStyle(AppTheme.primary)
+                                                        .padding(.horizontal, 10)
+                                                        .padding(.vertical, 6)
+                                                        .background(AppTheme.primarySoft, in: Capsule())
+                                                }
+                                                .buttonStyle(.plain)
+                                                .accessibilityIdentifier("saved_dup_move_\(idx)")
+                                            }
+                                        }
+                                    }
+                                    if idx < outcome.duplicates.count - 1 {
+                                        Divider()
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+
+                        if !outcome.failures.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(outcome.failures.enumerated()), id: \.offset) { _, failure in
+                                    Label("\(failure.itemLabel)：\(failure.reason)", systemImage: "exclamationmark.triangle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if let hint = outcome.retryHint {
+                                    Text(hint)
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.secondary)
+                                }
+                                if let source = outcome.retrySource {
+                                    Button {
+                                        onRetry(source)
+                                    } label: {
+                                        Text(source == .photos ? "重新选择照片" : (source == .scanner ? "重新扫描" : "重新选择文件"))
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(AppTheme.primary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(AppTheme.primarySoft, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("saved_retry_failed")
+                                    .padding(.top, 2)
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .padding(.horizontal, 24)
                 }
-
-                Spacer(minLength: 4)
 
                 VStack(spacing: 12) {
                     Button(action: onDone) {
@@ -250,28 +367,30 @@ struct SavedFilesConfirmationSheet: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("saved_confirm_done")
 
-                    HStack(spacing: 12) {
-                        Button(action: onViewOriginals) {
-                            Label("查看原件", systemImage: "doc.text.magnifyingglass")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("saved_confirm_view")
+                    if hasSaved {
+                        HStack(spacing: 12) {
+                            Button(action: onViewOriginals) {
+                                Label("查看原件", systemImage: "doc.text.magnifyingglass")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("saved_confirm_view")
 
-                        Button(action: onReview) {
-                            Label("核对指标", systemImage: "checklist")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.primary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            Button(action: onReview) {
+                                Label("核对指标", systemImage: "checklist")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("saved_confirm_review")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("saved_confirm_review")
                     }
                 }
                 .padding(.horizontal, 24)

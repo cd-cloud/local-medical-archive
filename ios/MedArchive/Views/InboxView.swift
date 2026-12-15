@@ -54,7 +54,7 @@ struct InboxView: View {
                     EmptyStateView(
                         icon: "checkmark.circle",
                         title: "所有单据都已整理完",
-                        hint: "拍照扫描或导入新单据后，会先经核对再归入看病时间线。",
+                        hint: "拍照或导入后原件会立即存好，可随时来这里核对归档。",
                         buttonTitle: "添加新单据",
                         action: { state.showCaptureSheet = true }
                     )
@@ -86,7 +86,7 @@ struct InboxView: View {
             .padding(16)
         }
         .background(AppTheme.bg)
-        .navigationTitle("已保存 · 待核对")
+        .navigationTitle("待整理文件")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: member?.id) { _, _ in
             reviewSession = nil
@@ -150,7 +150,7 @@ struct InboxView: View {
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(AppTheme.ink)
                                 .lineLimit(1)
-                            Text(reviewed ? "已核对" : (doc.recognitionError != nil ? "识别未完成，点此处理" : (doc.isReady ? "待核对" : "识别中…")))
+                            Text(reviewed ? "已核对 · 待归档" : (doc.recognitionError != nil ? "识别未完成，点此处理" : (doc.isReady ? "待核对" : "识别中…")))
                                 .font(.caption)
                                 .foregroundStyle(reviewed ? .green : .orange)
                         }

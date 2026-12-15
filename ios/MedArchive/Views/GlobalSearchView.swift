@@ -36,6 +36,7 @@ struct GlobalSearchView: View {
                 filter: $filter,
                 onSwitchMember: { selectMember($0) },
                 onOpenDocuments: { docs, idx in
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     viewerRequest = DocumentViewerRequest(docs: docs, initialIndex: idx)
                 },
                 onEditObservation: { editingObs = $0 },
@@ -179,8 +180,11 @@ private struct GlobalSearchFilterBar: View {
                 seen.insert(h)
                 hospitals.append(h)
             }
-            let d = doc.documentDate ?? doc.createdAt
-            months.insert(String(format: "%04d-%02d", cal.component(.year, from: d), cal.component(.month, from: d)))
+            let created = doc.createdAt
+            months.insert(String(format: "%04d-%02d", cal.component(.year, from: created), cal.component(.month, from: created)))
+            if let d = doc.documentDate {
+                months.insert(String(format: "%04d-%02d", cal.component(.year, from: d), cal.component(.month, from: d)))
+            }
         }
         availableHospitals = hospitals.sorted()
         availableMonths = months.sorted(by: >).prefix(12).map { $0 }
@@ -210,10 +214,11 @@ private struct GlobalSearchFilterBar: View {
                         Label("近90天保存", systemImage: filter.recentDays == 90 ? "checkmark" : "circle")
                     }
                     if !availableMonths.isEmpty {
-                        Divider()
-                        ForEach(availableMonths, id: \.self) { ym in
-                            Button { filter.recentDays = nil; filter.yearMonth = ym } label: {
-                                Label(ym, systemImage: filter.yearMonth == ym ? "checkmark" : "calendar")
+                        Section("报告或保存月份") {
+                            ForEach(availableMonths, id: \.self) { ym in
+                                Button { filter.recentDays = nil; filter.yearMonth = ym } label: {
+                                    Label(ym, systemImage: filter.yearMonth == ym ? "checkmark" : "calendar")
+                                }
                             }
                         }
                     }
@@ -500,7 +505,11 @@ private struct GlobalSearchMemberResults: View {
                     Section("相关文件（\(matchedDocs.count)）") {
                         ForEach(Array(matchedDocs.enumerated()), id: \.element.id) { idx, doc in
                             Button { onOpenDocuments(matchedDocs, idx) } label: {
-                                DocumentRowCard(doc: doc, snippet: searchResult.documentSnippets[doc.id])
+                                DocumentRowCard(
+                                    doc: doc,
+                                    snippet: searchResult.documentSnippets[doc.id],
+                                    dateNote: searchResult.documentDateNotes[doc.id]
+                                )
                             }
                             .buttonStyle(.plain)
                         }
@@ -626,11 +635,15 @@ private struct GlobalSearchMemberResults: View {
             guard !Task.isCancelled else { return }
             let snapshot = makeSnapshot()
             let tokens = GlobalSearchEngine.tokenize(trimmed)
-            let synonyms = tokens.flatMap { SmartSuggestionService.shared.canonicalHospitals(matching: $0) }
+            let synonymsByToken = tokens.map { token in
+                GlobalSearchEngine.datePrefixes(for: token) == nil
+                    ? SmartSuggestionService.shared.hospitalSearchTerms(matching: token)
+                    : []
+            }
             var activeFilter = filter
             activeFilter.referenceDate = Date()
             let computed = await Task.detached(priority: .userInitiated) {
-                GlobalSearchEngine.search(snapshot, query: trimmed, hospitalSynonyms: synonyms, filter: activeFilter)
+                GlobalSearchEngine.search(snapshot, query: trimmed, hospitalSynonymsByToken: synonymsByToken, filter: activeFilter)
             }.value
             guard !Task.isCancelled else { return }
             searchResult = computed

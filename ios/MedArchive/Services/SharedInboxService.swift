@@ -28,6 +28,20 @@ enum SharedInboxService {
     static var lastDiscardedCount: Int = 0
     /// 本次投递箱中因上下重叠被自动拼为长报告的截图总张数
     static var lastStitchedScreenshotCount: Int = 0
+    static var lastDuplicates: [DuplicateDocumentInfo] = []
+    static var lastFailures: [ImportFailureInfo] = []
+    static var lastHasActivity: Bool = false
+
+    static func currentOutcome(savedIDs: [UUID]) -> ImportOutcomeSummary {
+        ImportOutcomeSummary(
+            savedDocumentIDs: savedIDs,
+            stitchedSourceCount: lastStitchedScreenshotCount,
+            duplicates: lastDuplicates,
+            failures: lastFailures,
+            retrySource: nil,
+            retryHint: lastFailureCount > 0 ? "未入库的原件仍保留在投递箱，稍后回到 App 会自动重试" : nil
+        )
+    }
 
     private struct PendingFile {
         let metaURL: URL
@@ -43,6 +57,9 @@ enum SharedInboxService {
         lastFailureCount = 0
         lastDiscardedCount = 0
         lastStitchedScreenshotCount = 0
+        lastDuplicates = []
+        lastFailures = []
+        lastHasActivity = false
         guard let dir = inboxDirectory else { return [] }
         let fm = FileManager.default
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
@@ -63,6 +80,7 @@ enum SharedInboxService {
                   UUID(uuidString: item.id) != nil else {
                 try? fm.removeItem(at: metaURL)
                 lastDiscardedCount += 1
+                lastFailures.append(.init(itemLabel: "分享缓存", reason: "缓存不完整已清理，请从原 App 重新分享"))
                 continue
             }
             validItems.append((metaURL, item))
@@ -80,6 +98,7 @@ enum SharedInboxService {
                 // .json 后于 .bin 写入，若有效 .json 缺少对应 .bin 说明原件已丢失，重试无意义，清理孤立元数据
                 try? fm.removeItem(at: metaURL)
                 lastDiscardedCount += 1
+                lastFailures.append(.init(itemLabel: item.originalFileName, reason: "原件缓存缺失，请从原 App 重新分享"))
                 continue
             }
             pending.append(PendingFile(metaURL: metaURL, binURL: binURL, item: item))
@@ -91,10 +110,26 @@ enum SharedInboxService {
             try? fm.removeItem(at: file.metaURL)
             try? fm.removeItem(at: file.binURL)
         }
+        func recordDuplicate(payload: Data, fileName: String) {
+            lastDuplicateCount += 1
+            let info: DuplicateDocumentInfo
+            if let existing = repo.findDocumentBySHA256(repo.store.sha256(of: payload)) {
+                info = .init(existing: existing, targetMemberID: defaultMember.id, fileName: fileName)
+            } else {
+                info = .init(
+                    documentID: UUID(), fileName: fileName,
+                    ownerID: defaultMember.id, ownerName: defaultMember.displayName, targetMemberID: defaultMember.id
+                )
+            }
+            if !lastDuplicates.contains(where: { $0.documentID == info.documentID }) {
+                lastDuplicates.append(info)
+            }
+        }
         func ingestSingle(_ file: PendingFile) {
             guard let payload = try? Data(contentsOf: file.binURL) else {
                 removePair(file)
                 lastDiscardedCount += 1
+                lastFailures.append(.init(itemLabel: file.item.originalFileName, reason: "文件读取失败，请从原 App 重新分享"))
                 return
             }
             let guardState = ContextChangeGuard(context)
@@ -108,10 +143,11 @@ enum SharedInboxService {
                 }
                 imported.append(doc)
             } catch RepositoryError.duplicateDocument {
-                lastDuplicateCount += 1
+                recordDuplicate(payload: payload, fileName: file.item.originalFileName)
             } catch {
                 guardState.undo(on: context)
                 lastFailureCount += 1
+                lastFailures.append(.init(itemLabel: file.item.originalFileName, reason: "未能入库，原件仍保留在投递箱，可重试"))
                 return
             }
             removePair(file)
@@ -142,7 +178,7 @@ enum SharedInboxService {
                                     let doc = try repo.ingest(data: data, originalFileName: name, mimeType: "image/jpeg", member: defaultMember)
                                     createdDocs.append(doc)
                                 } catch RepositoryError.duplicateDocument {
-                                    lastDuplicateCount += 1
+                                    recordDuplicate(payload: data, fileName: name)
                                 } catch {
                                     writeFailed = true
                                     break
@@ -151,6 +187,7 @@ enum SharedInboxService {
                             if writeFailed {
                                 guardState.undo(on: context)
                                 lastFailureCount += 1
+                                lastFailures.append(.init(itemLabel: "拼接长报告", reason: "保存失败，原件仍保留在投递箱，可重试"))
                             } else {
                                 imported.append(contentsOf: createdDocs)
                                 lastStitchedScreenshotCount += stitched.mergedScreenshotCount
@@ -177,6 +214,7 @@ enum SharedInboxService {
                   let modified = attrs[.modificationDate] as? Date, modified < cutoff else { continue }
             try? fm.removeItem(at: binURL)
         }
+        lastHasActivity = !imported.isEmpty || lastDuplicateCount > 0 || lastFailureCount > 0 || lastDiscardedCount > 0
         return imported
     }
 
@@ -189,7 +227,7 @@ enum SharedInboxService {
         for doc in docs {
             DocumentIngestService.recognizeExisting(doc, context: context)
         }
-        if !docs.isEmpty {
+        if lastHasActivity {
             onBatch?(docs)
         }
         return docs.count

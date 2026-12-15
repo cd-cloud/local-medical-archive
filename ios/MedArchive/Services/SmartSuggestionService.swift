@@ -129,6 +129,24 @@ struct SmartSuggestionService: Sendable {
             .filter { !$0.isEmpty && $0.count <= 40 }
     }
 
+    /// 返回与查询词匹配的医院正式名称与简称（双向扩展，如「北医三院」↔「北京大学第三医院」），按单个查询词独立传入全局搜索
+    func hospitalSearchTerms(matching query: String) -> [String] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let py = Self.pinyinIndex(of: q)
+        var terms: [String] = []
+        for entry in hospitalEntries where
+            entry.title.localizedStandardContains(q)
+            || entry.aliases.contains(where: { $0.localizedStandardContains(q) })
+            || (!py.full.isEmpty && (entry.titlePinyin.full == py.full || entry.aliasPinyin.contains(where: { $0.full == py.full }))) {
+            if !terms.contains(entry.title) { terms.append(entry.title) }
+            for alias in entry.aliases where !terms.contains(alias) {
+                terms.append(alias)
+            }
+        }
+        return terms
+    }
+
     /// 返回与查询词匹配的医院正式名称(如搜「北医三院」→「北京大学第三医院」),供全局搜索做同义词扩展。
     func canonicalHospitals(matching query: String) -> [String] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)

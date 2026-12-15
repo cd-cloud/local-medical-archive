@@ -131,8 +131,15 @@ final class DocumentReviewViewModel {
             .flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    func lacksVisitClues(summary: ArchiveRepository.BatchSummary) -> Bool {
+        unfiledSessionDocs.count > 1
+            && summary.date == nil && summary.hospital == nil
+            && currentCandidateDate == nil && currentCandidateHospital == nil
+    }
+
     func effectiveArchiveChoice(summary: ArchiveRepository.BatchSummary) -> ArchiveTarget {
-        if session.isBatchImport && archiveChoice == .newEncounter && summary.hasConflict && !userExplicitlyChoseArchiveTarget {
+        if session.isBatchImport && archiveChoice == .newEncounter
+            && (summary.hasConflict || lacksVisitClues(summary: summary)) && !userExplicitlyChoseArchiveTarget {
             return .leaveInInbox
         }
         return archiveChoice

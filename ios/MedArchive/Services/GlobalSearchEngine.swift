@@ -69,6 +69,8 @@ struct GlobalSearchResult: Sendable, Equatable {
     var expenseIDs: [UUID] = []
     var memberIDs: [UUID] = []
     var documentSnippets: [UUID: String] = [:]
+    /// 当月份/日期线索仅命中「保存时间」而未命中报告/就诊日期时，向用户说明（如「9月保存 · 3月检查」）
+    var documentDateNotes: [UUID: String] = [:]
 
     var isEmpty: Bool {
         encounterIDs.isEmpty && documentIDs.isEmpty && observationIDs.isEmpty
@@ -112,9 +114,15 @@ enum GlobalSearchEngine {
         return terms
     }
 
-    /// 将用户输入拆成独立线索：「市一医院 血常规」「3月 血糖」「2026-03 发票」按词分别匹配不同字段（词间 AND、同义词间 OR）
+    /// 将用户输入拆成独立线索：「市一医院 血常规」「市一医院，血常规」「3月、血糖」按词分别匹配不同字段（词间 AND、同义词间 OR）
     nonisolated static func tokenize(_ rawQuery: String) -> [String] {
-        rawQuery.replacingOccurrences(of: "　", with: " ")
+        rawQuery
+            .replacingOccurrences(of: "　", with: " ")
+            .replacingOccurrences(of: "，", with: " ")
+            .replacingOccurrences(of: "、", with: " ")
+            .replacingOccurrences(of: ",", with: " ")
+            .replacingOccurrences(of: "；", with: " ")
+            .replacingOccurrences(of: ";", with: " ")
             .split(whereSeparator: \.isWhitespace)
             .map { $0.trimmingCharacters(in: .punctuationCharacters) }
             .filter { !$0.isEmpty }
@@ -202,21 +210,56 @@ enum GlobalSearchEngine {
         return f.date(from: dayPart)
     }
 
+    private nonisolated static func dateClueLabel(_ clue: (year: String?, yearMonth: String?, fullDate: String?, month: String?)) -> String? {
+        if let ym = clue.yearMonth, let mon = Int(ym.suffix(2)), (1...12).contains(mon) { return "\(mon)月" }
+        if let mmdd = clue.month, let mon = Int(mmdd.prefix(2)), (1...12).contains(mon) { return "\(mon)月" }
+        if let year = clue.year { return "\(year)年" }
+        return nil
+    }
+
+    private nonisolated static func savedDateNote(
+        for doc: GlobalSearchSnapshot.DocumentItem,
+        clues: [(year: String?, yearMonth: String?, fullDate: String?, month: String?)]
+    ) -> String? {
+        for clue in clues {
+            let matchesReport = matchesDateToken(doc.documentDate, clue: clue) || matchesDateToken(doc.encounterDate, clue: clue)
+            if !matchesReport, matchesDateToken(doc.createdAt, clue: clue), let savedLabel = dateClueLabel(clue) {
+                let reportLabel: String?
+                if let rd = doc.documentDate, rd.count >= 7, let mon = Int(rd.dropFirst(5).prefix(2)), (1...12).contains(mon) {
+                    reportLabel = "\(mon)月检查"
+                } else {
+                    reportLabel = nil
+                }
+                return reportLabel.map { "\(savedLabel)保存 · \($0)" } ?? "\(savedLabel)保存"
+            }
+        }
+        return nil
+    }
+
     nonisolated static func search(
         _ snapshot: GlobalSearchSnapshot,
         query rawQuery: String,
-        hospitalSynonyms: [String],
+        hospitalSynonymsByToken: [[String]] = [],
         filter: DocumentFilter = DocumentFilter()
     ) -> GlobalSearchResult {
         let tokens = tokenize(rawQuery)
+        let filterClues = filter.yearMonth.map {
+            [(year: String?.none, yearMonth: $0, fullDate: String?.none, month: String?.none)]
+        } ?? []
         if tokens.isEmpty {
             var result = GlobalSearchResult()
             if !filter.isEmpty {
-                result.documentIDs = snapshot.documents.filter { matchesFilter($0, filter: filter) }.map(\.id)
+                for doc in snapshot.documents where matchesFilter(doc, filter: filter) {
+                    result.documentIDs.append(doc.id)
+                    if let note = savedDateNote(for: doc, clues: filterClues) {
+                        result.documentDateNotes[doc.id] = note
+                    }
+                }
             }
             return result
         }
 
+        let dateClues = tokens.compactMap { datePrefixes(for: $0) } + filterClues
         let expandedByToken: [[String]] = tokens.map { token in
             datePrefixes(for: token) == nil ? expandedTerms(for: token) : [token]
         }
@@ -228,6 +271,7 @@ enum GlobalSearchEngine {
                     || fields.contains { ($0 ?? "").localizedStandardContains(token) }
             }
             let terms = expandedByToken[idx]
+            let tokenHospitalSynonyms = idx < hospitalSynonymsByToken.count ? hospitalSynonymsByToken[idx] : []
             for field in fields {
                 guard let field, !field.isEmpty else { continue }
                 if terms.contains(where: { field.localizedStandardContains($0) }) { return true }
@@ -235,7 +279,7 @@ enum GlobalSearchEngine {
             for hosp in hospitalFields {
                 guard let hosp, !hosp.isEmpty else { continue }
                 if terms.contains(where: { hosp.localizedStandardContains($0) })
-                    || hospitalSynonyms.contains(where: { hosp.localizedStandardContains($0) }) {
+                    || tokenHospitalSynonyms.contains(where: { hosp.localizedStandardContains($0) }) {
                     return true
                 }
             }
@@ -270,6 +314,9 @@ enum GlobalSearchEngine {
             )
             if hit {
                 result.documentIDs.append(doc.id)
+                if let note = savedDateNote(for: doc, clues: dateClues) {
+                    result.documentDateNotes[doc.id] = note
+                }
                 if let ocr = doc.ocrText, !ocr.isEmpty {
                     for (idx, token) in tokens.enumerated() where datePrefixes(for: token) == nil {
                         if let matchedTerm = expandedByToken[idx].first(where: { ocr.localizedStandardContains($0) }),
