@@ -265,11 +265,13 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
     for d in docs:
         ext = Path(d.original_filename or "").suffix.lstrip(".").lower() or "bin"
         arc_rel = f"originals/{d.sha256}.{ext}"
-        if not d.archive_document_id:
+        from .ingest import resolve_archive_document_id
+        archive_doc_id = resolve_archive_document_id(db, d)
+        if not archive_doc_id:
             raise PortableBackupError("有单据尚未完成归档，请完成后再导出完整备份")
         if arc_rel not in files:
             try:
-                stream, _ = adapter.stream_original_or_archive(d.archive_document_id)
+                stream, _ = adapter.stream_original_or_archive(archive_doc_id)
                 try:
                     files[arc_rel] = stream.read()
                 finally:
@@ -279,9 +281,9 @@ def export_portable(db: Session, adapter: DocumentArchiveAdapter, password: str 
             if hashlib.sha256(files[arc_rel]).hexdigest() != d.sha256:
                 raise PortableBackupError("原始单据与档案哈希不一致，未生成备份")
         ocr_text = None
-        if d.archive_document_id and hasattr(adapter, "get_ocr_text"):
+        if archive_doc_id and hasattr(adapter, "get_ocr_text"):
             try:
-                ocr_text = adapter.get_ocr_text(d.archive_document_id)
+                ocr_text = adapter.get_ocr_text(archive_doc_id)
             except Exception:
                 ocr_text = None
         run = latest_runs.get(d.id)
@@ -580,10 +582,13 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             enc_by_content.setdefault(key, []).append(enc)
 
     doc_map: dict[str, DocumentRef | None] = dict(local_docs)
-    doc_by_hash: dict[str, DocumentRef] = {}
+    # 按「内容摘要 + 归属成员」配对：不同成员的独立单据即使字节相同也各自保留独立引用，绝不跨成员共用或静默跳过
+    doc_by_hash: dict[tuple[str, str | None], DocumentRef] = {}
     for d in sorted(local_docs.values(), key=lambda x: x.id):
-        if d.sha256 and d.sha256 not in doc_by_hash:
-            doc_by_hash[d.sha256] = d
+        if d.sha256:
+            key = (d.sha256, _id_key(d.member_id))
+            if key not in doc_by_hash:
+                doc_by_hash[key] = d
     local_hashes_by_member: dict[str, set[str]] = {}
     local_hashes_by_enc: dict[str, set[str]] = {}
     for d in local_docs.values():
@@ -614,11 +619,13 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
     todo_ids = {_id_key(t.id) for t in todo_rows}
     exp_ids = {_id_key(x.id) for x in exp_rows}
     med_ids = {_id_key(m.id) for m in med_rows}
-    # 指纹纳入完整检测时间(精确到秒)与映射后的单据/就诊 ID：同日 08:00 与 10:00 等不同时间测量各自完整保留
+    # 指纹纳入完整检测时间(精确到秒)、医院、参考范围与映射后的单据/就诊 ID；仅用于与本地已有记录去重，
+    # 同包内不同 ID 的独立记录各自完整保留，绝不用本轮刚插入的记录抵消下一条
     obs_fp = {
         (_id_key(o.member_id), _id_key(o.indicator_id), o.value_numeric, o.value_text, o.unit or "",
          o.observed_at.replace(microsecond=0).isoformat() if o.observed_at else "",
-         _id_key(o.document_id), _id_key(o.encounter_id))
+         _id_key(o.document_id), _id_key(o.encounter_id),
+         o.reference_low, o.reference_high, o.reference_text or "", o.hospital_or_lab or "")
         for o in obs_rows
     }
     todo_fp = {(_id_key(t.member_id), t.title.strip(), _date(t.due_at)) for t in todo_rows}
@@ -830,12 +837,10 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             if existing_by_id is not None and (existing_by_id.sha256 or "") != sha:
                 warnings.append(f"单据《{dto.get('title') or '单据'}》检测到版本冲突（同一单据 ID 内容摘要不同），已保留本地原件并另存新版，请核对")
 
-            same_hash = doc_by_hash.get(sha) if sha else None
+            same_hash = doc_by_hash.get((sha, _id_key(target_mid))) if sha else None
+            if same_hash is None and sha and target_mid is None:
+                same_hash = doc_by_hash.get((sha, None))
             if same_hash is not None:
-                if same_hash.member_id is not None and target_mid is not None and _id_key(same_hash.member_id) != _id_key(target_mid):
-                    doc_actions[did] = ("skip",)
-                    planned_doc_owner[did] = None
-                    continue
                 fill_mid = target_mid if same_hash.member_id is None else None
                 owner = target_mid if fill_mid else same_hash.member_id
                 fill_eid = None
@@ -905,6 +910,22 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             )
             archive_id = receipt.archive_document_id
             task_id = receipt.task_id
+            resolved_duplicate_of: str | None = None
+            if not archive_id and task_id:
+                # 归档端对重复字节可能立即返回已存在原件：先查一次任务状态，避免留下未绑定归档 ID 的半成品引用
+                st = adapter.get_task_status(task_id)
+                resolved_id = st.archive_document_id or (st.duplicate_of if st.state == "failure" else None)
+                if resolved_id:
+                    existing_arc = db.query(DocumentRef).filter(
+                        DocumentRef.archive_backend == adapter.backend_name,
+                        DocumentRef.archive_document_id == resolved_id,
+                    ).first()
+                    if existing_arc is not None:
+                        resolved_duplicate_of = existing_arc.id
+                        task_id = None
+                    elif st.state == "success":
+                        archive_id = resolved_id
+                        task_id = None
             has_ocr = bool(dto.get("ocrText"))
             cands_raw = dto.get("candidates") or []
             doc = DocumentRef(
@@ -914,9 +935,10 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
                 document_type=dto.get("documentType"), document_date=_parse_dt(dto.get("documentDate")),
                 hospital=dto.get("hospital"), original_filename=dto.get("originalFilename"),
                 mime_type=dto.get("mimeType"), sha256=sha,
-                ingest_status="uploaded" if task_id else "consumed",
-                ocr_status="done" if (not task_id or has_ocr) else "pending",
+                ingest_status="duplicate" if resolved_duplicate_of else ("uploaded" if task_id else "consumed"),
+                ocr_status="done" if (resolved_duplicate_of or not task_id or has_ocr) else "pending",
                 analysis_status="done" if cands_raw else "pending",
+                backend_metadata_json={"duplicate_of_ref_id": resolved_duplicate_of} if resolved_duplicate_of else None,
             )
             db.add(doc)
             db.flush()
@@ -942,7 +964,7 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
                 ))
             doc_map[did] = doc
             if sha:
-                doc_by_hash[sha] = doc
+                doc_by_hash[(sha, _id_key(doc.member_id))] = doc
             imported_docs += 1
 
         for dto in backup.get("conditions", []):
@@ -988,10 +1010,11 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             mapped_did = _did(dto.get("documentId"))
             mapped_eid = _eid(dto.get("encounterId"))
             fp = (_id_key(mapped_mid), _id_key(ind.id), dto.get("valueNumeric"), dto.get("valueText"), dto.get("unit") or "",
-                  observed.replace(microsecond=0).isoformat(), _id_key(mapped_did), _id_key(mapped_eid))
+                  observed.replace(microsecond=0).isoformat(), _id_key(mapped_did), _id_key(mapped_eid),
+                  dto.get("referenceLow"), dto.get("referenceHigh"), dto.get("referenceText") or "", dto.get("hospitalOrLab") or "")
             if fp in obs_fp:
                 continue
-            obs_fp.add(fp)
+            obs_ids.add(oid)
             db.add(Observation(
                 id=oid, member_id=mapped_mid, encounter_id=mapped_eid,
                 indicator_id=ind.id, document_id=mapped_did,
@@ -1043,7 +1066,7 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             )
             if fp in exp_fp:
                 continue
-            exp_fp.add(fp)
+            exp_ids.add(xid)
             raw_status = dto.get("reimbursementStatus")
             db.add(Expense(
                 id=xid, encounter_id=mapped_eid, document_id=mapped_did,
@@ -1078,7 +1101,6 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
             fp = (_id_key(mapped_mid), name, dosage or "", frequency or "", _date(start) or "", _id_key(mapped_did), _id_key(mapped_eid))
             if fp in med_fp:
                 continue
-            med_fp.add(fp)
             med_ids.add(med_id)
             db.add(Medication(
                 id=med_id, member_id=mapped_mid, encounter_id=mapped_eid,

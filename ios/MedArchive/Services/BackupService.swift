@@ -246,6 +246,7 @@ struct BackupService {
             return (decoded, opened.files)
         }.value
         try Task.checkCancellation()
+        try Self.validateNoCrossMemberSameHashDocuments(backup, context: context)
 
         for dto in backup.observations {
             guard Self.parseDate(dto.observedAt) != nil else {
@@ -336,17 +337,17 @@ struct BackupService {
 
         var indMap: [UUID: IndicatorDefinition] = Dictionary(uniqueKeysWithValues: existingIndicators.map { ($0.id, $0) })
         var condMap: [UUID: ConditionTag] = Dictionary(uniqueKeysWithValues: existingConditions.map { ($0.id, $0) })
-        let obsIDs = Set(existingObs.map(\.id))
-        let expIDs = Set(existingExpenses.map(\.id))
-        let medIDs = Set(existingMeds.map(\.id))
-        // 指纹保留完整检测时间(精确到秒)及映射后的单据/就诊 ID：同日 08:00 与 10:00 等不同时间测量各自完整保留
-        var obsFP = Set(existingObs.map {
-            "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.unit ?? "")|\(Int64($0.observedAt.timeIntervalSince1970))|\($0.document?.id.uuidString ?? "")|\($0.encounter?.id.uuidString ?? "")"
+        var obsIDs = Set(existingObs.map(\.id))
+        var expIDs = Set(existingExpenses.map(\.id))
+        var medIDs = Set(existingMeds.map(\.id))
+        // 指纹仅用于与本地已有记录去重（含医院与参考范围）；同包内不同 ID 的独立记录各自完整保留，不用本轮新插入记录抵消下一条
+        let obsFP = Set(existingObs.map {
+            "\($0.member?.id.uuidString ?? "")|\($0.indicator?.id.uuidString ?? "")|\($0.valueNumeric?.cleanNumberString ?? $0.valueText ?? "")|\($0.unit ?? "")|\(Int64($0.observedAt.timeIntervalSince1970))|\($0.document?.id.uuidString ?? "")|\($0.encounter?.id.uuidString ?? "")|\($0.referenceLow?.cleanNumberString ?? "")|\($0.referenceHigh?.cleanNumberString ?? "")|\($0.referenceText ?? "")|\($0.hospitalOrLab ?? "")"
         })
-        var expFP = Set(existingExpenses.map { x in
+        let expFP = Set(existingExpenses.map { x in
             "\(x.encounter?.id.uuidString ?? "")|\(x.document?.id.uuidString ?? "")|\(x.totalCents ?? -1)|\(x.selfPayCents ?? -1)|\(x.insurancePaidCents ?? -1)|\(x.expenseDate?.medicalDateString ?? "")"
         })
-        var medFP = Set(existingMeds.map {
+        let medFP = Set(existingMeds.map {
             "\($0.member?.id.uuidString ?? "")|\($0.drugName.trimmingCharacters(in: .whitespaces))|\($0.dosage ?? "")|\($0.frequency ?? "")|\($0.startDate?.medicalDateString ?? "")|\($0.document?.id.uuidString ?? "")|\($0.encounter?.id.uuidString ?? "")"
         })
 
@@ -640,9 +641,9 @@ struct BackupService {
                   let observedAt = Self.parseDate(dto.observedAt) else { continue }
             let linkedDoc = dto.documentId.flatMap { docMap[uuid($0)] }
             let linkedEnc = dto.encounterId.flatMap { encMap[uuid($0)] }
-            let fp = "\(member.id.uuidString)|\(ind.id.uuidString)|\(dto.valueNumeric?.cleanNumberString ?? dto.valueText ?? "")|\(dto.unit ?? "")|\(Int64(observedAt.timeIntervalSince1970))|\(linkedDoc?.id.uuidString ?? "")|\(linkedEnc?.id.uuidString ?? "")"
+            let fp = "\(member.id.uuidString)|\(ind.id.uuidString)|\(dto.valueNumeric?.cleanNumberString ?? dto.valueText ?? "")|\(dto.unit ?? "")|\(Int64(observedAt.timeIntervalSince1970))|\(linkedDoc?.id.uuidString ?? "")|\(linkedEnc?.id.uuidString ?? "")|\(dto.referenceLow?.cleanNumberString ?? "")|\(dto.referenceHigh?.cleanNumberString ?? "")|\(dto.referenceText ?? "")|\(dto.hospitalOrLab ?? "")"
             if obsFP.contains(fp) { continue }
-            obsFP.insert(fp)
+            obsIDs.insert(id)
             let obs = ObservationRecord(
                 member: member, indicator: ind, observedAt: observedAt,
                 valueNumeric: dto.valueNumeric, valueText: dto.valueText, unit: dto.unit,
@@ -665,7 +666,7 @@ struct BackupService {
             let expDate = Self.parseDate(dto.expenseDate)
             let fp = "\(enc?.id.uuidString ?? "")|\(doc?.id.uuidString ?? "")|\(dto.totalAmountCents ?? -1)|\(dto.selfPayAmountCents ?? -1)|\(dto.insurancePaidAmountCents ?? -1)|\(expDate?.medicalDateString ?? "")"
             if expFP.contains(fp) { continue }
-            expFP.insert(fp)
+            expIDs.insert(id)
             let exp = ExpenseRecord(
                 encounter: enc, expenseDate: expDate,
                 totalCents: dto.totalAmountCents, selfPayCents: dto.selfPayAmountCents,
@@ -695,7 +696,7 @@ struct BackupService {
             let start = Self.parseDate(dto.startDate)
             let fp = "\(member.id.uuidString)|\(name)|\(dto.dosage ?? "")|\(dto.frequency ?? "")|\(start?.medicalDateString ?? "")|\(linkedDoc?.id.uuidString ?? "")|\(linkedEnc?.id.uuidString ?? "")"
             if medFP.contains(fp) { continue }
-            medFP.insert(fp)
+            medIDs.insert(id)
             let med = MedicationRecord(
                 member: member, drugName: name, dosage: dto.dosage, frequency: dto.frequency,
                 durationText: dto.durationText, startDate: start, isActive: dto.isActive,
@@ -711,6 +712,43 @@ struct BackupService {
         try context.save()
         completed = true
         return BackupImportReport(importedCount: imported, warnings: warnings)
+    }
+
+    /// iOS 单一原件库对 sha256 有唯一约束：若备份中某位家人的单据与本地另一位家人（或同包另一位家人）的原件内容完全相同，
+    /// 继续导入会导致指标/用药原件链接被静默置空或触发唯一约束失败。必须在任何写盘/写库之前明确中止并说明原因。
+    @MainActor
+    static func validateNoCrossMemberSameHashDocuments(_ backup: PortableBackup, context: ModelContext) throws {
+        let existingDocs = (try? context.fetch(FetchDescriptor<MedicalDocument>())) ?? []
+        let localBySHA = Dictionary(existingDocs.filter { !$0.sha256.isEmpty }.map { ($0.sha256, $0) }, uniquingKeysWith: { a, _ in a })
+        let backupMemberByID = Dictionary(backup.members.map { (deterministicUUID(for: $0.id), $0) }, uniquingKeysWith: { a, _ in a })
+        func sameOwner(_ rawMemberID: String?, _ localOwner: FamilyMember) -> Bool {
+            guard let rawMemberID else { return true }
+            let mid = deterministicUUID(for: rawMemberID)
+            if mid == localOwner.id { return true }
+            guard let dto = backupMemberByID[mid] else { return false }
+            let nameMatch = dto.displayName.trimmingCharacters(in: .whitespaces).lowercased()
+                == localOwner.displayName.trimmingCharacters(in: .whitespaces).lowercased()
+            let yearOK = dto.birthYear == nil || localOwner.birthYear == nil || dto.birthYear == localOwner.birthYear
+            return nameMatch && yearOK
+        }
+        var packageOwnerBySHA: [String: UUID] = [:]
+        for dto in backup.documents where !dto.sha256.isEmpty {
+            if let local = localBySHA[dto.sha256], let owner = local.member, let rawMid = dto.memberId, !sameOwner(rawMid, owner) {
+                throw BackupError.invalidBackupData("单据《\(dto.title)》与「\(owner.displayName)」档案中的已有原件内容相同，但归属另一位家人，已中止导入以保护双方档案；请先核对归属后再导出")
+            }
+            if let rawMid = dto.memberId {
+                let mid = deterministicUUID(for: rawMid)
+                if let prevMid = packageOwnerBySHA[dto.sha256], prevMid != mid {
+                    let prevName = backupMemberByID[prevMid]?.displayName ?? "另一位家人"
+                    let curName = backupMemberByID[mid]?.displayName ?? "另一位家人"
+                    if prevName != curName {
+                        throw BackupError.invalidBackupData("备份中「\(prevName)」与「\(curName)」存在内容完全相同的单据《\(dto.title)》，无法在单一原件库中保留各自归属，已中止导入；请先核对归属后再导出")
+                    }
+                } else {
+                    packageOwnerBySHA[dto.sha256] = mid
+                }
+            }
+        }
     }
 
     private static func linkExistingDocument(

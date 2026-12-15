@@ -16,10 +16,16 @@ enum SharedInboxService {
     static var appGroupID: String { AppConfig.appGroupID }
 
     static var defaultInboxDirectory: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestSeedSharedInbox") {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("UITestSharedInbox", isDirectory: true)
+        }
+        #endif
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
             .appendingPathComponent("SharedInbox", isDirectory: true)
     }
 
+    static var lastTargetMemberID: UUID?
     static var lastTargetMemberName: String?
     static var lastDuplicateCount: Int = 0
     /// 入库失败且原件仍保留在投递箱、可重试的数量
@@ -28,6 +34,7 @@ enum SharedInboxService {
     static var lastDiscardedCount: Int = 0
     /// 本次投递箱中因上下重叠被自动拼为长报告的截图总张数
     static var lastStitchedScreenshotCount: Int = 0
+    static var lastSavedStitchedScreenshotCount: Int = 0
     static var lastDuplicates: [DuplicateDocumentInfo] = []
     static var lastFailures: [ImportFailureInfo] = []
     static var lastHasActivity: Bool = false
@@ -36,10 +43,21 @@ enum SharedInboxService {
         ImportOutcomeSummary(
             savedDocumentIDs: savedIDs,
             stitchedSourceCount: lastStitchedScreenshotCount,
+            savedStitchedSourceCount: lastSavedStitchedScreenshotCount,
             duplicates: lastDuplicates,
             failures: lastFailures,
             retrySource: nil,
             retryHint: lastFailureCount > 0 ? "未入库的原件仍保留在投递箱，稍后回到 App 会自动重试" : nil
+        )
+    }
+
+    static func currentBatch(savedDocs: [MedicalDocument], fallbackMember: FamilyMember?) -> PendingImportBatch {
+        let owner = savedDocs.first?.member ?? fallbackMember
+        return PendingImportBatch(
+            memberID: owner?.id ?? lastTargetMemberID,
+            memberName: owner?.displayName ?? lastTargetMemberName ?? "当前成员",
+            documentIDs: savedDocs.map(\.id),
+            outcome: currentOutcome(savedIDs: savedDocs.map(\.id))
         )
     }
 
@@ -52,11 +70,13 @@ enum SharedInboxService {
     @discardableResult
     static func drain(inboxDirectory: URL?, into context: ModelContext,
                       ingest: ((Data, String, String, FamilyMember) throws -> MedicalDocument)? = nil) -> [MedicalDocument] {
+        lastTargetMemberID = nil
         lastTargetMemberName = nil
         lastDuplicateCount = 0
         lastFailureCount = 0
         lastDiscardedCount = 0
         lastStitchedScreenshotCount = 0
+        lastSavedStitchedScreenshotCount = 0
         lastDuplicates = []
         lastFailures = []
         lastHasActivity = false
@@ -68,8 +88,11 @@ enum SharedInboxService {
         guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
         let repo = ArchiveRepository(context: context)
         let members = (try? context.fetch(FetchDescriptor<FamilyMember>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        let realMembers = members.filter { !ArchiveRepository.isDemoMember($0) }
         let selectedID = UserDefaults.standard.string(forKey: "lma_selected_member_id").flatMap(UUID.init(uuidString:))
-        guard let defaultMember = members.first(where: { $0.id == selectedID }) ?? members.first else { return [] }
+        // 没有正式成员时绝不把真实分享文件导入演示档，原件完整保留在投递箱，待用户建档后再接收
+        guard let defaultMember = realMembers.first(where: { $0.id == selectedID }) ?? realMembers.first else { return [] }
+        lastTargetMemberID = defaultMember.id
         lastTargetMemberName = defaultMember.displayName
 
         // 目录遍历顺序取决于随机 UUID 文件名，必须按 createdAt + seq 恢复用户在微信/相册中选择的页面顺序
@@ -171,6 +194,7 @@ enum SharedInboxService {
                         if stitched.didStitch {
                             let guardState = ContextChangeGuard(context)
                             var createdDocs: [MedicalDocument] = []
+                            var duplicateInStitch = false
                             var writeFailed = false
                             for (k, data) in stitched.images.enumerated() {
                                 let name = stitched.images.count == 1 ? "拼接长报告.jpg" : "拼接长报告-\(k + 1).jpg"
@@ -178,6 +202,7 @@ enum SharedInboxService {
                                     let doc = try repo.ingest(data: data, originalFileName: name, mimeType: "image/jpeg", member: defaultMember)
                                     createdDocs.append(doc)
                                 } catch RepositoryError.duplicateDocument {
+                                    duplicateInStitch = true
                                     recordDuplicate(payload: data, fileName: name)
                                 } catch {
                                     writeFailed = true
@@ -191,6 +216,9 @@ enum SharedInboxService {
                             } else {
                                 imported.append(contentsOf: createdDocs)
                                 lastStitchedScreenshotCount += stitched.mergedScreenshotCount
+                                if !duplicateInStitch {
+                                    lastSavedStitchedScreenshotCount += stitched.mergedScreenshotCount
+                                }
                                 for f in run { removePair(f) }
                             }
                             idx = runEnd
@@ -216,6 +244,17 @@ enum SharedInboxService {
         }
         lastHasActivity = !imported.isEmpty || lastDuplicateCount > 0 || lastFailureCount > 0 || lastDiscardedCount > 0
         return imported
+    }
+
+    static func pendingItemCount(in inboxDirectory: URL? = defaultInboxDirectory) -> Int {
+        guard let dir = inboxDirectory,
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return 0 }
+        return files.filter { url in
+            guard url.pathExtension == "json",
+                  let data = try? Data(contentsOf: url),
+                  let item = try? JSONDecoder().decode(SharedInboxItem.self, from: data) else { return false }
+            return FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(item.id).bin").path)
+        }.count
     }
 
     @discardableResult

@@ -523,6 +523,21 @@ struct RegressionTests {
         #expect(unknownVM.effectiveArchiveChoice(summary: unknownSummary) == .leaveInInbox, "日期与医院均缺失的多张单据不得默认合并")
         unknownVM.userExplicitlyChoseArchiveTarget = true
         #expect(unknownVM.effectiveArchiveChoice(summary: unknownSummary) == .newEncounter)
+
+        // 混合批次：一份有完整日期医院、一份无文字无线索，不得把未知单据默认挂入已知就诊
+        let d5 = try repo.ingest(data: Data("known-\(UUID().uuidString)".utf8), originalFileName: "known.jpg", mimeType: "image/jpeg", member: member)
+        d5.isReady = true
+        d5.documentDate = ArchiveRepository.parseISODate("2026-12-01")
+        d5.hospital = "某医院"
+        let d6 = try repo.ingest(data: Data("blank-\(UUID().uuidString)".utf8), originalFileName: "blank.jpg", mimeType: "image/jpeg", member: member)
+        d6.isReady = true
+        try ctx.save()
+        let mixedVM = DocumentReviewViewModel(session: ReviewSession(docs: [d5, d6], isBatchImport: true))
+        mixedVM.currentIndex = 1
+        let mixedSummary = repo.summarizeBatch([d5, d6])
+        #expect(!mixedSummary.hasConflict)
+        #expect(mixedVM.lacksVisitClues(summary: mixedSummary))
+        #expect(mixedVM.effectiveArchiveChoice(summary: mixedSummary) == .leaveInInbox, "混合有线索与无文字单据的批次应默认分开保存")
     }
 
     @Test func globalSearchEngineUsesHospitalSynonymsForObservationsAndExpenses() {
@@ -1412,15 +1427,43 @@ struct RegressionTests {
         dadDoc.encounter = dadEnc
         try dstCtx.save()
 
-        let added = try await BackupService(context: dstCtx, store: dstStore).importBackup(archiveData: archiveData, password: "pw-test")
-        #expect(added > 0)
+        await #expect(throws: BackupError.self) {
+            _ = try await BackupService(context: dstCtx, store: dstStore).importBackup(archiveData: archiveData, password: "pw-test")
+        }
         #expect(dadDoc.member?.id == dad.id && dadDoc.encounter?.id == dadEnc.id, "爸爸已有的单据不得被错挂到妈妈名下")
-        let members = try dstCtx.fetch(FetchDescriptor<FamilyMember>())
-        let restoredMom = try #require(members.first { $0.displayName == "妈妈" })
-        let momObs = try dstCtx.fetch(FetchDescriptor<ObservationRecord>()).filter { $0.member?.id == restoredMom.id }
-        let momMeds = try dstCtx.fetch(FetchDescriptor<MedicationRecord>()).filter { $0.member?.id == restoredMom.id }
-        #expect(momObs.count == 1 && momObs[0].document == nil && momObs[0].encounter?.member?.id == restoredMom.id)
-        #expect(momMeds.count == 1 && momMeds[0].document == nil)
+        #expect(try dstCtx.fetch(FetchDescriptor<FamilyMember>()).count == 1, "写入前中止不得残留半导入成员")
+        #expect(try dstCtx.fetch(FetchDescriptor<MedicalDocument>()).count == 1)
+        #expect(try dstCtx.fetch(FetchDescriptor<ObservationRecord>()).isEmpty, "绝不留下原件链接为空的孤儿指标")
+    }
+
+    @Test func backupRestorePreservesSamePackageDistinctObservationIDsWithoutDocumentLinks() async throws {
+        let src = try container()
+        let srcCtx = src.mainContext
+        let repo = ArchiveRepository(context: srcCtx)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "本人")
+        srcCtx.insert(member)
+        let ind = try #require(srcCtx.fetch(FetchDescriptor<IndicatorDefinition>()).first(where: { $0.canonicalName == "空腹血糖" }))
+        let t = try #require(ArchiveRepository.parseISODate("2026-12-01"))
+        srcCtx.insert(ObservationRecord(member: member, indicator: ind, observedAt: t, valueNumeric: 5.8, unit: "mmol/L", referenceHigh: 5.0, hospitalOrLab: "甲医院"))
+        srcCtx.insert(ObservationRecord(member: member, indicator: ind, observedAt: t, valueNumeric: 5.8, unit: "mmol/L", referenceHigh: 7.0, hospitalOrLab: "乙医院"))
+        try srcCtx.save()
+
+        let store = DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-obs-\(UUID().uuidString)", isDirectory: true))
+        let url = try await BackupService(context: srcCtx, store: store).exportBackup(password: "pw-obs")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let data = try Data(contentsOf: url)
+
+        let dst = try container()
+        let imported = try await BackupService(context: dst.mainContext, store: store).importBackup(archiveData: data, password: "pw-obs")
+        #expect(imported == 2)
+        let rows = try dst.mainContext.fetch(FetchDescriptor<ObservationRecord>())
+        #expect(rows.count == 2)
+        #expect(Set(rows.compactMap(\.hospitalOrLab)) == ["甲医院", "乙医院"])
+        #expect(Set(rows.compactMap(\.referenceHigh)) == [5.0, 7.0])
+        let again = try await BackupService(context: dst.mainContext, store: store).importBackup(archiveData: data, password: "pw-obs")
+        #expect(again == 0)
+        #expect(try dst.mainContext.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
     }
 
     @Test func failedBackgroundActionDoesNotRollbackUnsavedForegroundEdits() {
@@ -1974,22 +2017,205 @@ struct RegressionTests {
         let byReportMonth = replay("3月 血常规")
         #expect(byReportMonth.documentIDs == [d1])
         #expect(byReportMonth.documentDateNotes[d1] == nil)
+
+        // 同时存在「9月检查」与「3月检查但9月保存」时，报告日期命中的排前面
+        let d4 = UUID()
+        snapshot.documents.append(
+            .init(id: d4, title: "2026-09-10 · 检验报告", hospital: "北京大学第三医院",
+                  ocrText: "血常规\n白细胞计数 7.1 10^9/L",
+                  documentDate: "2026-09-10", createdAt: "2026-10-02 09:00",
+                  kindRaw: "lab_report", kindLabel: "检验报告")
+        )
+        let ranked = replay("9月 血常规")
+        #expect(ranked.documentIDs == [d4, d1], "报告日期命中应优先于仅保存时间命中")
+        #expect(ranked.documentDateNotes[d4] == nil && ranked.documentDateNotes[d1] == "9月保存 · 3月检查")
+    }
+
+    @Test func demoInboxDoesNotDrainIntoDemoMemberAndPreservesPendingFiles() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let demo = try ArchiveRepository(context: ctx).loadDemoIfNeeded()
+        UserDefaults.standard.set(demo.id.uuidString, forKey: "lma_selected_member_id")
+        defer { UserDefaults.standard.removeObject(forKey: "lma_selected_member_id") }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-demo-inbox-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id = UUID().uuidString
+        let metaURL = dir.appendingPathComponent("\(id).json")
+        let binURL = dir.appendingPathComponent("\(id).bin")
+        try JSONEncoder().encode(SharedInboxItem(id: id, originalFileName: "真实化验单.pdf", mimeType: "application/pdf", createdAt: "2026-12-14T00:00:00Z")).write(to: metaURL)
+        try Data("real-user-pdf".utf8).write(to: binURL)
+
+        let drainedWithoutRealMember = SharedInboxService.drain(inboxDirectory: dir, into: ctx)
+        #expect(drainedWithoutRealMember.isEmpty, "没有正式成员时不得把真实文件导入演示档")
+        #expect(demo.documents.count == 2, "演示档只能有 2 份内置样本")
+        #expect(FileManager.default.fileExists(atPath: metaURL.path) && FileManager.default.fileExists(atPath: binURL.path), "未建档前暂存原件必须保留")
+
+        let real = FamilyMember(displayName: "本人")
+        ctx.insert(real)
+        try ctx.save()
+        UserDefaults.standard.set(real.id.uuidString, forKey: "lma_selected_member_id")
+        let drained = SharedInboxService.drain(inboxDirectory: dir, into: ctx)
+        #expect(drained.count == 1 && drained.first?.member?.id == real.id)
+        #expect(!FileManager.default.fileExists(atPath: metaURL.path))
+        try ArchiveRepository(context: ctx).deleteDocument(drained[0])
+    }
+
+    @Test func clearDemoDataWithoutRealMemberPromotesDemoMemberToPreserveRealDocs() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        try repo.ensureSeedIndicators()
+        let demo = try repo.loadDemoIfNeeded()
+        let legacyDoc = try repo.ingest(data: Data("legacy-no-real-\(UUID().uuidString)".utf8), originalFileName: "真实旧单据.pdf", mimeType: "application/pdf", member: demo)
+        legacyDoc.ocrEngine = "vision"
+        let ind = try #require(ctx.fetch(FetchDescriptor<IndicatorDefinition>()).first)
+        ctx.insert(ObservationRecord(member: demo, indicator: ind, observedAt: Date(), valueNumeric: 5.5, document: legacyDoc))
+        try ctx.save()
+        let storedName = legacyDoc.storedFileName
+        let digest = legacyDoc.sha256
+        defer { if repo.findDocumentBySHA256(digest) == nil { DocumentStore().delete(storedFileName: storedName) } }
+
+        let result = try repo.clearDemoData()
+        #expect(result.preservedDocumentIDs == [legacyDoc.id])
+        let members = try ctx.fetch(FetchDescriptor<FamilyMember>())
+        #expect(members.count == 1)
+        #expect(members[0].isDemo == false && members[0].notes == nil && members[0].displayName == "妈妈", "无正式成员时应把演示成员转为正式成员保留真实数据")
+        let docs = try ctx.fetch(FetchDescriptor<MedicalDocument>())
+        #expect(docs.count == 1 && docs[0].id == legacyDoc.id && docs[0].member?.id == members[0].id)
+        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).count == 1)
+        #expect(DocumentStore().data(for: storedName) != nil, "保留的真实原件不得被删除")
+    }
+
+    @Test func clearDemoDataPreservesNonSampleDocumentsAndMigratesThemToRealMember() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        try repo.ensureSeedIndicators()
+        let demo = try repo.loadDemoIfNeeded()
+        let realDoc = try repo.ingest(data: Data("legacy-real-\(UUID().uuidString)".utf8), originalFileName: "真实旧单据.pdf", mimeType: "application/pdf", member: demo)
+        realDoc.ocrEngine = "vision"
+        let ind = try #require(ctx.fetch(FetchDescriptor<IndicatorDefinition>()).first)
+        let realObs = ObservationRecord(member: demo, indicator: ind, observedAt: Date(), valueNumeric: 5.5, document: realDoc)
+        ctx.insert(realObs)
+        let realMember = FamilyMember(displayName: "妈妈")
+        ctx.insert(realMember)
+        try ctx.save()
+        let storedName = realDoc.storedFileName
+        let digest = realDoc.sha256
+        defer { if repo.findDocumentBySHA256(digest) == nil { DocumentStore().delete(storedFileName: storedName) } }
+
+        let result = try repo.clearDemoData(migratingPreservedTo: realMember)
+        #expect(result.preservedDocumentIDs.contains(realDoc.id))
+        let remainingDocs = try ctx.fetch(FetchDescriptor<MedicalDocument>())
+        #expect(remainingDocs.count == 1 && remainingDocs[0].id == realDoc.id)
+        #expect(remainingDocs[0].member?.id == realMember.id)
+        #expect(DocumentStore().data(for: storedName) != nil, "非样本真实原件不得被删除")
+        let remainingObs = try ctx.fetch(FetchDescriptor<ObservationRecord>())
+        #expect(remainingObs.count == 1 && remainingObs[0].member?.id == realMember.id)
+        #expect(try ctx.fetch(FetchDescriptor<FamilyMember>()).map(\.id) == [realMember.id])
+    }
+
+    @Test func reassignDocumentRejectsDemoMemberTarget() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        let demo = try repo.loadDemoIfNeeded()
+        let real = FamilyMember(displayName: "爸爸")
+        ctx.insert(real)
+        let doc = MedicalDocument(member: real, title: "真实", storedFileName: "r.pdf", originalFileName: "r.pdf", mimeType: "application/pdf", sha256: UUID().uuidString)
+        ctx.insert(doc)
+        try ctx.save()
+        #expect(throws: RepositoryError.self) { try repo.reassignDocument(doc, to: demo) }
+        #expect(doc.member?.id == real.id)
+        for d in demo.documents { try? repo.deleteDocument(d) }
+    }
+
+    @Test func crossMemberTransferValidatesExpectedOwnerAndReportsImpact() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        try repo.ensureSeedIndicators()
+        let dad = FamilyMember(displayName: "爸爸")
+        let mom = FamilyMember(displayName: "妈妈")
+        ctx.insert(dad); ctx.insert(mom)
+        let enc = Encounter(member: dad, encounterDate: Date(), hospital: "某医院")
+        ctx.insert(enc)
+        let doc = MedicalDocument(member: dad, title: "化验单", storedFileName: "d.pdf", originalFileName: "d.pdf", mimeType: "application/pdf", sha256: UUID().uuidString)
+        doc.encounter = enc
+        ctx.insert(doc)
+        let ind = try #require(ctx.fetch(FetchDescriptor<IndicatorDefinition>()).first)
+        ctx.insert(ObservationRecord(member: dad, indicator: ind, observedAt: Date(), valueNumeric: 6.1, document: doc, encounter: enc))
+        ctx.insert(MedicationRecord(member: dad, drugName: "二甲双胍", document: doc, encounter: enc))
+        ctx.insert(ExpenseRecord(encounter: enc, totalCents: 1200, document: doc))
+        try ctx.save()
+
+        let impact = try repo.transferImpact(for: doc, to: mom)
+        #expect(impact.fromMemberID == dad.id && impact.toMemberID == mom.id)
+        #expect(impact.observationCount == 1 && impact.medicationCount == 1 && impact.expenseCount == 1)
+        #expect(impact.wasLinkedToEncounter)
+
+        // 原成员已变更时拒绝转移，且不得回退到当前成员
+        #expect(throws: RepositoryError.self) {
+            try repo.reassignDocument(doc, expectedFromMemberID: mom.id, to: mom)
+        }
+        #expect(doc.member?.id == dad.id && doc.encounter?.id == enc.id)
+
+        try repo.reassignDocument(doc, expectedFromMemberID: dad.id, to: mom)
+        #expect(doc.member?.id == mom.id && doc.encounter == nil && enc.member?.id == dad.id)
+    }
+
+    @Test func mixedImportOutcomeHeadlinesNeverDisguisePartialFailureOrCrossMemberDuplicates() {
+        let momID = UUID(), dadID = UUID()
+        // 3 张截图拼成的报告与其他家人已有文件重复，另有 1 份独立 PDF 新增
+        let stitchedDupPlusPDF = ImportOutcomeSummary(
+            savedDocumentIDs: [UUID()],
+            stitchedSourceCount: 3,
+            savedStitchedSourceCount: 0,
+            duplicates: [.init(documentID: UUID(), fileName: "拼接长报告.jpg", ownerID: dadID, ownerName: "爸爸", targetMemberID: momID)]
+        )
+        #expect(stitchedDupPlusPDF.isPureSuccess == false)
+        #expect(stitchedDupPlusPDF.headline(memberName: "妈妈") == "妈妈已保存 1 份，1 份已在爸爸档案")
+
+        // 1 份新增、1 份失败
+        let partial = ImportOutcomeSummary(
+            savedDocumentIDs: [UUID()],
+            failures: [.init(itemLabel: "第 2 张照片", reason: "读取失败")]
+        )
+        #expect(partial.isPureSuccess == false)
+        #expect(partial.headline(memberName: "妈妈") == "妈妈已保存 1 份，另 1 份未保存")
+
+        // 1 份同一成员重复、1 份其他成员重复，无新增
+        let twoDups = ImportOutcomeSummary(
+            duplicates: [
+                .init(documentID: UUID(), fileName: "a.pdf", ownerID: momID, ownerName: "妈妈", targetMemberID: momID),
+                .init(documentID: UUID(), fileName: "b.pdf", ownerID: dadID, ownerName: "爸爸", targetMemberID: momID),
+            ]
+        )
+        #expect(twoDups.headline(memberName: "妈妈") == "1 份已在妈妈档案 · 1 份已在爸爸档案")
+
+        // 整批 3 张截图成功拼 1 份且无异常：才是纯成功标题
+        let pureStitch = ImportOutcomeSummary(savedDocumentIDs: [UUID()], stitchedSourceCount: 3, savedStitchedSourceCount: 3)
+        #expect(pureStitch.isPureSuccess)
+        #expect(pureStitch.headline(memberName: "妈妈") == "3 张截图已合成 1 份，已保存到妈妈")
     }
 
     @Test func importOutcomeHeadlineExplainsStitchAndReportsBothDuplicatesAndFailures() {
-        var stitched = ImportOutcomeSummary(savedDocumentIDs: [UUID()], stitchedSourceCount: 3)
+        var stitched = ImportOutcomeSummary(savedDocumentIDs: [UUID()], stitchedSourceCount: 3, savedStitchedSourceCount: 3)
         #expect(stitched.failures.isEmpty)
         #expect(stitched.headline(memberName: "妈妈") == "3 张截图已合成 1 份，已保存到妈妈")
 
         stitched.failures.append(.init(itemLabel: "第 4 张照片", reason: "照片读取失败"))
         #expect(stitched.failures.count == 1 && stitched.failures[0].itemLabel == "第 4 张照片")
+        #expect(stitched.headline(memberName: "妈妈") == "妈妈已保存 1 份，另 1 份未保存")
 
         let mixed = ImportOutcomeSummary(
             duplicates: [.init(documentID: UUID(), fileName: "a.pdf", ownerID: UUID(), ownerName: "爸爸", targetMemberID: UUID())],
             failures: [.init(itemLabel: "b.pdf", reason: "无法读取")]
         )
         #expect(mixed.hasAnyActivity)
-        #expect(mixed.headline(memberName: "妈妈") == "1 份已存在 · 1 份未能保存")
+        #expect(mixed.headline(memberName: "妈妈") == "1 份已在爸爸档案 · 1 份未保存")
     }
 
     @Test func duplicateImportDistinguishesSameMemberFromCrossMemberWithoutAutoMoving() throws {

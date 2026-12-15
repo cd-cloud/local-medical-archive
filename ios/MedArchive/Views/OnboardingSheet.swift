@@ -4,6 +4,7 @@ import SwiftUI
 struct OnboardingSheet: View {
     var isInitial: Bool = true
     var hasPendingBackup: Bool = false
+    var pendingSharedCount: Int = 0
     var onRestorePendingBackup: (() -> Void)? = nil
     var onRestoreFromFiles: (() -> Void)? = nil
     var onCreated: (FamilyMember) -> Void
@@ -64,6 +65,15 @@ struct OnboardingSheet: View {
                     Text("这份资料存给谁？")
                         .font(.title2.weight(.bold))
                         .foregroundStyle(AppTheme.ink)
+                    if pendingSharedCount > 0 {
+                        Label("收到 \(pendingSharedCount) 份分享文件，选一位家人即可自动存好", systemImage: "tray.and.arrow.down.fill")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
                     Text("把全家人的医院资料随手存好，需要时马上找到\n全部仅存本机 · 无需注册")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
@@ -161,6 +171,12 @@ struct OnboardingSheet: View {
                     .accessibilityIdentifier("onboarding_try_demo")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
+                    if pendingSharedCount > 0 {
+                        Text("演示仅展示虚构样本，不会导入或改动您分享的文件")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                 }
 
                 Text("资料仅保存在您的手机里，不做诊断或用药建议。相机与面容 ID 仅在使用时请求授权，从相册选图无需完整相册权限。")

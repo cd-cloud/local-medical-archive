@@ -131,10 +131,23 @@ final class DocumentReviewViewModel {
             .flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// 多张单据中任意一份缺少日期或医院线索（含一份有线索、一份无文字的混合批次），即默认分开保存，由用户确认是否同一次就诊
     func lacksVisitClues(summary: ArchiveRepository.BatchSummary) -> Bool {
-        unfiledSessionDocs.count > 1
-            && summary.date == nil && summary.hospital == nil
-            && currentCandidateDate == nil && currentCandidateHospital == nil
+        let docs = unfiledSessionDocs
+        guard docs.count > 1 else { return false }
+        if summary.date == nil || summary.hospital == nil { return true }
+        for doc in docs {
+            let snapshot = ArchiveRepository.decodeSnapshot(of: doc)
+            let active = snapshot.items.indices.filter {
+                !snapshot.rejectedIndices.contains($0)
+            }
+            let hasDate = doc.documentDate != nil || active.contains { snapshot.items[$0].kind == .date }
+            let hasHospital = (doc.hospital?.isEmpty == false) || active.contains {
+                snapshot.items[$0].kind == .hospital && !(snapshot.items[$0].hospital?.trimmingCharacters(in: .whitespaces).isEmpty ?? true)
+            }
+            if !hasDate || !hasHospital { return true }
+        }
+        return false
     }
 
     func effectiveArchiveChoice(summary: ArchiveRepository.BatchSummary) -> ArchiveTarget {

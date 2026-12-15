@@ -199,29 +199,31 @@ struct SavedFilesConfirmationSheet: View {
     let onViewOriginals: () -> Void
     let onReview: () -> Void
     let onOpenDuplicate: (DuplicateDocumentInfo) -> Void
-    let onMoveDuplicate: (DuplicateDocumentInfo) -> Void
+    let onPrepareTransfer: (DuplicateDocumentInfo) -> DuplicateTransferImpact?
+    let onConfirmTransfer: (DuplicateDocumentInfo) -> Void
     let onRetry: (ImportRetrySource) -> Void
+
+    @State private var pendingTransfer: (dup: DuplicateDocumentInfo, impact: DuplicateTransferImpact)?
 
     private var hasSaved: Bool { !savedDocs.isEmpty }
     private var headerIcon: String {
-        if hasSaved { return "checkmark.circle.fill" }
-        if !outcome.duplicates.isEmpty { return "doc.on.doc.fill" }
-        return "exclamationmark.triangle.fill"
+        if outcome.needsAttention { return "exclamationmark.circle.fill" }
+        if outcome.isPureSuccess { return "checkmark.circle.fill" }
+        return "doc.on.doc.fill"
     }
     private var headerTint: Color {
-        if hasSaved { return AppTheme.primary }
-        if !outcome.duplicates.isEmpty { return AppTheme.primary }
-        return .orange
+        if outcome.needsAttention { return .orange }
+        if outcome.isPureSuccess { return AppTheme.primary }
+        return AppTheme.primary
     }
     private var subtitle: String {
-        if hasSaved { return "原件已存好，可随时退出；稍后在首页「最近保存」查看。" }
-        if !outcome.duplicates.isEmpty && !outcome.failures.isEmpty {
-            return "已存在的原件与未保存的文件明细如下，可分别处理。"
+        if outcome.isPureSuccess {
+            return "原件已存好，可随时退出；稍后在首页「最近保存」查看。"
         }
-        if !outcome.duplicates.isEmpty {
-            return "相同内容的原件全库只存一份，可打开已有原件或重新选择归属。"
+        if outcome.needsAttention {
+            return hasSaved ? "已存好的文件已在档案中；请先处理下方未保存或归属冲突的项目。" : "请核对下方需要处理的项目。"
         }
-        return "请检查文件是否已下载到本机或手机存储空间，然后重新选择。"
+        return "相同内容的原件全库只存一份，可直接打开已有原件。"
     }
 
     var body: some View {
@@ -249,73 +251,6 @@ struct SavedFilesConfirmationSheet: View {
                                 .foregroundStyle(AppTheme.secondary)
                                 .multilineTextAlignment(.center)
                                 .padding(.horizontal, 8)
-                        }
-
-                        if !outcome.duplicates.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                ForEach(Array(outcome.duplicates.enumerated()), id: \.offset) { idx, dup in
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        if dup.isSameMember {
-                                            Label("\(dup.fileName) 已在「\(dup.ownerName)」的档案中", systemImage: "checkmark.circle")
-                                                .font(.caption)
-                                                .foregroundStyle(AppTheme.ink)
-                                            Button {
-                                                onOpenDuplicate(dup)
-                                            } label: {
-                                                Text("打开已有原件")
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundStyle(AppTheme.primary)
-                                                    .padding(.horizontal, 12)
-                                                    .padding(.vertical, 6)
-                                                    .background(AppTheme.primarySoft, in: Capsule())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityIdentifier("saved_dup_open_\(idx)")
-                                        } else {
-                                            Label("这份文件已存在于「\(dup.ownerName)」的档案，本次未存到\(memberName)", systemImage: "person.crop.circle.badge.exclamationmark")
-                                                .font(.caption.weight(.medium))
-                                                .foregroundStyle(AppTheme.ink)
-                                                .fixedSize(horizontal: false, vertical: true)
-                                            Text("不会自动移动他人原件；若之前存错了人，可重新选择归属。")
-                                                .font(.caption2)
-                                                .foregroundStyle(AppTheme.secondary)
-                                            HStack(spacing: 8) {
-                                                Button {
-                                                    onOpenDuplicate(dup)
-                                                } label: {
-                                                    Text("查看\(dup.ownerName)的原件")
-                                                        .font(.caption.weight(.semibold))
-                                                        .foregroundStyle(AppTheme.secondary)
-                                                        .padding(.horizontal, 10)
-                                                        .padding(.vertical, 6)
-                                                        .background(AppTheme.bg, in: Capsule())
-                                                }
-                                                .buttonStyle(.plain)
-                                                .accessibilityIdentifier("saved_dup_open_owner_\(idx)")
-
-                                                Button {
-                                                    onMoveDuplicate(dup)
-                                                } label: {
-                                                    Text("转到\(memberName)名下")
-                                                        .font(.caption.weight(.semibold))
-                                                        .foregroundStyle(AppTheme.primary)
-                                                        .padding(.horizontal, 10)
-                                                        .padding(.vertical, 6)
-                                                        .background(AppTheme.primarySoft, in: Capsule())
-                                                }
-                                                .buttonStyle(.plain)
-                                                .accessibilityIdentifier("saved_dup_move_\(idx)")
-                                            }
-                                        }
-                                    }
-                                    if idx < outcome.duplicates.count - 1 {
-                                        Divider()
-                                    }
-                                }
-                            }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
 
                         if !outcome.failures.isEmpty {
@@ -351,8 +286,104 @@ struct SavedFilesConfirmationSheet: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
+
+                        if !outcome.crossMemberDuplicates.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(Array(outcome.crossMemberDuplicates.enumerated()), id: \.offset) { idx, dup in
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Label("这份文件已存在于「\(dup.ownerName)」的档案，本次未存到\(memberName)", systemImage: "person.crop.circle.badge.exclamationmark")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(AppTheme.ink)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        HStack(spacing: 10) {
+                                            Button {
+                                                onOpenDuplicate(dup)
+                                            } label: {
+                                                Text("查看已有原件")
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(AppTheme.primary)
+                                                    .padding(.horizontal, 12)
+                                                    .padding(.vertical, 6)
+                                                    .background(AppTheme.primarySoft, in: Capsule())
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityIdentifier("saved_dup_open_owner_\(idx)")
+
+                                            Menu {
+                                                Button {
+                                                    if let impact = onPrepareTransfer(dup) {
+                                                        pendingTransfer = (dup, impact)
+                                                    }
+                                                } label: {
+                                                    Label("从「\(dup.ownerName)」移到「\(memberName)」…", systemImage: "arrow.left.arrow.right")
+                                                }
+                                                .accessibilityIdentifier("saved_dup_move_\(idx)")
+                                            } label: {
+                                                Text("纠正归属…")
+                                                    .font(.caption.weight(.medium))
+                                                    .foregroundStyle(AppTheme.secondary)
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 6)
+                                                    .background(AppTheme.bg, in: Capsule())
+                                            }
+                                            .accessibilityIdentifier("saved_dup_correct_menu_\(idx)")
+                                        }
+                                    }
+                                    if idx < outcome.crossMemberDuplicates.count - 1 {
+                                        Divider()
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+
+                        if !outcome.sameMemberDuplicates.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ForEach(Array(outcome.sameMemberDuplicates.enumerated()), id: \.offset) { idx, dup in
+                                    HStack {
+                                        Label("\(dup.fileName) 已在「\(dup.ownerName)」的档案中", systemImage: "checkmark.circle")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.ink)
+                                        Spacer()
+                                        Button("打开已有原件") {
+                                            onOpenDuplicate(dup)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.primary)
+                                        .accessibilityIdentifier("saved_dup_open_same_\(idx)")
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
                     }
                     .padding(.horizontal, 24)
+                }
+                .confirmationDialog(
+                    "确认调整归属？",
+                    isPresented: Binding(
+                        get: { pendingTransfer != nil },
+                        set: { if !$0 { pendingTransfer = nil } }
+                    ),
+                    titleVisibility: .visible
+                ) {
+                    if let pendingTransfer {
+                        Button("确认移到\(pendingTransfer.impact.toMemberName)") {
+                            let dup = pendingTransfer.dup
+                            self.pendingTransfer = nil
+                            onConfirmTransfer(dup)
+                        }
+                        .accessibilityIdentifier("saved_dup_move_confirm")
+                    }
+                    Button("取消", role: .cancel) { pendingTransfer = nil }
+                } message: {
+                    if let pendingTransfer {
+                        Text(pendingTransfer.impact.confirmationMessage)
+                    }
                 }
 
                 VStack(spacing: 12) {

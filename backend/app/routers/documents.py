@@ -338,10 +338,11 @@ def preview(doc_id: str, db: Session = Depends(get_db),
             _=Depends(require_auth)):
     """受保护原件预览:必须登录;不创建公开链接;失败时前端回退到下载。"""
     ref = db.get(DocumentRef, doc_id)
-    if ref is None or not ref.archive_document_id:
+    archive_id = ingest.resolve_archive_document_id(db, ref) if ref is not None else None
+    if ref is None or not archive_id:
         raise HTTPException(status_code=404, detail="原件尚未就绪")
     try:
-        stream, mime = adapter.stream_original_or_archive(ref.archive_document_id)
+        stream, mime = adapter.stream_original_or_archive(archive_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="归档后端中找不到该原件") from None
     except ArchiveUnavailableError:
@@ -356,10 +357,11 @@ def download(doc_id: str, db: Session = Depends(get_db),
              adapter: DocumentArchiveAdapter = Depends(get_archive_adapter),
              _=Depends(require_auth)):
     ref = db.get(DocumentRef, doc_id)
-    if ref is None or not ref.archive_document_id:
+    archive_id = ingest.resolve_archive_document_id(db, ref) if ref is not None else None
+    if ref is None or not archive_id:
         raise HTTPException(status_code=404, detail="原件尚未就绪")
     try:
-        stream, mime = adapter.stream_original_or_archive(ref.archive_document_id)
+        stream, mime = adapter.stream_original_or_archive(archive_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="归档后端中找不到该原件") from None
     except ArchiveUnavailableError:

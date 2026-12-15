@@ -588,6 +588,10 @@ struct EncounterDetailView: View {
 
     private func importDirect(data: Data, name: String, mime: String, onIngested: @escaping (MedicalDocument) -> Void) {
         guard let member = encounter.member else { return }
+        guard !ArchiveRepository.isDemoMember(member) else {
+            state.toastMessage = "演示档案仅用于体验，请先建自己的档案再导入真实文件"
+            return
+        }
         DocumentIngestService.importAndRecognize(
             data: data, name: name, mime: mime, member: member, encounter: encounter, context: context,
             onStart: { state.toastMessage = "已加入本次就诊，正在本机识别…" },

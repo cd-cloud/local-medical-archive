@@ -756,3 +756,104 @@ def test_r6_same_document_id_with_changed_content_saves_new_version_and_remaps_r
         assert db.query(pb.DocumentRef).count() == 2
     finally:
         db.close()
+
+
+def test_cross_member_same_hash_document_preserves_independent_member_references():
+    pdf = b"%PDF-shared-report-between-dad-and-mom"
+    sha = hashlib.sha256(pdf).hexdigest()
+    ind = {"id": "ind-glu", "categoryName": "生化", "canonicalName": "空腹血糖", "aliases": [], "commonUnits": ["mmol/L"], "loinc": None, "isActive": True}
+
+    def doc_dto(did: str, mid: str, title: str):
+        return {
+            "id": did, "memberId": mid, "encounterId": None, "title": title,
+            "documentType": "lab_report", "documentDate": "2026-12-01", "hospital": "某医院",
+            "archiveFile": f"originals/{sha}.pdf", "originalFilename": "lab.pdf", "mimeType": "application/pdf",
+            "sha256": sha, "ocrText": "空腹血糖 6.2 mmol/L", "ocrEngine": "vision", "isReady": True,
+            "confirmedIndices": [], "rejectedIndices": [], "createdAt": "2026-12-01T08:00:00Z",
+        }
+
+    def obs_dto(oid: str, mid: str, did: str):
+        return {
+            "id": oid, "memberId": mid, "documentId": did, "indicatorId": "ind-glu",
+            "observedAt": "2026-12-01T08:00:00+08:00", "valueNumeric": 6.2, "unit": "mmol/L", "isConfirmed": True,
+        }
+
+    for order in ("dad-local-first", "same-package-both"):
+        db = _fresh_session()
+        fake = FakeAdapter()
+        try:
+            members = [
+                {"id": "m-dad", "displayName": "爸爸", "birthYear": 1960, "notes": None, "createdAt": "2026-12-01T00:00:00Z"},
+                {"id": "m-mom", "displayName": "妈妈", "birthYear": 1962, "notes": None, "createdAt": "2026-12-01T00:00:00Z"},
+            ]
+            if order == "dad-local-first":
+                dad_backup = {
+                    **_plain_payload(), "members": [members[0]], "indicators": [ind],
+                    "documents": [doc_dto("doc-dad", "m-dad", "爸爸化验单")],
+                    "observations": [obs_dto("obs-dad", "m-dad", "doc-dad")],
+                }
+                pb.import_portable(db, fake, _make_plain_backup(dad_backup, {f"originals/{sha}.pdf": pdf}))
+                mom_backup = {
+                    **_plain_payload(), "members": [members[1]], "indicators": [ind],
+                    "documents": [doc_dto("doc-mom", "m-mom", "妈妈化验单")],
+                    "observations": [obs_dto("obs-mom", "m-mom", "doc-mom")],
+                }
+                blob = _make_plain_backup(mom_backup, {f"originals/{sha}.pdf": pdf})
+            else:
+                both_backup = {
+                    **_plain_payload(), "members": members, "indicators": [ind],
+                    "documents": [doc_dto("doc-dad", "m-dad", "爸爸化验单"), doc_dto("doc-mom", "m-mom", "妈妈化验单")],
+                    "observations": [obs_dto("obs-dad", "m-dad", "doc-dad"), obs_dto("obs-mom", "m-mom", "doc-mom")],
+                }
+                blob = _make_plain_backup(both_backup, {f"originals/{sha}.pdf": pdf})
+
+            pb.import_portable(db, fake, blob)
+            dad_obs = db.query(pb.Observation).filter_by(id="obs-dad").one()
+            mom_obs = db.query(pb.Observation).filter_by(id="obs-mom").one()
+            assert dad_obs.document_id is not None, f"{order}: 爸爸指标原件链接丢失"
+            assert mom_obs.document_id is not None, f"{order}: 妈妈指标原件链接不得为空"
+            assert dad_obs.document_id != mom_obs.document_id, f"{order}: 不同成员应各自持有独立单据引用"
+            mom_doc = db.query(pb.DocumentRef).filter_by(id=mom_obs.document_id).one()
+            dad_doc = db.query(pb.DocumentRef).filter_by(id=dad_obs.document_id).one()
+            assert mom_doc.member_id == mom_obs.member_id and dad_doc.member_id == dad_obs.member_id
+            from app.services.ingest import resolve_archive_document_id
+            mom_arc_id = resolve_archive_document_id(db, mom_doc)
+            assert mom_arc_id is not None
+            stream, _ = fake.stream_original_or_archive(mom_arc_id)
+            assert stream.read() == pdf
+            reexported = pb.export_portable(db, fake, password="pw-reexport")
+            assert len(reexported) > 0, "恢复后含跨成员同内容引用时仍应可完整再导出备份"
+            again = pb.import_portable(db, fake, blob)
+            assert again["documents_imported"] == 0 and again["records_imported"] == 0
+            assert db.query(pb.DocumentRef).count() == 2
+        finally:
+            db.close()
+
+
+def test_same_package_distinct_observation_ids_with_different_hospitals_and_ranges_preserved():
+    payload = {
+        **_plain_payload(),
+        "members": [{"id": "m-1", "displayName": "本人", "birthYear": 1990, "notes": None, "createdAt": "2026-12-01T00:00:00Z"}],
+        "indicators": [{"id": "ind-glu", "categoryName": "生化", "canonicalName": "空腹血糖", "aliases": [], "commonUnits": ["mmol/L"], "loinc": None, "isActive": True}],
+        "observations": [
+            {"id": "obs-hosp-a", "memberId": "m-1", "indicatorId": "ind-glu", "observedAt": "2026-12-01T08:00:00+08:00",
+             "valueNumeric": 5.8, "unit": "mmol/L", "referenceHigh": 5.0, "hospitalOrLab": "甲医院", "isConfirmed": True},
+            {"id": "obs-hosp-b", "memberId": "m-1", "indicatorId": "ind-glu", "observedAt": "2026-12-01T08:00:00+08:00",
+             "valueNumeric": 5.8, "unit": "mmol/L", "referenceHigh": 7.0, "hospitalOrLab": "乙医院", "isConfirmed": True},
+        ],
+    }
+    db = _fresh_session()
+    fake = FakeAdapter()
+    try:
+        blob = _make_plain_backup(payload, {})
+        res = pb.import_portable(db, fake, blob)
+        assert res["records_imported"] == 2, "同包不同 ID 的独立指标记录必须全部保留"
+        rows = {o.id: o for o in db.query(pb.Observation).all()}
+        assert set(rows) == {"obs-hosp-a", "obs-hosp-b"}
+        assert rows["obs-hosp-a"].hospital_or_lab == "甲医院" and float(rows["obs-hosp-a"].reference_high) == 5.0
+        assert rows["obs-hosp-b"].hospital_or_lab == "乙医院" and float(rows["obs-hosp-b"].reference_high) == 7.0
+        again = pb.import_portable(db, fake, blob)
+        assert again["records_imported"] == 0
+        assert db.query(pb.Observation).count() == 2
+    finally:
+        db.close()

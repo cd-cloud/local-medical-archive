@@ -1,7 +1,29 @@
 import Foundation
 import SwiftData
 
+struct DemoCleanupResult: Sendable, Equatable {
+    var removedSampleCount: Int = 0
+    var preservedDocumentIDs: [UUID] = []
+}
+
 extension ArchiveRepository {
+    static let demoEngineTag = "builtin_demo"
+    static let demoHospitals: Set<String> = ["虚构市协和第一医院", "虚构市美年健康体检中心"]
+
+    static func isDemoMember(_ member: FamilyMember) -> Bool {
+        member.isDemo || member.notes == "虚构演示数据"
+    }
+
+    static func isBuiltInDemoDocument(_ doc: MedicalDocument) -> Bool {
+        if doc.ocrEngine == demoEngineTag { return true }
+        return doc.ocrEngine == "demo" && doc.originalFileName.hasSuffix("(演示).png")
+    }
+
+    static func isBuiltInDemoEncounter(_ enc: Encounter) -> Bool {
+        guard let hospital = enc.hospital, demoHospitals.contains(hospital) else { return false }
+        return enc.documents.allSatisfy(isBuiltInDemoDocument)
+    }
+
     @discardableResult
     func loadDemoIfNeeded() throws -> FamilyMember {
         try Persistence.transaction(context) {
@@ -50,7 +72,7 @@ extension ArchiveRepository {
             doc.documentDate = Self.parseISODate("2026-11-20")
             doc.hospital = "虚构市协和第一医院"
             doc.ocrText = ocr1
-            doc.ocrEngine = "demo"
+            doc.ocrEngine = Self.demoEngineTag
             doc.isReady = true
             let cands: [ParsedCandidate] = [
                 ParsedCandidate(kind: .documentType, provider: "demo", documentType: "lab_report"),
@@ -89,7 +111,7 @@ extension ArchiveRepository {
             pending.documentDate = Self.parseISODate("2026-12-01")
             pending.hospital = "虚构市协和第一医院"
             pending.ocrText = ocr2
-            pending.ocrEngine = "demo"
+            pending.ocrEngine = Self.demoEngineTag
             pending.isReady = true
             let cands: [ParsedCandidate] = [
                 ParsedCandidate(kind: .documentType, provider: "demo", documentType: "lab_report"),
@@ -228,30 +250,98 @@ extension ArchiveRepository {
         return m
     }
 
-    func clearDemoData() throws {
+    /// 清理内置演示样本：只删除确认为内置虚构样本的单据与就诊；任何来源不明或真实导入的内容一律保留并迁移到正式成员，
+    /// 若尚无正式成员则将演示成员转为正式成员以保住这些文件，绝不静默删除。
+    @discardableResult
+    func clearDemoData(migratingPreservedTo fallbackMember: FamilyMember? = nil) throws -> DemoCleanupResult {
         let members = try context.fetch(FetchDescriptor<FamilyMember>())
-        let demoMembers = members.filter { $0.isDemo || $0.notes == "虚构演示数据" }
-        guard !demoMembers.isEmpty else { return }
-        let demoDocs = demoMembers.flatMap { $0.documents }
-        let originals = demoDocs.map { ($0.sha256, $0.storedFileName) }
+        let demoMembers = members.filter(Self.isDemoMember)
+        guard !demoMembers.isEmpty else { return DemoCleanupResult() }
+        let realTarget = fallbackMember.flatMap { Self.isDemoMember($0) ? nil : $0 }
+            ?? members.first(where: { !Self.isDemoMember($0) })
+        let demoMemberIDs = Set(demoMembers.map(\.id))
+        let allDocs = demoMembers.flatMap { $0.documents }
+        let sampleDocs = allDocs.filter(Self.isBuiltInDemoDocument)
+        let sampleDocIDs = Set(sampleDocs.map(\.id))
+        let preservedDocs = allDocs.filter { !sampleDocIDs.contains($0.id) }
+        let allEncs = demoMembers.flatMap { $0.encounters }
+        let sampleEncs = allEncs.filter { enc in
+            Self.isBuiltInDemoEncounter(enc) && enc.documents.allSatisfy { sampleDocIDs.contains($0.id) }
+        }
+        let sampleEncIDs = Set(sampleEncs.map(\.id))
+        let sampleOriginals = sampleDocs.map { ($0.sha256, $0.storedFileName) }
+        let result = DemoCleanupResult(
+            removedSampleCount: sampleDocs.count + sampleEncs.count,
+            preservedDocumentIDs: preservedDocs.map(\.id)
+        )
+
         try Persistence.transaction(context) {
-            let demoEncIDs = Set(demoMembers.flatMap { $0.encounters.map(\.id) })
-            let demoDocIDs = Set(demoDocs.map(\.id))
+            let allObs = try context.fetch(FetchDescriptor<ObservationRecord>())
+            let allMeds = try context.fetch(FetchDescriptor<MedicationRecord>())
             let allExpenses = try context.fetch(FetchDescriptor<ExpenseRecord>())
-            for exp in allExpenses where exp.encounter.map({ demoEncIDs.contains($0.id) }) == true
-                || exp.document.map({ demoDocIDs.contains($0.id) }) == true {
+            let demoObs = allObs.filter { $0.member.map { demoMemberIDs.contains($0.id) } == true }
+            let demoMeds = allMeds.filter { $0.member.map { demoMemberIDs.contains($0.id) } == true }
+            let demoExps = allExpenses.filter {
+                $0.encounter.map { demoMemberIDs.contains($0.member?.id ?? UUID()) } == true
+                    || $0.document.map { demoMemberIDs.contains($0.member?.id ?? UUID()) } == true
+            }
+            let preservedObs = demoObs.filter { obs in
+                if let d = obs.document { return !sampleDocIDs.contains(d.id) }
+                if let e = obs.encounter { return !sampleEncIDs.contains(e.id) }
+                return !(obs.hospitalOrLab.map { Self.demoHospitals.contains($0) } ?? false)
+            }
+            let preservedMeds = demoMeds.filter { med in
+                if let d = med.document { return !sampleDocIDs.contains(d.id) }
+                if let e = med.encounter { return !sampleEncIDs.contains(e.id) }
+                return true
+            }
+            let preservedExps = demoExps.filter { exp in
+                if let d = exp.document { return !sampleDocIDs.contains(d.id) }
+                if let e = exp.encounter { return !sampleEncIDs.contains(e.id) }
+                return false
+            }
+            let hasPreserved = !preservedDocs.isEmpty || allEncs.contains(where: { !sampleEncIDs.contains($0.id) })
+                || !preservedObs.isEmpty || !preservedMeds.isEmpty || !preservedExps.isEmpty
+
+            let preservedObsIDs = Set(preservedObs.map(\.id))
+            for obs in demoObs where !preservedObsIDs.contains(obs.id) {
+                context.delete(obs)
+            }
+            let preservedMedIDs = Set(preservedMeds.map(\.id))
+            for med in demoMeds where !preservedMedIDs.contains(med.id) {
+                context.delete(med)
+            }
+            for exp in demoExps where !preservedExps.contains(where: { $0.id == exp.id }) {
                 context.delete(exp)
             }
-            for doc in demoDocs { context.delete(doc) }
-            for m in demoMembers { context.delete(m) }
+            for doc in sampleDocs { context.delete(doc) }
+            for enc in sampleEncs { context.delete(enc) }
             let tags = try context.fetch(FetchDescriptor<ConditionTag>())
             for tag in tags {
-                tag.encounterIDs.removeAll { demoEncIDs.contains($0) }
-                tag.documentIDs.removeAll { demoDocIDs.contains($0) }
+                tag.encounterIDs.removeAll { sampleEncIDs.contains($0) }
+                tag.documentIDs.removeAll { sampleDocIDs.contains($0) }
+            }
+
+            if let realTarget {
+                for doc in preservedDocs { doc.member = realTarget }
+                for enc in allEncs where !sampleEncIDs.contains(enc.id) { enc.member = realTarget }
+                for obs in preservedObs { obs.member = realTarget }
+                for med in preservedMeds { med.member = realTarget }
+                for m in demoMembers { context.delete(m) }
+            } else if hasPreserved, let keeper = demoMembers.first {
+                keeper.isDemo = false
+                keeper.notes = nil
+                if keeper.displayName.hasSuffix("(演示)") {
+                    keeper.displayName = String(keeper.displayName.dropLast("(演示)".count))
+                }
+                for m in demoMembers.dropFirst() { context.delete(m) }
+            } else {
+                for m in demoMembers { context.delete(m) }
             }
         }
-        for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
+        for (digest, stored) in sampleOriginals where findDocumentBySHA256(digest) == nil {
             store.delete(storedFileName: stored)
         }
+        return result
     }
 }

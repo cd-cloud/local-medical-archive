@@ -43,6 +43,8 @@ enum ImportRetrySource: Equatable, Sendable {
 struct ImportOutcomeSummary: Equatable, Sendable {
     var savedDocumentIDs: [UUID] = []
     var stitchedSourceCount: Int = 0
+    /// 拼接输出本身真正成功保存的截图来源张数（若拼接件重复或失败则为 0，避免把未存上的拼接件写成已保存）
+    var savedStitchedSourceCount: Int = 0
     var duplicates: [DuplicateDocumentInfo] = []
     var failures: [ImportFailureInfo] = []
     var retrySource: ImportRetrySource? = nil
@@ -56,27 +58,80 @@ struct ImportOutcomeSummary: Equatable, Sendable {
         duplicates.filter { !$0.isSameMember }
     }
 
+    var sameMemberDuplicates: [DuplicateDocumentInfo] {
+        duplicates.filter(\.isSameMember)
+    }
+
     mutating func recordDuplicate(_ info: DuplicateDocumentInfo) {
         guard !duplicates.contains(where: { $0.documentID == info.documentID }) else { return }
         duplicates.append(info)
     }
 
+    /// 只有整批全部新增成功、无任何失败或重复件时才为 true
+    var isPureSuccess: Bool {
+        !savedDocumentIDs.isEmpty && failures.isEmpty && duplicates.isEmpty
+    }
+
+    var needsAttention: Bool {
+        !failures.isEmpty || !crossMemberDuplicates.isEmpty
+    }
+
     func headline(memberName: String) -> String {
-        if !savedDocumentIDs.isEmpty {
-            if savedDocumentIDs.count == 1, stitchedSourceCount > 1 {
-                return "\(stitchedSourceCount) 张截图已合成 1 份，已保存到\(memberName)"
+        let saved = savedDocumentIDs.count
+        let failed = failures.count
+        let sameDup = sameMemberDuplicates.count
+        let crossDup = crossMemberDuplicates
+        if saved > 0 {
+            if isPureSuccess {
+                if saved == 1, savedStitchedSourceCount > 1 {
+                    return "\(savedStitchedSourceCount) 张截图已合成 1 份，已保存到\(memberName)"
+                }
+                if savedStitchedSourceCount > 1 {
+                    return "已保存到\(memberName)的档案 · \(saved) 份（含 \(savedStitchedSourceCount) 张拼接截图）"
+                }
+                return "已保存到\(memberName)的档案 · \(saved) 份"
             }
-            if stitchedSourceCount > 1 {
-                return "已保存到\(memberName)的档案 · \(savedDocumentIDs.count) 份（含 \(stitchedSourceCount) 张拼接截图）"
+            var parts = ["\(memberName)已保存 \(saved) 份"]
+            if failed > 0 { parts.append("另 \(failed) 份未保存") }
+            if !crossDup.isEmpty {
+                let owners = Array(Set(crossDup.map(\.ownerName))).sorted()
+                if owners.count == 1, let owner = owners.first {
+                    parts.append("\(crossDup.count) 份已在\(owner)档案")
+                } else {
+                    parts.append("\(crossDup.count) 份已在其他家人档案")
+                }
             }
-            return "已保存到\(memberName)的档案 · \(savedDocumentIDs.count) 份"
+            if sameDup > 0 { parts.append("\(sameDup) 份已存在") }
+            return parts.joined(separator: "，")
         }
-        if !duplicates.isEmpty && !failures.isEmpty {
-            return "\(duplicates.count) 份已存在 · \(failures.count) 份未能保存"
+        var parts: [String] = []
+        if sameDup > 0 { parts.append("\(sameDup) 份已在\(memberName)档案") }
+        if !crossDup.isEmpty {
+            let grouped = Dictionary(grouping: crossDup, by: \.ownerName)
+            for owner in grouped.keys.sorted() {
+                parts.append("\(grouped[owner]?.count ?? 0) 份已在\(owner)档案")
+            }
         }
-        if !duplicates.isEmpty {
-            return duplicates.allSatisfy(\.isSameMember) ? "这些文件已在\(memberName)的档案中" : "这些文件已在其他家人的档案中"
+        if failed > 0 {
+            parts.append(parts.isEmpty ? "\(failed) 份未能保存" : "\(failed) 份未保存")
         }
-        return "\(failures.count) 份未能保存"
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// 每批导入/分享独立结果快照：进入展示队列后不再依赖全局静态「最近一批」字段，防止连续分享互相覆盖
+struct PendingImportBatch: Equatable, Sendable, Identifiable {
+    let id: UUID
+    let memberID: UUID?
+    let memberName: String
+    let documentIDs: [UUID]
+    let outcome: ImportOutcomeSummary
+
+    init(id: UUID = UUID(), memberID: UUID?, memberName: String, documentIDs: [UUID], outcome: ImportOutcomeSummary) {
+        self.id = id
+        self.memberID = memberID
+        self.memberName = memberName
+        self.documentIDs = documentIDs
+        self.outcome = outcome
     }
 }

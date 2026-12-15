@@ -38,6 +38,12 @@ struct MedArchiveApp: App {
         let initialState = AppState()
         initialState.isInMemoryFallback = isFallback
         _appState = State(initialValue: initialState)
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestSeedSharedInbox") {
+            Self.seedTestSharedInboxFileIfNeeded()
+        }
+        Self.seedUITestScenarioIfNeeded(container: container, appState: initialState)
+        #endif
     }
 
     private var launchMinimumDuration: TimeInterval {
@@ -104,6 +110,138 @@ struct MedArchiveApp: App {
             return (fallback, true)
         }
     }
+
+    #if DEBUG
+    /// 为 UI 测试构造确定性业务场景：只在显式 DEBUG 启动参数下触发，Release 不参与编译。
+    @MainActor
+    private static func seedUITestScenarioIfNeeded(container: ModelContainer, appState: AppState) {
+        let args = ProcessInfo.processInfo.arguments
+        let ctx = container.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        func tinyImageData(_ tag: String) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: 160, height: 120)).image { renderCtx in
+                UIColor.white.setFill()
+                renderCtx.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
+                (tag as NSString).draw(at: CGPoint(x: 6, y: 6), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 13), .foregroundColor: UIColor.black,
+                ])
+            }.pngData() ?? Data()
+        }
+
+        if args.contains("-UITestSeedCrossMemberDuplicate") {
+            let dad = FamilyMember(displayName: "爸爸")
+            let mom = FamilyMember(displayName: "妈妈")
+            ctx.insert(dad); ctx.insert(mom)
+            let day = ArchiveRepository.parseISODate("2026-12-10")
+            let enc = Encounter(member: dad, encounterDate: day, hospital: "某医院")
+            ctx.insert(enc)
+            _ = try? repo.ensureSeedIndicators()
+            guard let doc = try? repo.ingest(data: tinyImageData("共同化验单"), originalFileName: "共同化验单.png", mimeType: "image/png", member: dad) else { return }
+            doc.encounter = enc
+            doc.isReady = true
+            if let ind = try? ctx.fetch(FetchDescriptor<IndicatorDefinition>()).first {
+                ctx.insert(ObservationRecord(member: dad, indicator: ind, observedAt: day ?? Date(), valueNumeric: 6.2, unit: "mmol/L", document: doc, encounter: enc))
+            }
+            ctx.insert(MedicationRecord(member: dad, drugName: "二甲双胍", dosage: "0.5g", frequency: "每日2次", document: doc, encounter: enc))
+            ctx.insert(ExpenseRecord(encounter: enc, expenseDate: day, totalCents: 1200, document: doc))
+            try? ctx.save()
+            appState.selectedMemberID = mom.id
+            appState.pendingSharedBatches = [
+                PendingImportBatch(memberID: mom.id, memberName: "妈妈", documentIDs: [], outcome: ImportOutcomeSummary(
+                    duplicates: [DuplicateDocumentInfo(existing: doc, targetMemberID: mom.id)]
+                ))
+            ]
+        } else if args.contains("-UITestSeedMixedOutcome") {
+            let dad = FamilyMember(displayName: "爸爸")
+            let mom = FamilyMember(displayName: "妈妈")
+            ctx.insert(dad); ctx.insert(mom)
+            guard let savedDoc = try? repo.ingest(data: tinyImageData("新增化验单"), originalFileName: "新增化验单.png", mimeType: "image/png", member: mom),
+                  let dupDoc = try? repo.ingest(data: tinyImageData("重复单据"), originalFileName: "重复单据.png", mimeType: "image/png", member: dad) else { return }
+            savedDoc.isReady = true
+            dupDoc.isReady = true
+            try? ctx.save()
+            appState.selectedMemberID = mom.id
+            appState.pendingSharedBatches = [
+                PendingImportBatch(memberID: mom.id, memberName: "妈妈", documentIDs: [savedDoc.id], outcome: ImportOutcomeSummary(
+                    savedDocumentIDs: [savedDoc.id],
+                    duplicates: [DuplicateDocumentInfo(existing: dupDoc, targetMemberID: mom.id)],
+                    failures: [ImportFailureInfo(itemLabel: "第 2 张照片", reason: "读取失败（若存于 iCloud 请检查网络后重选）")],
+                    retrySource: .photos
+                ))
+            ]
+        } else if args.contains("-UITestSeedStitchedOutcome") {
+            let mom = FamilyMember(displayName: "妈妈")
+            ctx.insert(mom)
+            guard let savedDoc = try? repo.ingest(data: tinyImageData("拼接长报告"), originalFileName: "拼接长报告.png", mimeType: "image/png", member: mom) else { return }
+            savedDoc.isReady = true
+            try? ctx.save()
+            appState.selectedMemberID = mom.id
+            appState.pendingSharedBatches = [
+                PendingImportBatch(memberID: mom.id, memberName: "妈妈", documentIDs: [savedDoc.id], outcome: ImportOutcomeSummary(
+                    savedDocumentIDs: [savedDoc.id],
+                    stitchedSourceCount: 3,
+                    savedStitchedSourceCount: 3
+                ))
+            ]
+        } else if args.contains("-UITestSeedQueuedShareBatches") {
+            let mom = FamilyMember(displayName: "妈妈")
+            ctx.insert(mom)
+            guard let firstDoc = try? repo.ingest(data: tinyImageData("第一批单据"), originalFileName: "第一批单据.png", mimeType: "image/png", member: mom),
+                  let sameDupDoc = try? repo.ingest(data: tinyImageData("已在妈妈档案"), originalFileName: "已在妈妈档案.png", mimeType: "image/png", member: mom) else { return }
+            firstDoc.isReady = true
+            sameDupDoc.isReady = true
+            try? ctx.save()
+            appState.selectedMemberID = mom.id
+            let batch1 = PendingImportBatch(memberID: mom.id, memberName: "妈妈", documentIDs: [firstDoc.id], outcome: ImportOutcomeSummary(
+                savedDocumentIDs: [firstDoc.id]
+            ))
+            let batch2 = PendingImportBatch(memberID: mom.id, memberName: "妈妈", documentIDs: [], outcome: ImportOutcomeSummary(
+                duplicates: [DuplicateDocumentInfo(existing: sameDupDoc, targetMemberID: mom.id)],
+                failures: [ImportFailureInfo(itemLabel: "第 2 张照片", reason: "读取失败（若存于 iCloud 请检查网络后重选）")],
+                retrySource: .photos
+            ))
+            appState.pendingSharedBatches = [batch1, batch2]
+        } else if args.contains("-UITestSeedBatchReview4") {
+            let mom = FamilyMember(displayName: "妈妈")
+            ctx.insert(mom)
+            let day = ArchiveRepository.parseISODate("2026-12-01")
+            var ids: [UUID] = []
+            for idx in 1...4 {
+                guard let doc = try? repo.ingest(data: tinyImageData("批量单据\(idx)"), originalFileName: "批量单据\(idx).png", mimeType: "image/png", member: mom) else { continue }
+                doc.documentDate = day
+                doc.hospital = "某医院"
+                doc.isReady = true
+                let cands = [
+                    ParsedCandidate(kind: .documentType, provider: "rules", documentType: "lab_report"),
+                    ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.1, unit: "mmol/L"),
+                ]
+                doc.candidatesData = try? JSONEncoder().encode(cands)
+                doc.confirmedIndices = []
+                doc.rejectedIndices = []
+                ids.append(doc.id)
+            }
+            try? ctx.save()
+            guard !ids.isEmpty else { return }
+            appState.selectedMemberID = mom.id
+            appState.pendingReviewBatchIDs = ids
+            appState.autoReviewDocID = ids[0]
+        }
+    }
+
+    @MainActor
+    private static func seedTestSharedInboxFileIfNeeded() {
+        guard let dir = SharedInboxService.defaultInboxDirectory else { return }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [
+            .protectionKey: FileProtectionType.complete
+        ])
+        let id = "11111111-2222-3333-4444-555555555555"
+        let item = SharedInboxItem(id: id, originalFileName: "微信分享真实化验单.pdf", mimeType: "application/pdf", createdAt: "2026-12-15T08:00:00Z", seq: 0)
+        guard let meta = try? JSONEncoder().encode(item) else { return }
+        let pdf = Data("%PDF-1.4\n% UI test shared report\n%%EOF".utf8)
+        try? pdf.write(to: dir.appendingPathComponent("\(id).bin"), options: .completeFileProtection)
+        try? meta.write(to: dir.appendingPathComponent("\(id).json"), options: .completeFileProtection)
+    }
+    #endif
 
     /// 为 SwiftData 结构化数据库主文件与 WAL/SHM 启用锁屏即加密(NSFileProtectionComplete),与原件保护级别一致。
     private static func applyDatabaseFileProtection() {
@@ -221,11 +359,11 @@ struct MedArchiveApp: App {
     @MainActor
     private func processSharedInboxIfUnlocked() {
         guard !lockService.isLocked, !isInMemoryFallback, UIApplication.shared.isProtectedDataAvailable else { return }
+        let current = try? container.mainContext.fetch(FetchDescriptor<FamilyMember>()).first(where: { $0.id == appState.selectedMemberID })
         SharedInboxService.processPendingOnForeground(context: container.mainContext) { docs in
-            appState.pendingReviewBatchIDs = docs.map(\.id)
+            let batch = SharedInboxService.currentBatch(savedDocs: docs, fallbackMember: current)
+            appState.pendingSharedBatches.append(batch)
             appState.selectedTab = .records
-            appState.hasPendingSharedOutcome = true
-            appState.autoReviewDocID = docs.first?.id ?? UUID()
         }
     }
 }

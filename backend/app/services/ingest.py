@@ -94,6 +94,26 @@ def ingest_file(
     return ref, False
 
 
+def resolve_archive_document_id(db: Session, ref: DocumentRef) -> str | None:
+    """返回可读取原件的归档 ID；若该引用是归档判重副本，沿 duplicate_of_ref_id 找到规范原件（带环保护）。"""
+    if ref.archive_document_id:
+        return ref.archive_document_id
+    seen = {ref.id}
+    cur = ref
+    for _ in range(8):
+        nxt_id = (cur.backend_metadata_json or {}).get("duplicate_of_ref_id")
+        if not nxt_id or nxt_id in seen:
+            return None
+        seen.add(nxt_id)
+        nxt = db.get(DocumentRef, nxt_id)
+        if nxt is None:
+            return None
+        if nxt.archive_document_id:
+            return nxt.archive_document_id
+        cur = nxt
+    return None
+
+
 def _resolve_duplicate(db: Session, adapter: DocumentArchiveAdapter, ref: DocumentRef,
                        duplicate_of: str | None) -> bool:
     """归档后端判重时,关联到已有唯一原件;返回是否已处理。"""

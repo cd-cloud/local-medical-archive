@@ -19,6 +19,27 @@ enum RepositoryError: Error, LocalizedError {
     }
 }
 
+struct DuplicateTransferImpact: Sendable, Equatable {
+    let fromMemberID: UUID
+    let fromMemberName: String
+    let toMemberID: UUID
+    let toMemberName: String
+    let observationCount: Int
+    let medicationCount: Int
+    let expenseCount: Int
+    let wasLinkedToEncounter: Bool
+
+    var confirmationMessage: String {
+        var parts: [String] = []
+        if observationCount > 0 { parts.append("指标 \(observationCount) 项") }
+        if medicationCount > 0 { parts.append("用药 \(medicationCount) 项") }
+        if expenseCount > 0 { parts.append("费用 \(expenseCount) 笔") }
+        let records = parts.isEmpty ? "仅转移这份原件" : "将一并转移" + parts.joined(separator: "、")
+        let encounterNote = wasLinkedToEncounter ? "；原就诊关联将解除，需要重新关联就诊" : ""
+        return "从「\(fromMemberName)」移到「\(toMemberName)」：\(records)\(encounterNote)。"
+    }
+}
+
 struct OrganizeDraft: Sendable {
     var encounterID: UUID? = nil
     var date: Date?
@@ -507,7 +528,38 @@ struct ArchiveRepository {
     }
 
     /// 将单据转到另一位家庭成员名下：派生的指标/用药/费用一并转移；原已归入看病的解除原看病关联，移入新成员的待整理
+    func transferImpact(for doc: MedicalDocument, to newMember: FamilyMember) throws -> DuplicateTransferImpact {
+        guard let owner = doc.member else { throw RepositoryError.invalidInput("未找到原归属成员") }
+        guard !Self.isDemoMember(newMember) else { throw RepositoryError.invalidInput("演示档案仅用于体验，不能移入真实单据") }
+        let obs = try observations(forDocumentID: doc.id)
+        let meds = try medications(forDocumentID: doc.id)
+        let exps = try expenses(forDocumentID: doc.id)
+        let linked = doc.encounter != nil || obs.contains { $0.encounter != nil }
+            || meds.contains { $0.encounter != nil } || exps.contains { $0.encounter != nil }
+        return DuplicateTransferImpact(
+            fromMemberID: owner.id, fromMemberName: owner.displayName,
+            toMemberID: newMember.id, toMemberName: newMember.displayName,
+            observationCount: obs.count, medicationCount: meds.count, expenseCount: exps.count,
+            wasLinkedToEncounter: linked
+        )
+    }
+
+    func reassignDocument(_ doc: MedicalDocument, expectedFromMemberID: UUID, to newMember: FamilyMember) throws {
+        let targetID = newMember.id
+        guard let liveTarget = try context.fetch(FetchDescriptor<FamilyMember>(predicate: #Predicate { $0.id == targetID })).first,
+              !Self.isDemoMember(liveTarget) else {
+            throw RepositoryError.invalidInput("目标家庭成员不存在或不可用，已取消转移")
+        }
+        guard doc.member?.id == expectedFromMemberID, expectedFromMemberID != targetID else {
+            throw RepositoryError.invalidInput("原归属已发生变化，已取消转移，请重新核对")
+        }
+        try reassignDocument(doc, to: liveTarget)
+    }
+
     func reassignDocument(_ doc: MedicalDocument, to newMember: FamilyMember) throws {
+        guard !Self.isDemoMember(newMember) else {
+            throw RepositoryError.invalidInput("演示档案仅用于体验，不能移入真实单据")
+        }
         guard doc.member?.id != newMember.id else { return }
         let docID = doc.id
         try Persistence.transaction(context) {

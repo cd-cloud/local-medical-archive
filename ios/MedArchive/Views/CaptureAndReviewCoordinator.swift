@@ -47,12 +47,10 @@ struct CaptureAndReviewModifier: ViewModifier {
         let data: Data
     }
 
-    private struct SavedConfirmation: Identifiable {
-        let id = UUID()
-        let memberID: UUID?
-        let memberName: String
+    private struct ActiveConfirmation: Identifiable {
+        let batch: PendingImportBatch
         let docs: [MedicalDocument]
-        let outcome: ImportOutcomeSummary
+        var id: UUID { batch.id }
     }
 
     private static let backupContentTypes: [UTType] = [
@@ -70,10 +68,12 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var pendingCaptureAction: PendingCaptureAction?
     @State private var showManualEncounter = false
     @State private var showScanner = false
+    @State private var showDemoImportBlockedAlert = false
     @State private var showPhotoPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var reviewSession: ReviewSession?
-    @State private var savedConfirmation: SavedConfirmation?
+    @State private var confirmationQueue: [PendingImportBatch] = []
+    @State private var savedConfirmation: ActiveConfirmation?
     @State private var savedActionAfterDismiss: PendingSavedAction?
     @State private var savedViewerRequest: DocumentViewerRequest?
 
@@ -182,12 +182,18 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .onChange(of: showPhotoPicker || showScanner || activeFileImporter != nil) { _, active in
                 state.isCapturePickerActive = active
+                if !active { scheduleNextConfirmation() }
             }
-            .sheet(item: $reviewSession) { session in
+            .sheet(item: $reviewSession, onDismiss: {
+                scheduleNextConfirmation()
+            }) { session in
                 DocumentReviewSheet(session: session)
             }
             .sheet(item: $savedConfirmation, onDismiss: {
-                guard let action = savedActionAfterDismiss else { return }
+                guard let action = savedActionAfterDismiss else {
+                    scheduleNextConfirmation()
+                    return
+                }
                 savedActionAfterDismiss = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     switch action {
@@ -205,20 +211,23 @@ struct CaptureAndReviewModifier: ViewModifier {
                         case .scanner:
                             if VNDocumentCameraViewController.isSupported { showScanner = true } else { openFileImporter(.documents) }
                         }
+                        scheduleNextConfirmation()
                     }
                 }
-            }) { info in
+            }) { active in
+                let info = active.batch
                 SavedFilesConfirmationSheet(
                     memberName: info.memberName,
-                    savedDocs: info.docs,
+                    savedDocs: active.docs,
                     outcome: info.outcome,
                     onDone: { savedConfirmation = nil },
                     onViewOriginals: {
-                        savedActionAfterDismiss = .view(info.docs)
+                        savedActionAfterDismiss = .view(active.docs)
                         savedConfirmation = nil
                     },
                     onReview: {
-                        savedActionAfterDismiss = .review(info.docs)
+                        guard !active.docs.isEmpty else { return }
+                        savedActionAfterDismiss = .review(active.docs)
                         savedConfirmation = nil
                     },
                     onOpenDuplicate: { dup in
@@ -230,20 +239,37 @@ struct CaptureAndReviewModifier: ViewModifier {
                         savedActionAfterDismiss = .openDuplicate(doc, ownerID: dup.ownerID)
                         savedConfirmation = nil
                     },
-                    onMoveDuplicate: { dup in
+                    onPrepareTransfer: { dup in
                         let docID = dup.documentID
-                        guard let target = members.first(where: { $0.id == info.memberID }) ?? currentMember,
+                        guard let targetID = info.memberID,
+                              let target = members.first(where: { $0.id == targetID }),
+                              let doc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first,
+                              let impact = try? ArchiveRepository(context: context).transferImpact(for: doc, to: target) else {
+                            state.toastMessage = "无法核对归属信息，请确认成员仍存在后重试"
+                            return nil
+                        }
+                        return impact
+                    },
+                    onConfirmTransfer: { dup in
+                        let docID = dup.documentID
+                        guard let targetID = info.memberID,
+                              let expectedFrom = dup.ownerID,
+                              let target = members.first(where: { $0.id == targetID }),
                               let doc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first else {
-                            state.toastMessage = "未找到要调整归属的原件"
+                            state.toastMessage = "成员或单据已变化，已取消转移"
                             return
                         }
-                        let ownerID = target.id
                         let ownerName = target.displayName
-                        guard Persistence.update(context, {
-                            try ArchiveRepository(context: context).reassignDocument(doc, to: target)
-                        }) else { return }
-                        state.toastMessage = "已从「\(dup.ownerName)」转到「\(ownerName)」名下"
-                        savedActionAfterDismiss = .openDuplicate(doc, ownerID: ownerID)
+                        do {
+                            try Persistence.transaction(context) {
+                                try ArchiveRepository(context: context).reassignDocument(doc, expectedFromMemberID: expectedFrom, to: target)
+                            }
+                        } catch {
+                            state.toastMessage = error.localizedDescription
+                            return
+                        }
+                        state.toastMessage = "已从「\(dup.ownerName)」转到「\(ownerName)」名下，请重新关联就诊"
+                        savedActionAfterDismiss = .openDuplicate(doc, ownerID: targetID)
                         savedConfirmation = nil
                     },
                     onRetry: { source in
@@ -254,7 +280,9 @@ struct CaptureAndReviewModifier: ViewModifier {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
             }
-            .sheet(item: $savedViewerRequest) { req in
+            .sheet(item: $savedViewerRequest, onDismiss: {
+                scheduleNextConfirmation()
+            }) { req in
                 DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         openBatchReview([target])
@@ -265,6 +293,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                 OnboardingSheet(
                     isInitial: true,
                     hasPendingBackup: state.pendingBackupURL != nil,
+                    pendingSharedCount: SharedInboxService.pendingItemCount(),
                     onRestorePendingBackup: {
                         guard state.guardWritableArchive() else { return }
                         showOnboarding = false
@@ -289,10 +318,28 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .sheet(isPresented: $state.showAddMember) {
                 OnboardingSheet(isInitial: false, onCreated: { m in
+                    if state.clearDemoAfterCreatingMember {
+                        state.clearDemoAfterCreatingMember = false
+                        _ = Persistence.update(context, {
+                            try ArchiveRepository(context: context).clearDemoData(migratingPreservedTo: m)
+                        })
+                    }
                     state.selectedMemberID = m.id
                     state.showAddMember = false
-                }, onDone: { state.showAddMember = false })
+                }, onDone: {
+                    state.clearDemoAfterCreatingMember = false
+                    state.showAddMember = false
+                })
                 .environment(\.modelContext, context)
+            }
+            .alert("先建一份家人档案", isPresented: $showDemoImportBlockedAlert) {
+                Button("建我自己的档案") {
+                    state.clearDemoAfterCreatingMember = currentMember?.isDemo == true
+                    state.showAddMember = true
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("演示档案仅用于体验，不保存真实文件。创建家人档案后再导入，微信分享来的文件也会自动接收。")
             }
             .alert("导入备份包", isPresented: $showImportPasswordAlert) {
                 SecureField("备份密码", text: $importPassword)
@@ -307,13 +354,16 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onAppear {
                 checkInitialOnboarding()
                 handleIncomingBackupIfNeeded()
+                drainSharedBatchesIntoQueue()
                 consumeAutoReviewIfNeeded()
             }
             .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
             .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
+            .onChange(of: state.pendingSharedBatches) { _, _ in drainSharedBatchesIntoQueue() }
             .onChange(of: lockService.isLocked) { _, isLocked in
                 if !isLocked {
                     handleIncomingBackupIfNeeded()
+                    drainSharedBatchesIntoQueue()
                     consumeAutoReviewIfNeeded()
                 }
             }
@@ -321,6 +371,13 @@ struct CaptureAndReviewModifier: ViewModifier {
                 if !showing {
                     handleIncomingBackupIfNeeded()
                     consumePendingSharedInboxAfterOnboarding()
+                    drainSharedBatchesIntoQueue()
+                }
+            }
+            .onChange(of: state.showAddMember) { _, showing in
+                if !showing, let member = currentMember, !ArchiveRepository.isDemoMember(member) {
+                    consumePendingSharedInboxAfterOnboarding()
+                    drainSharedBatchesIntoQueue()
                 }
             }
             .onChange(of: members.isEmpty, initial: true) { _, isEmpty in
@@ -330,12 +387,25 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
     }
 
+    private func realMemberForImport() -> FamilyMember? {
+        guard let member = currentMember, !ArchiveRepository.isDemoMember(member) else {
+            showScanner = false
+            state.isScannerActive = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                showDemoImportBlockedAlert = true
+            }
+            return nil
+        }
+        return member
+    }
+
     private func handleScannedPages(_ pages: [Data]) {
-        guard let member = currentMember, !pages.isEmpty else {
+        guard !pages.isEmpty else {
             showScanner = false
             state.isScannerActive = false
             return
         }
+        guard let member = realMemberForImport() else { return }
         showScanner = false
         state.isScannerActive = false
         // 连拍的每张默认存为独立单据（化验单/处方/发票各自识别类型）；原件先落库并立即反馈已保存，
@@ -364,8 +434,9 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
-        guard let member = currentMember, !items.isEmpty else { return }
+        guard !items.isEmpty else { return }
         photoItems = []
+        guard let member = realMemberForImport() else { return }
         Task { @MainActor in
             var outcome = ImportOutcomeSummary(retrySource: .photos)
             var rawPhotos: [Data] = []
@@ -386,6 +457,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                 outcome.stitchedSourceCount = stitchResult.mergedScreenshotCount
             }
             var batch: [MedicalDocument] = []
+            var stitchedOutputsSaved = 0
             for (idx, raw) in stitchResult.images.enumerated() {
                 let data = await Task.detached(priority: .userInitiated) {
                     OCRService.normalizePhotoToJPEG(raw) ?? raw
@@ -395,13 +467,20 @@ struct CaptureAndReviewModifier: ViewModifier {
                 DocumentIngestService.importAndRecognize(
                     data: data, name: name, mime: "image/jpeg",
                     member: member, context: context,
-                    onIngested: { doc in batch.append(doc); outcome.savedDocumentIDs.append(doc.id) },
+                    onIngested: { doc in
+                        batch.append(doc)
+                        outcome.savedDocumentIDs.append(doc.id)
+                        if stitchResult.didStitch { stitchedOutputsSaved += 1 }
+                    },
                     onDuplicate: { existing in
                         outcome.recordDuplicate(.init(existing: existing, targetMemberID: member.id, fileName: name))
                     },
                     onReady: { _ in },
                     onError: { outcome.failures.append(.init(itemLabel: name, reason: $0)) }
                 )
+            }
+            if stitchResult.didStitch, stitchedOutputsSaved == stitchResult.images.count {
+                outcome.savedStitchedSourceCount = stitchResult.mergedScreenshotCount
             }
             presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
         }
@@ -434,9 +513,10 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             return
         case .success(let urls):
-            guard let member = currentMember, !urls.isEmpty else { return }
+            guard !urls.isEmpty else { return }
+            guard let member = realMemberForImport() else { return }
             Task { @MainActor in
-                let (loaded, stitchedCount, readFailures): ([LoadedImportFile], Int, [ImportFailureInfo]) = await Task.detached(priority: .userInitiated) {
+                let (loaded, stitchedCount, stitchedOutputCount, readFailures): ([LoadedImportFile], Int, Int, [ImportFailureInfo]) = await Task.detached(priority: .userInitiated) {
                     var pdfs: [LoadedImportFile] = []
                     var rawImages: [(name: String, ext: String, data: Data)] = []
                     var failures: [ImportFailureInfo] = []
@@ -465,25 +545,34 @@ struct CaptureAndReviewModifier: ViewModifier {
                         let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
                         images.append(LoadedImportFile(name: name, mime: "image/jpeg", data: jpeg))
                     }
-                    return (pdfs + images, stitched.didStitch ? stitched.mergedScreenshotCount : 0, failures)
+                    return (pdfs + images, stitched.didStitch ? stitched.mergedScreenshotCount : 0, stitched.didStitch ? stitched.images.count : 0, failures)
                 }.value
                 var batch: [MedicalDocument] = []
+                var stitchedOutputsSaved = 0
                 var outcome = ImportOutcomeSummary(
                     stitchedSourceCount: stitchedCount,
                     failures: readFailures,
                     retrySource: .files
                 )
                 for file in loaded {
+                    let isStitchedOutput = file.name.hasPrefix("拼接长报告")
                     DocumentIngestService.importAndRecognize(
                         data: file.data, name: file.name, mime: file.mime,
                         member: member, context: context,
-                        onIngested: { doc in batch.append(doc); outcome.savedDocumentIDs.append(doc.id) },
+                        onIngested: { doc in
+                            batch.append(doc)
+                            outcome.savedDocumentIDs.append(doc.id)
+                            if isStitchedOutput { stitchedOutputsSaved += 1 }
+                        },
                         onDuplicate: { existing in
                             outcome.recordDuplicate(.init(existing: existing, targetMemberID: member.id, fileName: file.name))
                         },
                         onReady: { _ in },
                         onError: { outcome.failures.append(.init(itemLabel: file.name, reason: $0)) }
                     )
+                }
+                if stitchedOutputCount > 0, stitchedOutputsSaved == stitchedOutputCount {
+                    outcome.savedStitchedSourceCount = stitchedCount
                 }
                 presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
             }
@@ -494,34 +583,76 @@ struct CaptureAndReviewModifier: ViewModifier {
         docs: [MedicalDocument], outcome: ImportOutcomeSummary, member: FamilyMember?
     ) {
         guard !docs.isEmpty || outcome.hasAnyActivity else { return }
-        let info = SavedConfirmation(
+        let batch = PendingImportBatch(
             memberID: member?.id,
             memberName: member?.displayName ?? "当前成员",
-            docs: docs,
+            documentIDs: docs.map(\.id),
             outcome: outcome
         )
-        // 等待系统相机/相册/文件选择器收起动画完成后再弹出保存确认页，避免真机转场期间被 UIKit 丢弃
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            guard reviewSession == nil, savedViewerRequest == nil, savedConfirmation == nil else { return }
-            savedConfirmation = info
+        confirmationQueue.append(batch)
+        scheduleNextConfirmation(delay: 0.35)
+    }
+
+    private func drainSharedBatchesIntoQueue() {
+        guard !state.pendingSharedBatches.isEmpty else { return }
+        let incoming = state.pendingSharedBatches
+        state.pendingSharedBatches = []
+        for batch in incoming where !confirmationQueue.contains(where: { $0.id == batch.id }) && savedConfirmation?.id != batch.id {
+            confirmationQueue.append(batch)
+        }
+        scheduleNextConfirmation()
+    }
+
+    private func scheduleNextConfirmation(delay: TimeInterval = 0.3) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            presentNextConfirmationIfReady()
         }
     }
 
-    /// 首启选择「这份资料存给谁」后，自动接续导入从微信/相册分享进来的待收文件，无需用户再选一次
+    /// 只有当前没有引导页、锁屏、确认页、原件查看器或核对页占用时才弹出下一批；队列中的批次绝不静默丢弃
+    private func presentNextConfirmationIfReady() {
+        drainSharedBatchesIntoQueueWithoutScheduling()
+        guard !lockService.isLocked, !showOnboarding, !state.showAddMember,
+              !state.showCaptureSheet, !showManualEncounter,
+              !showScanner, !showPhotoPicker, activeFileImporter == nil,
+              reviewSession == nil, savedViewerRequest == nil, savedConfirmation == nil,
+              !confirmationQueue.isEmpty else { return }
+        let next = confirmationQueue.removeFirst()
+        let docs = next.documentIDs.compactMap { id in
+            try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == id })).first
+        }
+        if let ownerID = docs.first?.member?.id ?? next.memberID, ownerID != state.selectedMemberID {
+            state.selectedMemberID = ownerID
+        }
+        savedConfirmation = ActiveConfirmation(batch: next, docs: docs)
+    }
+
+    private func drainSharedBatchesIntoQueueWithoutScheduling() {
+        guard !state.pendingSharedBatches.isEmpty else { return }
+        let incoming = state.pendingSharedBatches
+        state.pendingSharedBatches = []
+        for batch in incoming where !confirmationQueue.contains(where: { $0.id == batch.id }) && savedConfirmation?.id != batch.id {
+            confirmationQueue.append(batch)
+        }
+    }
+
+    /// 首启选择「这份资料存给谁」后，自动接续导入从微信/相册分享进来的待收文件；
+    /// 若用户选择先看演示，则绝不读取或删除投递箱原件，等建好正式档案后再接收。
     private func consumePendingSharedInboxAfterOnboarding() {
         guard !lockService.isLocked, !state.isInMemoryFallback,
               UIApplication.shared.isProtectedDataAvailable, let member = currentMember else { return }
+        guard !ArchiveRepository.isDemoMember(member) else {
+            if SharedInboxService.pendingItemCount() > 0 {
+                state.toastMessage = "演示模式不会导入您的真实文件；点「建我自己的档案」后自动接收"
+            }
+            return
+        }
         var handled = false
         SharedInboxService.processPendingOnForeground(context: context) { docs in
             handled = true
-            let owner = docs.first?.member ?? member
-            let outcome = SharedInboxService.currentOutcome(savedIDs: docs.map(\.id))
-            if let firstOwner = docs.first?.member, firstOwner.id != member.id {
-                state.selectedMemberID = firstOwner.id
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                presentSavedConfirmation(docs: docs, outcome: outcome, member: owner)
-            }
+            let batch = SharedInboxService.currentBatch(savedDocs: docs, fallbackMember: member)
+            confirmationQueue.append(batch)
+            scheduleNextConfirmation(delay: 0.35)
         }
         if !handled {
             consumeAutoReviewIfNeeded()
@@ -537,30 +668,19 @@ struct CaptureAndReviewModifier: ViewModifier {
         guard !lockService.isLocked, !showOnboarding, reviewSession == nil,
               let id = state.autoReviewDocID else { return }
         let batchIDs = state.pendingReviewBatchIDs
-        let isSharedOutcome = state.hasPendingSharedOutcome
         state.pendingReviewBatchIDs = []
-        state.hasPendingSharedOutcome = false
         state.autoReviewDocID = nil
 
         let ids = batchIDs.isEmpty ? [id] : batchIDs
-        let descriptors = ids.map { targetID in
-            FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == targetID })
+        let docs = ids.compactMap { targetID in
+            try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == targetID })).first
         }
-        let docs = descriptors.compactMap { try? context.fetch($0).first }
-        if docs.isEmpty && !isSharedOutcome { return }
-        let owner = docs.first?.member ?? currentMember
+        guard !docs.isEmpty else { return }
         if let docOwner = docs.first?.member, docOwner.id != currentMember?.id {
             state.selectedMemberID = docOwner.id
         }
-        if isSharedOutcome {
-            let outcome = SharedInboxService.currentOutcome(savedIDs: docs.map(\.id))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                presentSavedConfirmation(docs: docs, outcome: outcome, member: owner)
-            }
-        } else if !docs.isEmpty {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                openBatchReview(docs)
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            openBatchReview(docs)
         }
     }
 

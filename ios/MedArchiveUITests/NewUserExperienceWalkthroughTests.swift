@@ -282,4 +282,47 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         XCTAssertTrue(emptyHint.waitForExistence(timeout: 4), "医院命中不得让不存在的项目词通过")
         XCTAssertFalse(hitRow.exists, "不存在的项目词不应返回任何报告")
     }
+
+    func testSharedFileNeverLandsInDemoArchiveAndImportsAfterRealMemberCreated() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-UITestSeedSharedInbox"]
+        app.launch()
+
+        // 1. 首启带有微信分享文件时，第一位明确询问存给谁，并说明演示不会导入真实文件
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '收到 1 份分享文件'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["演示仅展示虚构样本，不会导入或改动您分享的文件"].exists)
+        app.buttons["onboarding_try_demo"].tap()
+
+        // 2. 演示档只含 2 份内置样本，绝不接收真实分享文件
+        let allFiles = app.buttons["home_all_files_link"]
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 5))
+        XCTAssertTrue(allFiles.label.contains("共 2 份") || allFiles.label.contains("全部文件（2）"), "演示档不应多出真实文件，实际：\(allFiles.label)")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '微信分享真实化验单'")).firstMatch.exists)
+
+        // 3. 点「建我自己的档案」后取消：演示数据保持原样，不得提前清空
+        let exitDemo = app.buttons["exit_demo_create_own"]
+        XCTAssertTrue(exitDemo.waitForExistence(timeout: 3))
+        exitDemo.tap()
+        let cancelAdd = app.buttons["取消"]
+        XCTAssertTrue(cancelAdd.waitForExistence(timeout: 3))
+        cancelAdd.tap()
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 3))
+        XCTAssertTrue(exitDemo.exists, "取消建档后仍停留在演示档案，样本未被清除")
+
+        // 4. 正式创建「本人」：自动清理演示样本，并把暂存的真实分享文件存到本人名下
+        exitDemo.tap()
+        let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 3))
+        nameField.tap()
+        nameField.typeText("本人")
+        app.buttons["保存成员"].tap()
+        let savedDone = app.buttons["saved_confirm_done"]
+        XCTAssertTrue(savedDone.waitForExistence(timeout: 6), "建档后应自动接收暂存分享文件并弹出保存确认")
+        let sheetTexts = app.staticTexts.allElementsBoundByIndex.map(\.label)
+        XCTAssertTrue(app.staticTexts["已保存到本人的档案 · 1 份"].exists, "确认页实际文案：\(sheetTexts)")
+        savedDone.tap()
+        let realFileRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '微信分享真实化验单'")).firstMatch
+        XCTAssertTrue(realFileRow.waitForExistence(timeout: 4), "真实分享文件应出现在本人首页最近保存中；当前按钮：\(app.buttons.allElementsBoundByIndex.map(\.label))")
+        XCTAssertFalse(exitDemo.exists, "正式建档后演示入口应已退出")
+    }
 }

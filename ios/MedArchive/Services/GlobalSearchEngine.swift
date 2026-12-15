@@ -337,6 +337,15 @@ enum GlobalSearchEngine {
             )
         }.map(\.id)
 
+        if !dateClues.isEmpty, result.documentIDs.count > 1 {
+            // 混合召回时优先展示报告/就诊日期本身命中的文件，仅保存时间命中的排在后面并附带说明
+            result.documentIDs = result.documentIDs.enumerated().sorted { lhs, rhs in
+                let lSaveOnly = result.documentDateNotes[lhs.element] != nil
+                let rSaveOnly = result.documentDateNotes[rhs.element] != nil
+                return lSaveOnly == rSaveOnly ? lhs.offset < rhs.offset : !lSaveOnly
+            }.map(\.element)
+        }
+
         result.medicationIDs = snapshot.medications.filter {
             allTokensMatch(dates: [], fields: [$0.drugName, $0.dosage, $0.frequency, $0.notes])
         }.map(\.id)
