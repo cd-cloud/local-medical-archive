@@ -116,4 +116,16 @@ class RecheckRegressionTest {
         assertNotEquals("doc-1", v1)
         assertTrue(v1.matches(Regex("[0-9a-f-]{36}")))
     }
+
+    @Test
+    fun duplicateOrCaseVariantEntityIdsAreRejectedBeforeAnyFileWrite() {
+        val id = "123e4567-e89b-12d3-a456-426614174000"
+        BackupImportPolicy.requireUniqueNormalizedIds("单据", listOf(id, "223e4567-e89b-12d3-a456-426614174001"))
+        for (dup in listOf(listOf(id, id), listOf(id, id.uppercase()), listOf("doc-1", "doc-1"))) {
+            try {
+                BackupImportPolicy.requireUniqueNormalizedIds("单据", dup)
+                org.junit.Assert.fail("重复 ID 必须在写文件前被拒绝: $dup")
+            } catch (_: com.cdcloud.medarchive.core.backup.BackupArchiveCodec.BackupException) {}
+        }
+    }
 }

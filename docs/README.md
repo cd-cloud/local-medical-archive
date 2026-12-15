@@ -7,6 +7,7 @@
 - [项目总览与安装指南](../README.md)：以 iOS 独立版为主线，桌面 Docker 版为可选附加端。
 - [iOS 端功能、架构与验证记录](../ios/README.md)：SwiftUI + SwiftData 独立版的完整功能清单、状态机结构与真机测试说明。
 - [Android 端架构、构建与安装指南](../android/README.md)：Kotlin + Jetpack Compose 独立版，内置离线中文 OCR，与 iOS 共用解析契约及加密备份格式。
+- [Android 端全面测试方案与现状评估](reviews/android-test-plan.md)：测试环境矩阵、样本设计、L1–L5 分层与自动化策略、A–I 功能/性能/安全/无障碍用例、历史回归清单与当前问题评估。
 - [可移植加密备份格式 `.lma-backup`](portable-backup-format.md)：手机与电脑互传的版本化数据规范（AES-256-GCM、清单与校验和）。
 - [跨端共享规则与解析契约](../shared/)：
   - `rules.json` / `indicators.json` / `ai_extraction_prompt.json`：由 `scripts/sync_shared_resources.sh --check` 保证不漂移；

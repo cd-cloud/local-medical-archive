@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 
@@ -28,15 +29,9 @@ object PortableTimeParser {
         return parseDateToEpochMillis(trimmed, zone)
     }
 
-    fun parseDateToEpochMillis(raw: String?, zone: ZoneId = ZoneId.systemDefault()): Long? {
-        val trimmed = raw?.trim().orEmpty()
-        if (trimmed.length < 10) return null
-        return try {
-            LocalDate.parse(trimmed.take(10)).atStartOfDay(zone).toInstant().toEpochMilli()
-        } catch (_: DateTimeParseException) {
-            null
-        }
-    }
+    /** 日历日期统一解析为 UTC 零点毫秒（见 CalendarDates），不受设备时区影响 */
+    fun parseDateToEpochMillis(raw: String?, zone: ZoneId = ZoneOffset.UTC): Long? =
+        CalendarDates.parseIsoToUtcMillis(raw)
 
     private fun tryInstant(s: String): Long? = runCatching { Instant.parse(s).toEpochMilli() }.getOrNull()
     private fun tryOffset(s: String): Long? = runCatching { OffsetDateTime.parse(s).toInstant().toEpochMilli() }.getOrNull()

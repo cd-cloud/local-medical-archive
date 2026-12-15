@@ -89,6 +89,41 @@ class BackupAndStitchTest {
     }
 
     @Test
+    fun backupCapacityLimitsRejectOversizeOnEncodeAndDecode() {
+        val payload = "{\"format\":\"lma-portable-v1\"}".toByteArray()
+        val createdAt = "2026-12-15T00:00:00Z"
+        val tiny = BackupArchiveCodec.BackupLimits(maxEntryBytes = 4096, maxTotalBytes = 5000)
+        // 导出前：单个原件超过单条目上限必须拒绝
+        try {
+            BackupArchiveCodec.encode(payload, mapOf("originals/big.jpg" to ByteArray(4097)), "", "0.2.60", createdAt, limits = tiny)
+            fail("单个原件超过上限必须在导出前拒绝")
+        } catch (_: BackupArchiveCodec.BackupException) {}
+        // 导出前：总量超过上限必须拒绝（即使每份都未超单条目上限）
+        try {
+            BackupArchiveCodec.encode(
+                payload,
+                mapOf("originals/a.jpg" to ByteArray(3000), "originals/b.jpg" to ByteArray(3000)),
+                "", "0.2.60", createdAt, limits = tiny
+            )
+            fail("备份包总量超过上限必须在导出前拒绝")
+        } catch (_: BackupArchiveCodec.BackupException) {}
+
+        // 导入时：同一份合法小包在严格的单条目/总量限制下都要明确报超限而非 OOM 或读一半
+        val ok = BackupArchiveCodec.encode(payload, mapOf("originals/a.jpg" to ByteArray(3000)), "", "0.2.60", createdAt)
+        try {
+            BackupArchiveCodec.decode(ok, "", limits = BackupArchiveCodec.BackupLimits(maxEntryBytes = 1024, maxTotalBytes = 1024 * 1024))
+            fail("导入时单个条目超过上限必须拒绝")
+        } catch (_: BackupArchiveCodec.BackupException) {}
+        try {
+            BackupArchiveCodec.decode(ok, "", limits = BackupArchiveCodec.BackupLimits(maxEntryBytes = 1024 * 1024, maxTotalBytes = 2048))
+            fail("导入时累计条目字节超过上限必须拒绝")
+        } catch (_: BackupArchiveCodec.BackupException) {}
+        // 默认限额内的正常样本仍可编解码
+        val opened = BackupArchiveCodec.decode(ok, "")
+        assertArrayEquals(ByteArray(3000), opened.files["originals/a.jpg"])
+    }
+
+    @Test
     fun backupIdMappingIsDeterministicForIdempotency() {
         val uuid = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
         assertEquals(uuid, com.cdcloud.medarchive.core.backup.BackupIdMapper.stableUuid(uuid))

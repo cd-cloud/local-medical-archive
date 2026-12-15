@@ -60,7 +60,7 @@ class ArchiveRepository(private val context: Context) {
     ): EncounterEntity = withContext(Dispatchers.IO) {
         val enc = EncounterEntity(
             memberId = memberId,
-            encounterDate = dateMillis ?: System.currentTimeMillis(),
+            encounterDate = dateMillis ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis(),
             hospital = hospital.trim().ifEmpty { null },
             department = department.trim().ifEmpty { null },
             encounterType = encounterType,
@@ -176,16 +176,17 @@ class ArchiveRepository(private val context: Context) {
     sealed interface IngestOutcome {
         data class Added(val doc: DocumentEntity) : IngestOutcome
         data class Existing(val doc: DocumentEntity) : IngestOutcome
-        data class CrossMemberConflict(val existingDocId: String, val ownerName: String) : IngestOutcome
+        data class CrossMemberConflict(val existingDocId: String, val ownerMemberId: String, val ownerName: String) : IngestOutcome
     }
 
     suspend fun ingestBytesDetailed(data: ByteArray, fileName: String, mime: String, memberId: String): IngestOutcome =
         withContext(Dispatchers.IO) {
             val sha = BackupArchiveCodec.sha256Hex(data)
             db.documentDao().bySha(sha)?.let { existing ->
-                if (existing.memberId != null && existing.memberId != memberId) {
-                    val owner = db.memberDao().byId(existing.memberId!!)?.displayName ?: "另一位家人"
-                    return@withContext IngestOutcome.CrossMemberConflict(existing.id, owner)
+                val existingOwner = existing.memberId
+                if (existingOwner != null && existingOwner != memberId) {
+                    val owner = db.memberDao().byId(existingOwner)?.displayName ?: "另一位家人"
+                    return@withContext IngestOutcome.CrossMemberConflict(existing.id, existingOwner, owner)
                 }
                 return@withContext IngestOutcome.Existing(existing)
             }
@@ -324,9 +325,13 @@ class ArchiveRepository(private val context: Context) {
                                 db.observationDao().upsert(updated)
                                 existingObs[existingObs.indexOf(dup)] = updated
                             } else {
+                                val obsAt = dateMillis?.let {
+                                    com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(it)
+                                        .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                                } ?: System.currentTimeMillis()
                                 val obs = ObservationEntity(
                                     memberId = memberId, encounterId = doc.encounterId, indicatorId = ind.id, documentId = doc.id,
-                                    observedAt = dateMillis ?: System.currentTimeMillis(),
+                                    observedAt = obsAt,
                                     valueNumeric = cand.valueNumeric, valueText = cand.valueText, unit = cand.unit,
                                     referenceLow = lo, referenceHigh = hi, referenceText = cand.referenceText,
                                     hospitalOrLab = hospital, sourceSnippet = cand.snippet, sourceType = cand.provider
@@ -636,7 +641,8 @@ class ArchiveRepository(private val context: Context) {
         suspend fun addObs(enc: EncounterEntity, ind: IndicatorEntity, date: String, v: Double, unit: String, lo: Double?, hi: Double?) {
             db.observationDao().upsert(
                 ObservationEntity(
-                    memberId = m.id, encounterId = enc.id, indicatorId = ind.id, observedAt = parseIsoMillis(date)!!,
+                    memberId = m.id, encounterId = enc.id, indicatorId = ind.id,
+                    observedAt = com.cdcloud.medarchive.core.backup.CalendarDates.isoToLocalStartMillis(date)!!,
                     valueNumeric = v, unit = unit, referenceLow = lo, referenceHigh = hi, hospitalOrLab = enc.hospital
                 )
             )
@@ -746,6 +752,16 @@ class ArchiveRepository(private val context: Context) {
         if (backup.format != "lma-portable-v1") {
             throw BackupArchiveCodec.BackupException("不支持的备份包格式版本：${backup.format}")
         }
+        // P0：在读取原件或接触数据库前，先校验所有实体的规范化 ID 唯一性，拒绝重复 ID 覆盖原件映射
+        val idPolicy = com.cdcloud.medarchive.core.backup.BackupImportPolicy
+        idPolicy.requireUniqueNormalizedIds("成员", backup.members.map { it.id })
+        idPolicy.requireUniqueNormalizedIds("看病记录", backup.encounters.map { it.id })
+        idPolicy.requireUniqueNormalizedIds("单据", backup.documents.map { it.id })
+        idPolicy.requireUniqueNormalizedIds("疾病标签", backup.conditions.map { it.id })
+        idPolicy.requireUniqueNormalizedIds("指标定义", backup.indicators.map { it.id })
+        idPolicy.requireUniqueNormalizedIds("指标记录", backup.observations.map { it.id })
+        idPolicy.requireUniqueNormalizedIds("费用记录", backup.expenses.map { it.id })
+        idPolicy.requireUniqueNormalizedIds("用药记录", backup.medications.map { it.id })
 
         // 1. 在接触数据库与正式目录前，逐件校验原件存在性、多路径一致性与 SHA-256，并汇总所有受影响单据
         val verifiedOriginals = HashMap<String, ByteArray>()
@@ -834,7 +850,7 @@ class ArchiveRepository(private val context: Context) {
                     encOwnerById[id] = mid
                     if (existingEnc == null) {
                         db.encounterDao().upsert(
-                            EncounterEntity(id, mid, e.encounterDate?.let { parseAnyMillis(it) }, e.hospital, e.department, e.encounterType, e.diagnosisText, e.summaryText, e.sourceType, parseAnyMillis(e.createdAt))
+                            EncounterEntity(id, mid, e.encounterDate?.let { parseCalendarMillis(it) }, e.hospital, e.department, e.encounterType, e.diagnosisText, e.summaryText, e.sourceType, parseAnyMillis(e.createdAt))
                         )
                     }
                 }
@@ -935,7 +951,7 @@ class ArchiveRepository(private val context: Context) {
                     db.documentDao().upsert(
                         DocumentEntity(
                             id = id, memberId = mid, encounterId = eid,
-                            title = d.title, documentType = d.documentType, documentDate = d.documentDate?.let { parseAnyMillis(it) },
+                            title = d.title, documentType = d.documentType, documentDate = d.documentDate?.let { parseCalendarMillis(it) },
                             hospital = d.hospital, storedFileName = stored, originalFilename = d.originalFilename, mimeType = d.mimeType,
                             sha256 = d.sha256, ocrText = d.ocrText, ocrEngine = d.ocrEngine, isReady = d.isReady,
                             candidatesJson = filtered?.let { encodeCandidates(it.candidates) },
@@ -1097,7 +1113,17 @@ class ArchiveRepository(private val context: Context) {
         fun parseAnyMillis(raw: String): Long =
             com.cdcloud.medarchive.core.backup.PortableTimeParser.parseToEpochMillis(raw) ?: System.currentTimeMillis()
 
+        /** 日历日期字段优先按 YYYY-MM-DD 字面量存为 UTC 零点，避免带时区后缀的日期字符串跨时区偏移一天 */
+        fun parseCalendarMillis(raw: String): Long? =
+            com.cdcloud.medarchive.core.backup.CalendarDates.parseIsoToUtcMillis(raw)
+                ?: com.cdcloud.medarchive.core.backup.PortableTimeParser.parseToEpochMillis(raw)
+
+        /** 日历日期字段（报告日/就诊日/费用日/用药开始日）：UTC 零点存储，按 UTC 还原，换时区不漂移 */
         fun formatDate(millis: Long): String =
+            com.cdcloud.medarchive.core.backup.CalendarDates.formatUtcMillis(millis)
+
+        /** 具体时刻字段（检测时间 observedAt、保存时间 createdAt）：按设备当前时区展示日期 */
+        fun formatInstantDate(millis: Long): String =
             Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE)
 
         fun isoInstant(millis: Long): String = Instant.ofEpochMilli(millis).toString()

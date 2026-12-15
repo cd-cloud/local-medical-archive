@@ -121,12 +121,17 @@ private fun RootHost(
     var showManualObs by remember { mutableStateOf(false) }
     var showBatchList by remember { mutableStateOf(false) }
     val pendingBatches by vm.pendingShareBatches.collectAsStateWithLifecycle()
-    val ingestResult by vm.lastIngestResult.collectAsStateWithLifecycle()
+    val ingestResult by vm.currentIngestResult.collectAsStateWithLifecycle()
+    var viewerBatch by remember { mutableStateOf<List<String>>(emptyList()) }
     var restoreSourceUri by remember { mutableStateOf<Uri?>(null) }
     var restorePassword by remember { mutableStateOf("") }
 
     fun navigate(page: SubPage, id: String? = null) {
         backStack = backStack + NavEntry(page, id)
+    }
+    fun openViewer(docId: String, batch: List<String> = emptyList()) {
+        viewerBatch = batch
+        navigate(SubPage.VIEWER, docId)
     }
     fun navigateBack() {
         if (backStack.isNotEmpty()) backStack = backStack.dropLast(1)
@@ -293,7 +298,11 @@ private fun RootHost(
                         onOpenIndicator = { navigate(SubPage.INDICATOR_DETAIL, it) }
                     )
                     SubPage.VIEWER -> DocumentViewerScreen(
-                        vm = vm, docId = currentEntry?.id, onBack = { navigateBack() }
+                        vm = vm, docId = currentEntry?.id, onBack = { navigateBack() },
+                        batchIds = viewerBatch,
+                        onSelectBatchDoc = { id ->
+                            backStack = backStack.dropLast(1) + NavEntry(SubPage.VIEWER, id)
+                        }
                     )
                     SubPage.INDICATOR_DETAIL -> IndicatorTrendScreen(
                         vm = vm, indicatorId = currentEntry?.id,
@@ -356,7 +365,7 @@ private fun RootHost(
             if (successResult != null) {
                 LaunchedEffect(successResult) {
                     kotlinx.coroutines.delay(12_000)
-                    if (vm.lastIngestResult.value === successResult) vm.dismissIngestResult()
+                    if (vm.currentIngestResult.value === successResult) vm.dismissIngestResult()
                 }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
@@ -368,10 +377,14 @@ private fun RootHost(
                             Text(successResult.summaryText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 TextButton(onClick = {
+                                    if (currentMember?.id != successResult.memberId) vm.selectMember(successResult.memberId)
                                     vm.dismissIngestResult()
-                                    successResult.added.firstOrNull()?.let { navigate(SubPage.VIEWER, it.first) }
-                                }, contentPadding = PaddingValues(0.dp)) { Text("查看原件") }
+                                    successResult.added.firstOrNull()?.let { openViewer(it.first, successResult.added.map { a -> a.first }) }
+                                }, contentPadding = PaddingValues(0.dp)) {
+                                    Text(if (successResult.added.size > 1) "查看本批 ${successResult.added.size} 份" else "查看原件")
+                                }
                                 TextButton(onClick = {
+                                    if (currentMember?.id != successResult.memberId) vm.selectMember(successResult.memberId)
                                     vm.dismissIngestResult()
                                     vm.enqueueReview(successResult.added.map { it.first })
                                 }, contentPadding = PaddingValues(0.dp)) { Text("核对指标") }
@@ -439,19 +452,34 @@ private fun RootHost(
     if (showBatchList && pendingBatches.isNotEmpty() && realMembers.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showBatchList = false },
-            title = { Text("待选家人的分享资料（${pendingBatches.size} 批）") },
+            title = { Text("待处理的分享资料（${pendingBatches.size} 批）") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     pendingBatches.forEachIndexed { idx, batch ->
+                        val attempted = vm.wasBatchAutoAttempted(batch.id)
+                        val timeStr = java.time.Instant.ofEpochMilli(batch.createdAtMillis).atZone(java.time.ZoneId.systemDefault())
+                            .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
                         Card(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("第 ${idx + 1} 批 · ${batch.fileCount} 份文件", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    realMembers.forEach { m ->
-                                        OutlinedButton(onClick = {
-                                            vm.assignPendingBatchTo(batch.id, m.id)
+                                Text("第 ${idx + 1} 批 · ${batch.fileCount} 份文件 · $timeStr", fontWeight = FontWeight.SemiBold)
+                                if (attempted) {
+                                    Text("含暂无法读取的文件（已暂停自动重试）", style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { vm.retryPendingBatch(batch.id) }) { Text("重试") }
+                                        TextButton(onClick = {
+                                            vm.discardPendingBatchRemainder(batch.id)
                                             if (pendingBatches.size <= 1) showBatchList = false
-                                        }) { Text("给${m.displayName}") }
+                                        }) { Text("移除失败件") }
+                                    }
+                                }
+                                if (realMembers.size > 1) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        realMembers.forEach { m ->
+                                            OutlinedButton(onClick = {
+                                                vm.assignPendingBatchTo(batch.id, m.id)
+                                                if (pendingBatches.size <= 1) showBatchList = false
+                                            }) { Text("给${m.displayName}") }
+                                        }
                                     }
                                 }
                             }
@@ -480,20 +508,21 @@ private fun RootHost(
                         Text("本成员已有：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         report.existing.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { (docId, name) ->
                             TextButton(onClick = {
+                                if (currentMember?.id != report.memberId) vm.selectMember(report.memberId)
                                 vm.dismissIngestResult()
-                                navigate(SubPage.VIEWER, docId)
+                                openViewer(docId)
                             }, contentPadding = PaddingValues(0.dp)) { Text("打开：$name", maxLines = 1) }
                         }
                     }
                     if (report.conflicts.isNotEmpty()) {
                         Text("其他家人档案已有（未重复保存）：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        report.conflicts.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { (docId, name, ownerName) ->
+                        report.conflicts.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { item ->
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("· $name（在「$ownerName」）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Text("· ${item.fileName}（在「${item.ownerName}」）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                                 TextButton(onClick = {
-                                    members.firstOrNull { it.displayName == ownerName }?.let { vm.selectMember(it.id) }
+                                    vm.selectMember(item.ownerMemberId)
                                     vm.dismissIngestResult()
-                                    navigate(SubPage.VIEWER, docId)
+                                    openViewer(item.existingDocId)
                                 }, contentPadding = PaddingValues(0.dp)) { Text("查看") }
                             }
                         }
@@ -524,7 +553,13 @@ private fun RootHost(
                 }
             },
             dismissButton = if (report.added.isNotEmpty()) {
-                { TextButton(onClick = { vm.dismissIngestResult(); vm.enqueueReview(report.added.map { it.first }) }) { Text("核对新增指标") } }
+                {
+                    TextButton(onClick = {
+                        if (currentMember?.id != report.memberId) vm.selectMember(report.memberId)
+                        vm.dismissIngestResult()
+                        vm.enqueueReview(report.added.map { it.first })
+                    }) { Text("核对新增指标") }
+                }
             } else null
         )
     }

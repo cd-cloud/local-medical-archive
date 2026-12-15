@@ -90,9 +90,7 @@ object BackupImportPolicy {
         encounterId: String?, documentId: String?,
         totalCents: Long?, selfPayCents: Long?, insuranceCents: Long?, expenseDateEpochMillis: Long?
     ): String {
-        val day = expenseDateEpochMillis?.let {
-            java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
-        }.orEmpty()
+        val day = expenseDateEpochMillis?.let { CalendarDates.formatUtcMillis(it) }.orEmpty()
         return "${encounterId.orEmpty()}|${documentId.orEmpty()}|${totalCents ?: -1}|${selfPayCents ?: -1}|${insuranceCents ?: -1}|$day"
     }
 
@@ -100,9 +98,7 @@ object BackupImportPolicy {
         memberId: String?, drugName: String, dosage: String?, frequency: String?,
         startDateEpochMillis: Long?, documentId: String?, encounterId: String?
     ): String {
-        val day = startDateEpochMillis?.let {
-            java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
-        }.orEmpty()
+        val day = startDateEpochMillis?.let { CalendarDates.formatUtcMillis(it) }.orEmpty()
         return "${memberId.orEmpty()}|${drugName.trim()}|${dosage.orEmpty()}|${frequency.orEmpty()}|$day|${documentId.orEmpty()}|${encounterId.orEmpty()}"
     }
 
@@ -160,6 +156,20 @@ object BackupImportPolicy {
             claim -> ExistingDocAction.CLAIM_MEMBER
             link -> ExistingDocAction.LINK_ENCOUNTER
             else -> ExistingDocAction.REUSE_AS_IS
+        }
+    }
+
+    /**
+     * P0 防线：备份包内同一实体的原始 ID 或规范化 UUID（忽略大小写）重复时，在写任何文件/数据库前直接拒绝，
+     * 防止异常包中两条同 ID 单据互相覆盖字节映射、把 A 的元数据配上 B 的原件。
+     */
+    fun requireUniqueNormalizedIds(entityLabel: String, rawIds: List<String>) {
+        val seen = HashSet<String>()
+        for (raw in rawIds) {
+            val key = BackupIdMapper.stableUuid(raw).lowercase()
+            if (raw.isBlank() || !seen.add(key)) {
+                throw BackupArchiveCodec.BackupException("备份包中${entityLabel}存在重复或无效的 ID，为避免错配已中止导入")
+            }
         }
     }
 

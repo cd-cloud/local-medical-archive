@@ -232,7 +232,7 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                             organizing = null
                             vm.viewModelScope.launch {
                                 val mid = member?.id ?: return@launch
-                                runCatching {
+                                com.cdcloud.medarchive.ui.runCancellableCatching {
                                     vm.repo.organizeDocuments(listOf(d.id), mid, d.documentDate, d.hospital, null, null)
                                     vm.toast("已记为一次新看病")
                                 }.onFailure { vm.toast("操作失败：${it.message}") }
@@ -242,7 +242,7 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                     items(memberEncounters, key = { it.id }) { enc ->
                         TextButton(onClick = {
                             vm.viewModelScope.launch {
-                                runCatching {
+                                com.cdcloud.medarchive.ui.runCancellableCatching {
                                     vm.repo.organizeDocuments(listOf(doc.id), enc.memberId, enc.encounterDate, enc.hospital, null, enc.id)
                                     vm.toast("已并入看病记录")
                                 }.onFailure { vm.toast("操作失败：${it.message}") }
@@ -261,7 +261,10 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DocumentViewerScreen(vm: MainViewModel, docId: String?, onBack: () -> Unit) {
+fun DocumentViewerScreen(
+    vm: MainViewModel, docId: String?, onBack: () -> Unit,
+    batchIds: List<String> = emptyList(), onSelectBatchDoc: (String) -> Unit = {}
+) {
     val docs by vm.documents.collectAsStateWithLifecycle()
     val doc = docs.firstOrNull { it.id == docId }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -284,6 +287,19 @@ fun DocumentViewerScreen(vm: MainViewModel, docId: String?, onBack: () -> Unit) 
             }
         )
         DocumentViewerBody(vm = vm, doc = doc, docsLoaded = vm.documentsLoaded.collectAsStateWithLifecycle().value, onBack = onBack, modifier = Modifier.fillMaxWidth().weight(1f))
+        val batchPos = batchIds.indexOf(docId)
+        if (batchIds.size > 1 && batchPos >= 0) {
+            Surface(tonalElevation = 2.dp) {
+                Row(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { onSelectBatchDoc(batchIds[batchPos - 1]) }, enabled = batchPos > 0) { Text("‹ 上一份") }
+                    Text("本批第 ${batchPos + 1} / ${batchIds.size} 份", style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { onSelectBatchDoc(batchIds[batchPos + 1]) }, enabled = batchPos < batchIds.size - 1) { Text("下一份 ›") }
+                }
+            }
+        }
     }
 }
 
@@ -463,7 +479,7 @@ fun ManualVisitDialog(onDismiss: () -> Unit, onSave: (Long?, String, String, Str
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(System.currentTimeMillis(), hospital, dept, diagnosis, summary, type) }) { Text("保存") }
+            TextButton(onClick = { onSave(com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis(), hospital, dept, diagnosis, summary, type) }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

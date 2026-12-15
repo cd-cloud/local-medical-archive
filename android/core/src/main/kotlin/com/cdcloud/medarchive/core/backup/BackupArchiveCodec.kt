@@ -18,7 +18,18 @@ import javax.crypto.spec.SecretKeySpec
  */
 object BackupArchiveCodec {
     const val ENCRYPTED_FORMAT = "lma-portable-v2"
-    private const val MAX_ENTRY_BYTES = 256L * 1024 * 1024
+
+    /**
+     * 容量边界（与 iOS BackupArchiveLimits / 桌面端上限对齐，并针对 Android 内存约束取 1 GiB 总量）：
+     * - 单个原件条目默认上限 256 MiB；
+     * - 整包/加密容器（payload.enc、data.enc、data.json）与累计解压总量默认上限 1 GiB。
+     */
+    data class BackupLimits(
+        val maxEntryBytes: Long = 256L * 1024 * 1024,
+        val maxTotalBytes: Long = 1024L * 1024 * 1024
+    )
+
+    private const val CONTAINER_OVERHEAD_RESERVE = 64L * 1024
     private val json = Json { ignoreUnknownKeys = true }
 
     class BackupException(message: String) : Exception(message)
@@ -79,16 +90,33 @@ object BackupArchiveCodec {
         }
     }
 
-    fun needsPassword(archive: ByteArray): Boolean =
-        runCatching { readZip(archive).containsKey("payload.enc") }.getOrDefault(false)
+    fun needsPassword(archive: ByteArray, limits: BackupLimits = BackupLimits()): Boolean =
+        runCatching { readZip(archive, limits).containsKey("payload.enc") }.getOrDefault(false)
 
     fun encode(
         payload: ByteArray,
         originals: Map<String, ByteArray>,
         password: String,
         appVersion: String,
-        createdAt: String
+        createdAt: String,
+        limits: BackupLimits = BackupLimits()
     ): ByteArray {
+        // 导出前先预估容量：超过边界明确报错，避免生成本机都无法导回的备份包或低内存设备 OOM
+        var totalBytes = payload.size.toLong()
+        if (payload.size > limits.maxEntryBytes) {
+            throw BackupException("备份元数据超出大小限制，未生成备份")
+        }
+        for ((name, data) in originals) {
+            if (data.size > limits.maxEntryBytes) {
+                val mb = limits.maxEntryBytes / (1024 * 1024)
+                throw BackupException("原件「${name.substringAfterLast('/')}」超过单文件 ${mb} MB 上限，请分批导出或移除过大文件")
+            }
+            totalBytes += data.size
+        }
+        if (totalBytes + CONTAINER_OVERHEAD_RESERVE > limits.maxTotalBytes) {
+            val gb = "%.1f".format(java.util.Locale.US, limits.maxTotalBytes / (1024.0 * 1024 * 1024))
+            throw BackupException("备份包超出 Android 端约 ${gb} GB 容量上限（约 ${limits.maxTotalBytes / (1024 * 1024)} MB），未生成备份；请移除过大的视频/扫描件或分批导出")
+        }
         val files = LinkedHashMap<String, ByteArray>()
         files.putAll(originals)
         files["data.json"] = payload
@@ -118,8 +146,8 @@ object BackupArchiveCodec {
         return writeWithChecksums(withManifest)
     }
 
-    fun decode(archive: ByteArray, password: String): Opened {
-        var files = readZip(archive)
+    fun decode(archive: ByteArray, password: String, limits: BackupLimits = BackupLimits()): Opened {
+        var files = readZip(archive, limits)
         verifyChecksums(files, required = false)
         val manifest = files["manifest.json"]?.let { runCatching { json.decodeFromString<BackupManifest>(it.decodeToString()) }.getOrNull() }
         val blob = files["payload.enc"] ?: files["data.enc"]
@@ -132,7 +160,7 @@ object BackupArchiveCodec {
             val clear = aesGcmDecrypt(blob, deriveKey(password, salt))
             if (files.containsKey("payload.enc")) {
                 if (manifest?.format != ENCRYPTED_FORMAT) throw BackupException("不支持的备份包版本")
-                files = readZip(clear)
+                files = readZip(clear, limits)
                 verifyChecksums(files, required = true)
             } else {
                 files = files.toMutableMap().apply { put("data.json", clear) }
@@ -180,7 +208,7 @@ object BackupArchiveCodec {
         return bos.toByteArray()
     }
 
-    private fun readZip(data: ByteArray): Map<String, ByteArray> {
+    private fun readZip(data: ByteArray, limits: BackupLimits = BackupLimits()): Map<String, ByteArray> {
         val out = LinkedHashMap<String, ByteArray>()
         var totalBytes = 0L
         java.util.zip.ZipInputStream(ByteArrayInputStream(data)).use { zis ->
@@ -190,13 +218,26 @@ object BackupArchiveCodec {
                 if (name.contains("..") || name.startsWith("/") || name.contains("\\") || out.containsKey(name)) {
                     throw BackupException("备份包包含非法路径")
                 }
+                // 加密容器/数据清单作为整体允许到总上限，普通原件按单文件上限约束
+                val entryLimit = if (name == "payload.enc" || name == "data.enc" || name == "data.json") {
+                    limits.maxTotalBytes
+                } else {
+                    limits.maxEntryBytes
+                }
                 val bos = ByteArrayOutputStream()
                 val buf = ByteArray(8192)
+                var entryBytes = 0L
                 while (true) {
                     val n = zis.read(buf)
                     if (n < 0) break
+                    entryBytes += n
                     totalBytes += n
-                    if (totalBytes > MAX_ENTRY_BYTES * 4) throw BackupException("备份包超出大小限制")
+                    if (entryBytes > entryLimit) {
+                        throw BackupException("备份包内单个文件超出大小限制（约 ${limits.maxEntryBytes / (1024 * 1024)} MB），未导入任何档案")
+                    }
+                    if (totalBytes > limits.maxTotalBytes) {
+                        throw BackupException("备份包超出 Android 端约 ${limits.maxTotalBytes / (1024 * 1024)} MB 容量上限，未导入任何档案")
+                    }
                     bos.write(buf, 0, n)
                 }
                 out[name] = bos.toByteArray()

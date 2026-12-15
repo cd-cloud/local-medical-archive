@@ -373,9 +373,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: wrapper
-      - name: Core contract tests and Debug APK build
+      - name: Core contract tests (UTC and Asia/Shanghai)
         working-directory: android
-        run: ./gradlew --no-daemon --stacktrace :core:test :app:assembleDebug
+        run: |
+          TZ=UTC ./gradlew --no-daemon --stacktrace :core:test --rerun-tasks
+          TZ=Asia/Shanghai ./gradlew --no-daemon --stacktrace :core:test --rerun-tasks
+      - name: App unit tests, Debug APK build and Lint
+        working-directory: android
+        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
       - name: Preserve Android results and APK
         if: always()
         uses: actions/upload-artifact@v4
@@ -383,4 +388,6 @@ jobs:
           name: android-verification
           path: |
             android/core/build/test-results/
+            android/app/build/test-results/
+            android/app/build/reports/lint-results-debug.txt
             android/app/build/outputs/apk/debug/app-debug.apk

@@ -121,7 +121,10 @@ fun GlobalSearchScreen(
 
     val availableYears = remember(documents, member?.id) {
         documents.filter { it.memberId == member?.id }
-            .mapNotNull { (it.documentDate ?: it.createdAt).let { ms -> Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).year } }
+            .mapNotNull { d ->
+                d.documentDate?.let { com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(it).year }
+                    ?: Instant.ofEpochMilli(d.createdAt).atZone(ZoneId.systemDefault()).year
+            }
             .distinct().sortedDescending()
     }
     val availableHospitals = remember(documents, member?.id) {
@@ -239,7 +242,7 @@ fun GlobalSearchScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             val dateLine = when {
-                                bySavedDate -> "报告日期待补 · 按保存日期 ${ArchiveRepository.formatDate(hit.createdAtEpochMillis)} 匹配"
+                                bySavedDate -> "报告日期待补 · 按保存日期 ${ArchiveRepository.formatInstantDate(hit.createdAtEpochMillis)} 匹配"
                                 else -> hit.documentDateEpochMillis?.let { ArchiveRepository.formatDate(it) } ?: "报告日期待补"
                             }
                             Text(
@@ -279,7 +282,7 @@ fun GlobalSearchScreen(
                             Column(Modifier.weight(1f)) {
                                 Text(ind?.canonicalName ?: "指标", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
                                 Text(
-                                    ArchiveRepository.formatDate(obs.observedAt) + (if (obs.documentId != null) " · 点击查看原件" else ""),
+                                    ArchiveRepository.formatInstantDate(obs.observedAt) + (if (obs.documentId != null) " · 点击查看原件" else ""),
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }

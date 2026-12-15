@@ -239,7 +239,7 @@ fun HomeTimelineScreen(
                 }
             }
             val grouped = memberEncounters.groupBy { enc ->
-                enc.encounterDate?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).year } ?: 0
+                enc.encounterDate?.let { com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(it).year } ?: 0
             }.toSortedMap(compareByDescending { it })
             grouped.forEach { (year, list) ->
                 item { Text(if (year > 0) "${year}年" else "未定日期", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp)) }
@@ -459,7 +459,7 @@ fun IndicatorTrendScreen(vm: MainViewModel, indicatorId: String?, onBack: () -> 
                 val v = obs.valueText ?: obs.valueNumeric?.toString().orEmpty()
                 Card(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(ArchiveRepository.formatDate(obs.observedAt), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(ArchiveRepository.formatInstantDate(obs.observedAt), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("$v ${obs.unit.orEmpty()}${flag?.let { " $it" } ?: ""}", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
                     }
                 }

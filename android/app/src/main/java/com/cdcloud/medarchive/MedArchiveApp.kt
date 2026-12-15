@@ -14,7 +14,19 @@ class MedArchiveApp : Application() {
         com.cdcloud.medarchive.security.AppLockManager(this)
     }
     private val ocrInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-    val lastIngestResult = kotlinx.coroutines.flow.MutableStateFlow<com.cdcloud.medarchive.data.IngestBatchResult?>(null)
+    private val ingestResultQueue = java.util.concurrent.ConcurrentLinkedQueue<com.cdcloud.medarchive.data.IngestBatchResult>()
+    val ingestResults = kotlinx.coroutines.flow.MutableStateFlow<List<com.cdcloud.medarchive.data.IngestBatchResult>>(emptyList())
+
+    /** 多个批次同时完成时排队展示，避免后一批覆盖前一批尚未阅读的失败/冲突明细 */
+    fun enqueueIngestResult(result: com.cdcloud.medarchive.data.IngestBatchResult) {
+        ingestResultQueue.add(result)
+        ingestResults.value = ingestResultQueue.toList()
+    }
+
+    fun dismissFirstIngestResult() {
+        ingestResultQueue.poll()
+        ingestResults.value = ingestResultQueue.toList()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -26,11 +38,13 @@ class MedArchiveApp : Application() {
         if (!ocrInFlight.add(docId)) return
         appScope.launch(Dispatchers.IO) {
             try {
-                runCatching {
+                try {
                     val (text, engine) = com.cdcloud.medarchive.ocr.DocumentPipeline.recognizeBytes(bytes, mime, this@MedArchiveApp)
                     repository.saveRecognition(docId, text, engine, null)
-                }.onFailure {
-                    repository.saveRecognition(docId, null, "failed", it.message)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    repository.saveRecognition(docId, null, "failed", e.message)
                 }
             } finally {
                 ocrInFlight.remove(docId)

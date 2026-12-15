@@ -196,7 +196,7 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                     val d = doc
                                     scope.launch {
                                         confirmError = null
-                                        runCatching {
+                                        com.cdcloud.medarchive.ui.runCancellableCatching {
                                             val err = vm.repo.confirmAll(d.id, candidates)
                                             if (err != null) {
                                                 confirmError = err
@@ -206,31 +206,33 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                                     c.kind == CandidateKind.OBSERVATION && lo != null && hi != null && lo > hi
                                                 }
                                                 if (badIdx >= 0) errorCandidateId = candidates[badIdx].id
-                                                return@runCatching
-                                            }
-                                            // 逐份生效：每张按自己的选择独立归档，不再由最后一张决定整批去向
-                                            val mid = member?.id ?: return@runCatching
-                                            when (archiveTarget) {
-                                                "inbox" -> vm.toast("已保存到「${member?.displayName ?: "当前成员"}」的待整理")
-                                                "new" -> {
-                                                    val diag = candidates.firstOrNull { it.kind == CandidateKind.CONDITION_LINK && candidates.indexOf(it) !in d.rejectedIndices }?.name
-                                                    vm.repo.organizeDocuments(
-                                                        listOf(d.id), mid,
-                                                        dateCand?.dateString?.let { ArchiveRepository.parseIsoMillis(it) },
-                                                        hospCand?.hospital, diag,
-                                                        existingEncounterId = null
-                                                    )
-                                                    vm.toast("已确认并记为一次看病")
+                                            } else {
+                                                // 逐份生效：每张按自己的选择独立归档，不再由最后一张决定整批去向
+                                                val mid = member?.id
+                                                if (mid != null) {
+                                                    when (archiveTarget) {
+                                                        "inbox" -> vm.toast("已保存到「${member?.displayName ?: "当前成员"}」的待整理")
+                                                        "new" -> {
+                                                            val diag = candidates.firstOrNull { it.kind == CandidateKind.CONDITION_LINK && candidates.indexOf(it) !in d.rejectedIndices }?.name
+                                                            vm.repo.organizeDocuments(
+                                                                listOf(d.id), mid,
+                                                                dateCand?.dateString?.let { ArchiveRepository.parseIsoMillis(it) },
+                                                                hospCand?.hospital, diag,
+                                                                existingEncounterId = null
+                                                            )
+                                                            vm.toast("已确认并记为一次看病")
+                                                        }
+                                                        else -> {
+                                                            vm.repo.organizeDocuments(
+                                                                listOf(d.id), mid, null, null, null,
+                                                                existingEncounterId = archiveTarget
+                                                            )
+                                                            vm.toast("已并入看病记录")
+                                                        }
+                                                    }
+                                                    advanceOrClose()
                                                 }
-                                                else -> {
-                                                    vm.repo.organizeDocuments(
-                                                        listOf(d.id), mid, null, null, null,
-                                                        existingEncounterId = archiveTarget
-                                                    )
-                                                    vm.toast("已并入看病记录")
-                                                }
                                             }
-                                            advanceOrClose()
                                         }.onFailure {
                                             vm.toast("保存失败：${it.message ?: "请稍后重试"}")
                                         }
@@ -266,7 +268,7 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                 val sourceId = activeIds[index]
                                 val targetId = activeIds[index - 1]
                                 scope.launch {
-                                    runCatching { vm.repo.mergeDocument(sourceId, targetId) }
+                                    com.cdcloud.medarchive.ui.runCancellableCatching { vm.repo.mergeDocument(sourceId, targetId) }
                                         .onSuccess { merged ->
                                             if (merged != null) {
                                                 // 被合并的 sourceId 已从库中删除，必须同步移出核对队列，否则下一张会卡在加载页

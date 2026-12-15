@@ -177,7 +177,8 @@ object DocumentSearchEngine {
         return documents.asSequence()
             .filter { memberId == null || it.memberId == memberId }
             .filter { doc ->
-                val docDate = doc.documentDateEpochMillis?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+                // 报告日期是日历日期（UTC 零点存储，按 UTC 还原，换时区不漂移）；保存时间是具体时刻（按设备时区还原）
+                val docDate = doc.documentDateEpochMillis?.let { com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(it) }
                 val savedDate = Instant.ofEpochMilli(doc.createdAtEpochMillis).atZone(zone).toLocalDate()
                 val filterDate = docDate ?: savedDate
                 if (filter.year != null && filterDate.year != filter.year) return@filter false

@@ -55,4 +55,29 @@ object ProductFlowHelpers {
             val hosp = h?.trim().orEmpty()
             if (date.isEmpty() && hosp.isEmpty()) null else date to hosp
         }.filterNotNull().distinct().size
+
+    /**
+     * 暂存批次自动重试闸门：同一批次每次启动最多自动尝试一次。
+     * 若批次内存在损坏文件未被消费，后续刷新列表/回前台只更新状态，绝不连续自动重试耗电卡顿；
+     * 只有用户显式点击「重试」时调用 reset 后才允许再次尝试。
+     */
+    class PendingBatchAutoRetry {
+        private val attempted = HashSet<String>()
+        fun shouldAutoImport(batchId: String, hasSoleRealMember: Boolean): Boolean {
+            if (!hasSoleRealMember) return false
+            return attempted.add(batchId)
+        }
+        fun wasAttempted(batchId: String): Boolean = batchId in attempted
+        fun reset(batchId: String) { attempted.remove(batchId) }
+    }
+
+    /** 暂存文件按数字前缀自然排序：1, 2, …, 9, 10, 11, 12，而不是字典序 1, 10, 11, 12, 2 */
+    fun naturalFileComparator(): Comparator<String> = Comparator { a, b ->
+        val na = a.substringBefore('.').takeWhile { it.isDigit() }.toLongOrNull() ?: Long.MAX_VALUE
+        val nb = b.substringBefore('.').takeWhile { it.isDigit() }.toLongOrNull() ?: Long.MAX_VALUE
+        na.compareTo(nb).takeIf { it != 0 } ?: a.compareTo(b)
+    }
+
+    fun isCompleteStagedFile(fileName: String): Boolean =
+        !fileName.startsWith(".") && !fileName.endsWith(".tmp", ignoreCase = true)
 }

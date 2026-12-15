@@ -13,6 +13,8 @@ camerax = "1.4.0"
 biometric = "1.1.0"
 mlkitChinese = "16.0.1"
 junit = "4.13.2"
+robolectric = "4.13"
+androidxTestCore = "1.6.1"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -47,6 +49,9 @@ mlkit-chinese = { module = "com.google.mlkit:text-recognition-chinese", version.
 pdfbox-android = { module = "com.tom-roush:pdfbox-android", version = "2.0.27.0" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+androidx-test-core = { module = "androidx.test:core-ktx", version.ref = "androidxTestCore" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

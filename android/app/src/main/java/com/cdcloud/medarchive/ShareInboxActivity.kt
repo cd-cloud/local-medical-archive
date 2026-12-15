@@ -77,7 +77,7 @@ class ShareInboxActivity : ComponentActivity() {
                 stitchedSources = prepared.filter { it.mergedCount > 0 }.sumOf { it.mergedCount },
                 stitchedOutputs = prepared.count { it.mergedCount > 0 }
             )
-            app.lastIngestResult.value = result
+            app.enqueueIngestResult(result)
             Toast.makeText(this@ShareInboxActivity, result.summaryText, Toast.LENGTH_LONG).show()
             startActivity(
                 Intent(this@ShareInboxActivity, MainActivity::class.java)
@@ -92,15 +92,22 @@ class ShareInboxActivity : ComponentActivity() {
         val dir = File(MainViewModel.pendingShareDir(this), batchId).apply { mkdirs() }
         var count = 0
         for ((idx, uri) in uris.withIndex()) {
-            runCatching {
-                val mime = contentResolver.getType(uri) ?: "image/jpeg"
-                val ext = if (mime == "application/pdf") "pdf" else "img"
-                val file = File(dir, "${idx + 1}.$ext")
+            val mime = contentResolver.getType(uri) ?: "image/jpeg"
+            val ext = if (mime == "application/pdf") "pdf" else "img"
+            val finalFile = File(dir, "${idx + 1}.$ext")
+            val tmpFile = File(dir, "${idx + 1}.$ext.tmp")
+            // 先写 .tmp，完整关闭后再原子改名发布；任何中断都清理半成品，绝不把截断 PDF 当成完整原件
+            val ok = runCatching {
                 contentResolver.openInputStream(uri)?.use { input ->
-                    file.outputStream().use { output -> input.copyTo(output) }
-                } ?: return@runCatching
-                count++
-            }
+                    tmpFile.outputStream().use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                } ?: return@runCatching false
+                if (!tmpFile.renameTo(finalFile)) return@runCatching false
+                true
+            }.getOrDefault(false)
+            if (ok) count++ else tmpFile.delete()
         }
         if (count == 0) dir.deleteRecursively()
         return count

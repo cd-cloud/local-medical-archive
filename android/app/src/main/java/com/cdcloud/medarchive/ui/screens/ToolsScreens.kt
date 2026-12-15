@@ -75,7 +75,7 @@ fun MoreScreen(vm: MainViewModel, onOpenCheckup: () -> Unit, onOpenExpenses: () 
     val expenses by vm.expenses.collectAsStateWithLifecycle()
     val year = java.time.LocalDate.now().year
     val yearTotal = expenses.filter { exp ->
-        exp.memberId == member?.id && exp.expenseDate?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).year == year } == true
+        exp.memberId == member?.id && exp.expenseDate?.let { com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(it).year == year } == true
     }.sumOf { it.totalAmountCents ?: 0L }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

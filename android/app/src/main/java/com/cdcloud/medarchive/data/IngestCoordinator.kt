@@ -6,13 +6,20 @@ import com.cdcloud.medarchive.ocr.DocumentPipeline
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+data class IngestConflictItem(
+    val existingDocId: String,
+    val fileName: String,
+    val ownerMemberId: String,
+    val ownerName: String
+)
+
 data class IngestBatchResult(
     val memberId: String,
     val memberName: String,
     val summaryText: String,
     val added: List<Pair<String, String>>,
     val existing: List<Pair<String, String>>,
-    val conflicts: List<Triple<String, String, String>>,
+    val conflicts: List<IngestConflictItem>,
     val failed: List<String>
 ) {
     val hasIssues: Boolean get() = existing.isNotEmpty() || conflicts.isNotEmpty() || failed.isNotEmpty()
@@ -35,32 +42,34 @@ object IngestCoordinator {
     ): IngestBatchResult = withContext(Dispatchers.IO) {
         val added = ArrayList<Pair<String, String>>()
         val existing = ArrayList<Pair<String, String>>()
-        val conflicts = ArrayList<Triple<String, String, String>>()
+        val conflicts = ArrayList<IngestConflictItem>()
         val failed = ArrayList(preFailed)
 
         for (file in prepared) {
-            runCatching { app.repository.ingestBytesDetailed(file.bytes, file.name, file.mime, memberId) }
-                .onSuccess { outcome ->
-                    when (outcome) {
-                        is ArchiveRepository.IngestOutcome.Added -> {
-                            added.add(outcome.doc.id to file.name)
-                            app.recognizeDocumentInBackground(outcome.doc.id, file.bytes, file.mime)
-                            onFileSettled(file, true)
-                        }
-                        is ArchiveRepository.IngestOutcome.Existing -> {
-                            existing.add(outcome.doc.id to file.name)
-                            onFileSettled(file, true)
-                        }
-                        is ArchiveRepository.IngestOutcome.CrossMemberConflict -> {
-                            conflicts.add(Triple(outcome.existingDocId, file.name, outcome.ownerName))
-                            onFileSettled(file, true)
-                        }
+            try {
+                val outcome = app.repository.ingestBytesDetailed(file.bytes, file.name, file.mime, memberId)
+                when (outcome) {
+                    is ArchiveRepository.IngestOutcome.Added -> {
+                        added.add(outcome.doc.id to file.name)
+                        app.recognizeDocumentInBackground(outcome.doc.id, file.bytes, file.mime)
+                        onFileSettled(file, true)
+                    }
+                    is ArchiveRepository.IngestOutcome.Existing -> {
+                        existing.add(outcome.doc.id to file.name)
+                        onFileSettled(file, true)
+                    }
+                    is ArchiveRepository.IngestOutcome.CrossMemberConflict -> {
+                        conflicts.add(IngestConflictItem(outcome.existingDocId, file.name, outcome.ownerMemberId, outcome.ownerName))
+                        onFileSettled(file, true)
                     }
                 }
-                .onFailure {
-                    failed.add("${file.name}（${it.message ?: "写入失败"}）")
-                    onFileSettled(file, false)
-                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // 协程取消必须立即向上传播，不能当成普通写入失败继续处理剩余文件
+                throw e
+            } catch (e: Exception) {
+                failed.add("${file.name}（${e.message ?: "写入失败"}）")
+                onFileSettled(file, false)
+            }
         }
 
         val summary = ProductFlowHelpers.formatDetailedSummary(
@@ -68,7 +77,7 @@ object IngestCoordinator {
             added = added.size,
             existing = existing.size,
             conflictCount = conflicts.size,
-            conflictOwnerNames = conflicts.map { it.third },
+            conflictOwnerNames = conflicts.map { it.ownerName },
             failed = failed.size,
             stitchedSourceCount = stitchedSources,
             stitchedOutputCount = stitchedOutputs

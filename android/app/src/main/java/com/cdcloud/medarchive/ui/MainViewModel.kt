@@ -44,14 +44,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var searchScrollOffset = 0
     var lastSearchMemberId: String? = null
 
-    // 入库结果（应用内导入 / 外部分享共用）：全成功时轻提示，有重复/冲突/失败时展开明细
-    val lastIngestResult: StateFlow<IngestBatchResult?> = application.lastIngestResult
-    fun dismissIngestResult() { application.lastIngestResult.value = null }
+    // 入库结果（应用内导入 / 外部分享共用，排队展示）：全成功时轻提示，有重复/冲突/失败时展开明细
+    val currentIngestResult: StateFlow<IngestBatchResult?> = application.ingestResults
+        .map { it.firstOrNull() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, application.ingestResults.value.firstOrNull())
+    fun dismissIngestResult() { application.dismissFirstIngestResult() }
 
     data class PendingShareBatch(val id: String, val dir: File, val fileCount: Int, val createdAtMillis: Long)
     val pendingShareBatches = MutableStateFlow<List<PendingShareBatch>>(emptyList())
     val promptShareBatchId = MutableStateFlow<String?>(null)
     private val importingBatchIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val autoRetryGate = com.cdcloud.medarchive.core.flow.ProductFlowHelpers.PendingBatchAutoRetry()
+    fun wasBatchAutoAttempted(batchId: String): Boolean = autoRetryGate.wasAttempted(batchId)
+
+    /** 损坏件自动尝试一次后即停止，仅在用户显式点击「重试」时再试一次 */
+    fun retryPendingBatch(batchId: String) {
+        autoRetryGate.reset(batchId)
+        val sole = members.value.filter { !it.isDemo }.singleOrNull()
+        val batch = pendingShareBatches.value.firstOrNull { it.id == batchId }
+        if (sole != null && batch != null) importPendingBatch(batch, sole)
+    }
+
+    /** 清除某批中无法读取的残留文件，避免一直挂在待处理列表 */
+    fun discardPendingBatchRemainder(batchId: String) {
+        pendingShareBatches.value.firstOrNull { it.id == batchId }?.dir?.deleteRecursively()
+        autoRetryGate.reset(batchId)
+        refreshPendingShares()
+    }
 
     val currentMember: StateFlow<MemberEntity?> = combine(members, selectedMemberId) { list, id ->
         list.firstOrNull { it.id == id } ?: list.firstOrNull()
@@ -81,9 +100,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshPendingShares(promptNewest: Boolean = false) {
         val root = pendingShareDir(getApplication())
         val batches = ArrayList<PendingShareBatch>()
+        val flow = com.cdcloud.medarchive.core.flow.ProductFlowHelpers
         root.listFiles()?.forEach { entry ->
             if (entry.isDirectory) {
-                val files = entry.listFiles()?.filter { it.isFile }.orEmpty()
+                // 清理可能因进程中断留下的 .tmp 半成品；只统计已原子发布完成的文件
+                entry.listFiles()?.filter { it.isFile && !flow.isCompleteStagedFile(it.name) }?.forEach { it.delete() }
+                val files = entry.listFiles()?.filter { it.isFile && flow.isCompleteStagedFile(it.name) }.orEmpty()
                 if (files.isNotEmpty()) {
                     val ts = entry.name.substringBefore('_').toLongOrNull() ?: entry.lastModified()
                     batches.add(PendingShareBatch(entry.name, entry, files.size, ts))
@@ -92,8 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // 兼容旧版本直接散落在 pending_share 根目录的暂存文件
-        val loose = root.listFiles()?.filter { it.isFile }.orEmpty()
+        val loose = root.listFiles()?.filter { it.isFile && flow.isCompleteStagedFile(it.name) }.orEmpty()
         if (loose.isNotEmpty()) {
             val legacyDir = File(root, "legacy").apply { mkdirs() }
             loose.forEach { it.renameTo(File(legacyDir, it.name)) }
@@ -107,12 +128,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val realMembers = members.value.filter { !it.isDemo }
-        // 只有「仅有一位正式成员」时才自动归入；有多位家人时，已进入暂存的批次一律由用户逐批明确指定归属，
-        // 避免用户给第二批选了妈妈后，把第一批「稍后再选」的资料也误并给妈妈
+        // 仅有一位正式成员时自动归入，但每批最多自动尝试一次（损坏件留待手动重试，绝不死循环）
         val soleMember = realMembers.singleOrNull()
         if (soleMember != null) {
             promptShareBatchId.value = null
-            batches.forEach { importPendingBatch(it, soleMember) }
+            batches.forEach { batch ->
+                if (autoRetryGate.shouldAutoImport(batch.id, hasSoleRealMember = true)) {
+                    importPendingBatch(batch, soleMember)
+                }
+            }
         } else if (realMembers.size > 1) {
             if (promptNewest) promptShareBatchId.value = batches.last().id
             if (promptShareBatchId.value != null && batches.none { it.id == promptShareBatchId.value }) {
@@ -135,11 +159,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun importPendingBatch(batch: PendingShareBatch, target: MemberEntity) {
         if (!importingBatchIds.add(batch.id)) return
+        autoRetryGate.shouldAutoImport(batch.id, hasSoleRealMember = true)
         application.appScope.launch {
             try {
                 val failedNames = ArrayList<String>()
                 val prepared = withContext(Dispatchers.IO) {
-                    val files = batch.dir.listFiles()?.sortedBy { it.name }.orEmpty()
+                    val files = batch.dir.listFiles()
+                        ?.filter { it.isFile && com.cdcloud.medarchive.core.flow.ProductFlowHelpers.isCompleteStagedFile(it.name) }
+                        ?.sortedWith(Comparator { a, b -> com.cdcloud.medarchive.core.flow.ProductFlowHelpers.naturalFileComparator().compare(a.name, b.name) })
+                        .orEmpty()
                     val raw = files.mapIndexedNotNull { idx, f ->
                         val mime = if (f.extension.equals("pdf", ignoreCase = true)) "application/pdf" else "image/jpeg"
                         val name = if (mime == "application/pdf") "分享报告-${idx + 1}.pdf" else "分享照片-${idx + 1}.jpg"
@@ -159,7 +187,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 )
                 if (batch.dir.listFiles().isNullOrEmpty()) batch.dir.deleteRecursively()
-                application.lastIngestResult.value = result
+                application.enqueueIngestResult(result)
             } finally {
                 importingBatchIds.remove(batch.id)
                 refreshPendingShares()
@@ -221,7 +249,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun enqueueReview(ids: List<String>) {
-        if (ids.isNotEmpty()) reviewDocIds.value = ids
+        if (ids.isEmpty()) return
+        // 始终绑定到单据实际所属成员，避免给妈妈存完后切到爸爸再点「核对指标」时界面显示成爸爸
+        val ownerId = documents.value.firstOrNull { it.id == ids.first() }?.memberId
+        if (ownerId != null && ownerId != selectedMemberId.value && members.value.any { it.id == ownerId }) {
+            selectMember(ownerId)
+        }
+        reviewDocIds.value = ids
     }
 
     fun dismissReview() { reviewDocIds.value = emptyList() }
@@ -229,7 +263,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun unlockPdf(docId: String, password: String) {
         viewModelScope.launch {
             val doc = documents.value.firstOrNull { it.id == docId } ?: return@launch
-            runCatching {
+            runCancellableCatching {
                 val bytes = withContext(Dispatchers.IO) { repo.originalFile(doc).readBytes() }
                 val (plain, result) = DocumentPipeline.unlockPdfBytes(bytes, password, getApplication())
                 repo.replaceOriginalBytes(docId, plain)
@@ -246,7 +280,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             app = application, prepared = prepared, memberId = member.id, memberName = member.displayName,
             preFailed = failedNames, stitchedSources = stitchedSources, stitchedOutputs = stitchedOutputs
         )
-        application.lastIngestResult.value = result
+        application.enqueueIngestResult(result)
     }
 
     fun importUris(uris: List<Uri>) {
@@ -294,7 +328,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun retryRecognition(docId: String) {
         val doc = documents.value.firstOrNull { it.id == docId } ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            runCancellableCatching {
                 val bytes = repo.originalFile(doc).readBytes()
                 repo.markRecognitionPending(docId)
                 application.recognizeDocumentInBackground(docId, bytes, doc.mimeType)
@@ -313,7 +347,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveManualEncounter(dateMillis: Long?, hospital: String, department: String, diagnosis: String, summary: String, type: String) {
         val mid = currentMember.value?.id ?: return
         viewModelScope.launch {
-            runCatching {
+            runCancellableCatching {
                 repo.createManualEncounter(mid, dateMillis, hospital, department, type, diagnosis, summary)
                 toast("已记为一次看病")
             }.onFailure { toast("保存失败：${it.message}") }
@@ -323,7 +357,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun addManualObservation(indicatorName: String, value: String, unit: String, low: String, high: String, dateMillis: Long, encounterId: String?) {
         val mid = currentMember.value?.id ?: return
         viewModelScope.launch {
-            runCatching {
+            runCancellableCatching {
                 val ind = repo.addManualObservation(mid, indicatorName, value, unit, low, high, dateMillis, encounterId)
                 toast("已记录「${ind.canonicalName}」")
             }.onFailure { toast(it.message ?: "请检查输入") }
@@ -332,7 +366,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportBackup(password: String, target: Uri) {
         viewModelScope.launch {
-            runCatching {
+            runCancellableCatching {
                 val bytes = repo.exportBackup(password)
                 val written = withContext(Dispatchers.IO) {
                     val stream = getApplication<Application>().contentResolver.openOutputStream(target, "wt")
@@ -352,7 +386,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun importBackup(source: Uri, password: String) {
         viewModelScope.launch {
-            runCatching {
+            runCancellableCatching {
                 val bytes = withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openInputStream(source)?.use { it.readBytes() }
                 } ?: error("无法读取备份文件")

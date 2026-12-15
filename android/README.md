@@ -12,7 +12,8 @@
 | 本机离线中文 OCR | 内置 ML Kit 中文识别模型（`com.google.mlkit:text-recognition-chinese`），垂直中线聚类还原表格行 | **离线内置在 APK 中，华为 / 小米 / OPPO / vivo 等无 Google Play 服务的机型同样可用** |
 | 纸质扫描 / 相册 / PDF | CameraX 连拍扫描、系统 Photo Picker（免相册权限）、SAF 文件选择器、`PdfRenderer` 多页渲染；落盘即保存成功，导入明细区分「新保存 / 已存在 / 未读入」并可直接打开已有原件 | 拍照、选图、导入 PDF，无需完整存储/相册权限；保存完可随时退出，稍后再核对归类 |
 | 首页与找文件 | 首页顶部成员切换 + 大搜索框 +「最近保存 / 全部文件 ›」+「按次就诊 / 指标趋势」；`:core` `DocumentSearchEngine` 直接读取共享 `shared/medical_suggestions.json`（医院全称/简称互查）与 `shared/search_synonyms.json`（检查/指标同义词），支持「3月 北医三院 血常规」「3月18日 血常规」跨字段组合搜索与年份/医院/类型筛选；日期待补文件按保存日期召回时明确标注，同日同院相似报告显示正文线索与保存时间 | 只记得大致时间、医院简称和项目也能组合查找；从原件返回自动回到原搜索词、筛选与列表位置 |
-| 微信 / 小程序一键导入 | `ShareInboxActivity` 与 `IngestCoordinator` 统一逐份入库（单份重复或跨家人冲突不中断整批），应用级协程后台 OCR；未建档或多位家人未选定时按独立批次暂存，前台/解锁/新分享主动刷新，可在首页逐批指定家人 | 微信里「用其他应用打开 → 就诊档案」直接入库识别，绝不落入演示档案或误并给其他家人 |
+| 微信 / 小程序一键导入 | `ShareInboxActivity` 与 `IngestCoordinator` 统一逐份入库（单份重复或跨家人冲突不中断整批，多批次结果排队展示并绑定所有者 ID），应用级协程后台 OCR；暂存先写 `.tmp` 原子发布、按自然序号排序；未建档或多位家人未选定时按独立批次暂存，自动尝试限一次，损坏件可手动重试或移除 | 微信里「用其他应用打开 → 就诊档案」直接入库识别，绝不落入演示档案或误并给其他家人 |
+| 跨时区日历日期一致性 | 报告日、就诊日、费用日、用药开始日统一按 UTC 零点毫秒存储与解析（Room v2 自动迁移历史本地零点值）；检测时刻与保存时刻保留时区语义 | 切换时区后列表、搜索（如「3月18日」）、导出与恢复均保持同一日历日期；核心测试在 UTC / 洛杉矶 / 上海三时区全绿 |
 | 连续重叠截图自动拼接 | `OverlapMatcher`（文字像素 IoU）+ `DocumentPipeline.stitchConsecutiveImages`（源矩形裁剪拼接，不覆盖上图、不留尾部空白） | 与 iOS `ScreenshotStitcher` 同算法，自动去重拼接长报告 |
 | 连续多张核对不闪退 | `BitmapFactory.inSampleSize` 降采样解码 + `Semaphore(2)` 识别并发闸门 | 避免千万像素照片全尺寸解码导致 OOM |
 | 核对与逐份归档 / 多页合并 | 顶栏只留「完成 / 看原件 / 更多」；删除原件移入更多并二次确认，与「忽略识别内容」分离；多份导入默认逐份处理，每张按各自选择独立生效（待整理 / 新看病 / 并入旧就诊），支持查找更早就诊；「看原件」打开可翻页缩放并可主动分享的全屏阅读器 | 保存完即可离开；「与上一张合并」用 PDFBox 原生合并 PDF 页（保留文字层），失败回滚不丢源件 |
@@ -68,12 +69,15 @@ android/app/build/outputs/apk/debug/app-debug.apk
 
 ## 验证与共享资源同步
 
-- 运行 `:core` 跨端契约与加密备份单测：`./gradlew :core:test`
-- 修改了根目录 `shared/rules.json` 或 `shared/indicators.json` 后，运行：
+- 运行 `:core` 跨端契约、搜索、日期与加密备份单测：`./gradlew :core:test`（CI 会在 UTC 与 Asia/Shanghai 双时区各跑一遍）
+- 运行 `:app` 组件/迁移单测（Room v1→v2 迁移、入库冲突分类、取消语义，Robolectric）：`./gradlew :app:testDebugUnitTest`
+- 构建与静态检查：`./gradlew :app:assembleDebug :app:assembleRelease :app:lintDebug`
+- 修改了根目录 `shared/` 下的共享资源后，运行：
   ```bash
   bash scripts/sync_android_resources.sh
   ```
   校验是否一致：`bash scripts/sync_android_resources.sh --check`
+- 完整测试方案与现状评估见 `docs/reviews/android-test-plan.md`。
 
 ## 当前边界与后续计划
 
