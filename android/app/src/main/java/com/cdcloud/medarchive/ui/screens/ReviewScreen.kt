@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -33,7 +34,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
+fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit, onOpenEncounter: (String) -> Unit = {}) {
     val documents by vm.documents.collectAsStateWithLifecycle()
     val encounters by vm.encounters.collectAsStateWithLifecycle()
     val member by vm.currentMember.collectAsStateWithLifecycle()
@@ -48,13 +49,10 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
     var confirmError by remember(doc?.id) { mutableStateOf<String?>(null) }
     var errorCandidateId by remember(doc?.id) { mutableStateOf<String?>(null) }
     var showManualMenu by remember { mutableStateOf(false) }
-    // 多份文件或识别未完成的单据默认留在待整理，绝不默认并成同一次看病或建空看病；单份识别完成时默认新建看病
-    var archiveTarget by remember(doc?.id) { mutableStateOf(if (docIds.size > 1 || doc?.isReady != true) "inbox" else "new") }
-    var newVisitType by remember(doc?.id) { mutableStateOf("outpatient") }
+    var showDocEncounterPicker by rememberSaveable(doc?.id) { mutableStateOf(false) }
     var showViewer by remember(doc?.id) { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showEncounterSearch by remember { mutableStateOf(false) }
     var pdfPassword by remember(doc?.id) { mutableStateOf("") }
 
     fun advanceOrClose() {
@@ -67,8 +65,6 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
             onClose()
         }
     }
-
-    val memberEncounters = remember(encounters, member) { encounters.filter { it.memberId == member?.id } }
 
     LaunchedEffect(editingId, candidates) {
         val id = editingId ?: return@LaunchedEffect
@@ -157,46 +153,27 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
             },
             bottomBar = {
                 if (doc != null) {
-                    val dateCand = candidates.firstOrNull { it.kind == CandidateKind.DATE && candidates.indexOf(it) !in doc.rejectedIndices }
-                    val hospCand = candidates.firstOrNull { it.kind == CandidateKind.HOSPITAL && candidates.indexOf(it) !in doc.rejectedIndices }
-                    val targetTitle = when (archiveTarget) {
-                        "new" -> "记为新看病 · ${dateCand?.dateString ?: "日期待补"}" + (hospCand?.hospital?.let { " · $it" } ?: "")
-                        "inbox" -> "留在待整理（稍后再归类）"
-                        else -> memberEncounters.firstOrNull { it.id == archiveTarget }?.let { "并入：${it.encounterDate?.let { d -> ArchiveRepository.formatDate(d) } ?: "未定"} · ${it.hospital ?: ""}" } ?: "选择看病记录"
-                    }
+                    val linkedEnc = encounters.firstOrNull { it.id == doc.encounterId && it.memberId == doc.memberId }
                     Surface(tonalElevation = 4.dp) {
                         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("本张去向", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.width(8.dp))
-                                var showTargetMenu by remember { mutableStateOf(false) }
-                                Box(Modifier.weight(1f)) {
-                                    TextButton(onClick = { showTargetMenu = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                                        Text(targetTitle, maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (linkedEnc != null) "所属就诊：${encounterDisplayTitle(linkedEnc)}" else "尚未添加到就诊",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (linkedEnc != null) {
+                                    TextButton(onClick = { saveDraftsAndClose(); onOpenEncounter(linkedEnc.id) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                        Text("查看 ›", style = MaterialTheme.typography.bodySmall)
                                     }
-                                    DropdownMenu(expanded = showTargetMenu, onDismissRequest = { showTargetMenu = false }) {
-                                        DropdownMenuItem(text = { Text("留在待整理（稍后再归类）") }, onClick = { archiveTarget = "inbox"; showTargetMenu = false })
-                                        DropdownMenuItem(text = { Text("记为一次新看病") }, onClick = { archiveTarget = "new"; showTargetMenu = false })
-                                        memberEncounters.take(5).forEach { enc ->
-                                            DropdownMenuItem(
-                                                text = { Text("${enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定"} · ${enc.hospital ?: ""}") },
-                                                onClick = { archiveTarget = enc.id; showTargetMenu = false }
-                                            )
-                                        }
-                                        DropdownMenuItem(text = { Text("查找更早的就诊…") }, onClick = { showTargetMenu = false; showEncounterSearch = true })
-                                    }
-                                }
-                            }
-                            if (archiveTarget == "new") {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("类型", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    listOf("outpatient" to "门诊", "emergency" to "急诊", "inpatient" to "住院", "checkup" to "体检").forEach { (raw, label) ->
-                                        FilterChip(
-                                            selected = newVisitType == raw,
-                                            onClick = { newVisitType = raw },
-                                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                            modifier = Modifier.height(32.dp)
-                                        )
+                                } else {
+                                    TextButton(onClick = {
+                                        if (doc.memberId != null) showDocEncounterPicker = true
+                                        else vm.toast("请先确认所属家人")
+                                    }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                        Text("添加到就诊", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }
                             }
@@ -221,32 +198,8 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                                 }
                                                 if (badIdx >= 0) errorCandidateId = candidates[badIdx].id
                                             } else {
-                                                // 逐份生效：每张按自己的选择独立归档，不再由最后一张决定整批去向
-                                                val mid = member?.id
-                                                if (mid != null) {
-                                                    when (archiveTarget) {
-                                                        "inbox" -> vm.toast("已保存到「${member?.displayName ?: "当前成员"}」的待整理")
-                                                        "new" -> {
-                                                            val diag = candidates.firstOrNull { it.kind == CandidateKind.CONDITION_LINK && candidates.indexOf(it) !in d.rejectedIndices }?.name
-                                                            vm.repo.organizeDocuments(
-                                                                listOf(d.id), mid,
-                                                                dateCand?.dateString?.let { ArchiveRepository.parseIsoMillis(it) },
-                                                                hospCand?.hospital, diag,
-                                                                existingEncounterId = null,
-                                                                encounterType = newVisitType
-                                                            )
-                                                            vm.toast("已确认并记为一次看病")
-                                                        }
-                                                        else -> {
-                                                            vm.repo.organizeDocuments(
-                                                                listOf(d.id), mid, null, null, null,
-                                                                existingEncounterId = archiveTarget
-                                                            )
-                                                            vm.toast("已并入看病记录")
-                                                        }
-                                                    }
-                                                    advanceOrClose()
-                                                }
+                                                vm.toast("已确认指标")
+                                                advanceOrClose()
                                             }
                                         }.onFailure {
                                             vm.toast("保存失败：${it.message ?: "请稍后重试"}")
@@ -257,11 +210,7 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                 shape = MaterialTheme.shapes.large
                             ) {
                                 val remaining = activeIds.size - 1 - index
-                                Text(when {
-                                    archiveTarget == "inbox" -> if (remaining > 0) "确认本张指标，下一张（$remaining）" else "确认指标（留在待整理）"
-                                    archiveTarget == "new" -> if (remaining > 0) "记为新看病，下一张（$remaining）" else "确认并记为一次看病"
-                                    else -> if (remaining > 0) "并入就诊，下一张（$remaining）" else "确认并并入这次看病"
-                                })
+                                Text(if (remaining > 0) "确认并核对下一张（$remaining）" else "确认指标")
                             }
                         }
                     }
@@ -336,7 +285,7 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                 ) {
                     item(key = "saved_reassurance") {
                         Text(
-                            "原件已保存到「${member?.displayName ?: "当前成员"}」，随时可点「完成」退出；核对只影响指标和看病归类。",
+                            "原件已保存到「${member?.displayName ?: "当前成员"}」，随时可点「完成」退出；核对只确认指标，不改变单据归属。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -345,7 +294,7 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                         item(key = "multi_context_hint") {
                             Card(colors = CardDefaults.cardColors(containerColor = Brand.primarySoft)) {
                                 Text(
-                                    "这批单据包含不同日期或医院，每张可分别选择去向，不会自动并成同一次看病。",
+                                    "这批单据日期或医院不同，可逐张核对；不会自动创建或合并就诊。",
                                     style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(12.dp)
                                 )
@@ -481,7 +430,21 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
     }
 
     if (showViewer && doc != null) {
-        DocumentViewerDialog(vm = vm, docId = doc.id, onClose = { showViewer = false })
+        DocumentViewerDialog(vm = vm, docId = doc.id, onClose = { showViewer = false }, showActions = false)
+    }
+
+    if (showDocEncounterPicker && doc?.memberId != null) {
+        val targetDoc = doc
+        EncounterPickerSheet(
+            vm = vm, memberId = targetDoc.memberId, docIds = listOf(targetDoc.id),
+            onDismiss = { showDocEncounterPicker = false },
+            onAttached = { res ->
+                showDocEncounterPicker = false
+                if (res.status != com.cdcloud.medarchive.data.ArchiveRepository.AttachStatus.FAILED && res.encounterId.isNotEmpty()) {
+                    onOpenEncounter(res.encounterId)
+                }
+            }
+        )
     }
 
     if (showDeleteConfirm && doc != null) {
@@ -511,43 +474,6 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
         )
     }
 
-    if (showEncounterSearch) {
-        var encQuery by remember { mutableStateOf("") }
-        val filteredEnc = remember(memberEncounters, encQuery) {
-            val q = encQuery.trim()
-            if (q.isEmpty()) memberEncounters else memberEncounters.filter { e ->
-                e.hospital?.contains(q, true) == true || e.department?.contains(q, true) == true ||
-                    e.diagnosisText?.contains(q, true) == true ||
-                    e.encounterDate?.let { ArchiveRepository.formatDate(it).contains(q) } == true
-            }
-        }
-        AlertDialog(
-            onDismissRequest = { showEncounterSearch = false },
-            title = { Text("选择就诊记录") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = encQuery, onValueChange = { encQuery = it },
-                        label = { Text("搜日期、医院、科室或诊断") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                    )
-                    LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                        items(filteredEnc, key = { it.id }) { enc ->
-                            TextButton(onClick = {
-                                archiveTarget = enc.id
-                                showEncounterSearch = false
-                            }, modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    "${enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期"} · ${enc.hospital ?: "未知医院"}${enc.department?.let { " · $it" } ?: ""}",
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showEncounterSearch = false }) { Text("取消") } }
-        )
-    }
 }
 
 @Composable

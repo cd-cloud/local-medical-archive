@@ -15,9 +15,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -43,8 +45,16 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () -> Unit, onOpenDoc: (String) -> Unit, onOpenIndicator: (String) -> Unit) {
+fun EncounterDetailScreen(
+    vm: MainViewModel, encounterId: String?, onBack: () -> Unit,
+    onOpenDoc: (String) -> Unit, onOpenIndicator: (String) -> Unit,
+    attachMenuTick: Int = 0,
+    scrollToDocId: String? = null,
+    onScrollHandled: () -> Unit = {},
+    onLaunchCapture: (source: String, memberId: String, encounterId: String) -> Unit = { _, _, _ -> }
+) {
     val encounters by vm.encounters.collectAsStateWithLifecycle()
+    val members by vm.members.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
     val observations by vm.observations.collectAsStateWithLifecycle()
     val medications by vm.medications.collectAsStateWithLifecycle()
@@ -56,6 +66,7 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
     var editingObs by remember { mutableStateOf<ObservationEntity?>(null) }
     var editingMed by remember { mutableStateOf<MedicationEntity?>(null) }
     var editingExp by remember { mutableStateOf<ExpenseEntity?>(null) }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     val enc = encounters.firstOrNull { it.id == encounterId }
     if (enc == null) {
@@ -68,11 +79,33 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
         }
         return
     }
-    val encDocs = docs.filter { it.encounterId == enc.id }
+    val memberName = members.firstOrNull { it.id == enc.memberId }?.displayName ?: "当前成员"
+    var showAttachMenu by rememberSaveable(enc.id) { mutableStateOf(false) }
+    var scopeScrollDoc by remember(enc.id) { mutableStateOf<String?>(null) }
+    var docToMoveOut by remember(enc.id) { mutableStateOf<DocumentEntity?>(null) }
+    var lastHandledTick by rememberSaveable(enc.id) { mutableIntStateOf(attachMenuTick) }
+    LaunchedEffect(attachMenuTick) {
+        if (attachMenuTick != lastHandledTick) {
+            lastHandledTick = attachMenuTick
+            showAttachMenu = true
+        }
+    }
+
+    val encDocs = docs.filter { it.encounterId == enc.id }.sortedByDescending { it.createdAt }
     val encObs = observations.filter { it.encounterId == enc.id }
     val encMeds = medications.filter { it.encounterId == enc.id }
     val encExps = expenses.filter { it.encounterId == enc.id }
     val indById = indicators.associateBy { it.id }
+
+    LaunchedEffect(scrollToDocId, scopeScrollDoc, encDocs) {
+        val target = scrollToDocId ?: scopeScrollDoc ?: return@LaunchedEffect
+        val idx = encDocs.indexOfFirst { it.id == target }
+        if (idx >= 0) {
+            runCatching { listState.animateScrollToItem(2 + idx) }
+            scopeScrollDoc = null
+            if (scrollToDocId != null) onScrollHandled()
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -83,11 +116,16 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
                 TextButton(onClick = { showEditEnc = true }) { Text("编辑") }
             }
         )
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(key = "enc_info") {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(listOfNotNull(enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期", enc.hospital).joinToString(" · "),
+                        Text(listOfNotNull(enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期", enc.hospital, enc.department).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
                             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (!enc.diagnosisText.isNullOrBlank()) {
                             Text(enc.diagnosisText.replace(";", " · ").replace("；", " · "), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -101,9 +139,79 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
                     }
                 }
             }
+            if (encDocs.isNotEmpty()) {
+                item(key = "files_header") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("本次就诊的文件（${encDocs.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { showAttachMenu = true }) { Text("＋ 添加文件") }
+                    }
+                }
+            } else {
+                item(key = "files_empty") {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("本次就诊的文件（0）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Button(onClick = { showAttachMenu = true }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+                            Text("＋ 添加文件")
+                        }
+                    }
+                }
+            }
+            items(encDocs, key = { "file_${it.id}" }) { doc ->
+                val reviewDone = remember(doc.id, doc.candidatesJson, doc.confirmedIndices, doc.rejectedIndices, doc.isReady) {
+                    vm.repo.isReviewComplete(doc)
+                }
+                Card(onClick = { onOpenDoc(doc.id) }, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        DocThumbnail(vm.repo, doc, size = 56.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(doc.title, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                            Text(
+                                listOfNotNull(
+                                    doc.documentDate?.let { ArchiveRepository.formatDate(it) },
+                                    doc.hospital?.takeIf { it.isNotBlank() },
+                                    when {
+                                        !doc.isReady && doc.recognitionError == null -> "识别中"
+                                        !doc.isReady -> "未识别文字"
+                                        !reviewDone -> "指标待核对"
+                                        else -> null
+                                    }
+                                ).joinToString(" · ").ifEmpty { "原件已保存" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (doc.isReady && !reviewDone) Brand.abnormal else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            DocumentKindBadge(doc = doc, onPick = { vm.setDocumentKind(doc.id, it) })
+                        }
+                        var menuOpen by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "文件更多操作")
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(text = { Text("查看原件") }, onClick = {
+                                    menuOpen = false
+                                    onOpenDoc(doc.id)
+                                })
+                                DropdownMenuItem(text = { Text("核对指标") }, onClick = {
+                                    menuOpen = false
+                                    vm.enqueueReview(listOf(doc.id))
+                                })
+                                DropdownMenuItem(text = { Text("从本次就诊移出") }, onClick = {
+                                    menuOpen = false
+                                    docToMoveOut = doc
+                                })
+                            }
+                        }
+                    }
+                }
+            }
             if (encObs.isNotEmpty()) {
-                item { Text("检验指标(${encObs.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
-                items(encObs, key = { it.id }) { obs ->
+                item(key = "obs_header") { Text("检验指标(${encObs.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
+                items(encObs, key = { "obs_${it.id}" }) { obs ->
                     val ind = indById[obs.indicatorId]
                     val flag = ObservationAbnormality.flag(obs.valueNumeric, obs.valueText, obs.referenceLow, obs.referenceHigh)
                     val v = obs.valueText ?: obs.valueNumeric?.toString().orEmpty()
@@ -117,8 +225,8 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
                 }
             }
             if (encMeds.isNotEmpty()) {
-                item { Text("用药(${encMeds.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
-                items(encMeds, key = { it.id }) { med ->
+                item(key = "med_header") { Text("用药(${encMeds.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
+                items(encMeds, key = { "med_${it.id}" }) { med ->
                     Card(onClick = { editingMed = med }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
                             Text(med.drugName, fontWeight = FontWeight.SemiBold)
@@ -129,8 +237,8 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
                 }
             }
             if (encExps.isNotEmpty()) {
-                item { Text("费用(${encExps.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
-                items(encExps, key = { it.id }) { exp ->
+                item(key = "exp_header") { Text("费用(${encExps.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
+                items(encExps, key = { "exp_${it.id}" }) { exp ->
                     Card(onClick = { editingExp = exp }, modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column {
@@ -141,26 +249,37 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
                     }
                 }
             }
-            item { Text("原始单据(${encDocs.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
-            items(encDocs, key = { it.id }) { doc ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        TextButton(onClick = { onOpenDoc(doc.id) }, contentPadding = PaddingValues(0.dp)) {
-                            Text(doc.title, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.width(8.dp))
-                            Text("查看原图 ›", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            DocumentKindBadge(doc = doc, onPick = { vm.setDocumentKind(doc.id, it) })
-                            if (doc.documentType == null) {
-                                Spacer(Modifier.width(6.dp))
-                                Text("点标签选类型", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
+        }
+    }
+    if (showAttachMenu) {
+        AttachToVisitMenuDialog(
+            vm = vm, encounter = enc, memberName = memberName,
+            onDismiss = { showAttachMenu = false },
+            onLaunchSource = { source, mid, eid ->
+                showAttachMenu = false
+                onLaunchCapture(source, mid, eid)
+            },
+            onAttached = { res ->
+                if (res.addedDocIds.isNotEmpty()) {
+                    scopeScrollDoc = res.addedDocIds.first()
                 }
             }
-        }
+        )
+    }
+    docToMoveOut?.let { targetDoc ->
+        AlertDialog(
+            onDismissRequest = { docToMoveOut = null },
+            title = { Text("从本次就诊移出？") },
+            text = { Text("原件不会删除，会退回「待整理」；已确认的指标内容也会保留。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val d = targetDoc
+                    docToMoveOut = null
+                    vm.moveOutFromEncounter(enc.memberId, enc.id, listOf(d.id))
+                }) { Text("移出") }
+            },
+            dismissButton = { TextButton(onClick = { docToMoveOut = null }) { Text("取消") } }
+        )
     }
     if (showAddObs) ManualObservationDialog(vm = vm, encounterId = enc.id, onDismiss = { showAddObs = false })
     if (showEditEnc) {
@@ -225,86 +344,68 @@ fun DocumentKindBadge(doc: DocumentEntity, onPick: (DocumentKind) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit) {
+fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit, onOpenEncounter: (String) -> Unit = {}) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
-    val encounters by vm.encounters.collectAsStateWithLifecycle()
     val inbox = docs.filter { it.memberId == member?.id && it.encounterId == null }.sortedByDescending { it.createdAt }
-    var organizing by remember { mutableStateOf<DocumentEntity?>(null) }
+    var attachingDocId by rememberSaveable { mutableStateOf<String?>(null) }
+    val attachingDoc = attachingDocId?.let { id -> docs.firstOrNull { it.id == id } }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("待整理单据") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } })
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                Text("原件都已安全保存。「核对」用于确认指标，「归入看病」只决定按哪次看病分组。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("原件都已保存。可稍后核对指标，或点「添加到就诊」归档到对应看病。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (inbox.isEmpty()) {
-                item { Text("所有单据都已归入看病记录", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item { Text("所有文件都已添加到就诊，没有待整理的单据", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             items(inbox, key = { it.id }) { doc ->
                 val reviewed = remember(doc.id, doc.candidatesJson, doc.confirmedIndices, doc.rejectedIndices, doc.isReady) {
                     vm.repo.isReviewComplete(doc)
                 }
                 Card(onClick = { onOpenDoc(doc.id) }, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(doc.title, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "原件已保存 · " + when {
-                                !doc.isReady && doc.recognitionError == null -> "正在识别文字…"
-                                !doc.isReady -> "未识别出文字（可直接查看原件）"
-                                reviewed -> "指标已核对，待归入看病"
-                                else -> "待核对指标"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            DocumentKindBadge(doc = doc, onPick = { vm.setDocumentKind(doc.id, it) })
-                            Spacer(Modifier.weight(1f))
-                            TextButton(onClick = { vm.enqueueReview(listOf(doc.id)) }) { Text("核对") }
-                            TextButton(onClick = { organizing = doc }) { Text("归入看病") }
+                    Row(
+                        Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        DocThumbnail(vm.repo, doc, size = 56.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(doc.title, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                when {
+                                    !doc.isReady && doc.recognitionError == null -> "正在识别文字…（可先添加）"
+                                    !doc.isReady -> "未识别出文字 · 原件可查看"
+                                    reviewed -> "指标已核对"
+                                    else -> "待核对指标"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                DocumentKindBadge(doc = doc, onPick = { vm.setDocumentKind(doc.id, it) })
+                            }
                         }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { vm.enqueueReview(listOf(doc.id)) }) { Text("核对指标") }
+                        TextButton(onClick = { attachingDocId = doc.id }) { Text("添加到就诊") }
                     }
                 }
             }
         }
     }
-    organizing?.let { doc ->
-        val memberEncounters = encounters.filter { it.memberId == member?.id }
-        AlertDialog(
-            onDismissRequest = { organizing = null },
-            title = { Text("放到哪次看病？") },
-            text = {
-                LazyColumn {
-                    item {
-                        TextButton(onClick = {
-                            val d = doc
-                            organizing = null
-                            vm.viewModelScope.launch {
-                                val mid = member?.id ?: return@launch
-                                com.cdcloud.medarchive.ui.runCancellableCatching {
-                                    vm.repo.organizeDocuments(listOf(d.id), mid, d.documentDate, d.hospital, null, null)
-                                    vm.toast("已记为一次新看病")
-                                }.onFailure { vm.toast("操作失败：${it.message}") }
-                            }
-                        }) { Text("+ 记为一次新看病") }
-                    }
-                    items(memberEncounters, key = { it.id }) { enc ->
-                        TextButton(onClick = {
-                            vm.viewModelScope.launch {
-                                com.cdcloud.medarchive.ui.runCancellableCatching {
-                                    vm.repo.organizeDocuments(listOf(doc.id), enc.memberId, enc.encounterDate, enc.hospital, null, enc.id)
-                                    vm.toast("已并入看病记录")
-                                }.onFailure { vm.toast("操作失败：${it.message}") }
-                            }
-                            organizing = null
-                        }) {
-                            Text("${enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定"} · ${enc.hospital ?: "未知医院"}")
-                        }
-                    }
+    attachingDoc?.let { doc ->
+        EncounterPickerSheet(
+            vm = vm, memberId = doc.memberId ?: member?.id ?: "", docIds = listOf(doc.id),
+            onDismiss = { attachingDocId = null },
+            onAttached = { res ->
+                attachingDocId = null
+                if (res.status != ArchiveRepository.AttachStatus.FAILED && res.encounterId.isNotEmpty()) {
+                    onOpenEncounter(res.encounterId)
                 }
-            },
-            confirmButton = { TextButton(onClick = { organizing = null }) { Text("取消") } }
+            }
         )
     }
 }
@@ -313,7 +414,8 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
 @Composable
 fun DocumentViewerScreen(
     vm: MainViewModel, docId: String?, onBack: () -> Unit,
-    batchIds: List<String> = emptyList(), onSelectBatchDoc: (String) -> Unit = {}
+    batchIds: List<String> = emptyList(), onSelectBatchDoc: (String) -> Unit = {},
+    onOpenEncounter: (String) -> Unit = {}
 ) {
     val docs by vm.documents.collectAsStateWithLifecycle()
     val doc = docs.firstOrNull { it.id == docId }
@@ -337,6 +439,7 @@ fun DocumentViewerScreen(
             }
         )
         DocumentViewerBody(vm = vm, doc = doc, docsLoaded = vm.documentsLoaded.collectAsStateWithLifecycle().value, onBack = onBack, modifier = Modifier.fillMaxWidth().weight(1f))
+        DocumentOwnershipActions(vm = vm, doc = doc, onOpenEncounter = onOpenEncounter, showReviewButton = true)
         val batchPos = batchIds.indexOf(docId)
         if (batchIds.size > 1 && batchPos >= 0) {
             Surface(tonalElevation = 2.dp) {
@@ -355,7 +458,10 @@ fun DocumentViewerScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DocumentViewerDialog(vm: MainViewModel, docId: String, onClose: () -> Unit) {
+fun DocumentViewerDialog(
+    vm: MainViewModel, docId: String, onClose: () -> Unit,
+    showActions: Boolean = true, onOpenEncounter: (String) -> Unit = {}
+) {
     val docs by vm.documents.collectAsStateWithLifecycle()
     val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
     val doc = docs.firstOrNull { it.id == docId }
@@ -387,6 +493,13 @@ fun DocumentViewerDialog(vm: MainViewModel, docId: String, onClose: () -> Unit) 
                     }
                 )
                 DocumentViewerBody(vm = vm, doc = doc, docsLoaded = true, onBack = onClose, modifier = Modifier.fillMaxWidth().weight(1f))
+                if (showActions) {
+                    DocumentOwnershipActions(
+                        vm = vm, doc = doc,
+                        onOpenEncounter = { eid -> onClose(); onOpenEncounter(eid) },
+                        showReviewButton = false
+                    )
+                }
             }
         }
     }
@@ -509,7 +622,9 @@ private suspend fun shareOriginal(context: android.content.Context, repo: Archiv
 fun ManualVisitDialog(
     onDismiss: () -> Unit,
     onSave: (Long?, String, String, String, String, String) -> Unit,
-    initial: EncounterEntity? = null
+    initial: EncounterEntity? = null,
+    title: String? = null,
+    confirmLabel: String? = null
 ) {
     var hospital by remember { mutableStateOf(initial?.hospital.orEmpty()) }
     var dept by remember { mutableStateOf(initial?.department.orEmpty()) }
@@ -519,7 +634,7 @@ fun ManualVisitDialog(
     var dateMillis by remember { mutableStateOf<Long?>(initial?.encounterDate ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial != null) "编辑看病记录" else "记一次看病") },
+        title = { Text(title ?: if (initial != null) "编辑看病记录" else "记一次看病") },
         text = {
             Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -537,7 +652,7 @@ fun ManualVisitDialog(
         confirmButton = {
             TextButton(onClick = {
                 onSave(dateMillis ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis(), hospital, dept, diagnosis, summary, type)
-            }) { Text(if (initial != null) "保存修改" else "保存") }
+            }) { Text(confirmLabel ?: if (initial != null) "保存修改" else "保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

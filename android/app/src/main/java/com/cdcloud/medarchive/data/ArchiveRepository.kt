@@ -174,82 +174,137 @@ class ArchiveRepository(private val context: Context) {
     private suspend fun membersSnapshot() = db.memberDao().all()
 
     sealed interface IngestOutcome {
-        data class Added(val doc: DocumentEntity) : IngestOutcome
+        data class Added(
+            val doc: DocumentEntity,
+            val attachedEncounterId: String? = null,
+            val targetMissing: Boolean = false
+        ) : IngestOutcome
         data class Existing(val doc: DocumentEntity) : IngestOutcome
         data class CrossMemberConflict(val existingDocId: String, val ownerMemberId: String, val ownerName: String) : IngestOutcome
     }
 
-    suspend fun ingestBytesDetailed(data: ByteArray, fileName: String, mime: String, memberId: String): IngestOutcome =
-        withContext(Dispatchers.IO) {
-            val sha = BackupArchiveCodec.sha256Hex(data)
-            db.documentDao().bySha(sha)?.let { existing ->
-                val existingOwner = existing.memberId
-                if (existingOwner != null && existingOwner != memberId) {
-                    val owner = db.memberDao().byId(existingOwner)?.displayName ?: "另一位家人"
-                    return@withContext IngestOutcome.CrossMemberConflict(existing.id, existingOwner, owner)
-                }
-                return@withContext IngestOutcome.Existing(existing)
+    private class DuplicateShaRollback : Exception()
+
+    suspend fun ingestBytesDetailed(
+        data: ByteArray,
+        fileName: String,
+        mime: String,
+        memberId: String,
+        encounterId: String? = null
+    ): IngestOutcome = withContext(Dispatchers.IO) {
+        suspend fun mapExisting(existing: DocumentEntity): IngestOutcome {
+            val existingOwner = existing.memberId
+            if (existingOwner != null && existingOwner != memberId) {
+                val owner = db.memberDao().byId(existingOwner)?.displayName ?: "另一位家人"
+                return IngestOutcome.CrossMemberConflict(existing.id, existingOwner, owner)
             }
-            val stored = "${UUID.randomUUID()}.${if (mime == "application/pdf") "pdf" else "jpg"}"
-            File(docsDir, stored).writeBytes(data)
-            // 报告日期尚未识别前先留空，避免把「导入当天」误当成报告日期；识别或核对后再补
-            val doc = DocumentEntity(
-                memberId = memberId, title = "新保存的单据", documentDate = null,
-                storedFileName = stored, originalFilename = fileName, mimeType = mime, sha256 = sha
-            )
-            db.documentDao().insert(doc)
-            IngestOutcome.Added(doc)
+            return IngestOutcome.Existing(existing)
         }
 
-    suspend fun ingestBytes(data: ByteArray, fileName: String, mime: String, memberId: String): DocumentEntity? =
-        (ingestBytesDetailed(data, fileName, mime, memberId) as? IngestOutcome.Added)?.doc
+        // 成员已删除时不允许落到其他成员、按已有冲突结算或吞掉暂存源文件，统一在查重前失败并交由上层提示重选归属
+        if (db.memberDao().byId(memberId) == null) {
+            throw IllegalArgumentException("目标家庭成员已不存在，请重新选择归属")
+        }
+
+        val sha = BackupArchiveCodec.sha256Hex(data)
+        db.documentDao().bySha(sha)?.let { existing -> return@withContext mapExisting(existing) }
+
+        val stored = "${UUID.randomUUID()}.${if (mime == "application/pdf") "pdf" else "jpg"}"
+        val file = File(docsDir, stored)
+        try {
+            file.writeBytes(data)
+            var attachedEncId: String? = null
+            var targetMissing = false
+            val outcome = try {
+                db.withTransaction {
+                    val m = db.memberDao().byId(memberId)
+                        ?: throw IllegalArgumentException("目标家庭成员已不存在，请重新选择归属")
+                    var encId: String? = null
+                    if (encounterId != null) {
+                        val enc = db.encounterDao().byId(encounterId)
+                        if (enc != null && enc.memberId == m.id) encId = enc.id else targetMissing = true
+                    }
+                    // 报告日期尚未识别前先留空，避免把「导入当天」误当成报告日期；识别或核对后再补
+                    val doc = DocumentEntity(
+                        memberId = m.id, encounterId = encId, title = "新保存的单据", documentDate = null,
+                        storedFileName = stored, originalFilename = fileName, mimeType = mime, sha256 = sha
+                    )
+                    val rowId = db.documentDao().insert(doc)
+                    if (rowId == -1L) throw DuplicateShaRollback()
+                    attachedEncId = encId
+                    IngestOutcome.Added(doc, attachedEncounterId = encId, targetMissing = targetMissing)
+                }
+            } catch (dup: DuplicateShaRollback) {
+                null
+            }
+            if (outcome != null) return@withContext outcome
+
+            // 并发重复插入被 IGNORE：清理本次刚写且未被引用的独占文件，复用库中已有原件
+            file.delete()
+            val existing = db.documentDao().bySha(sha)
+            if (existing != null) return@withContext mapExisting(existing)
+            throw IllegalStateException("文件保存未完成，请重试")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            file.delete()
+            throw e
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+    suspend fun ingestBytes(data: ByteArray, fileName: String, mime: String, memberId: String, encounterId: String? = null): DocumentEntity? =
+        (ingestBytesDetailed(data, fileName, mime, memberId, encounterId) as? IngestOutcome.Added)?.doc
 
     suspend fun markRecognitionPending(docId: String) = withContext(Dispatchers.IO) {
-        val doc = db.documentDao().byId(docId) ?: return@withContext
-        db.documentDao().update(doc.copy(isReady = false, recognitionError = null))
+        db.documentDao().markPending(docId)
     }
 
     suspend fun saveRecognition(docId: String, text: String?, engine: String, error: String?) = withContext(Dispatchers.IO) {
-        val doc = db.documentDao().byId(docId) ?: return@withContext
         if (text != null && text.isNotBlank()) {
             val cands = parser.parse(text)
             val typeCand = cands.firstOrNull { it.kind == CandidateKind.DOCUMENT_TYPE }
             val dateCand = cands.firstOrNull { it.kind == CandidateKind.DATE }
             val hospCand = cands.firstOrNull { it.kind == CandidateKind.HOSPITAL }
-            val kind = DocumentKind.fromRaw(typeCand?.documentType)
-            val dateMillis = dateCand?.dateString?.let { parseIsoMillis(it) } ?: doc.documentDate
-            val hospital = hospCand?.hospital ?: doc.hospital
-            val dateLabel = dateCand?.dateString ?: doc.documentDate?.let { formatDate(it) } ?: "日期待补"
-            db.documentDao().update(
-                doc.copy(
-                    ocrText = text, ocrEngine = engine, isReady = true, recognitionError = null,
-                    candidatesJson = encodeCandidates(cands),
-                    documentType = doc.documentType ?: kind?.raw,
-                    documentDate = dateMillis,
-                    hospital = hospital,
-                    title = listOf(dateLabel, kind?.label ?: "单据").joinToString(" · ")
+            val parsedKind = DocumentKind.fromRaw(typeCand?.documentType)
+            val parsedDateMillis = dateCand?.dateString?.let { parseIsoMillis(it) }
+            val parsedHospital = hospCand?.hospital
+            db.withTransaction {
+                val doc = db.documentDao().byId(docId) ?: return@withTransaction
+                val finalTypeRaw = doc.documentType ?: parsedKind?.raw
+                val finalKind = DocumentKind.fromRaw(finalTypeRaw)
+                val finalDateMillis = doc.documentDate ?: parsedDateMillis
+                val finalHospital = doc.hospital ?: parsedHospital
+                val dateLabel = finalDateMillis?.let { formatDate(it) } ?: "日期待补"
+                db.documentDao().updateRecognitionSuccess(
+                    docId = docId, ocrText = text, engine = engine,
+                    candidatesJson = encodeCandidates(cands), docType = finalTypeRaw,
+                    dateMillis = finalDateMillis, hospital = finalHospital,
+                    title = listOf(dateLabel, finalKind?.label ?: "单据").joinToString(" · ")
                 )
-            )
+            }
         } else {
-            db.documentDao().update(
-                doc.copy(isReady = false, ocrEngine = "failed", recognitionError = error ?: "未识别到文字，可重试或手动补录")
-            )
+            db.documentDao().updateRecognitionFailure(docId, "failed", error ?: "未识别到文字，可重试或手动补录")
         }
     }
 
     suspend fun setCandidateIgnored(docId: String, index: Int, ignored: Boolean, updatedCandidates: List<ParsedCandidate>) =
         withContext(Dispatchers.IO) {
-            val doc = db.documentDao().byId(docId) ?: return@withContext
-            val rejected = if (ignored) (doc.rejectedIndices + index).distinct().sorted()
-            else doc.rejectedIndices - index
-            db.documentDao().update(doc.copy(candidatesJson = encodeCandidates(updatedCandidates), rejectedIndices = rejected))
+            db.withTransaction {
+                val doc = db.documentDao().byId(docId) ?: return@withTransaction
+                val rejected = if (ignored) (doc.rejectedIndices + index).distinct().sorted()
+                else doc.rejectedIndices - index
+                db.documentDao().updateCandidatesAndRejected(docId, encodeCandidates(updatedCandidates), rejected)
+            }
         }
 
     suspend fun saveDrafts(docId: String, updatedCandidates: List<ParsedCandidate>) = withContext(Dispatchers.IO) {
-        val doc = db.documentDao().byId(docId) ?: return@withContext
-        // 识别尚未完成时绝不用空草稿覆盖库中内容，避免与后台 OCR 完成写入产生竞态
-        if (!doc.isReady && updatedCandidates.isEmpty()) return@withContext
-        db.documentDao().update(doc.copy(candidatesJson = encodeCandidates(updatedCandidates)))
+        db.withTransaction {
+            val doc = db.documentDao().byId(docId) ?: return@withTransaction
+            // 识别尚未完成时绝不用空草稿覆盖库中内容；判断与写回同事务，避免与后台 OCR 完成写入交错
+            if (!doc.isReady && updatedCandidates.isEmpty()) return@withTransaction
+            db.documentDao().updateCandidatesJson(docId, encodeCandidates(updatedCandidates))
+        }
     }
 
     fun isReviewComplete(doc: DocumentEntity): Boolean {
@@ -294,27 +349,39 @@ class ArchiveRepository(private val context: Context) {
             }
         }
 
-        // 2. 事务写入
+        // 2. 事务写入：事务内重读最新单据，派生记录与归属以事务内最新 memberId/encounterId 为准
         try {
-            db.withTransaction {
+            val txError = db.withTransaction<String?> {
+                val freshDoc = db.documentDao().byId(docId) ?: return@withTransaction "单据已被删除"
+                val freshMemberId = freshDoc.memberId
+                if (pending.isNotEmpty() && freshMemberId == null &&
+                    pending.any { candidates[it].kind == CandidateKind.OBSERVATION || candidates[it].kind == CandidateKind.MEDICATION }
+                ) return@withTransaction "请先选择家庭成员"
+                val freshEncId = freshDoc.encounterId
+                val confirmed = freshDoc.confirmedIndices.toMutableSet()
+                val txPending = candidates.indices.filter {
+                    it !in confirmed && it !in freshDoc.rejectedIndices
+                }
                 val existingObs = db.observationDao().forDocument(docId).toMutableList()
                 val existingExp = db.expenseDao().forDocument(docId).toMutableList()
                 val existingMed = db.medicationDao().forDocument(docId).toMutableList()
                 val allConds = db.conditionDao().all().toMutableList()
-                var dateMillis = doc.documentDate
-                var hospital = doc.hospital
-                var kind = DocumentKind.fromRaw(doc.documentType)
+                var dateMillis = freshDoc.documentDate
+                var hospital = freshDoc.hospital
+                var kind = DocumentKind.fromRaw(freshDoc.documentType)
 
-                for (idx in pending) {
+                for (idx in txPending) {
                     val cand = candidates[idx]
                     when (cand.kind) {
                         CandidateKind.DOCUMENT_TYPE -> DocumentKind.fromRaw(cand.documentType)?.let { kind = it }
                         CandidateKind.DATE -> cand.dateString?.let { parseIsoMillis(it) }?.let { dateMillis = it }
                         CandidateKind.HOSPITAL -> hospital = cand.hospital?.trim()?.ifEmpty { null }
                         CandidateKind.OBSERVATION -> {
-                            val memberId = doc.memberId!!
+                            if (freshMemberId == null) return@withTransaction "请先选择家庭成员"
+                            if (cand.valueNumeric == null && cand.valueText.isNullOrBlank()) return@withTransaction "「${cand.name ?: "指标"}」内容未填全，点这里定位 ›"
                             val lo = cand.referenceLow
                             val hi = cand.referenceHigh
+                            if (lo != null && hi != null && lo > hi) return@withTransaction "「${cand.name ?: "指标"}」参考范围反了，点这里定位 ›"
                             val ind = findOrCreateIndicator(cand.name ?: "未命名指标")
                             val dup = existingObs.firstOrNull {
                                 it.indicatorId == ind.id && it.valueNumeric == cand.valueNumeric &&
@@ -330,7 +397,7 @@ class ArchiveRepository(private val context: Context) {
                                         .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
                                 } ?: System.currentTimeMillis()
                                 val obs = ObservationEntity(
-                                    memberId = memberId, encounterId = doc.encounterId, indicatorId = ind.id, documentId = doc.id,
+                                    memberId = freshMemberId, encounterId = freshEncId, indicatorId = ind.id, documentId = freshDoc.id,
                                     observedAt = obsAt,
                                     valueNumeric = cand.valueNumeric, valueText = cand.valueText, unit = cand.unit,
                                     referenceLow = lo, referenceHigh = hi, referenceText = cand.referenceText,
@@ -341,9 +408,9 @@ class ArchiveRepository(private val context: Context) {
                             }
                         }
                         CandidateKind.EXPENSE -> {
-                            val total = MoneyParser.toCents(cand.amountYuan)!!
+                            val total = MoneyParser.toCents(cand.amountYuan) ?: return@withTransaction "费用金额未填全，点这里定位 ›"
                             val exp = ExpenseEntity(
-                                memberId = doc.memberId, encounterId = doc.encounterId, documentId = doc.id,
+                                memberId = freshMemberId, encounterId = freshEncId, documentId = freshDoc.id,
                                 expenseDate = dateMillis, totalAmountCents = total,
                                 selfPayAmountCents = MoneyParser.toCents(cand.selfPayYuan),
                                 insurancePaidAmountCents = MoneyParser.toCents(cand.insurancePaidYuan), sourceType = cand.provider
@@ -359,18 +426,20 @@ class ArchiveRepository(private val context: Context) {
                                 val pos = allConds.indexOfFirst { it.name.equals(name, ignoreCase = true) }
                                 val existing = if (pos >= 0) allConds[pos] else ConditionEntity(name = name)
                                 val updated = existing.copy(
-                                    documentIds = (existing.documentIds + doc.id).distinct(),
-                                    encounterIds = if (doc.encounterId != null) (existing.encounterIds + doc.encounterId).distinct() else existing.encounterIds
+                                    documentIds = (existing.documentIds + freshDoc.id).distinct(),
+                                    encounterIds = if (freshEncId != null) (existing.encounterIds + freshEncId).distinct() else existing.encounterIds
                                 )
                                 db.conditionDao().upsert(updated)
                                 if (pos >= 0) allConds[pos] = updated else allConds.add(updated)
                             }
                         }
                         CandidateKind.MEDICATION -> {
+                            if (freshMemberId == null) return@withTransaction "请先选择家庭成员"
+                            if (cand.name.isNullOrBlank()) return@withTransaction "药品名称未填全，点这里定位 ›"
                             val name = cand.name!!.trim()
                             if (existingMed.none { it.drugName == name && (it.dosage ?: "") == (cand.dosage ?: "") }) {
                                 val med = MedicationEntity(
-                                    memberId = doc.memberId!!, encounterId = doc.encounterId, documentId = doc.id,
+                                    memberId = freshMemberId, encounterId = freshEncId, documentId = freshDoc.id,
                                     drugName = name, dosage = cand.dosage, frequency = cand.frequency,
                                     durationText = cand.durationText, startDate = dateMillis, sourceSnippet = cand.snippet
                                 )
@@ -383,46 +452,256 @@ class ArchiveRepository(private val context: Context) {
                     confirmed.add(idx)
                 }
                 val dateLabel = dateMillis?.let { formatDate(it) } ?: "未定日期"
-                db.documentDao().update(
-                    doc.copy(
-                        documentType = kind?.raw ?: doc.documentType,
-                        documentDate = dateMillis, hospital = hospital,
-                        title = listOfNotNull(dateLabel, kind?.label).joinToString(" · "),
-                        candidatesJson = encodeCandidates(candidates),
-                        confirmedIndices = confirmed.sorted()
-                    )
+                db.documentDao().updateConfirmState(
+                    docId = docId,
+                    candidatesJson = encodeCandidates(candidates),
+                    confirmedIndices = confirmed.sorted(),
+                    documentType = kind?.raw ?: freshDoc.documentType,
+                    documentDate = dateMillis,
+                    hospital = hospital,
+                    title = listOfNotNull(dateLabel, kind?.label).joinToString(" · ")
                 )
+                null
             }
-            null
+            txError
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.message ?: "保存未完成，已撤回修改"
         }
     }
 
     suspend fun addManualCandidate(docId: String, kind: CandidateKind): List<ParsedCandidate>? = withContext(Dispatchers.IO) {
-        val doc = db.documentDao().byId(docId) ?: return@withContext null
-        val fresh = when (kind) {
-            CandidateKind.OBSERVATION -> ParsedCandidate(kind = kind, provider = "manual_add", name = "", valueText = "")
-            CandidateKind.MEDICATION -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
-            CandidateKind.EXPENSE -> ParsedCandidate(kind = kind, provider = "manual_add", amountYuan = "")
-            CandidateKind.CONDITION_LINK -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
-            CandidateKind.DOCUMENT_TYPE -> ParsedCandidate(kind = kind, provider = "manual_add", documentType = doc.documentType ?: DocumentKind.OTHER.raw)
-            CandidateKind.DATE -> ParsedCandidate(kind = kind, provider = "manual_add", dateString = todayIso())
-            CandidateKind.HOSPITAL -> ParsedCandidate(kind = kind, provider = "manual_add", hospital = doc.hospital ?: "")
-            CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
+        db.withTransaction<List<ParsedCandidate>?> {
+            val doc = db.documentDao().byId(docId) ?: return@withTransaction null
+            val fresh = when (kind) {
+                CandidateKind.OBSERVATION -> ParsedCandidate(kind = kind, provider = "manual_add", name = "", valueText = "")
+                CandidateKind.MEDICATION -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
+                CandidateKind.EXPENSE -> ParsedCandidate(kind = kind, provider = "manual_add", amountYuan = "")
+                CandidateKind.CONDITION_LINK -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
+                CandidateKind.DOCUMENT_TYPE -> ParsedCandidate(kind = kind, provider = "manual_add", documentType = doc.documentType ?: DocumentKind.OTHER.raw)
+                CandidateKind.DATE -> ParsedCandidate(kind = kind, provider = "manual_add", dateString = todayIso())
+                CandidateKind.HOSPITAL -> ParsedCandidate(kind = kind, provider = "manual_add", hospital = doc.hospital ?: "")
+                CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
+            }
+            val list = decodeCandidates(doc) + fresh
+            db.documentDao().updateManualCandidateJson(docId, encodeCandidates(list))
+            list
         }
-        val list = decodeCandidates(doc) + fresh
-        db.documentDao().update(doc.copy(isReady = true, recognitionError = null, candidatesJson = encodeCandidates(list)))
-        list
     }
 
     suspend fun updateDocumentKind(docId: String, kind: DocumentKind) = withContext(Dispatchers.IO) {
-        val doc = db.documentDao().byId(docId) ?: return@withContext
-        val dateLabel = doc.documentDate?.let { formatDate(it) } ?: "未定日期"
-        db.documentDao().update(
-            doc.copy(documentType = kind.raw, userPickedType = true, title = "$dateLabel · ${kind.label}")
+        db.withTransaction {
+            val doc = db.documentDao().byId(docId) ?: return@withTransaction
+            val dateLabel = doc.documentDate?.let { formatDate(it) } ?: "未定日期"
+            db.documentDao().updatePickedKind(docId, kind.raw, "$dateLabel · ${kind.label}")
+        }
+    }
+
+    enum class AttachStatus { ADDED, ALREADY_IN_TARGET, FAILED }
+
+    data class AttachToken(
+        val tokenId: String = UUID.randomUUID().toString(),
+        val memberId: String,
+        val encounterId: String,
+        val addedDocIds: List<String>,
+        val newConditionIds: List<String> = emptyList(),
+        val createdEncounter: Boolean = false
+    )
+
+    data class AttachResult(
+        val status: AttachStatus,
+        val memberId: String,
+        val encounterId: String,
+        val addedDocIds: List<String> = emptyList(),
+        val alreadyDocIds: List<String> = emptyList(),
+        val token: AttachToken? = null,
+        val message: String
+    ) {
+        val isSuccess: Boolean get() = status == AttachStatus.ADDED && addedDocIds.isNotEmpty()
+    }
+
+    private class AttachAbortException(message: String) : Exception(message)
+
+    suspend fun attachDocuments(memberId: String, encounterId: String, docIds: List<String>): AttachResult =
+        withContext(Dispatchers.IO) {
+            try {
+                db.withTransaction {
+                    attachDocumentsTx(memberId, encounterId, docIds, createdEncounter = false)
+                }
+            } catch (e: AttachAbortException) {
+                AttachResult(AttachStatus.FAILED, memberId, encounterId, message = e.message ?: "添加失败，已撤回本次操作")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AttachResult(AttachStatus.FAILED, memberId, encounterId, message = "添加未完成，已撤回本次更改：${e.message ?: "请稍后重试"}")
+            }
+        }
+
+    private suspend fun attachDocumentsTx(
+        memberId: String, encounterId: String, docIds: List<String>, createdEncounter: Boolean
+    ): AttachResult {
+        val ids = docIds.distinct()
+        if (ids.isEmpty()) throw AttachAbortException("请先选择要添加的文件")
+        val target = db.encounterDao().byId(encounterId)
+            ?: throw AttachAbortException("目标就诊已不存在，未添加任何文件")
+        if (target.memberId != memberId) throw AttachAbortException("目标就诊不属于该家庭成员，未添加任何文件")
+
+        val already = ArrayList<String>()
+        val toAdd = ArrayList<String>()
+        val expectedOldEnc = HashMap<String, String?>()
+        for (id in ids) {
+            val doc = db.documentDao().byId(id) ?: throw AttachAbortException("部分文件已不存在，未添加任何文件，请刷新后重选")
+            if (doc.memberId != memberId) throw AttachAbortException("部分文件不属于该家庭成员，未添加任何文件")
+            val oldEncId = doc.encounterId
+            expectedOldEnc[id] = oldEncId
+            when {
+                oldEncId == encounterId -> already.add(id)
+                // 仅当原就诊在库中真实存在时才算「已归其他就诊」；悬挂失效引用按未归档安全重挂
+                oldEncId != null && db.encounterDao().byId(oldEncId) != null ->
+                    throw AttachAbortException("部分文件已归入其他就诊，不会自动移动；请刷新后重选")
+                else -> toAdd.add(id)
+            }
+        }
+        if (toAdd.isEmpty()) {
+            return AttachResult(
+                AttachStatus.ALREADY_IN_TARGET, memberId, encounterId,
+                addedDocIds = emptyList(), alreadyDocIds = already,
+                message = if (already.size == 1) "该文件已在本次就诊" else "所选 ${already.size} 份文件已在本次就诊"
+            )
+        }
+
+        val addedSet = toAdd.toSet()
+        for (id in toAdd) {
+            if (db.documentDao().attachDocIfExpected(id, memberId, expectedOldEnc[id], encounterId) != 1) {
+                throw AttachAbortException("文件归属刚刚发生变化，已撤回本次添加")
+            }
+            db.observationDao().forDocument(id).forEach { o ->
+                if (o.encounterId == null) db.observationDao().upsert(o.copy(encounterId = encounterId))
+            }
+            db.expenseDao().forDocument(id).forEach { x ->
+                if (x.encounterId == null) db.expenseDao().upsert(x.copy(encounterId = encounterId, memberId = x.memberId ?: memberId))
+            }
+            db.medicationDao().forDocument(id).forEach { m ->
+                if (m.encounterId == null) db.medicationDao().upsert(m.copy(encounterId = encounterId))
+            }
+        }
+        val newCondIds = ArrayList<String>()
+        for (cond in db.conditionDao().all()) {
+            if (cond.documentIds.any { it in addedSet } && encounterId !in cond.encounterIds) {
+                db.conditionDao().upsert(cond.copy(encounterIds = (cond.encounterIds + encounterId).distinct()))
+                newCondIds.add(cond.id)
+            }
+        }
+        val token = AttachToken(
+            memberId = memberId, encounterId = encounterId,
+            addedDocIds = toAdd, newConditionIds = newCondIds, createdEncounter = createdEncounter
+        )
+        return AttachResult(
+            AttachStatus.ADDED, memberId, encounterId,
+            addedDocIds = toAdd, alreadyDocIds = already, token = token,
+            message = "已添加 ${toAdd.size} 份文件" + if (already.isNotEmpty()) "（另 ${already.size} 份已在本次就诊）" else ""
         )
     }
+
+    /** 新建就诊并关联：同一 Room 事务完成；关联校验失败时新建分组一并回滚 */
+    suspend fun createAndAttach(
+        memberId: String, docIds: List<String>, dateMillis: Long?, hospital: String?,
+        department: String?, encounterType: String, diagnosis: String?, summary: String? = null
+    ): AttachResult = withContext(Dispatchers.IO) {
+        try {
+            db.withTransaction {
+                if (db.memberDao().byId(memberId) == null) throw AttachAbortException("目标家庭成员已不存在，请重新选择归属")
+                val enc = EncounterEntity(
+                    memberId = memberId,
+                    encounterDate = dateMillis ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis(),
+                    hospital = hospital?.trim()?.ifEmpty { null },
+                    department = department?.trim()?.ifEmpty { null },
+                    encounterType = encounterType,
+                    diagnosisText = diagnosis?.trim()?.ifEmpty { null },
+                    summaryText = summary?.trim()?.ifEmpty { null },
+                    sourceType = "manual"
+                )
+                db.encounterDao().upsert(enc)
+                attachDocumentsTx(memberId, enc.id, docIds, createdEncounter = true)
+            }
+        } catch (e: AttachAbortException) {
+            AttachResult(AttachStatus.FAILED, memberId, "", message = e.message ?: "新建并添加失败")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AttachResult(AttachStatus.FAILED, memberId, "", message = "新建并添加未完成，已撤回：${e.message ?: "请稍后重试"}")
+        }
+    }
+
+    /**
+     * 撤销某次 attach：只解除该 token 新增且当前仍属于该就诊的关联；
+     * 已改放其他就诊、原件删除、手录记录与其他来源支撑的标签均保留。
+     */
+    suspend fun undoAttach(token: AttachToken): String = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val detachedIds = LinkedHashSet<String>()
+            for (id in token.addedDocIds.distinct()) {
+                if (db.documentDao().detachFromEncounter(id, token.memberId, token.encounterId) == 1) {
+                    detachedIds.add(id)
+                }
+            }
+            for (id in detachedIds) {
+                db.observationDao().forDocument(id).forEach { o ->
+                    if (o.encounterId == token.encounterId) db.observationDao().upsert(o.copy(encounterId = null))
+                }
+                db.expenseDao().forDocument(id).forEach { x ->
+                    if (x.encounterId == token.encounterId) db.expenseDao().upsert(x.copy(encounterId = null))
+                }
+                db.medicationDao().forDocument(id).forEach { m ->
+                    if (m.encounterId == token.encounterId) db.medicationDao().upsert(m.copy(encounterId = null))
+                }
+            }
+            if (detachedIds.isNotEmpty() && token.newConditionIds.isNotEmpty()) {
+                val remainingInEnc = db.documentDao().all()
+                    .filter { it.encounterId == token.encounterId }
+                    .map { it.id }.toSet()
+                for (cid in token.newConditionIds.distinct()) {
+                    val cond = db.conditionDao().all().firstOrNull { it.id == cid } ?: continue
+                    if (token.encounterId !in cond.encounterIds) continue
+                    if (cond.documentIds.isEmpty()) continue // 来源不明确的手动标签保留
+                    val stillSupported = cond.documentIds.any { it in remainingInEnc }
+                    if (!stillSupported) {
+                        db.conditionDao().upsert(cond.copy(encounterIds = cond.encounterIds - token.encounterId))
+                    }
+                }
+            }
+            val suffix = if (token.createdEncounter) "；新建的就诊分组仍保留，可手动删除" else ""
+            when {
+                detachedIds.isNotEmpty() -> "已撤销，${detachedIds.size} 份文件退回待整理（原件与指标保留）$suffix"
+                token.createdEncounter -> "文件已不在该就诊；新建的就诊分组仍保留$suffix"
+                else -> "这些文件当前不在该就诊，无需撤销"
+            }
+        }
+    }
+
+    /** 从本次就诊移出：退回待整理并解除派生记录的本次就诊归属，保留原件与手动维护的疾病标签 */
+    suspend fun moveOutFromEncounter(memberId: String, encounterId: String, docIds: List<String>): Int =
+        withContext(Dispatchers.IO) {
+            db.withTransaction {
+                val moved = LinkedHashSet<String>()
+                for (id in docIds.distinct()) {
+                    if (db.documentDao().detachFromEncounter(id, memberId, encounterId) == 1) moved.add(id)
+                }
+                for (id in moved) {
+                    db.observationDao().forDocument(id).forEach { o ->
+                        if (o.encounterId == encounterId) db.observationDao().upsert(o.copy(encounterId = null))
+                    }
+                    db.expenseDao().forDocument(id).forEach { x ->
+                        if (x.encounterId == encounterId) db.expenseDao().upsert(x.copy(encounterId = null))
+                    }
+                    db.medicationDao().forDocument(id).forEach { m ->
+                        if (m.encounterId == encounterId) db.medicationDao().upsert(m.copy(encounterId = null))
+                    }
+                }
+                moved.size
+            }
+        }
 
     suspend fun organizeDocuments(
         docIds: List<String>, memberId: String, dateMillis: Long?, hospital: String?, diagnosis: String?,
@@ -1221,10 +1500,16 @@ class ArchiveRepository(private val context: Context) {
     suspend fun replaceOriginalBytes(docId: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
         val doc = db.documentDao().byId(docId) ?: return@withContext
         val stored = "${UUID.randomUUID()}.${if (doc.mimeType == "application/pdf") "pdf" else "jpg"}"
-        File(docsDir, stored).writeBytes(bytes)
-        val old = originalFile(doc)
-        db.documentDao().update(doc.copy(storedFileName = stored, sha256 = BackupArchiveCodec.sha256Hex(bytes)))
-        if (old.name != stored) old.delete()
+        val newFile = File(docsDir, stored)
+        try {
+            newFile.writeBytes(bytes)
+            val old = originalFile(doc)
+            db.documentDao().updateStoredFileAndSha(docId, stored, BackupArchiveCodec.sha256Hex(bytes))
+            if (old.name != stored) old.delete()
+        } catch (e: Exception) {
+            newFile.delete()
+            throw e
+        }
     }
 
     companion object {

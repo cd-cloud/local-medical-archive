@@ -28,6 +28,11 @@ class MedArchiveApp : Application() {
         ingestResults.value = ingestResultQueue.toList()
     }
 
+    fun dismissSpecificIngestResult(target: com.cdcloud.medarchive.data.IngestBatchResult) {
+        ingestResultQueue.remove(target)
+        ingestResults.value = ingestResultQueue.toList()
+    }
+
     override fun onCreate() {
         super.onCreate()
         appScope.launch(Dispatchers.IO) { repository.ensureSeedIndicators() }

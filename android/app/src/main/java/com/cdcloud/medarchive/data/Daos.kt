@@ -75,6 +75,45 @@ interface DocumentDao {
 
     @Delete
     suspend fun delete(item: DocumentEntity)
+
+    @Query("UPDATE documents SET ocrText = :ocrText, ocrEngine = :engine, isReady = 1, recognitionError = NULL, candidatesJson = :candidatesJson, confirmedIndices = '', rejectedIndices = '', documentType = COALESCE(documentType, :docType), documentDate = COALESCE(documentDate, :dateMillis), hospital = COALESCE(hospital, :hospital), title = :title WHERE id = :docId")
+    suspend fun updateRecognitionSuccess(
+        docId: String, ocrText: String, engine: String, candidatesJson: String,
+        docType: String?, dateMillis: Long?, hospital: String?, title: String
+    ): Int
+
+    @Query("UPDATE documents SET isReady = 0, ocrEngine = :engine, recognitionError = :error WHERE id = :docId")
+    suspend fun updateRecognitionFailure(docId: String, engine: String, error: String): Int
+
+    @Query("UPDATE documents SET isReady = 0, recognitionError = NULL WHERE id = :id")
+    suspend fun markPending(id: String): Int
+
+    @Query("UPDATE documents SET candidatesJson = :candidatesJson, rejectedIndices = :rejected WHERE id = :docId")
+    suspend fun updateCandidatesAndRejected(docId: String, candidatesJson: String, rejected: List<Int>): Int
+
+    @Query("UPDATE documents SET candidatesJson = :candidatesJson WHERE id = :docId")
+    suspend fun updateCandidatesJson(docId: String, candidatesJson: String): Int
+
+    @Query("UPDATE documents SET isReady = 1, recognitionError = NULL, candidatesJson = :candidatesJson WHERE id = :docId")
+    suspend fun updateManualCandidateJson(docId: String, candidatesJson: String): Int
+
+    @Query("UPDATE documents SET candidatesJson = :candidatesJson, confirmedIndices = :confirmedIndices, documentType = :documentType, documentDate = :documentDate, hospital = :hospital, title = :title WHERE id = :docId")
+    suspend fun updateConfirmState(
+        docId: String, candidatesJson: String, confirmedIndices: List<Int>,
+        documentType: String?, documentDate: Long?, hospital: String?, title: String
+    ): Int
+
+    @Query("UPDATE documents SET documentType = :kindRaw, userPickedType = 1, title = :title WHERE id = :docId")
+    suspend fun updatePickedKind(docId: String, kindRaw: String, title: String): Int
+
+    @Query("UPDATE documents SET storedFileName = :stored, sha256 = :sha WHERE id = :docId")
+    suspend fun updateStoredFileAndSha(docId: String, stored: String, sha: String): Int
+
+    @Query("UPDATE documents SET encounterId = :newEncId WHERE id = :docId AND memberId = :memberId AND ((:expectedOldEncId IS NULL AND encounterId IS NULL) OR encounterId = :expectedOldEncId)")
+    suspend fun attachDocIfExpected(docId: String, memberId: String, expectedOldEncId: String?, newEncId: String): Int
+
+    @Query("UPDATE documents SET encounterId = NULL WHERE id = :docId AND memberId = :memberId AND encounterId = :encounterId")
+    suspend fun detachFromEncounter(docId: String, memberId: String, encounterId: String): Int
 }
 
 @Dao

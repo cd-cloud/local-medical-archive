@@ -45,13 +45,15 @@ class ScanActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            ScanScreen(
-                onDone = { paths ->
-                    setResult(RESULT_OK, Intent().putStringArrayListExtra(EXTRA_PAGES, ArrayList(paths)))
-                    finish()
-                },
-                onCancel = { finish() }
-            )
+            com.cdcloud.medarchive.ui.MedArchiveTheme {
+                ScanScreen(
+                    onDone = { paths ->
+                        setResult(RESULT_OK, Intent().putStringArrayListExtra(EXTRA_PAGES, ArrayList(paths)))
+                        finish()
+                    },
+                    onCancel = { finish() }
+                )
+            }
         }
     }
 

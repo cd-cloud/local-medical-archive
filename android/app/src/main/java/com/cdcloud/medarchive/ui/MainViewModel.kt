@@ -49,7 +49,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val currentIngestResult: StateFlow<IngestBatchResult?> = application.ingestResults
         .map { it.firstOrNull() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, application.ingestResults.value.firstOrNull())
-    fun dismissIngestResult() { application.dismissFirstIngestResult() }
+    fun dismissIngestResult(specific: IngestBatchResult? = null) {
+        if (specific != null) application.dismissSpecificIngestResult(specific) else application.dismissFirstIngestResult()
+    }
 
     data class PendingShareBatch(val id: String, val dir: File, val fileCount: Int, val createdAtMillis: Long)
     val pendingShareBatches = MutableStateFlow<List<PendingShareBatch>>(emptyList())
@@ -283,18 +285,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun publishIngest(prepared: List<DocumentPipeline.PreparedFile>, member: MemberEntity, failedNames: List<String>, stitchedSources: Int = 0, stitchedOutputs: Int = 0) {
+    private suspend fun publishIngest(
+        prepared: List<DocumentPipeline.PreparedFile>, member: MemberEntity, failedNames: List<String>,
+        stitchedSources: Int = 0, stitchedOutputs: Int = 0, encounterId: String? = null
+    ) {
         val result = IngestCoordinator.ingestPreparedFiles(
             app = application, prepared = prepared, memberId = member.id, memberName = member.displayName,
-            preFailed = failedNames, stitchedSources = stitchedSources, stitchedOutputs = stitchedOutputs
+            preFailed = failedNames, stitchedSources = stitchedSources, stitchedOutputs = stitchedOutputs,
+            encounterId = encounterId
         )
         application.enqueueIngestResult(result)
     }
 
-    fun importUris(uris: List<Uri>) {
-        val member = currentMember.value ?: return
+    private suspend fun resolveImportMember(request: AttachRequest?): MemberEntity? {
+        if (request == null) {
+            toast("未确认保存归属，请重新选择")
+            return null
+        }
+        val member = withContext(Dispatchers.IO) {
+            AppDatabase.get(application).memberDao().byId(request.memberId)
+        }
+        if (member == null) {
+            toast("目标家庭成员已不存在，请重新选择归属")
+            return null
+        }
+        return member
+    }
+
+    fun importUris(uris: List<Uri>, request: AttachRequest?) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
+            val member = resolveImportMember(request) ?: return@launch
             busyMessage.value = "正在读取并保存 ${uris.size} 份单据…"
             try {
                 val failedNames = ArrayList<String>()
@@ -311,17 +332,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val stitchedSources = prepared.filter { it.mergedCount > 0 }.sumOf { it.mergedCount }
                 val stitchedOutputs = prepared.count { it.mergedCount > 0 }
-                publishIngest(prepared, member, failedNames, stitchedSources, stitchedOutputs)
+                publishIngest(prepared, member, failedNames, stitchedSources, stitchedOutputs, request?.encounterId)
             } finally {
                 busyMessage.value = null
             }
         }
     }
 
-    fun importScannedPages(paths: List<String>) {
-        val member = currentMember.value ?: return
+    fun importScannedPages(paths: List<String>, request: AttachRequest?) {
         if (paths.isEmpty()) return
         viewModelScope.launch {
+            val member = resolveImportMember(request) ?: return@launch
             busyMessage.value = "正在保存 ${paths.size} 张扫描件…"
             try {
                 val failedNames = ArrayList<String>()
@@ -336,10 +357,81 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         pf
                     }
                 }
-                publishIngest(prepared, member, failedNames)
+                publishIngest(prepared, member, failedNames, encounterId = request?.encounterId)
             } finally {
                 busyMessage.value = null
             }
+        }
+    }
+
+    // 归属关联、撤销、移出统一入口：互斥防双击重复提交
+    private val attachMutex = kotlinx.coroutines.sync.Mutex()
+    private val _attachEvents = MutableSharedFlow<AttachUiEvent>(replay = 0, extraBufferCapacity = 64)
+    val attachEvents: SharedFlow<AttachUiEvent> = _attachEvents
+
+    private fun emitAttachSnackbar(message: String, token: ArchiveRepository.AttachToken? = null) {
+        _attachEvents.tryEmit(
+            AttachUiEvent.Snackbar(
+                message = message,
+                actionLabel = if (token != null) "撤销" else null,
+                undoToken = token
+            )
+        )
+    }
+
+    suspend fun attachDocuments(memberId: String, encounterId: String, docIds: List<String>): ArchiveRepository.AttachResult {
+        if (!attachMutex.tryLock()) {
+            return ArchiveRepository.AttachResult(
+                ArchiveRepository.AttachStatus.FAILED, memberId, encounterId, message = "正在处理上一项操作，请稍候"
+            )
+        }
+        return try {
+            val res = runCancellableCatching { repo.attachDocuments(memberId, encounterId, docIds) }
+                .getOrElse { ArchiveRepository.AttachResult(ArchiveRepository.AttachStatus.FAILED, memberId, encounterId, message = it.message ?: "添加失败，请稍后重试") }
+            when (res.status) {
+                ArchiveRepository.AttachStatus.ADDED -> emitAttachSnackbar(res.message, res.token)
+                ArchiveRepository.AttachStatus.ALREADY_IN_TARGET -> emitAttachSnackbar(res.message, null)
+                ArchiveRepository.AttachStatus.FAILED -> emitAttachSnackbar(res.message, null)
+            }
+            res
+        } finally {
+            attachMutex.unlock()
+        }
+    }
+
+    suspend fun createEncounterAndAttach(
+        memberId: String, docIds: List<String>, dateMillis: Long?, hospital: String,
+        department: String, type: String, diagnosis: String, summary: String
+    ): ArchiveRepository.AttachResult {
+        if (!attachMutex.tryLock()) {
+            return ArchiveRepository.AttachResult(
+                ArchiveRepository.AttachStatus.FAILED, memberId, "", message = "正在处理上一项操作，请稍候"
+            )
+        }
+        return try {
+            val res = runCancellableCatching { repo.createAndAttach(memberId, docIds, dateMillis, hospital, department, type, diagnosis, summary) }
+                .getOrElse { ArchiveRepository.AttachResult(ArchiveRepository.AttachStatus.FAILED, memberId, "", message = it.message ?: "新建并添加失败，请稍后重试") }
+            if (res.isSuccess) emitAttachSnackbar("已新建就诊并添加 ${res.addedDocIds.size} 份文件", res.token)
+            else emitAttachSnackbar(res.message, null)
+            res
+        } finally {
+            attachMutex.unlock()
+        }
+    }
+
+    fun undoAttach(token: ArchiveRepository.AttachToken) {
+        viewModelScope.launch {
+            runCancellableCatching { repo.undoAttach(token) }
+                .onSuccess { emitAttachSnackbar(it, null) }
+                .onFailure { emitAttachSnackbar(it.message ?: "撤销未完成，请稍后重试", null) }
+        }
+    }
+
+    fun moveOutFromEncounter(memberId: String, encounterId: String, docIds: List<String>) {
+        viewModelScope.launch {
+            runCancellableCatching { repo.moveOutFromEncounter(memberId, encounterId, docIds) }
+                .onSuccess { n -> emitAttachSnackbar(if (n > 0) "已移出 $n 份文件，原件已退回待整理" else "文件已不在本次就诊", null) }
+                .onFailure { emitAttachSnackbar(it.message ?: "移出未完成，请稍后重试", null) }
         }
     }
 

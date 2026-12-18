@@ -230,7 +230,7 @@ fun HomeTimelineScreen(
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text("待整理 ${inboxDocs.size} 份 ›", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                            Text("单据已保存，点击核对指标或归入看病", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("单据已保存，可核对指标或添加到就诊", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -265,7 +265,7 @@ fun HomeTimelineScreen(
             } else {
                 if (memberEncounters.isEmpty()) {
                     item {
-                        Text("还没有看病记录，可从上方「待整理」把单据归入看病，或切换到「指标趋势」手动记指标。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("还没有看病记录，可把上方「待整理」的文件添加到就诊，或点「新建就诊」。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 val grouped = memberEncounters.groupBy { enc ->
