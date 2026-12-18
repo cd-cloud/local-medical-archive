@@ -9,7 +9,7 @@ struct LaunchLoadingView: View {
     let onFinished: () -> Void
 
     private let tips = [
-        ("checkmark.shield.fill", "100% 开源 · 不收集任何用户信息"),
+        ("checkmark.shield.fill", "代码公开 · 不收集任何用户信息"),
         ("lock.shield.fill", "所有病历与原件仅保存在本机"),
         ("doc.viewfinder", "本机 OCR 识别，断网也能正常使用"),
         ("person.2.fill", "家人档案独立管理，指标趋势一目了然"),

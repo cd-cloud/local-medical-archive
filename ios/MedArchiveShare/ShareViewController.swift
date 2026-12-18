@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// 微信 / 医院小程序 / 相册「分享 → 就诊档案」入口:
-/// 仅将 PDF / 图片秒存至 App Group 投递箱,打开主 App 后自动完成本机识别。
+/// 微信 / 医院小程序 / 相册「分享 → 存入就诊档案」入口:
+/// 保留原文件名将 PDF / 图片存入 App Group 投递箱,打开主 App 解锁后自动入库并弹出保存确认页。
 final class ShareViewController: UIViewController {
     private static let appGroupID = "group.com.cdcloud.localmedicalarchive"
     private var hosting: UIHostingController<ShareAcceptView>?
@@ -50,6 +50,7 @@ final class ShareViewController: UIViewController {
             return
         }
 
+        let totalCount = providers.count
         Task {
             var saved = 0
             var failed = 0
@@ -57,11 +58,13 @@ final class ShareViewController: UIViewController {
             for (seq, provider) in providers.enumerated() {
                 do {
                     if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
-                        try await saveFileRepresentation(from: provider, type: .pdf, name: "分享病历.pdf", mime: "application/pdf", seq: seq)
+                        let fallbackBase = totalCount > 1 ? "分享病历-\(seq + 1)" : "分享病历"
+                        try await saveFileRepresentation(from: provider, type: .pdf, fallbackBase: fallbackBase, mime: "application/pdf", seq: seq)
                         saved += 1
                     } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                        let data = try await loadImageData(from: provider)
-                        try save(data: data, name: "分享照片.jpg", mime: "image/jpeg", seq: seq)
+                        let (data, sourceBase) = try await loadImageData(from: provider)
+                        let base = sourceBase ?? (totalCount > 1 ? "分享照片-\(seq + 1)" : "分享照片")
+                        try save(data: data, name: "\(base).jpg", mime: "image/jpeg", seq: seq)
                         saved += 1
                     } else {
                         failed += 1
@@ -84,11 +87,26 @@ final class ShareViewController: UIViewController {
         }
     }
 
-    /// 大 PDF 直接从系统提供的临时文件流式拷贝到投递箱，不在扩展 ~120MB 内存限额内整份读入内存。
-    private func saveFileRepresentation(from provider: NSItemProvider, type: UTType, name: String, mime: String, seq: Int) async throws {
+    /// 从 suggestedName 或系统临时文件名中提取有意义的原文件名主体（拒绝 UUID/下载缓存临时名）。
+    private nonisolated static func cleanedBaseName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let last = raw.components(separatedBy: "/").last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !last.isEmpty else { return nil }
+        let base = (last as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty, UUID(uuidString: base) == nil else { return nil }
+        let lower = base.lowercased()
+        guard !lower.hasPrefix("cfnetworkdownload"), !lower.hasPrefix("nsitemprovider"), base.count <= 80 else { return nil }
+        return String(base.prefix(80))
+    }
+
+    /// 大 PDF 直接从系统提供的临时文件流式拷贝到投递箱，不在扩展 ~120MB 内存限额内整份读入内存；保留原文件名。
+    private func saveFileRepresentation(from provider: NSItemProvider, type: UTType, fallbackBase: String, mime: String, seq: Int) async throws {
         let dir = try inboxDirectory()
         let id = UUID().uuidString
         let binURL = dir.appendingPathComponent("\(id).bin")
+        final class NameBox: @unchecked Sendable { var base: String? }
+        let box = NameBox()
+        box.base = Self.cleanedBaseName(provider.suggestedName)
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, error in
                 guard let url else {
@@ -96,6 +114,9 @@ final class ShareViewController: UIViewController {
                     return
                 }
                 do {
+                    if box.base == nil {
+                        box.base = Self.cleanedBaseName(url.lastPathComponent)
+                    }
                     if FileManager.default.fileExists(atPath: binURL.path) {
                         try FileManager.default.removeItem(at: binURL)
                     }
@@ -108,6 +129,7 @@ final class ShareViewController: UIViewController {
             }
         }
         do {
+            let name = "\(box.base ?? fallbackBase).pdf"
             let meta: [String: Any] = [
                 "id": id, "originalFileName": name, "mimeType": mime,
                 "createdAt": ISO8601DateFormatter().string(from: Date()),
@@ -134,14 +156,15 @@ final class ShareViewController: UIViewController {
         try metaData.write(to: dir.appendingPathComponent("\(id).json"), options: [.atomic, .completeFileProtection])
     }
 
-    private func loadImageData(from provider: NSItemProvider) async throws -> Data {
+    private func loadImageData(from provider: NSItemProvider) async throws -> (data: Data, sourceBaseName: String?) {
         // 优先用系统临时文件 URL + ImageIO 流式降采样,避免在扩展 ~120MB 内存限额内整份读入并解码 24MP/48MP 原图
+        let suggested = Self.cleanedBaseName(provider.suggestedName)
         if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
             let typeID = provider.registeredTypeIdentifiers.first {
                 UTType($0)?.conforms(to: .image) == true
             } ?? UTType.image.identifier
-            if let data = try? await loadDownsampledImageFile(from: provider, typeIdentifier: typeID) {
-                return data
+            if let result = try? await loadDownsampledImageFile(from: provider, typeIdentifier: typeID) {
+                return (result.data, suggested ?? result.baseName)
             }
         }
         let img: UIImage = try await withCheckedThrowingContinuation { cont in
@@ -160,18 +183,19 @@ final class ShareViewController: UIViewController {
             img.draw(in: CGRect(origin: .zero, size: target))
         }
         guard let data = resized.jpegData(compressionQuality: 0.88) else { throw ShareError.readFailed }
-        return data
+        return (data, suggested)
     }
 
-    private func loadDownsampledImageFile(from provider: NSItemProvider, typeIdentifier: String) async throws -> Data {
+    private func loadDownsampledImageFile(from provider: NSItemProvider, typeIdentifier: String) async throws -> (data: Data, baseName: String?) {
         try await withCheckedThrowingContinuation { cont in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
                 guard let url else {
                     cont.resume(throwing: error ?? ShareError.readFailed)
                     return
                 }
+                let base = Self.cleanedBaseName(url.lastPathComponent)
                 if let jpeg = Self.downsampledJPEG(from: url, maxPixelSize: 3200) {
-                    cont.resume(returning: jpeg)
+                    cont.resume(returning: (jpeg, base))
                     return
                 }
                 // 先查文件大小再决定是否读入内存，避免超限文件先整份读进扩展进程
@@ -181,7 +205,7 @@ final class ShareViewController: UIViewController {
                     cont.resume(throwing: ShareError.readFailed)
                     return
                 }
-                cont.resume(returning: raw)
+                cont.resume(returning: (raw, base))
             }
         }
     }
@@ -250,16 +274,16 @@ struct ShareAcceptView: View {
                 Spacer()
                 switch status {
                 case .loading:
-                    ProgressView("正在存入收件箱…")
+                    ProgressView("正在保存到档案…")
                 case .saved(let count):
                     Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(Color(red: 0.059, green: 0.463, blue: 0.412))
-                    Text("已存入 \(count) 份单据").font(.title3.weight(.semibold))
-                    Text("打开「就诊档案」后将自动在本机识别并进入核对，数据不会上传云端。")
+                    Text("已保存 \(count) 份").font(.title3.weight(.semibold))
+                    Text("打开「就诊档案」后将自动保存入库并提示完成；可在首页「最近保存」直接查看原件，需要时再核对指标。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
                 case .partial(let saved, let failed):
                     Image(systemName: "exclamationmark.circle.fill").font(.system(size: 52)).foregroundStyle(.orange)
                     Text("已存入 \(saved) 份，\(failed) 份未导入").font(.title3.weight(.semibold))
-                    Text("仅支持图片和 PDF 文件，不支持的格式未能存入。打开「就诊档案」后可继续识别已存入的单据。")
+                    Text("仅支持图片和 PDF 文件。已存入的文件可在「就诊档案」首页「最近保存」中找到。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
                 case .failed(let msg):
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 48)).foregroundStyle(.orange)
@@ -291,7 +315,7 @@ struct ShareAcceptView: View {
             .buttonStyle(.borderedProminent)
             .tint(Color(red: 0.059, green: 0.463, blue: 0.412))
             .padding(.horizontal, 28)
-            Text("点「完成」返回后，打开桌面上的「就诊档案」即可自动识别核对")
+            Text("点「完成」返回后，打开「就诊档案」可在首页「最近保存」查看")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

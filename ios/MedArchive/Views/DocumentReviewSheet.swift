@@ -420,7 +420,7 @@ struct DocumentReviewSheet: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                                 .font(.subheadline)
-                            Text(vm.showNormalObs ? "收起 \(vm.normalObservationIndices.count) 项正常指标" : "另有 \(vm.normalObservationIndices.count) 项正常指标")
+                            Text(vm.showNormalObs ? "\(vm.normalObservationIndices.count) 项正常指标" : "另有 \(vm.normalObservationIndices.count) 项正常指标")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(AppTheme.ink)
                             Spacer()
@@ -444,7 +444,11 @@ struct DocumentReviewSheet: View {
                 }
             }
         } header: {
-            Text(vm.visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（点任意项可修改）")
+            Text(vm.visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（点行可修改）")
+        } footer: {
+            if !vm.visibleCandidateIndices.isEmpty {
+                Text("点下方按钮即可全部确认；行尾 × 为忽略，修改自动保存。")
+            }
         }
 
         Section {

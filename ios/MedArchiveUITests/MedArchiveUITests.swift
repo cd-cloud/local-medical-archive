@@ -361,7 +361,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertFalse(app.buttons["ai_reread_button"].exists, "未配置 AI 时核对页不展示 AI 重读按钮，避免向普通用户暴露极客配置")
         XCTAssertTrue(app.buttons["inline_archive_target"].waitForExistence(timeout: 3), "核对页底部应内嵌「保存到」归档选择")
         let manualAdd = app.buttons["manual_add_candidate"]
-        if !manualAdd.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        scrollClearOfBottomBar(manualAdd, in: app, above: app.buttons["confirm_review_button"])
         XCTAssertTrue(manualAdd.waitForExistence(timeout: 3), "核对页应保留轻量「手动补一条」入口")
         manualAdd.tap()
         XCTAssertTrue(app.buttons["补一条检验指标"].waitForExistence(timeout: 2), "点手动补一条应能展开补充菜单")
@@ -497,6 +497,7 @@ final class MedArchiveUITests: XCTestCase {
                       "确认前底部栏应预览已识别的日期与医院，实际: \(target.label)")
 
         // 2. 手动补一条检验指标：新增输入框必须立即展开可见，不能被吞进正常指标折叠区
+        scrollClearOfBottomBar(app.buttons["manual_add_candidate"], in: app, above: app.buttons["confirm_review_button"])
         app.buttons["manual_add_candidate"].tap()
         app.buttons["补一条检验指标"].tap()
         XCTAssertTrue(app.textFields["如 空腹血糖 / HbA1c"].waitForExistence(timeout: 3),
@@ -507,6 +508,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.textFields["如 空腹血糖 / HbA1c"].waitForNonExistence(timeout: 3), "点叉叉忽略后该行必须消失")
 
         // 2b. 手动补「用药 / 诊断」：nonObservations 与置顶段互斥，新增编辑行只能出现 1 次
+        scrollClearOfBottomBar(app.buttons["manual_add_candidate"], in: app, above: app.buttons["confirm_review_button"])
         app.buttons["manual_add_candidate"].tap()
         app.buttons["补一条用药 / 药品"].tap()
         let medField = app.textFields.matching(NSPredicate(format: "placeholderValue == '如 盐酸二甲双胍缓释片'"))
@@ -516,6 +518,7 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["取消添加"].firstMatch.tap()
         XCTAssertTrue(medField.firstMatch.waitForNonExistence(timeout: 3), "点「取消添加」后用药编辑行必须消失")
 
+        scrollClearOfBottomBar(app.buttons["manual_add_candidate"], in: app, above: app.buttons["confirm_review_button"])
         app.buttons["manual_add_candidate"].tap()
         app.buttons["补一条诊断 / 疾病"].tap()
         let condField = app.textFields.matching(NSPredicate(format: "placeholderValue == '如 2型糖尿病'"))
@@ -804,6 +807,17 @@ final class MedArchiveUITests: XCTestCase {
             importBtn.tap()
             XCTAssertFalse(app.alerts["请输入备份密码"].waitForExistence(timeout: 1))
         }
+    }
+
+    private func scrollClearOfBottomBar(_ element: XCUIElement, in app: XCUIApplication, above anchor: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 3))
+        for _ in 0..<5 {
+            let limit = anchor.frame.minY - 8
+            if element.isHittable && element.frame.maxY < limit && element.frame.minY > 140 { return }
+            app.collectionViews.firstMatch.swipeUp()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertTrue(element.isHittable, "目标按钮在滚动后仍应可点击（不被底部安全区遮挡）")
     }
 
     private func replaceText(_ text: String, in field: XCUIElement, app: XCUIApplication) {

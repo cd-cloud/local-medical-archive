@@ -92,7 +92,7 @@ struct QuickCaptureSheet: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("add_manual_visit")
 
-            Text("也可在微信里点「用其他应用打开」直接导入")
+            Text("也可在微信里「分享 → 更多 → 存入就诊档案」，或用其他应用打开")
                 .font(.caption)
                 .foregroundStyle(AppTheme.secondary)
                 .multilineTextAlignment(.center)

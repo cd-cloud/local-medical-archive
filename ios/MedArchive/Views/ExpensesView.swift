@@ -209,7 +209,7 @@ struct ExpensesView: View {
         } label: {
             Text(title)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(active ? .white : AppTheme.primary)
+                .foregroundStyle(active ? AppTheme.onPrimary : AppTheme.primary)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .background(active ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())

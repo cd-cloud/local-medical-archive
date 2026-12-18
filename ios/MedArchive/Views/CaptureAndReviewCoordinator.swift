@@ -354,15 +354,18 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onAppear {
                 checkInitialOnboarding()
                 handleIncomingBackupIfNeeded()
+                handleIncomingOpenDocumentIfNeeded()
                 drainSharedBatchesIntoQueue()
                 consumeAutoReviewIfNeeded()
             }
             .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
+            .onChange(of: state.pendingOpenDocumentURL) { _, _ in handleIncomingOpenDocumentIfNeeded() }
             .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
             .onChange(of: state.pendingSharedBatches) { _, _ in drainSharedBatchesIntoQueue() }
             .onChange(of: lockService.isLocked) { _, isLocked in
                 if !isLocked {
                     handleIncomingBackupIfNeeded()
+                    handleIncomingOpenDocumentIfNeeded()
                     drainSharedBatchesIntoQueue()
                     consumeAutoReviewIfNeeded()
                 }
@@ -370,12 +373,14 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onChange(of: showOnboarding) { _, showing in
                 if !showing {
                     handleIncomingBackupIfNeeded()
+                    handleIncomingOpenDocumentIfNeeded()
                     consumePendingSharedInboxAfterOnboarding()
                     drainSharedBatchesIntoQueue()
                 }
             }
             .onChange(of: state.showAddMember) { _, showing in
                 if !showing, let member = currentMember, !ArchiveRepository.isDemoMember(member) {
+                    handleIncomingOpenDocumentIfNeeded()
                     consumePendingSharedInboxAfterOnboarding()
                     drainSharedBatchesIntoQueue()
                 }
@@ -530,6 +535,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                             ))
                             continue
                         }
+                        OpenURLRouting.removeSandboxInboxCopy(url)
                         let ext = url.pathExtension.lowercased()
                         if ext == "pdf" {
                             pdfs.append(LoadedImportFile(name: url.lastPathComponent, mime: "application/pdf", data: raw))
@@ -695,7 +701,21 @@ struct CaptureAndReviewModifier: ViewModifier {
             state.toastMessage = "无法读取备份文件"
             return
         }
+        OpenURLRouting.removeSandboxInboxCopy(url)
         beginBackupImport(data: data)
+    }
+
+    /// 处理系统「用其他应用打开」送来的 PDF/图片：非正式成员（如演示档）时保留 URL 待用户建好正式档案后再消费
+    private func handleIncomingOpenDocumentIfNeeded() {
+        guard let url = state.pendingOpenDocumentURL,
+              !lockService.isLocked, !showOnboarding, !state.showAddMember, !state.isInMemoryFallback else { return }
+        guard let member = currentMember, !ArchiveRepository.isDemoMember(member) else {
+            if !showDemoImportBlockedAlert { showDemoImportBlockedAlert = true }
+            return
+        }
+        state.pendingOpenDocumentURL = nil
+        guard state.guardWritableArchive() else { return }
+        handleImportedFiles(.success([url]))
     }
 
     private func beginBackupImport(data: Data) {

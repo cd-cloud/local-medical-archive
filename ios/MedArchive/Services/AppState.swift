@@ -53,6 +53,8 @@ final class AppState {
     /// 外部分享产生的独立批次结果队列：每批快照在投递箱入库后立即捕获，按先进先出依次展示，绝不覆盖或丢弃
     var pendingSharedBatches: [PendingImportBatch] = []
     var pendingBackupURL: URL?
+    /// 系统「用其他应用打开」传入的 PDF/图片原件 URL：由统一导入协调器在解锁且非演示档时消费并复用文件导入管道
+    var pendingOpenDocumentURL: URL?
     /// 文档扫描相机打开期间标记,供隐私遮罩判断是否为首次相机权限弹窗
     var isScannerActive = false
     /// 系统相册/扫描/文件选择器任一打开期间为 true，防止底栏「+」重入冲突丢失选择结果

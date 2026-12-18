@@ -265,8 +265,16 @@ struct MedArchiveApp: App {
         }
     }
 
+    private var forcedColorSchemeForUITest: ColorScheme? {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestDarkMode") { return .dark }
+        #endif
+        return nil
+    }
+
     private var appSceneContent: some View {
         RootTabView()
+                .preferredColorScheme(forcedColorSchemeForUITest)
                 .modelContainer(container)
                 .environment(lockService)
                 .environment(appState)
@@ -304,8 +312,15 @@ struct MedArchiveApp: App {
                     }
                 }
                 .onOpenURL { url in
-                    guard AppConfig.isLocalBackupEnabled else { return }
-                    appState.pendingBackupURL = url
+                    switch OpenURLRouting.target(for: url) {
+                    case .backup:
+                        guard AppConfig.isLocalBackupEnabled else { return }
+                        appState.pendingBackupURL = url
+                    case .document:
+                        appState.pendingOpenDocumentURL = url
+                    case .unsupported:
+                        appState.toastMessage = "暂不支持打开该格式，请使用 PDF 或图片文件"
+                    }
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .background {

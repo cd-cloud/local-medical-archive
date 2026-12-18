@@ -123,14 +123,9 @@ struct InboxView: View {
         }
     }
 
-    /// 分组头已展示日期时，去掉标题开头重复的日期前缀，让待整理卡片更干净
+    /// 分组头已展示日期时，与首页最近保存、全部文件、搜索、阅读器共用同一套可读标题规则（去日期前缀、识别默认文件名）
     private func displayTitle(for doc: MedicalDocument, groupDate: String) -> String {
-        let title = doc.title
-        for prefix in ["\(groupDate)-", "\(groupDate) · ", "\(groupDate) "] where title.hasPrefix(prefix) {
-            let rest = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-            if !rest.isEmpty { return rest }
-        }
-        return title
+        DocumentDisplayNaming.title(for: doc)
     }
 
     private func inboxCard(_ doc: MedicalDocument, reviewed: Bool, groupDate: String) -> some View {

@@ -192,7 +192,7 @@ struct HomeView: View {
         } label: {
             Text(title)
                 .font(.subheadline.weight(active ? .semibold : .regular))
-                .foregroundStyle(active ? .white : AppTheme.secondary)
+                .foregroundStyle(active ? AppTheme.onPrimary : AppTheme.secondary)
                 .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 10 : 14)
                 .padding(.vertical, 6)
                 .background(active ? AppTheme.primary : .clear, in: Capsule())
@@ -423,7 +423,7 @@ struct HomeView: View {
                     Button {
                         viewerRequest = DocumentViewerRequest(docs: docs, initialIndex: idx)
                     } label: {
-                        DocumentRowCard(doc: doc)
+                        DocumentRowCard(doc: doc, showReviewState: false)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
                     }

@@ -39,6 +39,20 @@ struct IndicatorUnitChart: View {
         Self.yAxisDomain(values: points.compactMap(\.valueNumeric), reference: uniformReference)
     }
 
+    private var xDomain: ClosedRange<Date> {
+        let dates = points.map(\.observedAt)
+        guard let minD = dates.min(), let maxD = dates.max() else { return Date.distantPast...Date.distantFuture }
+        let span = maxD.timeIntervalSince(minD)
+        let pad = max(span * 0.1, 6 * 3600)
+        return minD.addingTimeInterval(-pad)...maxD.addingTimeInterval(pad)
+    }
+
+    /// 紧凑日期标签（M/d），避免复查日期密集时「YYYY-MM-DD」长标签互相重叠被 Charts 隐藏
+    private static func shortDateLabel(_ date: Date) -> String {
+        let cal = Calendar.current
+        return "\(cal.component(.month, from: date))/\(cal.component(.day, from: date))"
+    }
+
     private var selectedPoint: ObservationRecord? {
         guard let selectedDate else { return nil }
         return points.min { abs($0.observedAt.timeIntervalSince(selectedDate)) < abs($1.observedAt.timeIntervalSince(selectedDate)) }
@@ -107,25 +121,16 @@ struct IndicatorUnitChart: View {
             }
             .chartYAxisLabel(unit == "(无单位)" ? "" : unit)
             .chartXAxis {
-                if points.count <= 4 {
-                    AxisMarks(values: points.map(\.observedAt)) { value in
-                        AxisGridLine()
-                        if let date = value.as(Date.self) {
-                            AxisValueLabel(date.medicalDateString, centered: true)
-                                .font(.system(size: 9))
-                        }
-                    }
-                } else {
-                    AxisMarks(values: .automatic(desiredCount: 4)) { value in
-                        AxisGridLine()
-                        if let date = value.as(Date.self) {
-                            AxisValueLabel(date.medicalDateString, centered: true)
-                                .font(.system(size: 9))
-                        }
+                AxisMarks(values: .automatic(desiredCount: points.count <= 4 ? 4 : 3)) { value in
+                    AxisGridLine()
+                    if let date = value.as(Date.self) {
+                        AxisValueLabel(Self.shortDateLabel(date))
+                            .font(.system(size: 10))
                     }
                 }
             }
             .chartYScale(domain: yDomain ?? 0...1)
+            .chartXScale(domain: xDomain)
             .chartXSelection(value: $selectedDate)
             .frame(height: 210)
         }

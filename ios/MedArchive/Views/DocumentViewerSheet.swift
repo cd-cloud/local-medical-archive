@@ -67,7 +67,7 @@ struct DocumentViewerSheet: View {
                 .tabViewStyle(.page(indexDisplayMode: .never))
             }
             .background(AppTheme.bg.ignoresSafeArea())
-            .navigationTitle(currentDoc?.title ?? "单据原件")
+            .navigationTitle(currentDoc.map { DocumentDisplayNaming.title(for: $0) } ?? "单据原件")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

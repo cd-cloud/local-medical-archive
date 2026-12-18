@@ -118,9 +118,7 @@ struct GlobalSearchView: View {
         if currentMember != nil {
             GlobalSearchFilterBar(
                 memberID: currentMember?.id,
-                filter: $filter,
-                hasKeyword: !GlobalSearchEngine.tokenize(query).isEmpty,
-                onClearKeyword: { query = "" }
+                filter: $filter
             )
         }
     }
@@ -131,21 +129,17 @@ struct GlobalSearchView: View {
     }
 }
 
-/// 三个轻量筛选（时间 / 医院 / 类型）+ 无结果时可单独移除的条件胶囊
+/// 三个轻量筛选（时间 / 医院 / 类型）；无结果时可在空态卡片单独清除关键词或筛选
 private struct GlobalSearchFilterBar: View {
     let memberID: UUID?
     @Binding var filter: GlobalSearchEngine.DocumentFilter
-    let hasKeyword: Bool
-    let onClearKeyword: () -> Void
 
     @Query private var encounters: [Encounter]
     @Query private var allDocuments: [MedicalDocument]
 
-    init(memberID: UUID?, filter: Binding<GlobalSearchEngine.DocumentFilter>, hasKeyword: Bool, onClearKeyword: @escaping () -> Void) {
+    init(memberID: UUID?, filter: Binding<GlobalSearchEngine.DocumentFilter>) {
         self.memberID = memberID
         _filter = filter
-        self.hasKeyword = hasKeyword
-        self.onClearKeyword = onClearKeyword
         let mid: UUID = memberID.orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
     }
@@ -199,10 +193,6 @@ private struct GlobalSearchFilterBar: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                if hasKeyword {
-                    removableChip(title: "关键词", active: true, action: onClearKeyword)
-                }
-
                 Menu {
                     Button { filter.yearMonth = nil; filter.recentDays = nil } label: {
                         Label("全部时间", systemImage: filter.yearMonth == nil && filter.recentDays == nil ? "checkmark" : "circle")
@@ -276,20 +266,6 @@ private struct GlobalSearchFilterBar: View {
         .padding(.vertical, 6)
         .background(active ? AppTheme.primarySoft : AppTheme.surface, in: Capsule())
         .overlay(Capsule().stroke(active ? AppTheme.primary.opacity(0.35) : AppTheme.line.opacity(0.45)))
-    }
-
-    private func removableChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Text(title).font(.caption.weight(.medium))
-                Image(systemName: "xmark.circle.fill").font(.caption2)
-            }
-            .foregroundStyle(active ? AppTheme.primary : AppTheme.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(AppTheme.primarySoft, in: Capsule())
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -489,13 +465,39 @@ private struct GlobalSearchMemberResults: View {
                     .listRowBackground(Color.clear)
             } else if searchResult.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text("没有找到匹配的文件")
                             .font(.headline)
                             .foregroundStyle(AppTheme.ink)
-                        Text("当前只查「\(member?.displayName ?? "未选择成员")」；可移除上方某个条件，或换个写法（如「3月 血常规」）。")
+                        Text("当前只查「\(member?.displayName ?? "未选择成员")」，可调整上方筛选或换个写法（如「3月 血常规」）。")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
+                        HStack(spacing: 12) {
+                            if !trimmedQuery.isEmpty {
+                                Button("清除关键词") { query = "" }
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(AppTheme.primarySoft, in: Capsule())
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("search_clear_keyword_empty")
+                            }
+                            if !filter.isEmpty {
+                                Button("清除筛选") {
+                                    var fresh = GlobalSearchEngine.DocumentFilter()
+                                    fresh.referenceDate = Date()
+                                    filter = fresh
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.primarySoft, in: Capsule())
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("search_clear_filter_empty")
+                            }
+                        }
                     }
                     .padding(.vertical, 8)
                 }

@@ -95,10 +95,12 @@ struct OnboardingSheet: View {
                             } label: {
                                 Text(preset)
                                     .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(selected ? .white : AppTheme.primary)
+                                    .foregroundStyle(selected ? AppTheme.onPrimary : AppTheme.primary)
+                                    .frame(minHeight: 24)
                                     .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
+                                    .padding(.vertical, 10)
                                     .background(selected ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
+                                    .contentShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -179,7 +181,7 @@ struct OnboardingSheet: View {
                     }
                 }
 
-                Text("资料仅保存在您的手机里，不做诊断或用药建议。相机与面容 ID 仅在使用时请求授权，从相册选图无需完整相册权限。")
+                Text("资料仅保存在本机，不做诊断建议。首次拍照时才请求相机权限。")
                     .font(.caption2)
                     .foregroundStyle(AppTheme.secondary)
                     .multilineTextAlignment(.center)

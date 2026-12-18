@@ -191,7 +191,8 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
     func testDarkModeKeyScreens() async throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode"]
+        // 显式强制 SwiftUI 深色外观，确保截图为真实深色渲染（仅依赖模拟器外观设置曾被验证为漏配）
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode", "-UITestDarkMode"]
         app.launch()
         XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 5))
         shot(app, "30-深色-首页")
@@ -212,6 +213,12 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         }
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '趋势'")).firstMatch.waitForExistence(timeout: 5))
         shot(app, "33-深色-指标趋势")
+
+        // 深色下首页「看病」选中胶囊使用 onPrimary 对比色（不出现浅色白字发虚）
+        app.buttons["tab_records"].tap()
+        XCTAssertTrue(app.buttons["看病"].waitForExistence(timeout: 3))
+        app.buttons["看病"].tap()
+        shot(app, "30b-深色-首页复查")
 
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 5))

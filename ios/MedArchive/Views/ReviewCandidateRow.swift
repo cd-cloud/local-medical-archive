@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 精简后的单条候选行：默认选中准备确认；点击整行展开编辑，右侧仅 1 个轻量 × 忽略。
+/// 精简后的单条候选行：点击整行展开编辑，右侧轻量 × 忽略；整批确认统一由底部主按钮触发。
 struct CandidateRow: View {
     @Binding var candidate: ParsedCandidate
     let isConfirmed: Bool

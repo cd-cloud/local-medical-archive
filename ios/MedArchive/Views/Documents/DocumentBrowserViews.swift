@@ -49,7 +49,7 @@ struct DocumentRowCard: View {
                     Spacer(minLength: 4)
                 }
 
-                Text(doc.title)
+                Text(DocumentDisplayNaming.title(for: doc))
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(AppTheme.ink)
                     .lineLimit(1)

@@ -2062,6 +2062,44 @@ struct RegressionTests {
         try ArchiveRepository(context: ctx).deleteDocument(drained[0])
     }
 
+    @Test func documentDisplayNamingAndOpenURLRoutingAreConsistentAndSafe() throws {
+        #expect(DocumentDisplayNaming.displayTitle(rawTitle: "2026-12-01-内分泌科复查单", kindLabel: "检验报告") == "内分泌科复查单")
+        #expect(DocumentDisplayNaming.displayTitle(rawTitle: "2026-12-01 · 胸部CT", kindLabel: "检查/影像报告") == "胸部CT")
+        #expect(DocumentDisplayNaming.displayTitle(rawTitle: "IMG_4821", kindLabel: "检验报告") == "检验报告")
+        #expect(DocumentDisplayNaming.displayTitle(rawTitle: "分享病历", kindLabel: "发票/费用清单") == "发票/费用清单")
+        #expect(DocumentDisplayNaming.displayTitle(rawTitle: "微信图片_20261201001", kindLabel: nil, hospital: "某医院") == "某医院")
+        #expect(DocumentDisplayNaming.displayTitle(rawTitle: UUID().uuidString, kindLabel: nil) == "医院单据")
+        #expect(DocumentDisplayNaming.displayTitle(rawTitle: "2026-12-01", kindLabel: "检验报告") == "检验报告")
+        #expect(DocumentDisplayNaming.displayTitle(rawTitle: "报告-最终版", kindLabel: "检验报告") == "报告-最终版")
+
+        #expect(OpenURLRouting.target(for: URL(string: "file:///tmp/档案.lma-backup")!) == .backup)
+        #expect(OpenURLRouting.target(for: URL(string: "file:///tmp/report.pdf")!) == .document)
+        #expect(OpenURLRouting.target(for: URL(string: "file:///tmp/photo.HEIC")!) == .document)
+        #expect(OpenURLRouting.target(for: URL(string: "file:///tmp/photo.jpg")!) == .document)
+        #expect(OpenURLRouting.target(for: URL(string: "file:///tmp/archive.zip")!) == .unsupported)
+        #expect(OpenURLRouting.target(for: URL(string: "file:///tmp/notes.txt")!) == .unsupported)
+
+        let docs = URL(fileURLWithPath: "/sandbox/Data/Application/ABC/Documents", isDirectory: true)
+        #expect(OpenURLRouting.isSandboxInboxCopy(docs.appendingPathComponent("Inbox/report.pdf"), documentsDirectory: docs))
+        #expect(!OpenURLRouting.isSandboxInboxCopy(docs.appendingPathComponent("Originals/report.pdf"), documentsDirectory: docs))
+        #expect(!OpenURLRouting.isSandboxInboxCopy(URL(fileURLWithPath: "/external/iCloud/report.pdf"), documentsDirectory: docs))
+        #expect(!OpenURLRouting.isSandboxInboxCopy(docs.appendingPathComponent("Inbox/"), documentsDirectory: docs))
+    }
+
+    @Test func infoPlistSupportsOpenInDocumentsWithoutClaimingGenericZip() throws {
+        let types = try #require(Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]])
+        let allContentTypes = types.compactMap { $0["LSItemContentTypes"] as? [String] }.flatMap { $0 }
+        #expect(allContentTypes.contains("com.cdcloud.localmedicalarchive.backup"))
+        #expect(allContentTypes.contains("public.pdf"))
+        #expect(allContentTypes.contains("public.jpeg"))
+        #expect(allContentTypes.contains("public.png"))
+
+        let exported = try #require(Bundle.main.object(forInfoDictionaryKey: "UTExportedTypeDeclarations") as? [[String: Any]])
+        let backupDecl = try #require(exported.first { ($0["UTTypeIdentifier"] as? String) == "com.cdcloud.localmedicalarchive.backup" })
+        let conforms = backupDecl["UTTypeConformsTo"] as? [String] ?? []
+        #expect(!conforms.contains("public.zip-archive"), "备份 UTI 不应继承 zip 类型，否则普通 zip 文件会误关联到备份打开逻辑")
+    }
+
     @Test func clearDemoDataWithoutRealMemberPromotesDemoMemberToPreserveRealDocs() throws {
         let c = try container()
         let ctx = c.mainContext

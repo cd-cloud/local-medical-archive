@@ -149,7 +149,7 @@ struct IndicatorsView: View {
                                     } label: {
                                         Text(ind.canonicalName)
                                             .font(.caption.weight(.medium))
-                                            .foregroundStyle(active ? .white : AppTheme.primary)
+                                            .foregroundStyle(active ? AppTheme.onPrimary : AppTheme.primary)
                                             .padding(.horizontal, 12)
                                             .padding(.vertical, 7)
                                             .background(active ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
@@ -438,12 +438,11 @@ struct IndicatorsView: View {
         guard pts.count >= 2, let last = pts.last?.valueNumeric, let prev = pts[pts.count - 2].valueNumeric else { return nil }
         let diff = last - prev
         if abs(diff) < 1e-9 { return ("较上次持平", AppTheme.secondary) }
-        let sign = diff > 0 ? "+" : ""
         let arrow = diff > 0 ? "↑" : "↓"
-        let formatted = String(format: "%.2f", diff).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+        let formatted = String(format: "%.2f", abs(diff)).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
         let u = unit == "(无单位)" ? "" : " \(unit)"
         // 涨跌方向本身不代表好坏（下降往往是好转），变化徽标保持中性色，红色仅用于标识当前值异常
-        return ("较上次 \(arrow) \(sign)\(formatted)\(u)", AppTheme.secondary)
+        return ("较上次 \(arrow) \(formatted)\(u)", AppTheme.secondary)
     }
 
     private func refLabel(_ p: ObservationRecord) -> String {
