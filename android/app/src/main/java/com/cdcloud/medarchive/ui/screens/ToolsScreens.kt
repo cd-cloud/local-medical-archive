@@ -25,6 +25,7 @@ import com.cdcloud.medarchive.core.parser.ObservationAbnormality
 import com.cdcloud.medarchive.data.*
 import com.cdcloud.medarchive.ui.Brand
 import com.cdcloud.medarchive.ui.MainViewModel
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 
@@ -142,37 +143,62 @@ fun CheckupComparisonScreen(vm: MainViewModel, onBack: () -> Unit) {
     val indicators by vm.indicators.collectAsStateWithLifecycle()
     val checkups = encounters.filter { it.memberId == member?.id && it.encounterType == "checkup" }
         .sortedBy { it.encounterDate ?: 0L }
-    var prevIdx by remember(checkups) { mutableIntStateOf((checkups.size - 2).coerceAtLeast(0)) }
-    var currIdx by remember(checkups) { mutableIntStateOf((checkups.size - 1).coerceAtLeast(0)) }
+    var prevIdx by remember(checkups.size) { mutableIntStateOf((checkups.size - 2).coerceAtLeast(0)) }
+    var currIdx by remember(checkups.size) { mutableIntStateOf((checkups.size - 1).coerceAtLeast(0)) }
     val indById = indicators.associateBy { it.id }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("体检对比") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } })
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (checkups.size < 2) {
-                item { Text("至少需要两次体检记录才能对比。导入两份体检报告归档为「体检」后即可查看变化。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item {
+                    Text(
+                        "至少需要两次「体检」类型的就诊才能对比。\n在看病详情页点「编辑」可把就诊类型改为「体检」，或在核对单据「记为新看病」时选择「体检」。",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium
+                    )
+                }
             } else {
                 val prev = checkups[prevIdx.coerceIn(0, checkups.size - 1)]
                 val curr = checkups[currIdx.coerceIn(0, checkups.size - 1)]
                 item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("上次：${prev.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: ""}")
-                        Text("本次：${curr.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: ""}")
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SimpleDropdownRow(
+                            label = "上次",
+                            selectedText = "${prev.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期"} · ${prev.hospital ?: "体检机构"}",
+                            options = checkups.map { (it.id as String?) to "${it.encounterDate?.let { d -> ArchiveRepository.formatDate(d) } ?: "未定"} · ${it.hospital ?: "体检机构"}" },
+                            onSelect = { id -> val i = checkups.indexOfFirst { it.id == id }; if (i >= 0) prevIdx = i }
+                        )
+                        SimpleDropdownRow(
+                            label = "本次",
+                            selectedText = "${curr.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期"} · ${curr.hospital ?: "体检机构"}",
+                            options = checkups.map { (it.id as String?) to "${it.encounterDate?.let { d -> ArchiveRepository.formatDate(d) } ?: "未定"} · ${it.hospital ?: "体检机构"}" },
+                            onSelect = { id -> val i = checkups.indexOfFirst { it.id == id }; if (i >= 0) currIdx = i }
+                        )
                     }
                 }
                 val prevObs = observations.filter { it.encounterId == prev.id }.associateBy { it.indicatorId }
                 val currObs = observations.filter { it.encounterId == curr.id }.associateBy { it.indicatorId }
                 val sharedIds = (prevObs.keys intersect currObs.keys).toList()
-                items(sharedIds, key = { it }) { iid ->
+                if (prev.id == curr.id) {
+                    item { Text("请选择不同的两次体检进行对比。", color = Brand.abnormal) }
+                } else {
+                    item {
+                        Text(
+                            "共有 ${sharedIds.size} 项可比指标（另有 ${currObs.size - sharedIds.size} 项仅本次有、${prevObs.size - sharedIds.size} 项仅上次有）。标签仅反映参考范围，请结合具体数值判断。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                items(if (prev.id == curr.id) emptyList() else sharedIds, key = { it }) { iid ->
                     val p = prevObs[iid]!!
                     val c = currObs[iid]!!
                     val pAbn = ObservationAbnormality.isAbnormal(p.valueNumeric, p.valueText, p.referenceLow, p.referenceHigh)
                     val cAbn = ObservationAbnormality.isAbnormal(c.valueNumeric, c.valueText, c.referenceLow, c.referenceHigh)
                     val status = when {
-                        pAbn && !cAbn -> "已恢复正常" to androidx.compose.ui.graphics.Color(0xFF2E7D32)
-                        !pAbn && cAbn -> "新出现异常" to Brand.abnormal
-                        cAbn -> "持续异常" to Brand.abnormal
-                        else -> "基本稳定" to MaterialTheme.colorScheme.primary
+                        pAbn && !cAbn -> "恢复至参考范围" to androidx.compose.ui.graphics.Color(0xFF2E7D32)
+                        !pAbn && cAbn -> "新超出参考范围" to Brand.abnormal
+                        cAbn -> "持续超出范围" to Brand.abnormal
+                        else -> "均在参考范围" to MaterialTheme.colorScheme.primary
                     }
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -192,10 +218,11 @@ fun CheckupComparisonScreen(vm: MainViewModel, onBack: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ExpensesScreen(vm: MainViewModel, onBack: () -> Unit) {
+fun ExpensesScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit = {}) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val expenses by vm.expenses.collectAsStateWithLifecycle()
     val list = expenses.filter { it.memberId == member?.id }
+    var editing by remember { mutableStateOf<ExpenseEntity?>(null) }
     val total = list.sumOf { it.totalAmountCents ?: 0L }
     val selfPay = list.sumOf { it.selfPayAmountCents ?: 0L }
     val insurance = list.sumOf { it.insurancePaidAmountCents ?: 0L }
@@ -213,8 +240,11 @@ fun ExpensesScreen(vm: MainViewModel, onBack: () -> Unit) {
                     }
                 }
             }
+            if (list.isEmpty()) {
+                item { Text("还没有费用记录。导入发票或费用清单并在核对时确认金额后，会出现在这里。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
             items(list, key = { it.id }) { exp ->
-                Card(Modifier.fillMaxWidth()) {
+                Card(onClick = { editing = exp }, modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column {
                             Text(exp.expenseDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期", fontWeight = FontWeight.SemiBold)
@@ -225,8 +255,12 @@ fun ExpensesScreen(vm: MainViewModel, onBack: () -> Unit) {
                     }
                 }
             }
+            if (list.isNotEmpty()) {
+                item { Text("点击任一条费用可修改金额、报销状态或查看原发票", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
         }
     }
+    editing?.let { exp -> ExpenseEditDialog(vm, exp, onDismiss = { editing = null }, onOpenDoc = onOpenDoc) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -267,6 +301,10 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
     var pendingImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var importPassword by remember { mutableStateOf("") }
     var showPlaintextConfirm by remember { mutableStateOf(false) }
+    var editMember by remember { mutableStateOf<MemberEntity?>(null) }
+    var deleteMemberTarget by remember { mutableStateOf<MemberEntity?>(null) }
+    var deleteCounts by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+    val scope = rememberCoroutineScope()
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) vm.exportBackup(backupPassword, uri)
@@ -281,10 +319,21 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
             item { Text("家庭成员", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             items(members, key = { it.id }) { m ->
                 Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(m.displayName, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(m.displayName + (m.birthYear?.let { "（${it}年）" } ?: ""), fontWeight = FontWeight.SemiBold)
+                            Text(
+                                if (m.isDemo) "演示档案" else (m.notes?.takeIf { it.isNotBlank() } ?: "点击编辑称呼、出生年或备注"),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { editMember = m }) { Text("编辑") }
                         if (members.size > 1) {
-                            TextButton(onClick = { vm.deleteMember(m) }) { Text("删除", color = Brand.abnormal) }
+                            TextButton(onClick = {
+                                deleteCounts = null
+                                deleteMemberTarget = m
+                                scope.launch { deleteCounts = vm.repo.countMemberData(m.id) }
+                            }) { Text("删除", color = Brand.abnormal) }
                         }
                     }
                 }
@@ -381,6 +430,32 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                 }) { Text("开始恢复") }
             },
             dismissButton = { TextButton(onClick = { pendingImportUri = null }) { Text("取消") } }
+        )
+    }
+
+    editMember?.let { m -> MemberEditDialog(vm, m, onDismiss = { editMember = null }) }
+
+    deleteMemberTarget?.let { m ->
+        val counts = deleteCounts
+        AlertDialog(
+            onDismissRequest = { deleteMemberTarget = null },
+            title = { Text("删除成员「${m.displayName}」？") },
+            text = {
+                Text(
+                    if (counts == null) "正在统计该成员的数据…"
+                    else "将永久删除：\n· ${counts.first} 份单据（含原件照片）\n· ${counts.second} 次看病记录\n· ${counts.third} 条指标记录\n\n此操作不可撤销！建议先「导出备份」保存一份再删除。"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = counts != null,
+                    onClick = {
+                        deleteMemberTarget = null
+                        vm.deleteMember(m)
+                    }
+                ) { Text("永久删除", color = Brand.abnormal) }
+            },
+            dismissButton = { TextButton(onClick = { deleteMemberTarget = null }) { Text("取消") } }
         )
     }
 }

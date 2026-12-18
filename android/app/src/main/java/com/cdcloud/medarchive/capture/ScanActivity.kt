@@ -29,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -86,6 +87,19 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
 
     val pages = remember { mutableStateListOf<String>() }
     var capturing by remember { mutableStateOf(false) }
+    var lastThumb by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(pages.size) {
+        lastThumb = if (pages.isEmpty()) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val path = pages.last()
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(path, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 240) sample *= 2
+                android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            }.getOrNull()
+        }
+    }
     val imageCapture = remember {
         ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY).build()
     }
@@ -136,17 +150,40 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             TextButton(onClick = onCancel) { Text("关闭", color = Color.White) }
-            Text("对准单据，自动连拍多页", color = Color.White)
+            Text("对准单据，逐张拍照", color = Color.White)
             if (pages.isNotEmpty()) {
                 Button(onClick = { onDone(pages.toList()) }) { Text("完成(${pages.size})") }
             }
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 28.dp),
-            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 28.dp, start = 20.dp, end = 20.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Box(modifier = Modifier.size(width = 92.dp, height = 86.dp)) {
+                if (pages.isNotEmpty()) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val bmp = lastThumb
+                        if (bmp != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = bmp.asImageBitmap(), contentDescription = "上一张已拍缩略图",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.size(48.dp)
+                            )
+                        }
+                        TextButton(onClick = {
+                            val last = pages.removeLastOrNull()
+                            if (last != null) {
+                                java.io.File(last).delete()
+                                Toast.makeText(context, "已删除上一张，可重新拍", Toast.LENGTH_SHORT).show()
+                            }
+                        }, contentPadding = PaddingValues(0.dp)) {
+                            Text("重拍上一张", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(72.dp)
@@ -177,6 +214,7 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
                     contentPadding = PaddingValues(0.dp)
                 ) {}
             }
+            Spacer(modifier = Modifier.size(width = 92.dp, height = 1.dp))
         }
     }
 }

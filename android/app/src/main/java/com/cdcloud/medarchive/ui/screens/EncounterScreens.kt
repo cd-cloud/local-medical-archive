@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -50,10 +51,21 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
     val expenses by vm.expenses.collectAsStateWithLifecycle()
     val indicators by vm.indicators.collectAsStateWithLifecycle()
     var showAddObs by remember { mutableStateOf(false) }
+    var showEditEnc by remember { mutableStateOf(false) }
+    var showDeleteEnc by remember { mutableStateOf(false) }
+    var editingObs by remember { mutableStateOf<ObservationEntity?>(null) }
+    var editingMed by remember { mutableStateOf<MedicationEntity?>(null) }
+    var editingExp by remember { mutableStateOf<ExpenseEntity?>(null) }
 
     val enc = encounters.firstOrNull { it.id == encounterId }
     if (enc == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("该看病记录已删除") }
+        Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Spacer(Modifier.weight(1f))
+            Text("这条看病分组已不存在", style = MaterialTheme.typography.titleSmall)
+            Text("原单据一般已退回待整理，可在「待整理」或「最近保存」中找回。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = onBack) { Text("返回") }
+            Spacer(Modifier.weight(1f))
+        }
         return
     }
     val encDocs = docs.filter { it.encounterId == enc.id }
@@ -66,19 +78,25 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
         TopAppBar(
             title = { Text(listOfNotNull(encounterKindLabel(enc.encounterType), enc.department?.takeIf { it.isNotBlank() }).distinct().joinToString(" · ")) },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
-            actions = { TextButton(onClick = { showAddObs = true }) { Text("记指标") } }
+            actions = {
+                TextButton(onClick = { showAddObs = true }) { Text("记指标") }
+                TextButton(onClick = { showEditEnc = true }) { Text("编辑") }
+            }
         )
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(listOfNotNull(enc.encounterDate?.let { ArchiveRepository.formatDate(it) }, enc.hospital).joinToString(" · "),
+                        Text(listOfNotNull(enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期", enc.hospital).joinToString(" · "),
                             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (!enc.diagnosisText.isNullOrBlank()) {
                             Text(enc.diagnosisText.replace(";", " · ").replace("；", " · "), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                         if (!enc.summaryText.isNullOrBlank()) {
                             Text(enc.summaryText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { showDeleteEnc = true }, contentPadding = PaddingValues(0.dp)) {
+                            Text("删除这次看病分组", color = Brand.abnormal, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -90,9 +108,10 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
                     val flag = ObservationAbnormality.flag(obs.valueNumeric, obs.valueText, obs.referenceLow, obs.referenceHigh)
                     val v = obs.valueText ?: obs.valueNumeric?.toString().orEmpty()
                     Card(onClick = { ind?.let { onOpenIndicator(it.id) } }, modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(ind?.canonicalName ?: "指标", color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(ind?.canonicalName ?: "指标", color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                             Text("$v ${obs.unit.orEmpty()}${flag?.let { " $it" } ?: ""}", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
+                            TextButton(onClick = { editingObs = obs }) { Text("修改", style = MaterialTheme.typography.bodySmall) }
                         }
                     }
                 }
@@ -100,10 +119,11 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
             if (encMeds.isNotEmpty()) {
                 item { Text("用药(${encMeds.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
                 items(encMeds, key = { it.id }) { med ->
-                    Card(Modifier.fillMaxWidth()) {
+                    Card(onClick = { editingMed = med }, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
                             Text(med.drugName, fontWeight = FontWeight.SemiBold)
                             Text(listOfNotNull(med.dosage, med.frequency, med.durationText).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("点击修改或删除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -111,10 +131,12 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
             if (encExps.isNotEmpty()) {
                 item { Text("费用(${encExps.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
                 items(encExps, key = { it.id }) { exp ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("总额 ${MoneyParser.formatYuan(exp.totalAmountCents)}", fontWeight = FontWeight.SemiBold)
-                            Text("自付 ${MoneyParser.formatYuan(exp.selfPayAmountCents)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Card(onClick = { editingExp = exp }, modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column {
+                                Text("总额 ${MoneyParser.formatYuan(exp.totalAmountCents)}", fontWeight = FontWeight.SemiBold)
+                                Text("自付 ${MoneyParser.formatYuan(exp.selfPayAmountCents)} · 点击编辑报销", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -141,6 +163,34 @@ fun EncounterDetailScreen(vm: MainViewModel, encounterId: String?, onBack: () ->
         }
     }
     if (showAddObs) ManualObservationDialog(vm = vm, encounterId = enc.id, onDismiss = { showAddObs = false })
+    if (showEditEnc) {
+        ManualVisitDialog(
+            onDismiss = { showEditEnc = false },
+            onSave = { date, h, dep, diag, sum, type ->
+                vm.updateEncounter(enc.id, date, h, dep, type, diag, sum)
+                showEditEnc = false
+            },
+            initial = enc
+        )
+    }
+    if (showDeleteEnc) {
+        AlertDialog(
+            onDismissRequest = { showDeleteEnc = false },
+            title = { Text("删除这次看病分组？") },
+            text = { Text("只会移除这条看病分组：关联的 ${encDocs.size} 份原始单据会退回「待整理」，指标、用药和费用数据保留。不会删除病历照片。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteEnc = false
+                    vm.deleteEncounterKeepingData(enc.id)
+                    onBack()
+                }) { Text("删除分组", color = Brand.abnormal) }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteEnc = false }) { Text("取消") } }
+        )
+    }
+    editingObs?.let { obs -> ObservationEditDialog(vm, obs, indById[obs.indicatorId]?.canonicalName ?: "指标", onDismiss = { editingObs = null }) }
+    editingMed?.let { med -> MedicationEditDialog(vm, med, onDismiss = { editingMed = null }) }
+    editingExp?.let { exp -> ExpenseEditDialog(vm, exp, onDismiss = { editingExp = null }, onOpenDoc = onOpenDoc) }
 }
 
 @Composable
@@ -456,22 +506,28 @@ private suspend fun shareOriginal(context: android.content.Context, repo: Archiv
     }
 
 @Composable
-fun ManualVisitDialog(onDismiss: () -> Unit, onSave: (Long?, String, String, String, String, String) -> Unit) {
-    var hospital by remember { mutableStateOf("") }
-    var dept by remember { mutableStateOf("") }
-    var diagnosis by remember { mutableStateOf("") }
-    var summary by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("outpatient") }
+fun ManualVisitDialog(
+    onDismiss: () -> Unit,
+    onSave: (Long?, String, String, String, String, String) -> Unit,
+    initial: EncounterEntity? = null
+) {
+    var hospital by remember { mutableStateOf(initial?.hospital.orEmpty()) }
+    var dept by remember { mutableStateOf(initial?.department.orEmpty()) }
+    var diagnosis by remember { mutableStateOf(initial?.diagnosisText.orEmpty()) }
+    var summary by remember { mutableStateOf(initial?.summaryText.orEmpty()) }
+    var type by remember { mutableStateOf(initial?.encounterType ?: "outpatient") }
+    var dateMillis by remember { mutableStateOf<Long?>(initial?.encounterDate ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("记一次看病") },
+        title = { Text(if (initial != null) "编辑看病记录" else "记一次看病") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("outpatient" to "门诊", "emergency" to "急诊", "inpatient" to "住院", "checkup" to "体检").forEach { (raw, label) ->
-                        FilterChip(selected = type == raw, onClick = { type = raw }, label = { Text(label) })
+                        FilterChip(selected = type == raw, onClick = { type = raw }, label = { Text(label, style = MaterialTheme.typography.labelSmall) })
                     }
                 }
+                CalendarDateField("看病日期", dateMillis, { dateMillis = it })
                 OutlinedTextField(value = hospital, onValueChange = { hospital = it }, label = { Text("医院（可选）") }, singleLine = true)
                 OutlinedTextField(value = dept, onValueChange = { dept = it }, label = { Text("科室（可选）") }, singleLine = true)
                 OutlinedTextField(value = diagnosis, onValueChange = { diagnosis = it }, label = { Text("诊断（可选）") })
@@ -479,7 +535,9 @@ fun ManualVisitDialog(onDismiss: () -> Unit, onSave: (Long?, String, String, Str
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis(), hospital, dept, diagnosis, summary, type) }) { Text("保存") }
+            TextButton(onClick = {
+                onSave(dateMillis ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis(), hospital, dept, diagnosis, summary, type)
+            }) { Text(if (initial != null) "保存修改" else "保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
@@ -488,11 +546,16 @@ fun ManualVisitDialog(onDismiss: () -> Unit, onSave: (Long?, String, String, Str
 @Composable
 fun ManualObservationDialog(vm: MainViewModel, encounterId: String?, preselectedIndicator: IndicatorEntity? = null, onDismiss: () -> Unit) {
     val indicators by vm.indicators.collectAsStateWithLifecycle()
+    val encounters by vm.encounters.collectAsStateWithLifecycle()
+    val member by vm.currentMember.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf(preselectedIndicator?.canonicalName ?: "") }
     var value by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf(preselectedIndicator?.commonUnits?.firstOrNull() ?: "") }
     var low by remember { mutableStateOf("") }
     var high by remember { mutableStateOf("") }
+    var dateMillis by remember { mutableStateOf<Long?>(com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis()) }
+    var selectedEncounterId by remember { mutableStateOf(encounterId) }
+    val memberEncounters = remember(encounters, member?.id) { encounters.filter { it.memberId == member?.id } }
     val suggestions = remember(query, indicators) {
         if (query.isBlank()) indicators.take(8)
         else indicators.filter { it.canonicalName.contains(query, true) || it.aliases.any { a -> a.contains(query, true) } }.take(6)
@@ -501,7 +564,7 @@ fun ManualObservationDialog(vm: MainViewModel, encounterId: String?, preselected
         onDismissRequest = onDismiss,
         title = { Text("录入指标") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("指标名称（可搜索或新建）") }, singleLine = true)
                 if (preselectedIndicator == null && query.isNotBlank()) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -516,12 +579,26 @@ fun ManualObservationDialog(vm: MainViewModel, encounterId: String?, preselected
                     OutlinedTextField(value = low, onValueChange = { low = it }, label = { Text("参考下限") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     OutlinedTextField(value = high, onValueChange = { high = it }, label = { Text("参考上限") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                 }
+                CalendarDateField("检测日期", dateMillis, { dateMillis = it })
+                if (preselectedIndicator == null) {
+                    SimpleDropdownRow(
+                        label = "关联看病（可选）",
+                        selectedText = selectedEncounterId?.let { id -> memberEncounters.firstOrNull { it.id == id }?.let { "${it.encounterDate?.let { d -> ArchiveRepository.formatDate(d) } ?: "未定"} · ${it.hospital ?: "看病"}" } } ?: "不关联就诊",
+                        options = listOf(null to "不关联就诊") + memberEncounters.map { enc ->
+                            (enc.id as String?) to "${enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定"} · ${enc.hospital ?: "看病"}"
+                        },
+                        onSelect = { selectedEncounterId = it }
+                    )
+                }
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 if (query.isNotBlank() && value.isNotBlank()) {
-                    vm.addManualObservation(query.trim(), value, unit, low, high, System.currentTimeMillis(), encounterId)
+                    val utcDay = dateMillis ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis()
+                    val localStart = com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(utcDay)
+                        .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                    vm.addManualObservation(query.trim(), value, unit, low, high, localStart, selectedEncounterId)
                     onDismiss()
                 }
             }) { Text("保存") }

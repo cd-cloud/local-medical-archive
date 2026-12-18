@@ -50,6 +50,7 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
     var showManualMenu by remember { mutableStateOf(false) }
     // 多份文件或识别未完成的单据默认留在待整理，绝不默认并成同一次看病或建空看病；单份识别完成时默认新建看病
     var archiveTarget by remember(doc?.id) { mutableStateOf(if (docIds.size > 1 || doc?.isReady != true) "inbox" else "new") }
+    var newVisitType by remember(doc?.id) { mutableStateOf("outpatient") }
     var showViewer by remember(doc?.id) { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -186,6 +187,19 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                     }
                                 }
                             }
+                            if (archiveTarget == "new") {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("类型", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    listOf("outpatient" to "门诊", "emergency" to "急诊", "inpatient" to "住院", "checkup" to "体检").forEach { (raw, label) ->
+                                        FilterChip(
+                                            selected = newVisitType == raw,
+                                            onClick = { newVisitType = raw },
+                                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                            modifier = Modifier.height(32.dp)
+                                        )
+                                    }
+                                }
+                            }
                             confirmError?.let { err ->
                                 TextButton(onClick = { errorCandidateId?.let { editingId = it } }, contentPadding = PaddingValues(0.dp)) {
                                     Text(err, color = Brand.abnormal, style = MaterialTheme.typography.bodySmall)
@@ -218,7 +232,8 @@ fun ReviewDialog(vm: MainViewModel, docIds: List<String>, onClose: () -> Unit) {
                                                                 listOf(d.id), mid,
                                                                 dateCand?.dateString?.let { ArchiveRepository.parseIsoMillis(it) },
                                                                 hospCand?.hospital, diag,
-                                                                existingEncounterId = null
+                                                                existingEncounterId = null,
+                                                                encounterType = newVisitType
                                                             )
                                                             vm.toast("已确认并记为一次看病")
                                                         }

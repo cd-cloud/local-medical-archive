@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -112,9 +114,20 @@ private fun RootHost(
     val toast by vm.toastMessage.collectAsStateWithLifecycle()
     val reviewIds by vm.reviewDocIds.collectAsStateWithLifecycle()
 
-    var tab by remember { mutableStateOf(0) } // 0 病历, 1 我的
-    var recordsSub by remember { mutableStateOf(0) } // 0 按次就诊, 1 指标趋势
-    var backStack by remember { mutableStateOf<List<NavEntry>>(emptyList()) }
+    var tab by rememberSaveable { mutableStateOf(0) } // 0 病历, 1 我的
+    var recordsSub by rememberSaveable { mutableStateOf(0) } // 0 按次就诊, 1 指标趋势
+    val navStackSaver = remember {
+        Saver<List<NavEntry>, ArrayList<String>>(
+            save = { list -> ArrayList(list.map { "${it.page.name}|${it.id.orEmpty()}" }) },
+            restore = { strings: ArrayList<String> ->
+                strings.map { s ->
+                    val idx = s.indexOf('|')
+                    NavEntry(SubPage.valueOf(s.substring(0, idx)), s.substring(idx + 1).ifEmpty { null })
+                }
+            }
+        )
+    }
+    var backStack by rememberSaveable(stateSaver = navStackSaver) { mutableStateOf<List<NavEntry>>(emptyList()) }
     val currentEntry = backStack.lastOrNull()
     var showCapture by remember { mutableStateOf(false) }
     var showManualVisit by remember { mutableStateOf(false) }
@@ -309,45 +322,26 @@ private fun RootHost(
                         onBack = { navigateBack() }
                     )
                     SubPage.CHECKUP -> CheckupComparisonScreen(vm = vm, onBack = { navigateBack() })
-                    SubPage.EXPENSES -> ExpensesScreen(vm = vm, onBack = { navigateBack() })
+                    SubPage.EXPENSES -> ExpensesScreen(vm = vm, onBack = { navigateBack() }, onOpenDoc = { navigate(SubPage.VIEWER, it) })
                     SubPage.CONDITIONS -> ConditionsScreen(vm = vm, onBack = { navigateBack() }, onOpenEncounter = { navigate(SubPage.ENCOUNTER, it) })
                     SubPage.SETTINGS -> SettingsScreen(vm = vm, activity = activity, onBack = { navigateBack() })
                     null -> if (tab == 0) {
-                        if (recordsSub == 0) {
-                            HomeTimelineScreen(
-                                vm = vm,
-                                recordsSub = recordsSub,
-                                onRecordsSubChange = { recordsSub = it },
-                                onOpenInbox = { navigate(SubPage.INBOX) },
-                                onOpenAllFiles = { navigate(SubPage.ALL_FILES) },
-                                onOpenDoc = { navigate(SubPage.VIEWER, it) },
-                                onOpenEncounter = { navigate(SubPage.ENCOUNTER, it) },
-                                onOpenSearch = { navigate(SubPage.SEARCH) },
-                                onReview = { vm.enqueueReview(listOf(it)) },
-                                pendingShareBatchCount = pendingBatches.size,
-                                onOpenPendingShares = { showBatchList = true },
-                                onAdd = { showCapture = true }
-                            )
-                        } else {
-                            Column(Modifier.fillMaxSize()) {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    MemberSwitcherMenu(vm = vm, current = currentMember)
-                                    Spacer(Modifier.weight(1f))
-                                    IconButton(onClick = { navigate(SubPage.SEARCH) }) {
-                                        Icon(Icons.Default.Search, contentDescription = "搜索")
-                                    }
-                                }
-                                TabRow(selectedTabIndex = recordsSub) {
-                                    Tab(selected = false, onClick = { recordsSub = 0 }, text = { Text("按次就诊") })
-                                    Tab(selected = true, onClick = { recordsSub = 1 }, text = { Text("指标趋势") })
-                                }
-                                IndicatorsOverviewScreen(
-                                    vm = vm,
-                                    onOpenIndicator = { navigate(SubPage.INDICATOR_DETAIL, it) },
-                                    onManualAdd = { showManualObs = true }
-                                )
-                            }
-                        }
+                        HomeTimelineScreen(
+                            vm = vm,
+                            recordsSub = recordsSub,
+                            onRecordsSubChange = { recordsSub = it },
+                            onOpenInbox = { navigate(SubPage.INBOX) },
+                            onOpenAllFiles = { navigate(SubPage.ALL_FILES) },
+                            onOpenDoc = { navigate(SubPage.VIEWER, it) },
+                            onOpenEncounter = { navigate(SubPage.ENCOUNTER, it) },
+                            onOpenSearch = { navigate(SubPage.SEARCH) },
+                            onOpenIndicator = { navigate(SubPage.INDICATOR_DETAIL, it) },
+                            onManualAddObs = { showManualObs = true },
+                            onReview = { vm.enqueueReview(listOf(it)) },
+                            pendingShareBatchCount = pendingBatches.size,
+                            onOpenPendingShares = { showBatchList = true },
+                            onAdd = { showCapture = true }
+                        )
                     } else {
                         MoreScreen(
                             vm = vm,
@@ -356,6 +350,21 @@ private fun RootHost(
                             onOpenConditions = { navigate(SubPage.CONDITIONS) },
                             onOpenSettings = { navigate(SubPage.SETTINGS) }
                         )
+                    }
+                }
+            }
+
+            // 导入/备份等慢操作进行中的可见反馈，避免大文件处理时用户以为“点了没反应”
+            val busyMessage by vm.busyMessage.collectAsStateWithLifecycle()
+            busyMessage?.let { busyText ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(12.dp)
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Text(busyText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

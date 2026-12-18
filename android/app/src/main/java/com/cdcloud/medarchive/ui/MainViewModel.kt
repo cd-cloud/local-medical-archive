@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cdcloud.medarchive.MedArchiveApp
 import com.cdcloud.medarchive.data.*
+import com.cdcloud.medarchive.core.parser.MoneyParser
 import com.cdcloud.medarchive.ocr.DocumentPipeline
 import com.cdcloud.medarchive.security.AppLockManager
 import kotlinx.coroutines.Dispatchers
@@ -217,16 +218,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         lockManager.selectedMemberId = id
     }
 
-    fun createMember(name: String, exitDemo: Boolean = false, migrateDemoDocs: Boolean = true) {
+    fun createMember(name: String, birthYear: Int? = null, exitDemo: Boolean = false, migrateDemoDocs: Boolean = true) {
         if (name.isBlank()) return
         viewModelScope.launch {
             if (exitDemo) {
                 val (m, migrated) = repo.clearDemoAndCreateOwn(name, migrateDemoDocs)
+                if (birthYear != null) repo.updateMember(m.id, m.displayName, birthYear, m.notes)
                 selectMember(m.id)
                 val suffix = if (migrated > 0) "，演示中导入的 $migrated 份单据已保留到待整理" else ""
                 toast("已建立「${m.displayName}」的档案$suffix")
             } else {
-                val m = repo.createMember(name)
+                val m = repo.createMember(name, birthYear)
                 selectMember(m.id)
                 toast("已建立「${m.displayName}」的档案")
             }
@@ -260,17 +262,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissReview() { reviewDocIds.value = emptyList() }
 
+    val busyMessage = MutableStateFlow<String?>(null)
+
     fun unlockPdf(docId: String, password: String) {
+        if (busyMessage.value != null) { toast("正在处理其他任务，请稍候"); return }
         viewModelScope.launch {
             val doc = documents.value.firstOrNull { it.id == docId } ?: return@launch
-            runCancellableCatching {
-                val bytes = withContext(Dispatchers.IO) { repo.originalFile(doc).readBytes() }
-                val (plain, result) = DocumentPipeline.unlockPdfBytes(bytes, password, getApplication())
-                repo.replaceOriginalBytes(docId, plain)
-                repo.saveRecognition(docId, result.first, result.second, null)
-                toast("PDF 已解锁并完成识别")
-            }.onFailure {
-                toast("密码不正确或无法解锁该 PDF")
+            busyMessage.value = "正在解锁并识别 PDF…"
+            try {
+                runCancellableCatching {
+                    val bytes = withContext(Dispatchers.IO) { repo.originalFile(doc).readBytes() }
+                    val (plain, result) = DocumentPipeline.unlockPdfBytes(bytes, password, getApplication())
+                    repo.replaceOriginalBytes(docId, plain)
+                    repo.saveRecognition(docId, result.first, result.second, null)
+                    toast("PDF 已解锁并完成识别")
+                }.onFailure { toast("密码不正确或无法解锁该 PDF") }
+            } finally {
+                busyMessage.value = null
             }
         }
     }
@@ -287,21 +295,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val member = currentMember.value ?: return
         if (uris.isEmpty()) return
         viewModelScope.launch {
-            val failedNames = ArrayList<String>()
-            val prepared = withContext(Dispatchers.IO) {
-                val raw = uris.mapIndexedNotNull { idx, uri ->
-                    val displayName = DocumentPipeline.queryDisplayName(getApplication(), uri) ?: "第 ${idx + 1} 份文件"
-                    val pf = runCatching {
-                        DocumentPipeline.readUriDownsampled(getApplication(), uri, getApplication<Application>().contentResolver.getType(uri))
-                    }.getOrNull()
-                    if (pf == null) failedNames.add("$displayName（无法读取或格式不支持）")
-                    pf
+            busyMessage.value = "正在读取并保存 ${uris.size} 份单据…"
+            try {
+                val failedNames = ArrayList<String>()
+                val prepared = withContext(Dispatchers.IO) {
+                    val raw = uris.mapIndexedNotNull { idx, uri ->
+                        val displayName = DocumentPipeline.queryDisplayName(getApplication(), uri) ?: "第 ${idx + 1} 份文件"
+                        val pf = runCatching {
+                            DocumentPipeline.readUriDownsampled(getApplication(), uri, getApplication<Application>().contentResolver.getType(uri))
+                        }.getOrNull()
+                        if (pf == null) failedNames.add("$displayName（无法读取或格式不支持）")
+                        pf
+                    }
+                    DocumentPipeline.stitchConsecutiveImages(raw)
                 }
-                DocumentPipeline.stitchConsecutiveImages(raw)
+                val stitchedSources = prepared.filter { it.mergedCount > 0 }.sumOf { it.mergedCount }
+                val stitchedOutputs = prepared.count { it.mergedCount > 0 }
+                publishIngest(prepared, member, failedNames, stitchedSources, stitchedOutputs)
+            } finally {
+                busyMessage.value = null
             }
-            val stitchedSources = prepared.filter { it.mergedCount > 0 }.sumOf { it.mergedCount }
-            val stitchedOutputs = prepared.count { it.mergedCount > 0 }
-            publishIngest(prepared, member, failedNames, stitchedSources, stitchedOutputs)
         }
     }
 
@@ -309,19 +322,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val member = currentMember.value ?: return
         if (paths.isEmpty()) return
         viewModelScope.launch {
-            val failedNames = ArrayList<String>()
-            val prepared = withContext(Dispatchers.IO) {
-                paths.mapIndexedNotNull { idx, path ->
-                    val file = File(path)
-                    val pf = runCatching {
-                        val bmp = DocumentPipeline.decodeDownsampled(file.readBytes(), 2800) ?: return@runCatching null
-                        DocumentPipeline.PreparedFile(DocumentPipeline.toJpeg(bmp, 86), "扫描单据-${idx + 1}.jpg", "image/jpeg")
-                    }.getOrNull()
-                    if (pf == null) failedNames.add("第 ${idx + 1} 张扫描件（读取失败）")
-                    pf
+            busyMessage.value = "正在保存 ${paths.size} 张扫描件…"
+            try {
+                val failedNames = ArrayList<String>()
+                val prepared = withContext(Dispatchers.IO) {
+                    paths.mapIndexedNotNull { idx, path ->
+                        val file = File(path)
+                        val pf = runCatching {
+                            val bmp = DocumentPipeline.decodeDownsampled(file.readBytes(), 2800) ?: return@runCatching null
+                            DocumentPipeline.PreparedFile(DocumentPipeline.toJpeg(bmp, 86), "扫描单据-${idx + 1}.jpg", "image/jpeg")
+                        }.getOrNull()
+                        if (pf == null) failedNames.add("第 ${idx + 1} 张扫描件（读取失败）")
+                        pf
+                    }
                 }
+                publishIngest(prepared, member, failedNames)
+            } finally {
+                busyMessage.value = null
             }
-            publishIngest(prepared, member, failedNames)
         }
     }
 
@@ -364,43 +382,114 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun exportBackup(password: String, target: Uri) {
+    private fun runMemberAction(errorPrefix: String, action: suspend () -> Unit) {
         viewModelScope.launch {
-            runCancellableCatching {
-                val bytes = repo.exportBackup(password)
-                val written = withContext(Dispatchers.IO) {
-                    val stream = getApplication<Application>().contentResolver.openOutputStream(target, "wt")
-                        ?: return@withContext false
-                    runCatching {
-                        stream.use {
-                            it.write(bytes)
-                            it.flush()
-                        }
-                    }.isSuccess
-                }
-                if (!written) error("无法写入目标位置，请检查存储空间或重新选择保存位置")
-                toast(if (password.isNotEmpty()) "加密备份已导出，请妥善保管" else "明文备份已导出（未设置密码）")
-            }.onFailure { toast("导出失败：${it.message}") }
+            runCancellableCatching { action() }.onFailure { e ->
+                toast(if (e.message.isNullOrBlank()) errorPrefix else e.message ?: errorPrefix)
+            }
+        }
+    }
+
+    fun updateMember(member: MemberEntity, name: String, birthYearText: String, notes: String) = runMemberAction("保存成员信息失败") {
+        val year = birthYearText.trim().toIntOrNull() ?: if (birthYearText.isBlank()) null else throw IllegalArgumentException("出生年份请填 4 位数字")
+        repo.updateMember(member.id, name, year, notes)
+        toast("已更新成员「${name.trim()}」")
+    }
+
+    fun updateEncounter(id: String, dateMillis: Long?, hospital: String, department: String, type: String, diagnosis: String, summary: String) =
+        runMemberAction("修改看病记录失败") {
+            repo.updateEncounter(id, dateMillis, hospital, department, type, diagnosis, summary)
+            toast("已更新看病记录")
+        }
+
+    fun deleteEncounterKeepingData(id: String) = runMemberAction("删除失败") {
+        repo.deleteEncounterKeepingData(id)
+        toast("已删除该看病分组，原单据退回待整理")
+    }
+
+    fun updateObservation(id: String, value: String, unit: String, low: String, high: String, observedAtMillis: Long, encounterId: String?) =
+        runMemberAction("修改指标失败") {
+            repo.updateObservation(id, value, unit, low, high, observedAtMillis, encounterId)
+            toast("已修改指标")
+        }
+
+    fun deleteObservation(id: String) = runMemberAction("删除指标失败") {
+        repo.deleteObservation(id)
+        toast("已删除这条指标记录")
+    }
+
+    fun updateExpense(id: String, totalYuan: String, selfPayYuan: String, insuranceYuan: String, reimbursedYuan: String, status: String, dateMillis: Long?) =
+        runMemberAction("修改费用失败") {
+            val total = MoneyParser.toCents(totalYuan) ?: throw IllegalArgumentException("请填写有效总金额")
+            repo.updateExpense(id, total, MoneyParser.toCents(selfPayYuan), MoneyParser.toCents(insuranceYuan), MoneyParser.toCents(reimbursedYuan), status, dateMillis)
+            toast("已更新费用与报销信息")
+        }
+
+    fun deleteExpense(id: String) = runMemberAction("删除费用失败") {
+        repo.deleteExpense(id)
+        toast("已删除这条费用记录")
+    }
+
+    fun updateMedication(id: String, name: String, dosage: String, frequency: String, duration: String, startMillis: Long?) =
+        runMemberAction("修改用药失败") {
+            repo.updateMedication(id, name, dosage, frequency, duration, startMillis)
+            toast("已修改用药记录")
+        }
+
+    fun deleteMedication(id: String) = runMemberAction("删除用药失败") {
+        repo.deleteMedication(id)
+        toast("已删除这条用药记录")
+    }
+
+    fun exportBackup(password: String, target: Uri) {
+        if (busyMessage.value != null) { toast("正在处理其他任务，请稍候"); return }
+        viewModelScope.launch {
+            busyMessage.value = "正在生成备份包，请稍候…"
+            try {
+                runCancellableCatching {
+                    val bytes = repo.exportBackup(password)
+                    val written = withContext(Dispatchers.IO) {
+                        val stream = getApplication<Application>().contentResolver.openOutputStream(target, "wt")
+                            ?: return@withContext false
+                        runCatching {
+                            stream.use {
+                                it.write(bytes)
+                                it.flush()
+                            }
+                        }.isSuccess
+                    }
+                    if (!written) error("无法写入目标位置，请检查存储空间或重新选择保存位置")
+                    toast(if (password.isNotEmpty()) "加密备份已导出，请妥善保管" else "明文备份已导出（未设置密码）")
+                }.onFailure { toast("导出失败：${it.message}") }
+            } finally {
+                busyMessage.value = null
+            }
         }
     }
 
     fun importBackup(source: Uri, password: String) {
+        if (busyMessage.value != null) { toast("正在处理其他任务，请稍候"); return }
         viewModelScope.launch {
-            runCancellableCatching {
-                val bytes = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(source)?.use { it.readBytes() }
-                } ?: error("无法读取备份文件")
-                val summary = repo.importBackup(bytes, password)
-                val msg = buildString {
-                    append("备份恢复完成，新增 ${summary.importedDocs} 份单据")
-                    if (summary.warnings.isNotEmpty()) {
-                        append("。注意：")
-                        append(summary.warnings.take(2).joinToString("；"))
-                        if (summary.warnings.size > 2) append(" 等 ${summary.warnings.size} 处版本差异")
+            busyMessage.value = "正在恢复备份，请勿退出…"
+            try {
+                runCancellableCatching {
+                    val bytes = withContext(Dispatchers.IO) {
+                        getApplication<Application>().contentResolver.openInputStream(source)?.use { it.readBytes() }
+                    } ?: error("无法读取备份文件")
+                    val summary = repo.importBackup(bytes, password)
+                    val msg = buildString {
+                        append("备份恢复完成，新增 ${summary.importedDocs} 份单据")
+                        if (summary.warnings.isNotEmpty()) {
+                            append("。注意：")
+                            append(summary.warnings.take(2).joinToString("；"))
+                            if (summary.warnings.size > 2) append(" 等 ${summary.warnings.size} 处版本差异")
+                        }
                     }
-                }
-                toast(msg)
-            }.onFailure { toast(it.message ?: "备份恢复失败") }
+                    toast(msg)
+                }.onFailure { toast(it.message ?: "备份恢复失败") }
+            } finally {
+                busyMessage.value = null
+            }
         }
     }
 

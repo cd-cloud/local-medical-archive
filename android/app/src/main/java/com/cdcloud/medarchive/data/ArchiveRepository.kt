@@ -470,6 +470,128 @@ class ArchiveRepository(private val context: Context) {
         db.documentDao().delete(doc)
     }
 
+    suspend fun countMemberData(memberId: String): Triple<Int, Int, Int> = withContext(Dispatchers.IO) {
+        val docs = db.documentDao().forMember(memberId).size
+        val encs = db.encounterDao().forMember(memberId).size
+        val obs = db.observationDao().forMember(memberId).size
+        Triple(docs, encs, obs)
+    }
+
+    suspend fun updateMember(id: String, displayName: String, birthYear: Int?, notes: String?) = withContext(Dispatchers.IO) {
+        val existing = db.memberDao().byId(id) ?: throw IllegalArgumentException("成员不存在")
+        val name = displayName.trim()
+        require(name.isNotEmpty()) { "称呼不能为空" }
+        require(birthYear == null || birthYear in 1900..2100) { "出生年份需在 1900–2100 之间" }
+        db.memberDao().upsert(existing.copy(displayName = name, birthYear = birthYear, notes = notes?.trim()?.ifEmpty { null }))
+    }
+
+    suspend fun updateEncounter(
+        id: String, dateMillis: Long?, hospital: String, department: String,
+        encounterType: String, diagnosis: String, summary: String
+    ) = withContext(Dispatchers.IO) {
+        val existing = db.encounterDao().byId(id) ?: throw IllegalArgumentException("看病记录不存在")
+        require(encounterType in listOf("outpatient", "emergency", "inpatient", "checkup")) { "无效的就诊类型" }
+        db.encounterDao().upsert(
+            existing.copy(
+                encounterDate = dateMillis,
+                hospital = hospital.trim().ifEmpty { null },
+                department = department.trim().ifEmpty { null },
+                encounterType = encounterType,
+                diagnosisText = diagnosis.trim().ifEmpty { null },
+                summaryText = summary.trim().ifEmpty { null }
+            )
+        )
+    }
+
+    /**
+     * 删除一次看病记录：默认保留用户原件与临床数据——原单据退回待整理，关联指标/用药/费用解除就诊关联，
+     * 绝不因删错一个分组而连带删掉病历照片；疾病标签同步移除该就诊引用。
+     */
+    suspend fun deleteEncounterKeepingData(id: String) = withContext(Dispatchers.IO) {
+        val existing = db.encounterDao().byId(id) ?: return@withContext
+        db.withTransaction {
+            for (doc in db.documentDao().all().filter { it.encounterId == id }) {
+                db.documentDao().update(doc.copy(encounterId = null))
+            }
+            for (obs in db.observationDao().all().filter { it.encounterId == id }) {
+                db.observationDao().upsert(obs.copy(encounterId = null))
+            }
+            for (med in db.medicationDao().all().filter { it.encounterId == id }) {
+                db.medicationDao().upsert(med.copy(encounterId = null))
+            }
+            for (exp in db.expenseDao().all().filter { it.encounterId == id }) {
+                db.expenseDao().upsert(exp.copy(encounterId = null))
+            }
+            for (c in db.conditionDao().all().filter { id in it.encounterIds }) {
+                db.conditionDao().upsert(c.copy(encounterIds = c.encounterIds - id))
+            }
+            db.encounterDao().delete(existing)
+        }
+    }
+
+    suspend fun updateObservation(
+        id: String, value: String, unit: String, low: String, high: String,
+        observedAtMillis: Long, encounterId: String?
+    ) = withContext(Dispatchers.IO) {
+        val existing = db.observationDao().byId(id) ?: throw IllegalArgumentException("指标记录不存在")
+        val parsed = ObservationValueParser.validated(value, low, high)
+        if (encounterId != null) {
+            val enc = db.encounterDao().byId(encounterId)
+            require(enc != null && enc.memberId == existing.memberId) { "就诊记录不存在或不属于当前成员" }
+        }
+        db.observationDao().upsert(
+            existing.copy(
+                valueNumeric = parsed.numeric, valueText = parsed.text,
+                unit = unit.trim().ifEmpty { null }, referenceLow = parsed.low, referenceHigh = parsed.high,
+                observedAt = observedAtMillis, encounterId = encounterId
+            )
+        )
+    }
+
+    suspend fun deleteObservation(id: String) = withContext(Dispatchers.IO) {
+        db.observationDao().byId(id)?.let { db.observationDao().delete(it) }
+    }
+
+    suspend fun updateExpense(
+        id: String, totalCents: Long?, selfPayCents: Long?, insuranceCents: Long?,
+        reimbursedCents: Long?, reimbursementStatus: String, expenseDateMillis: Long?
+    ) = withContext(Dispatchers.IO) {
+        val existing = db.expenseDao().byId(id) ?: throw IllegalArgumentException("费用记录不存在")
+        for (amt in listOfNotNull(totalCents, selfPayCents, insuranceCents, reimbursedCents)) {
+            require(amt >= 0 && amt <= 100_000_000_000L) { "金额超出有效范围" }
+        }
+        require(reimbursementStatus in listOf("not_required", "pending", "partial", "reimbursed")) { "无效的报销状态" }
+        db.expenseDao().upsert(
+            existing.copy(
+                totalAmountCents = totalCents, selfPayAmountCents = selfPayCents,
+                insurancePaidAmountCents = insuranceCents, reimbursedAmountCents = reimbursedCents,
+                reimbursementStatus = reimbursementStatus, expenseDate = expenseDateMillis
+            )
+        )
+    }
+
+    suspend fun deleteExpense(id: String) = withContext(Dispatchers.IO) {
+        db.expenseDao().byId(id)?.let { db.expenseDao().delete(it) }
+    }
+
+    suspend fun updateMedication(
+        id: String, drugName: String, dosage: String, frequency: String, durationText: String, startDateMillis: Long?
+    ) = withContext(Dispatchers.IO) {
+        val existing = db.medicationDao().byId(id) ?: throw IllegalArgumentException("用药记录不存在")
+        require(drugName.trim().isNotEmpty()) { "药品名称不能为空" }
+        db.medicationDao().upsert(
+            existing.copy(
+                drugName = drugName.trim(), dosage = dosage.trim().ifEmpty { null },
+                frequency = frequency.trim().ifEmpty { null }, durationText = durationText.trim().ifEmpty { null },
+                startDate = startDateMillis
+            )
+        )
+    }
+
+    suspend fun deleteMedication(id: String) = withContext(Dispatchers.IO) {
+        db.medicationDao().byId(id)?.let { db.medicationDao().delete(it) }
+    }
+
     /**
      * 与上一张合并：先校验两份单据归属与全部输入文件可读性，使用 PDFBox 原生合并（保留电子 PDF 文字层），
      * 输出后重新打开核对总页数一致，提交事务成功后才清理旧文件；任一失败两份原单据与关联保持原样。
