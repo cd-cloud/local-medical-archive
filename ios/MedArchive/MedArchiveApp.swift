@@ -271,7 +271,52 @@ struct MedArchiveApp: App {
             appState.pendingSharedBatches = [
                 PendingImportBatch(memberID: mom.id, memberName: "妈妈", documentIDs: [d1.id, d2.id], outcome: ImportOutcomeSummary(savedDocumentIDs: [d1.id, d2.id]))
             ]
+        } else if args.contains("-UITestSeedPrefillAttach") {
+            seedPrefillAttach(
+                ctx: ctx, repo: repo, appState: appState, tinyImageData: tinyImageData,
+                dateISOs: ["2026-12-12", "2026-12-12"], hospitals: ["市第一医院", "市第一医院"], kindRaw: "lab_report"
+            )
+        } else if args.contains("-UITestSeedPrefillUnknown") {
+            seedPrefillAttach(
+                ctx: ctx, repo: repo, appState: appState, tinyImageData: tinyImageData,
+                dateISOs: ["2026-12-12", "2026-11-05"], hospitals: ["结果", "不详"], kindRaw: "invoice"
+            )
         }
+    }
+
+    @MainActor
+    private static func seedPrefillAttach(
+        ctx: ModelContext, repo: ArchiveRepository, appState: AppState,
+        tinyImageData: (String) -> Data,
+        dateISOs: [String], hospitals: [String], kindRaw: String
+    ) {
+        let mom = FamilyMember(displayName: "妈妈")
+        ctx.insert(mom)
+        var ids: [UUID] = []
+        for idx in 0..<2 {
+            let title = "预填测试单据\(idx + 1)"
+            guard let doc = try? repo.ingest(data: tinyImageData(title), originalFileName: "\(title).png", mimeType: "image/png", member: mom) else { continue }
+            doc.isReady = true
+            doc.documentDate = nil
+            doc.hospital = nil
+            doc.kindRaw = nil
+            doc.ocrText = "检验报告单\n日期与医院见候选"
+            doc.candidatesData = try? JSONEncoder().encode([
+                ParsedCandidate(kind: .date, provider: "rules", dateString: dateISOs[idx]),
+                ParsedCandidate(kind: .hospital, provider: "rules", hospital: hospitals[idx]),
+                ParsedCandidate(kind: .documentType, provider: "rules", documentType: kindRaw),
+            ])
+            doc.confirmedIndices = []
+            doc.rejectedIndices = []
+            ctx.insert(doc)
+            ids.append(doc.id)
+        }
+        try? ctx.save()
+        guard ids.count == 2 else { return }
+        appState.selectedMemberID = mom.id
+        appState.pendingSharedBatches = [
+            PendingImportBatch(memberID: mom.id, memberName: "妈妈", documentIDs: ids, outcome: ImportOutcomeSummary(savedDocumentIDs: ids))
+        ]
     }
 
     @MainActor

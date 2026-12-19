@@ -68,6 +68,11 @@ private struct AttachToEncounterFlowModifier: ViewModifier {
     }
 }
 
+private struct NewEncounterAttachSession: Identifiable {
+    let id = UUID()
+    let prefill: EncounterPrefill
+}
+
 private struct AttachEncounterFlowView: View {
     let request: AttachDocumentsRequest
     let onCancel: () -> Void
@@ -78,7 +83,7 @@ private struct AttachEncounterFlowView: View {
     @Query private var members: [FamilyMember]
     @Query private var memberDocs: [MedicalDocument]
 
-    @State private var showNewForm = false
+    @State private var newFormSession: NewEncounterAttachSession?
     @State private var errorMessage: String?
     @State private var createdReceipt: AttachmentReceipt?
     @State private var createdEncounter: Encounter?
@@ -101,16 +106,9 @@ private struct AttachEncounterFlowView: View {
 
     private var docIDs: [UUID] { request.documentIDs }
 
-    private var prefillDate: Date? {
+    private var currentPrefill: EncounterPrefill {
         let docs = memberDocs.filter { docIDs.contains($0.id) && !$0.isDeleted }
-        let summary = ArchiveRepository.summarizeBatchFromSnapshots(docs)
-        return summary.hasConflict ? nil : summary.date
-    }
-
-    private var prefillHospital: String? {
-        let docs = memberDocs.filter { docIDs.contains($0.id) && !$0.isDeleted }
-        let summary = ArchiveRepository.summarizeBatchFromSnapshots(docs)
-        return summary.hasConflict ? nil : summary.hospital
+        return EncounterPrefill.from(docs: docs)
     }
 
     var body: some View {
@@ -120,7 +118,7 @@ private struct AttachEncounterFlowView: View {
                     EncounterPickerSheet(
                         title: "添加到哪次就诊？",
                         encounters: memberEncounters,
-                        onNewEncounter: { showNewForm = true },
+                        onNewEncounter: { newFormSession = NewEncounterAttachSession(prefill: currentPrefill) },
                         onPick: { enc in
                             attachToExisting(enc.id)
                         },
@@ -138,14 +136,16 @@ private struct AttachEncounterFlowView: View {
                             .accessibilityIdentifier("attach_encounter_error")
                     }
                 }
-                .sheet(isPresented: $showNewForm) {
+                .sheet(item: $newFormSession) { session in
                     EncounterEditSheet(
                         member: member,
                         submitTitle: "新建并添加",
                         showsQuickExtras: false,
-                        defaultDate: prefillDate,
-                        defaultHospital: prefillHospital,
-                        onCancel: { showNewForm = false },
+                        defaultDate: session.prefill.date,
+                        defaultHospital: session.prefill.hospital,
+                        defaultKind: session.prefill.kind,
+                        defaultHasDate: session.prefill.hasConfidentDate,
+                        onCancel: { newFormSession = nil },
                         newEncounterTransaction: { enc in
                             let repo = ArchiveRepository(context: context)
                             createdReceipt = try repo.attachDocumentsInCurrentContext(
@@ -158,7 +158,7 @@ private struct AttachEncounterFlowView: View {
                             let savedReceipt = createdReceipt
                             createdEncounter = nil
                             createdReceipt = nil
-                            showNewForm = false
+                            newFormSession = nil
                             if let savedEnc, let savedReceipt {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                                     onFinished(savedEnc, savedReceipt)

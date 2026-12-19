@@ -54,7 +54,7 @@ final class MedArchiveUITests: XCTestCase {
         let manual = app.buttons["empty_manual_visit"]
         XCTAssertTrue(manual.exists)
         manual.tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 3))
         app.buttons["取消"].tap()
     }
 
@@ -77,7 +77,7 @@ final class MedArchiveUITests: XCTestCase {
         let manual = app.buttons["empty_manual_visit"]
         XCTAssertTrue(manual.waitForExistence(timeout: 3))
         manual.tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.switches["已知就诊日期"].exists, "新建就诊默认今天,不再要求用户切换日期开关")
 
         let hospitalField = app.textFields["医院"]
@@ -100,13 +100,13 @@ final class MedArchiveUITests: XCTestCase {
         diagSuggestion.tap()
 
         app.buttons["save_encounter_nav"].tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '北京大学第三医院'")).firstMatch.waitForExistence(timeout: 3))
 
         // 3. 再次新建就诊:空输入聚焦医院框应直接带出刚保存过的高频历史
         app.buttons["tab_add"].tap()
         app.buttons["add_manual_visit"].tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 3))
         app.textFields["医院"].tap()
         let historySuggestion = app.buttons["suggest_hospital_北京大学第三医院"]
         XCTAssertTrue(historySuggestion.waitForExistence(timeout: 3), "聚焦空医院框应展示最近保存的医院")
@@ -393,16 +393,18 @@ final class MedArchiveUITests: XCTestCase {
         archivedCard.tap()
         XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
 
-        app.buttons["补充资料"].tap()
+        XCTAssertTrue(app.buttons["就诊管理"].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == '就诊管理'")).count, 1, "右上角只保留一个统一管理菜单")
+        app.buttons["就诊管理"].tap()
+        XCTAssertTrue(app.buttons["encounter_menu_add_files"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["记一项指标"].waitForExistence(timeout: 2))
-        XCTAssertFalse(app.buttons["编辑就诊信息"].exists, "编辑/删除应从「+」补充菜单拆出到「···」")
+        XCTAssertTrue(app.buttons["编辑就诊信息"].exists)
         sleep(1)
         app.navigationBars.firstMatch.tap()
         _ = app.buttons["记一项指标"].waitForNonExistence(timeout: 3)
-        XCTAssertTrue(app.buttons["就诊管理"].waitForExistence(timeout: 3))
         sleep(1)
         app.buttons["就诊管理"].tap()
-        XCTAssertFalse(app.buttons["合并其他看病到本次"].exists, "低频合并操作应从「补充」菜单移入编辑页")
+        XCTAssertFalse(app.buttons["合并其他看病到本次"].exists, "低频合并操作在编辑页内管理")
         app.buttons["编辑就诊信息"].tap()
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
         let dateSwitch = app.switches["已知就诊日期"]
@@ -728,7 +730,7 @@ final class MedArchiveUITests: XCTestCase {
         let manualBtn = app.buttons["empty_manual_visit"]
         XCTAssertTrue(manualBtn.waitForExistence(timeout: 4))
         manualBtn.tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 3))
 
         // 1. 先填一个格式错误的费用并点保存：表单应报错且不得向数据库插入空白看病记录
         let feeField = app.textFields["encounter_quick_expense_total"]
@@ -742,7 +744,7 @@ final class MedArchiveUITests: XCTestCase {
                       "校验失败时应自动收起数字键盘，避免遮挡错误提示")
         XCTAssertTrue(feeError.isHittable, "金额错误提示应紧贴输入框下方且不被键盘遮挡")
         app.buttons["取消"].tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
 
         // 切换 Tab 再切回强制刷新查询，时间线上仍应为空态，无孤儿空白看病记录
         app.buttons["tab_more"].tap()
@@ -752,23 +754,23 @@ final class MedArchiveUITests: XCTestCase {
                       "校验失败并取消后不应残留空白看病记录")
         XCTAssertFalse(app.staticTexts["未知医院"].exists)
         manualBtn.tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 3))
 
         // 2. 顺手填写正确费用与一种用药，一次保存全部入库
         let feeField2 = app.textFields["encounter_quick_expense_total"]
         if !feeField2.exists { app.swipeUp() }
         XCTAssertTrue(feeField2.waitForExistence(timeout: 3))
         typeTextReliably("86.5", into: feeField2)
-        app.navigationBars["记一次看病"].tap()
+        app.navigationBars["添加就诊"].tap()
         let addMed = app.buttons["encounter_quick_add_med"]
         if !addMed.isHittable { app.swipeUp() }
         addMed.tap()
         let medName = app.textFields["encounter_quick_med_name_0"]
         XCTAssertTrue(medName.waitForExistence(timeout: 2))
         typeTextReliably("阿莫西林", into: medName)
-        app.navigationBars["记一次看病"].tap()
+        app.navigationBars["添加就诊"].tap()
         app.buttons["save_encounter_nav"].tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
 
         // 「我的」页显示 ¥86.50 年度费用；看病详情页显示刚记录的用药「阿莫西林」
         app.buttons["tab_more"].tap()

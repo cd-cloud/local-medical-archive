@@ -426,127 +426,13 @@ struct QuickAttachResultSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Text(payload.targetLabel)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.primary)
-                    if addedCount > 0 {
-                        Text("本次已添加 \(addedCount) 份文件到本次就诊")
-                            .font(.subheadline.weight(.semibold))
-                    } else if receipt == nil, payload.addedDocIDs.isEmpty {
-                        Text("本次没有新增文件归入该就诊")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.secondary)
-                    }
-                    ForEach(payload.notices, id: \.self) { notice in
-                        Label(notice, systemImage: "info.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                }
-
-                if addedCount > 0 {
-                    Section("本次新增（\(addedCount) 份）") {
-                        ForEach(addedDocIDs, id: \.self) { docID in
-                            if let doc = memberDocs.first(where: { $0.id == docID }), !doc.isDeleted {
-                                HStack(spacing: 10) {
-                                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                                        .frame(width: 34, height: 40)
-                                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(DocumentDisplayNaming.title(for: doc)).font(.subheadline.weight(.medium)).lineLimit(1)
-                                        Text(doc.documentDate?.medicalDateString ?? "原件已加入本次就诊")
-                                            .font(.caption2).foregroundStyle(AppTheme.secondary)
-                                    }
-                                }
-                            }
-                        }
-                        Button("撤销本次添加（文件移回待整理，不删原件）") {
-                            guard let current = self.receipt else { return }
-                            if onUndo(current) {
-                                self.receipt = nil
-                                addedDocIDs = []
-                                onClose()
-                            }
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.primary)
-                        .accessibilityIdentifier("undo_attachment")
-                    }
-                }
-
-                if !unfiledDuplicateIDs.isEmpty {
-                    Section("这份文件已保存（未归档）") {
-                        ForEach(Array(unfiledDuplicateIDs.enumerated()), id: \.offset) { idx, docID in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("相同内容原件已在档案中，可直接复用").font(.caption).foregroundStyle(AppTheme.secondary)
-                                Button("把已有文件添加到本次就诊") {
-                                    if let newReceipt = onAttachExisting(docID) {
-                                        receipt = receipt.map { $0.merging(newReceipt) } ?? newReceipt
-                                        if !addedDocIDs.contains(docID) { addedDocIDs.append(docID) }
-                                        unfiledDuplicateIDs.removeAll { $0 == docID }
-                                    }
-                                }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.primary)
-                                .accessibilityIdentifier("quick_attach_existing_\(idx)")
-                            }
-                        }
-                    }
-                }
-
-                if !payload.alreadyInTargetIDs.isEmpty {
-                    Section("已在本次就诊（\(payload.alreadyInTargetIDs.count)）") {
-                        ForEach(Array(payload.alreadyInTargetIDs.enumerated()), id: \.offset) { idx, docID in
-                            HStack {
-                                Text("已在本次就诊，未重复添加").font(.subheadline).foregroundStyle(AppTheme.secondary)
-                                Spacer()
-                                Button("定位") { onLocateDoc(docID) }
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primary)
-                                    .accessibilityIdentifier("quick_attach_locate_\(idx)")
-                            }
-                        }
-                    }
-                }
-
-                if !payload.otherEncounterItems.isEmpty {
-                    Section("已属于另一次就诊（未移动）") {
-                        ForEach(Array(payload.otherEncounterItems.enumerated()), id: \.offset) { idx, item in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("已在 \(item.label)").font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                                Button("查看原就诊") { onOpenEncounter(item.encounterID) }
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primary)
-                                    .accessibilityIdentifier("quick_attach_open_enc_\(idx)")
-                            }
-                        }
-                    }
-                }
-
-                if payload.otherMemberCount > 0 {
-                    Section {
-                        Text("有 \(payload.otherMemberCount) 份相同文件已在其他家人的档案中，未加入本次就诊。")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
-                    }
-                }
-
-                if !payload.failures.isEmpty {
-                    Section("未保存（\(payload.failures.count)）") {
-                        ForEach(Array(payload.failures.enumerated()), id: \.offset) { _, failure in
-                            Text("\(failure.itemLabel)：\(failure.reason)")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                        }
-                        if let source = payload.retrySource {
-                            Button("重试未保存项") { onRetry(source) }
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(AppTheme.primary)
-                                .accessibilityIdentifier("quick_attach_retry")
-                        }
-                    }
-                }
+                headerSection
+                addedSection
+                unfiledDupSection
+                alreadyInTargetSection
+                otherEncSection
+                otherMemberSection
+                failuresSection
             }
             .appListBackground()
             .navigationTitle("添加结果")
@@ -570,4 +456,148 @@ struct QuickAttachResultSheet: View {
             unfiledDuplicateIDs = payload.unfiledDuplicateIDs
         }
     }
+
+    @ViewBuilder
+    private var headerSection: some View {
+        Section {
+            Text(payload.targetLabel)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(AppTheme.primary)
+            if addedCount > 0 {
+                Text("本次已添加 \(addedCount) 份文件到本次就诊")
+                    .font(.subheadline.weight(.semibold))
+            } else if receipt == nil, payload.addedDocIDs.isEmpty {
+                Text("本次没有新增文件归入该就诊")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+    }
+    ForEach(payload.notices, id: \.self) { notice in
+        Label(notice, systemImage: "info.circle.fill")
+            .font(.caption)
+            .foregroundStyle(.orange)
+    }
+}
+    }
+
+    @ViewBuilder
+    private var addedSection: some View {
+        if addedCount > 0 {
+            Section("本次新增（\(addedCount) 份）") {
+                ForEach(addedDocIDs, id: \.self) { docID in
+                    if let doc = memberDocs.first(where: { $0.id == docID }), !doc.isDeleted {
+                        HStack(spacing: 10) {
+                            DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                                .frame(width: 34, height: 40)
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(DocumentDisplayNaming.title(for: doc)).font(.subheadline.weight(.medium)).lineLimit(1)
+                                Text(doc.documentDate?.medicalDateString ?? "原件已加入本次就诊")
+                                    .font(.caption2).foregroundStyle(AppTheme.secondary)
+                            }
+                        }
+                    }
+                }
+                Button("撤销本次添加（文件移回待整理，不删原件）") {
+                    guard let current = self.receipt else { return }
+                    if onUndo(current) {
+                        self.receipt = nil
+                        addedDocIDs = []
+                        onClose()
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppTheme.primary)
+                .accessibilityIdentifier("undo_attachment")
+    }
+}
+    }
+
+    @ViewBuilder
+    private var unfiledDupSection: some View {
+        if !unfiledDuplicateIDs.isEmpty {
+            Section("这份文件已保存（未归档）") {
+                ForEach(Array(unfiledDuplicateIDs.enumerated()), id: \.offset) { idx, docID in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("相同内容原件已在档案中，可直接复用").font(.caption).foregroundStyle(AppTheme.secondary)
+                        Button("把已有文件添加到本次就诊") {
+                            if let newReceipt = onAttachExisting(docID) {
+                                receipt = receipt.map { $0.merging(newReceipt) } ?? newReceipt
+                                if !addedDocIDs.contains(docID) { addedDocIDs.append(docID) }
+                                unfiledDuplicateIDs.removeAll { $0 == docID }
+                            }
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.primary)
+                        .accessibilityIdentifier("quick_attach_existing_\(idx)")
+                    }
+                }
+    }
+}
+    }
+
+    @ViewBuilder
+    private var alreadyInTargetSection: some View {
+        if !payload.alreadyInTargetIDs.isEmpty {
+            Section("已在本次就诊（\(payload.alreadyInTargetIDs.count)）") {
+                ForEach(Array(payload.alreadyInTargetIDs.enumerated()), id: \.offset) { idx, docID in
+                    HStack {
+                        Text("已在本次就诊，未重复添加").font(.subheadline).foregroundStyle(AppTheme.secondary)
+                        Spacer()
+                        Button("定位") { onLocateDoc(docID) }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityIdentifier("quick_attach_locate_\(idx)")
+                    }
+                }
+    }
+}
+    }
+
+    @ViewBuilder
+    private var otherEncSection: some View {
+        if !payload.otherEncounterItems.isEmpty {
+            Section("已属于另一次就诊（未移动）") {
+                ForEach(Array(payload.otherEncounterItems.enumerated()), id: \.offset) { idx, item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("已在 \(item.label)").font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                        Button("查看原就诊") { onOpenEncounter(item.encounterID) }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityIdentifier("quick_attach_open_enc_\(idx)")
+                    }
+                }
+    }
+}
+    }
+
+    @ViewBuilder
+    private var otherMemberSection: some View {
+        if payload.otherMemberCount > 0 {
+            Section {
+                Text("有 \(payload.otherMemberCount) 份相同文件已在其他家人的档案中，未加入本次就诊。")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+    }
+}
+    }
+
+    @ViewBuilder
+    private var failuresSection: some View {
+        if !payload.failures.isEmpty {
+            Section("未保存（\(payload.failures.count)）") {
+                ForEach(Array(payload.failures.enumerated()), id: \.offset) { _, failure in
+                    Text("\(failure.itemLabel)：\(failure.reason)")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if let source = payload.retrySource {
+                    Button("重试未保存项") { onRetry(source) }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.primary)
+                        .accessibilityIdentifier("quick_attach_retry")
+                }
+            }
+    }
+    }
+
 }

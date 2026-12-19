@@ -328,6 +328,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
     func testI4UnfiledPickerMultiSelectUndoAndReAddKeepsOriginalIDs() {
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
         openMomEndoEncounter(app)
+        shot(app, "51-空就诊详情新按钮排布")
 
         app.buttons["encounter_add_files"].tap()
         XCTAssertTrue(app.staticTexts["encounter_add_target_label"].waitForExistence(timeout: 4))
@@ -506,5 +507,65 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.buttons["unfiled_picker_confirm"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件（1）"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-000000000021"].exists)
+    }
+
+    func testNewEncounterPrefillsOnlyConfidentOCRAndSelectsExamType() {
+        let app = launch(seedArgument: "-UITestSeedPrefillAttach")
+        XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].waitForExistence(timeout: 6))
+        app.buttons["saved_attach_encounter"].tap()
+        XCTAssertTrue(app.buttons["picker_new_encounter"].waitForExistence(timeout: 4))
+        app.buttons["picker_new_encounter"].tap()
+
+        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["encounter_group_exam"].waitForExistence(timeout: 3))
+        let examOption = app.buttons["encounter_kind_option_exam"]
+        XCTAssertTrue(examOption.waitForExistence(timeout: 3))
+        XCTAssertTrue(examOption.isSelected, "检验报告候选类型应高把握预填为医院检查检验")
+        XCTAssertFalse(app.buttons["encounter_group_hospital"].isSelected)
+
+        let dateSwitch = app.switches["已知就诊日期"]
+        XCTAssertTrue(dateSwitch.waitForExistence(timeout: 3))
+        XCTAssertEqual(dateSwitch.value as? String, "1")
+        let hospField = app.textFields["医院或检查机构"]
+        XCTAssertTrue(hospField.waitForExistence(timeout: 3))
+        XCTAssertEqual(hospField.value as? String, "市第一医院")
+        shot(app, "49-OCR高把握预填新建就诊")
+
+        app.buttons["新建并添加"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars["检查检验"].waitForExistence(timeout: 5))
+    }
+
+    func testNewEncounterLowConfidenceLeavesBlankAndAllowsExamCenterChoice() {
+        let app = launch(seedArgument: "-UITestSeedPrefillUnknown")
+        XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].waitForExistence(timeout: 6))
+        app.buttons["saved_attach_encounter"].tap()
+        XCTAssertTrue(app.buttons["picker_new_encounter"].waitForExistence(timeout: 4))
+        app.buttons["picker_new_encounter"].tap()
+
+        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 4))
+        let dateSwitch = app.switches["已知就诊日期"]
+        XCTAssertTrue(dateSwitch.waitForExistence(timeout: 3))
+        XCTAssertEqual(dateSwitch.value as? String, "0", "多份单据日期冲突时不得拿今天兜底")
+        XCTAssertFalse(app.buttons["日期选择器"].exists)
+        let hospField = app.textFields["医院"]
+        XCTAssertTrue(hospField.waitForExistence(timeout: 3))
+        let hospValue = hospField.value as? String ?? ""
+        XCTAssertTrue(hospValue.isEmpty || hospValue == "医院", "垃圾医院候选不得预填，实际值：\(hospValue)")
+        XCTAssertTrue(app.buttons["encounter_group_hospital"].isSelected)
+        XCTAssertTrue(app.buttons["encounter_kind_option_outpatient"].isSelected)
+
+        app.buttons["encounter_group_exam"].tap()
+        XCTAssertTrue(app.buttons["encounter_kind_option_exam"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.buttons["encounter_kind_option_exam"].isSelected, "切到检查检验组默认选中医院检查检验")
+        app.buttons["encounter_kind_option_checkup"].tap()
+        XCTAssertTrue(app.buttons["encounter_kind_option_checkup"].isSelected)
+        XCTAssertFalse(app.buttons["encounter_kind_option_exam"].isSelected)
+        XCTAssertTrue(app.textFields["体检中心"].waitForExistence(timeout: 2))
+        shot(app, "50-检查检验二级选项卡与低把握不预填")
+
+        app.buttons["新建并添加"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars["体检"].waitForExistence(timeout: 5))
     }
 }

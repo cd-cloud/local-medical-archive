@@ -40,9 +40,9 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍第一张单据'")).firstMatch.waitForExistence(timeout: 5))
         shot(app, "05-新成员空态首页")
 
-        // 6. 手动记一次看病表单
-        app.buttons["没有单据？记一次看病"].tap()
-        XCTAssertTrue(app.navigationBars["记一次看病"].waitForExistence(timeout: 5))
+        // 6. 手动新建就诊表单
+        app.buttons["empty_manual_visit"].tap()
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 5))
         shot(app, "06-手动新建就诊")
         app.buttons["取消"].tap()
 

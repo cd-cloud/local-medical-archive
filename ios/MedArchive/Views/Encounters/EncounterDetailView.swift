@@ -112,358 +112,415 @@ struct EncounterDetailView: View {
 
     var body: some View {
         let placeLine = [encounter.hospital, encounter.department].compactMap { $0?.nilIfEmpty }.joined(separator: " · ")
-        ScrollViewReader { proxy in
+        let base = ScrollViewReader { proxy in
             List {
-                Section(placeLine.isEmpty ? "就诊摘要" : placeLine) {
-                    if let diag = encounter.diagnosisText, !diag.isEmpty {
-                        Text(diag.medicalDiagnosisDisplay)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.ink)
-                    }
-                    if let sum = encounter.summaryText, !sum.isEmpty {
-                        Text(sum)
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.ink)
-                    }
-                    if (encounter.diagnosisText?.isEmpty != false) && (encounter.summaryText?.isEmpty != false) && encConditions.isEmpty {
-                        Text("点右上角「···」补诊断，或点下方「添加文件」补报告")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
-                    }
-                    if !encConditions.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(encConditions, id: \.id) { tag in
-                                    NavigationLink {
-                                        ConditionDetailView(tag: tag, member: encounter.member)
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "cross.case.fill").font(.caption2)
-                                            Text(tag.name).font(.caption.weight(.medium))
-                                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                                        }
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(AppTheme.primarySoft, in: Capsule())
-                                        .foregroundStyle(AppTheme.primary)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityHint("查看该疾病的历次看病")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let docGroups = stableDocumentGroups(for: encounter.documents)
-                let sortedDocs = docGroups.sortedDocuments
-                Section {
-                    if sortedDocs.isEmpty {
-                        Button {
-                            openAddFilesMenu()
-                        } label: {
-                            Label("＋ 添加文件", systemImage: "doc.badge.plus")
-                                .font(.body.weight(.semibold))
-                                .frame(maxWidth: .infinity, minHeight: 48)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(AppTheme.primary)
-                        .accessibilityIdentifier("encounter_add_files")
-                    } else {
-                        if sortedDocs.count > 1 {
-                            documentTypeSummaryRow(groups: docGroups)
-                        }
-
-                        if docGroups.shouldGroupByCategory {
-                            ForEach(docGroups.categories) { category in
-                                let groupDocs = docGroups.documents(in: category)
-                                Text("\(category.label)（\(groupDocs.count)）")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.secondary)
-                                    .padding(.top, 4)
-                                    .listRowSeparator(.hidden)
-                                ForEach(groupDocs, id: \.id) { doc in
-                                    encounterDocumentRow(doc, in: sortedDocs)
-                                }
-                            }
-                        } else {
-                            ForEach(sortedDocs, id: \.id) { doc in
-                                encounterDocumentRow(doc, in: sortedDocs)
-                            }
-                        }
-                    }
-                } header: {
-                    HStack(spacing: 8) {
-                        Text(sortedDocs.isEmpty ? "本次就诊的文件" : "本次就诊的文件（\(sortedDocs.count)）")
-                            .textCase(nil)
-                        Spacer(minLength: 8)
-                        if !sortedDocs.isEmpty {
-                            Button("＋ 添加文件") {
-                                openAddFilesMenu()
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.primary)
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("encounter_add_files")
-                        }
-                    }
-                }
-
-                if !encObs.isEmpty {
-                    Section("检验指标(\(encObs.count))") {
-                        ForEach(encObs, id: \.id) { obs in
-                            let flag = Self.abnormalFlag(for: obs)
-                            NavigationLink {
-                                IndicatorsView(member: encounter.member, initialIndicatorID: obs.indicator?.id)
-                                    .navigationTitle(obs.indicator?.canonicalName ?? "指标趋势")
-                                    .navigationBarHidden(false)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Text(obs.indicator?.canonicalName ?? "指标")
-                                        .font(.subheadline)
-                                        .foregroundStyle(flag == nil ? AppTheme.ink : AppTheme.abnormal)
-                                    Spacer()
-                                    Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")\(flag.map { " \($0)" } ?? "")")
-                                        .font(.subheadline.weight(.semibold)).monospacedDigit()
-                                        .foregroundStyle(flag == nil ? AppTheme.ink : AppTheme.abnormal)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if !encMeds.isEmpty {
-                    Section("用药记录(\(encMeds.count))") {
-                        ForEach(encMeds, id: \.id) { med in
-                            Button { editingMed = med } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: "pills.fill").foregroundStyle(AppTheme.primary).font(.caption)
-                                            Text(med.drugName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
-                                            if !med.isActive {
-                                                Text("已停药").font(.caption2).foregroundStyle(.secondary)
-                                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                                    .background(AppTheme.line.opacity(0.3), in: Capsule())
-                                            }
-                                        }
-                                        let detail = [med.dosage, med.frequency, med.durationText]
-                                            .compactMap { s -> String? in
-                                                guard let s, !s.isEmpty else { return nil }
-                                                return s
-                                            }.joined(separator: " · ")
-                                        if !detail.isEmpty {
-                                            Text(detail).font(.caption).foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                if !encExpenses.isEmpty {
-                    Section("费用汇总(\(encExpenses.count) 笔)· 点击可编辑") {
-                        let totals = ArchiveSummary.expenseTotals(encExpenses)
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                            VStack(alignment: .leading) {
-                                Text("总费用").font(.caption).foregroundStyle(.secondary)
-                                Text(MoneyParser.formatYuan(totals.total)).font(.headline).foregroundStyle(AppTheme.primary)
-                            }
-                            VStack(alignment: .leading) {
-                                Text("个人自付").font(.caption).foregroundStyle(.secondary)
-                                Text(MoneyParser.formatYuan(totals.selfPay)).font(.headline)
-                            }
-                            VStack(alignment: .leading) {
-                                Text("医保支付").font(.caption).foregroundStyle(.secondary)
-                                Text(MoneyParser.formatYuan(totals.insurancePaid)).font(.headline).foregroundStyle(.blue)
-                            }
-                            VStack(alignment: .leading) {
-                                Text("商保/二次报销").font(.caption).foregroundStyle(.secondary)
-                                Text(MoneyParser.formatYuan(totals.reimbursed)).font(.headline).foregroundStyle(.green)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if encExpenses.count == 1 { editingExp = encExpenses[0] }
-                        }
-                        if encExpenses.count > 1 {
-                            ForEach(encExpenses, id: \.id) { exp in
-                                Button { editingExp = exp } label: {
-                                    HStack {
-                                        Text(exp.expenseDate?.medicalDateString ?? "未定日期")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        BadgeView(text: exp.status.label)
-                                        Spacer()
-                                        Text(MoneyParser.formatYuan(exp.totalCents))
-                                            .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
-                                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.gray)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
+                summarySection(placeLine: placeLine)
+                documentsSection()
+                observationsSection()
+                medicationsSection()
+                expensesSection()
             }
             .appListBackground()
             .onAppear { scrollProxy = proxy }
         }
-        .navigationTitle(navigationTitleText)
-        .navigationBarHidden(false)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { openAddFilesMenu() } label: {
-                        Label("添加文件", systemImage: "doc.badge.plus")
+        let s1 = base
+            .navigationTitle(navigationTitleText)
+            .navigationBarHidden(false)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button { openAddFilesMenu() } label: {
+                            Label("添加文件", systemImage: "doc.badge.plus")
+                        }
+                        .accessibilityIdentifier("encounter_menu_add_files")
+                        Button { guard state.guardWritableArchive() else { return }; showAddObs = true } label: {
+                            Label("记一项指标", systemImage: "waveform.path.ecg")
+                        }
+                        Button { guard state.guardWritableArchive() else { return }; showAddMed = true } label: {
+                            Label("记一种用药", systemImage: "pills")
+                        }
+                        Button { guard state.guardWritableArchive() else { return }; showAddExp = true } label: {
+                            Label("记一笔费用", systemImage: "yensign.circle")
+                        }
+                        Divider()
+                        if encounter.kind == .checkup {
+                            NavigationLink {
+                                CheckupComparisonView(member: encounter.member, initialCurrentID: encounter.id)
+                            } label: {
+                                Label("与既往体检对比", systemImage: "arrow.left.arrow.right")
+                            }
+                        }
+                        Button { showEdit = true } label: {
+                            Label("编辑就诊信息", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) { showDeleteConfirm = true } label: {
+                            Label("删除这次就诊", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
                     }
-                    .accessibilityIdentifier("encounter_menu_add_files")
-                    Button { guard state.guardWritableArchive() else { return }; showAddObs = true } label: {
-                        Label("记一项指标", systemImage: "waveform.path.ecg")
-                    }
-                    Button { guard state.guardWritableArchive() else { return }; showAddMed = true } label: {
-                        Label("记一种用药", systemImage: "pills")
-                    }
-                    Button { guard state.guardWritableArchive() else { return }; showAddExp = true } label: {
-                        Label("记一笔费用", systemImage: "yensign.circle")
-                    }
-                } label: {
-                    Label("补充", systemImage: "plus")
-                        .font(.subheadline.weight(.medium))
+                    .accessibilityLabel("就诊管理")
+                    .accessibilityIdentifier("encounter_manage_menu")
                 }
-                .accessibilityLabel("补充资料")
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if encounter.kind == .checkup {
-                        NavigationLink {
-                            CheckupComparisonView(member: encounter.member, initialCurrentID: encounter.id)
-                        } label: {
-                            Label("与既往体检对比", systemImage: "arrow.left.arrow.right")
+            .confirmationDialog(
+                "确定删除这次就诊记录吗？关联的 \(encounter.documents.count) 份单据会回到待整理单据，原件不会删除。",
+                isPresented: $showDeleteConfirm, titleVisibility: .visible
+            ) {
+                Button("删除就诊", role: .destructive) {
+                    guard Persistence.update(context, { try ArchiveRepository(context: context).deleteEncounter(encounter) }) else { return }
+                    AttachmentActions.registerNonReceiptChange(state: state)
+                    state.toastMessage = "就诊已删除，单据已回到待整理"
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            }
+        let s2 = s1
+            .sheet(isPresented: $showAddFilesMenu, onDismiss: {
+                guard let entry = pendingQuickAttachEntry else { return }
+                pendingQuickAttachEntry = nil
+                launchQuickAttach(entry)
+            }) {
+                EncounterAddFilesMenuSheet(
+                    targetLabel: targetLabelText,
+                    onPick: { entry in
+                        pendingQuickAttachEntry = entry
+                        showAddFilesMenu = false
+                    },
+                    onCancel: {
+                        pendingQuickAttachEntry = nil
+                        showAddFilesMenu = false
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(isPresented: $showEdit) {
+                if let m = encounter.member {
+                    EncounterEditSheet(member: m, existing: encounter) { showEdit = false }
+                }
+            }
+            .sheet(isPresented: $showAddObs) {
+                if let m = encounter.member {
+                    ObservationEntrySheet(member: m, indicators: allIndicators.filter(\.isActive), encounter: encounter) { ind, summary in
+                        state.toastMessage = summary.isEmpty ? "已记录「\(ind.canonicalName)」" : "已记录「\(ind.canonicalName) \(summary)」"
+                        showAddObs = false
+                    }
+                }
+            }
+            .sheet(isPresented: $showAddExp) {
+                NewExpenseSheet(encounters: [encounter]) { showAddExp = false }
+            }
+            .sheet(isPresented: $showAddMed) {
+                if let m = encounter.member {
+                    MedicationEditSheet(member: m, encounter: encounter, existing: nil) { showAddMed = false }
+                }
+            }
+            .sheet(item: $editingMed) { med in
+                if let m = encounter.member {
+                    MedicationEditSheet(member: m, encounter: encounter, existing: med) { editingMed = nil }
+                }
+            }
+            .sheet(item: $editingExp) { exp in
+                ExpenseEditSheet(exp: exp) { editingExp = nil }
+            }
+            .sheet(item: $viewerRequest, onDismiss: {
+                if let target = pendingViewerEditDoc {
+                    pendingViewerEditDoc = nil
+                    docToEdit = target
+                }
+            }) { req in
+                DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
+                    pendingViewerEditDoc = target
+                }
+            }
+            .sheet(item: $docToEdit) { doc in
+                DocumentReviewSheet(doc: doc)
+            }
+            .sheet(item: $kindBatchFilter) { filter in
+                let matched = encounter.documents
+                    .filter { $0.kind == filter.kind }
+                    .sorted { $0.createdAt > $1.createdAt }
+                DocumentKindBatchSheet(
+                    title: filter.kind?.label ?? "未分类单据",
+                    docs: matched,
+                    tintFor: { documentTint(for: $0) },
+                    onClose: { kindBatchFilter = nil }
+                )
+            }
+            .onAppear {
+                state.activeEncounterDetailID = encounter.id
+                syncFrozenDocOrder(with: encounter.documents)
+                consumeExternalAddFilesMenuRequest()
+                handleHighlightIfNeeded(state.documentHighlightRequest)
+            }
+            .onDisappear {
+                if state.activeEncounterDetailID == encounter.id {
+                    state.activeEncounterDetailID = nil
+                }
+                highlightTask?.cancel()
+            }
+            .onChange(of: encounter.documents.map(\.id)) { _, _ in
+                syncFrozenDocOrder(with: encounter.documents)
+            }
+            .onChange(of: state.encounterAddFilesMenuRequest) { _, _ in
+                consumeExternalAddFilesMenuRequest()
+            }
+            .onChange(of: state.documentHighlightRequest?.id) { _, _ in
+                handleHighlightIfNeeded(state.documentHighlightRequest)
+            }
+        return s2
+    }
+
+    @ViewBuilder
+    private func summarySection(placeLine: String) -> some View {
+        Section(placeLine.isEmpty ? "就诊信息" : placeLine) {
+            if let diag = encounter.diagnosisText, !diag.isEmpty {
+                Text(diag.medicalDiagnosisDisplay)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.ink)
+            }
+            if let sum = encounter.summaryText, !sum.isEmpty {
+                Text(sum)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.ink)
+            }
+            if (encounter.diagnosisText?.isEmpty != false) && (encounter.summaryText?.isEmpty != false) && encConditions.isEmpty {
+                Button { showEdit = true } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus.circle")
+                        Text("补充诊断或摘要")
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
+                .foregroundStyle(AppTheme.primary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("encounter_add_summary")
+            }
+            if !encConditions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(encConditions, id: \.id) { tag in
+                            NavigationLink {
+                                ConditionDetailView(tag: tag, member: encounter.member)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "cross.case.fill").font(.caption2)
+                                    Text(tag.name).font(.caption.weight(.medium))
+                                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(AppTheme.primarySoft, in: Capsule())
+                                .foregroundStyle(AppTheme.primary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("查看该疾病的历次看病")
                         }
                     }
-                    Button { showEdit = true } label: {
-                        Label("编辑就诊信息", systemImage: "pencil")
-                    }
-                    Button(role: .destructive) { showDeleteConfirm = true } label: {
-                        Label("删除这次就诊", systemImage: "trash")
-                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func documentsSection() -> some View {
+        let docGroups = stableDocumentGroups(for: encounter.documents)
+        let sortedDocs = docGroups.sortedDocuments
+        Section {
+            if sortedDocs.isEmpty {
+                Button {
+                    openAddFilesMenu()
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    HStack(spacing: 12) {
+                        Image(systemName: "doc.badge.plus")
+                            .font(.title3)
+                            .foregroundStyle(AppTheme.primary)
+                            .frame(width: 38, height: 38)
+                            .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("添加文件")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(AppTheme.ink)
+                            Text("拍照、相册、PDF 或已存文件")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+                    .background(AppTheme.primarySoft.opacity(0.75), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(AppTheme.primary.opacity(0.22), lineWidth: 1)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
-                .accessibilityLabel("就诊管理")
-                .accessibilityIdentifier("encounter_manage_menu")
-            }
-        }
-        .confirmationDialog(
-            "确定删除这次就诊记录吗？关联的 \(encounter.documents.count) 份单据会回到待整理单据，原件不会删除。",
-            isPresented: $showDeleteConfirm, titleVisibility: .visible
-        ) {
-            Button("删除就诊", role: .destructive) {
-                guard Persistence.update(context, { try ArchiveRepository(context: context).deleteEncounter(encounter) }) else { return }
-                AttachmentActions.registerNonReceiptChange(state: state)
-                state.toastMessage = "就诊已删除，单据已回到待整理"
-                dismiss()
-            }
-            Button("取消", role: .cancel) {}
-        }
-        .sheet(isPresented: $showAddFilesMenu, onDismiss: {
-            guard let entry = pendingQuickAttachEntry else { return }
-            pendingQuickAttachEntry = nil
-            launchQuickAttach(entry)
-        }) {
-            EncounterAddFilesMenuSheet(
-                targetLabel: targetLabelText,
-                onPick: { entry in
-                    pendingQuickAttachEntry = entry
-                    showAddFilesMenu = false
-                },
-                onCancel: {
-                    pendingQuickAttachEntry = nil
-                    showAddFilesMenu = false
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("encounter_add_files")
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            } else {
+                if sortedDocs.count > 1 {
+                    documentTypeSummaryRow(groups: docGroups)
                 }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showEdit) {
-            if let m = encounter.member {
-                EncounterEditSheet(member: m, existing: encounter) { showEdit = false }
-            }
-        }
-        .sheet(isPresented: $showAddObs) {
-            if let m = encounter.member {
-                ObservationEntrySheet(member: m, indicators: allIndicators.filter(\.isActive), encounter: encounter) { ind, summary in
-                    state.toastMessage = summary.isEmpty ? "已记录「\(ind.canonicalName)」" : "已记录「\(ind.canonicalName) \(summary)」"
-                    showAddObs = false
+
+                if docGroups.shouldGroupByCategory {
+                    ForEach(docGroups.categories) { category in
+                        let groupDocs = docGroups.documents(in: category)
+                        Text("\(category.label)（\(groupDocs.count)）")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondary)
+                            .padding(.top, 4)
+                            .listRowSeparator(.hidden)
+                        ForEach(groupDocs, id: \.id) { doc in
+                            encounterDocumentRow(doc, in: sortedDocs)
+                        }
+                    }
+                } else {
+                    ForEach(sortedDocs, id: \.id) { doc in
+                        encounterDocumentRow(doc, in: sortedDocs)
+                    }
                 }
             }
-        }
-        .sheet(isPresented: $showAddExp) {
-            NewExpenseSheet(encounters: [encounter]) { showAddExp = false }
-        }
-        .sheet(isPresented: $showAddMed) {
-            if let m = encounter.member {
-                MedicationEditSheet(member: m, encounter: encounter, existing: nil) { showAddMed = false }
+        } header: {
+            HStack(spacing: 8) {
+                Text(sortedDocs.isEmpty ? "本次就诊的文件" : "本次就诊的文件（\(sortedDocs.count)）")
+                    .textCase(nil)
+                Spacer(minLength: 8)
+                if !sortedDocs.isEmpty {
+                    Button {
+                        openAddFilesMenu()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus")
+                                .font(.caption.weight(.semibold))
+                            Text("添加文件")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
+                    .foregroundStyle(AppTheme.primary)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("encounter_add_files")
+                }
             }
         }
-        .sheet(item: $editingMed) { med in
-            if let m = encounter.member {
-                MedicationEditSheet(member: m, encounter: encounter, existing: med) { editingMed = nil }
+    }
+
+    @ViewBuilder
+    private func observationsSection() -> some View {
+        if !encObs.isEmpty {
+            Section("检验指标(\(encObs.count))") {
+                ForEach(encObs, id: \.id) { obs in
+                    let flag = Self.abnormalFlag(for: obs)
+                    NavigationLink {
+                        IndicatorsView(member: encounter.member, initialIndicatorID: obs.indicator?.id)
+                            .navigationTitle(obs.indicator?.canonicalName ?? "指标趋势")
+                            .navigationBarHidden(false)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(obs.indicator?.canonicalName ?? "指标")
+                                .font(.subheadline)
+                                .foregroundStyle(flag == nil ? AppTheme.ink : AppTheme.abnormal)
+                            Spacer()
+                            Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")\(flag.map { " \($0)" } ?? "")")
+                                .font(.subheadline.weight(.semibold)).monospacedDigit()
+                                .foregroundStyle(flag == nil ? AppTheme.ink : AppTheme.abnormal)
+                        }
+                    }
+                }
             }
         }
-        .sheet(item: $editingExp) { exp in
-            ExpenseEditSheet(exp: exp) { editingExp = nil }
-        }
-        .sheet(item: $viewerRequest, onDismiss: {
-            if let target = pendingViewerEditDoc {
-                pendingViewerEditDoc = nil
-                docToEdit = target
+    }
+
+    @ViewBuilder
+    private func medicationsSection() -> some View {
+        if !encMeds.isEmpty {
+            Section("用药记录(\(encMeds.count))") {
+                ForEach(encMeds, id: \.id) { med in
+                    Button { editingMed = med } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "pills.fill").foregroundStyle(AppTheme.primary).font(.caption)
+                                    Text(med.drugName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
+                                    if !med.isActive {
+                                        Text("已停药").font(.caption2).foregroundStyle(.secondary)
+                                            .padding(.horizontal, 5).padding(.vertical, 1)
+                                            .background(AppTheme.line.opacity(0.3), in: Capsule())
+                                    }
+                                }
+                                let detail = [med.dosage, med.frequency, med.durationText]
+                                    .compactMap { s -> String? in
+                                        guard let s, !s.isEmpty else { return nil }
+                                        return s
+                                    }.joined(separator: " · ")
+                                if !detail.isEmpty {
+                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-        }) { req in
-            DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
-                pendingViewerEditDoc = target
-            }
         }
-        .sheet(item: $docToEdit) { doc in
-            DocumentReviewSheet(doc: doc)
-        }
-        .sheet(item: $kindBatchFilter) { filter in
-            let matched = encounter.documents
-                .filter { $0.kind == filter.kind }
-                .sorted { $0.createdAt > $1.createdAt }
-            DocumentKindBatchSheet(
-                title: filter.kind?.label ?? "未分类单据",
-                docs: matched,
-                tintFor: { documentTint(for: $0) },
-                onClose: { kindBatchFilter = nil }
-            )
-        }
-        .onAppear {
-            state.activeEncounterDetailID = encounter.id
-            syncFrozenDocOrder(with: encounter.documents)
-            consumeExternalAddFilesMenuRequest()
-            handleHighlightIfNeeded(state.documentHighlightRequest)
-        }
-        .onDisappear {
-            if state.activeEncounterDetailID == encounter.id {
-                state.activeEncounterDetailID = nil
-            }
-            highlightTask?.cancel()
-        }
-        .onChange(of: encounter.documents.map(\.id)) { _, _ in
-            syncFrozenDocOrder(with: encounter.documents)
-        }
-        .onChange(of: state.encounterAddFilesMenuRequest) { _, _ in
-            consumeExternalAddFilesMenuRequest()
-        }
-        .onChange(of: state.documentHighlightRequest?.id) { _, _ in
-            handleHighlightIfNeeded(state.documentHighlightRequest)
-        }
+    }
+
+    @ViewBuilder
+    private func expensesSection() -> some View {
+        if !encExpenses.isEmpty {
+            Section("费用汇总(\(encExpenses.count) 笔)· 点击可编辑") {
+                let totals = ArchiveSummary.expenseTotals(encExpenses)
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                    VStack(alignment: .leading) {
+                        Text("总费用").font(.caption).foregroundStyle(.secondary)
+                        Text(MoneyParser.formatYuan(totals.total)).font(.headline).foregroundStyle(AppTheme.primary)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("个人自付").font(.caption).foregroundStyle(.secondary)
+                        Text(MoneyParser.formatYuan(totals.selfPay)).font(.headline)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("医保支付").font(.caption).foregroundStyle(.secondary)
+                        Text(MoneyParser.formatYuan(totals.insurancePaid)).font(.headline).foregroundStyle(.blue)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("商保/二次报销").font(.caption).foregroundStyle(.secondary)
+                        Text(MoneyParser.formatYuan(totals.reimbursed)).font(.headline).foregroundStyle(.green)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if encExpenses.count == 1 { editingExp = encExpenses[0] }
+                }
+                if encExpenses.count > 1 {
+                    ForEach(encExpenses, id: \.id) { exp in
+                        Button { editingExp = exp } label: {
+                            HStack {
+                                Text(exp.expenseDate?.medicalDateString ?? "未定日期")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                BadgeView(text: exp.status.label)
+                                Spacer()
+                                Text(MoneyParser.formatYuan(exp.totalCents))
+                                    .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
+                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.gray)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+    }
+}
     }
 
     private func consumeExternalAddFilesMenuRequest() {

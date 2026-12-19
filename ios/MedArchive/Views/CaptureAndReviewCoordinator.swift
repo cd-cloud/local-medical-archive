@@ -112,8 +112,16 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        let s1 = applyCapturePickerModifiers(on: content)
+        let s2 = applyQuickAttachResultModifiers(on: s1)
+        let s3 = applySavedConfirmationModifiers(on: s2)
+        let s4 = applyOnboardingAndAlertModifiers(on: s3)
+        return applyLifecycleModifiers(on: s4)
+    }
+
+    private func applyCapturePickerModifiers<V: View>(on content: V) -> some View {
         @Bindable var state = state
-        content
+        return content
             .sheet(isPresented: $state.showCaptureSheet, onDismiss: {
                 guard let action = pendingCaptureAction else { return }
                 pendingCaptureAction = nil
@@ -205,6 +213,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                     scheduleNextConfirmation()
                 }
             }
+    }
+
+    private func applyQuickAttachResultModifiers<V: View>(on content: V) -> some View {
+        return content
             .sheet(isPresented: $showUnfiledPicker, onDismiss: {
                 if quickAttachContext?.entry == .savedDocuments {
                     clearQuickAttachContext()
@@ -243,17 +255,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                     onOpenEncounter: { encID in
                         navigateAfterQuickSheet(encounterID: encID, memberID: payload.memberID, highlightIDs: [])
                     },
-                    onRetry: { source in
-                        quickAttachResult = nil
-                        let entry: QuickAttachEntry = switch source {
-                        case .photos: .photos
-                        case .files: .files
-                        case .scanner: .scan
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            state.quickAttachRequest = QuickAttachRequest(memberID: payload.memberID, encounterID: payload.targetEncounterID, entry: entry)
-                        }
-                    }
+                    onRetry: { source in retryQuickAttach(source: source, payload: payload) }
                 )
             }
             .sheet(item: $reviewSession, onDismiss: {
@@ -261,113 +263,14 @@ struct CaptureAndReviewModifier: ViewModifier {
             }) { session in
                 DocumentReviewSheet(session: session)
             }
+    }
+
+    private func applySavedConfirmationModifiers<V: View>(on content: V) -> some View {
+        return content
             .sheet(item: $savedConfirmation, onDismiss: {
-                guard let action = savedActionAfterDismiss else {
-                    scheduleNextConfirmation()
-                    return
-                }
-                savedActionAfterDismiss = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    switch action {
-                    case .view(let docs, let initialIndex):
-                        savedViewerRequest = DocumentViewerRequest(docs: docs, initialIndex: initialIndex)
-                    case .review(let docs):
-                        openBatchReview(docs)
-                    case .attachToEncounter(let memberID, let docIDs):
-                        guard !docIDs.isEmpty else { return }
-                        attachDocumentsRequest = AttachDocumentsRequest(memberID: memberID, documentIDs: docIDs)
-                    case .openDuplicate(let doc, let ownerID):
-                        if let ownerID { state.selectedMemberID = ownerID }
-                        savedViewerRequest = DocumentViewerRequest(docs: [doc], initialIndex: 0)
-                    case .retry(let source):
-                        switch source {
-                        case .photos: showPhotoPicker = true
-                        case .files: openFileImporter(.documents)
-                        case .scanner:
-                            if VNDocumentCameraViewController.isSupported { showScanner = true } else { openFileImporter(.documents) }
-                        }
-                        scheduleNextConfirmation()
-                    }
-                }
+                handleSavedConfirmationDismiss()
             }) { active in
-                let info = active.batch
-                SavedFilesConfirmationSheet(
-                    memberName: info.memberName,
-                    memberID: info.memberID,
-                    savedDocs: active.docs,
-                    outcome: info.outcome,
-                    onDone: { savedConfirmation = nil },
-                    onPreviewDoc: { idx in
-                        guard active.docs.indices.contains(idx) else { return }
-                        savedActionAfterDismiss = .view(active.docs, idx)
-                        savedConfirmation = nil
-                    },
-                    onAttachToEncounter: { ids in
-                        guard !ids.isEmpty else { return }
-                        guard let memberID = info.memberID ?? active.docs.first?.member?.id else {
-                            state.toastMessage = "无法确定文件所属成员，请刷新后重试"
-                            return
-                        }
-                        let targetMember = members.first(where: { $0.id == memberID }) ?? active.docs.first?.member
-                        guard AttachmentActions.canAttach(member: targetMember, state: state) else { return }
-                        savedActionAfterDismiss = .attachToEncounter(memberID: memberID, documentIDs: ids)
-                        savedConfirmation = nil
-                    },
-                    onReview: info.outcome.isPureSuccess ? nil : {
-                        let unfiled = active.docs.filter { $0.encounter == nil }
-                        guard !unfiled.isEmpty else { return }
-                        savedActionAfterDismiss = .review(unfiled)
-                        savedConfirmation = nil
-                    },
-                    onOpenDuplicate: { dup in
-                        let docID = dup.documentID
-                        guard let doc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first else {
-                            state.toastMessage = "未找到已有原件"
-                            return
-                        }
-                        savedActionAfterDismiss = .openDuplicate(doc, ownerID: dup.ownerID)
-                        savedConfirmation = nil
-                    },
-                    onPrepareTransfer: { dup in
-                        let docID = dup.documentID
-                        guard let targetID = info.memberID,
-                              let target = members.first(where: { $0.id == targetID }),
-                              let doc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first,
-                              let impact = try? ArchiveRepository(context: context).transferImpact(for: doc, to: target) else {
-                            state.toastMessage = "无法核对归属信息，请确认成员仍存在后重试"
-                            return nil
-                        }
-                        return impact
-                    },
-                    onConfirmTransfer: { dup in
-                        let docID = dup.documentID
-                        guard let targetID = info.memberID,
-                              let expectedFrom = dup.ownerID,
-                              let target = members.first(where: { $0.id == targetID }),
-                              let doc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first else {
-                            state.toastMessage = "成员或单据已变化，已取消转移"
-                            return
-                        }
-                        let ownerName = target.displayName
-                        do {
-                            try Persistence.transaction(context) {
-                                try ArchiveRepository(context: context).reassignDocument(doc, expectedFromMemberID: expectedFrom, to: target)
-                            }
-                        } catch {
-                            state.toastMessage = error.localizedDescription
-                            return
-                        }
-                        state.toastMessage = "已从「\(dup.ownerName)」转到「\(ownerName)」名下，请重新关联就诊"
-                        savedActionAfterDismiss = .openDuplicate(doc, ownerID: targetID)
-                        savedConfirmation = nil
-                    },
-                    onRetry: { source in
-                        savedActionAfterDismiss = .retry(source)
-                        savedConfirmation = nil
-                    }
-                )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                savedConfirmationContent(for: active)
             }
             .sheet(item: $savedViewerRequest, onDismiss: {
                 scheduleNextConfirmation()
@@ -382,6 +285,11 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onChange(of: attachDocumentsRequest) { _, req in
                 if req == nil { scheduleNextConfirmation(delay: 0.45) }
             }
+    }
+
+    private func applyOnboardingAndAlertModifiers<V: View>(on content: V) -> some View {
+        @Bindable var state = state
+        return content
             .sheet(isPresented: $showOnboarding) {
                 OnboardingSheet(
                     isInitial: true,
@@ -444,6 +352,10 @@ struct CaptureAndReviewModifier: ViewModifier {
             } message: {
                 Text("请输入导出时设置的备份密码")
             }
+    }
+
+    private func applyLifecycleModifiers<V: View>(on content: V) -> some View {
+        return content
             .onAppear {
                 checkInitialOnboarding()
                 handleIncomingBackupIfNeeded()
@@ -492,6 +404,135 @@ struct CaptureAndReviewModifier: ViewModifier {
                 // 由首页空态引导用户添加，避免全屏欢迎页突然盖住当前设置页
                 if isEmpty { checkInitialOnboarding() }
             }
+    }
+
+    private func handleSavedConfirmationDismiss() {
+        guard let action = savedActionAfterDismiss else {
+            scheduleNextConfirmation()
+            return
+        }
+        savedActionAfterDismiss = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            switch action {
+            case .view(let docs, let initialIndex):
+                savedViewerRequest = DocumentViewerRequest(docs: docs, initialIndex: initialIndex)
+            case .review(let docs):
+                openBatchReview(docs)
+            case .attachToEncounter(let memberID, let docIDs):
+                guard !docIDs.isEmpty else { return }
+                attachDocumentsRequest = AttachDocumentsRequest(memberID: memberID, documentIDs: docIDs)
+            case .openDuplicate(let doc, let ownerID):
+                if let ownerID { state.selectedMemberID = ownerID }
+                savedViewerRequest = DocumentViewerRequest(docs: [doc], initialIndex: 0)
+            case .retry(let source):
+                switch source {
+                case .photos: showPhotoPicker = true
+                case .files: openFileImporter(.documents)
+                case .scanner:
+                    if VNDocumentCameraViewController.isSupported { showScanner = true } else { openFileImporter(.documents) }
+                }
+                scheduleNextConfirmation()
+            }
+        }
+    }
+
+    private func retryQuickAttach(source: ImportRetrySource, payload: QuickAttachResultPayload) {
+        quickAttachResult = nil
+        let entry: QuickAttachEntry = switch source {
+        case .photos: .photos
+        case .files: .files
+        case .scanner: .scan
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            state.quickAttachRequest = QuickAttachRequest(memberID: payload.memberID, encounterID: payload.targetEncounterID, entry: entry)
+        }
+    }
+
+    private func savedConfirmationContent(for active: ActiveConfirmation) -> some View {
+        let info = active.batch
+        let onReviewAction: (() -> Void)?
+        if info.outcome.isPureSuccess {
+            onReviewAction = nil
+        } else {
+            onReviewAction = {
+                let unfiled = active.docs.filter { $0.encounter == nil }
+                guard !unfiled.isEmpty else { return }
+                savedActionAfterDismiss = .review(unfiled)
+                savedConfirmation = nil
+            }
+        }
+        return SavedFilesConfirmationSheet(
+            memberName: info.memberName,
+            memberID: info.memberID,
+            savedDocs: active.docs,
+            outcome: info.outcome,
+            onDone: { savedConfirmation = nil },
+            onPreviewDoc: { idx in
+                guard active.docs.indices.contains(idx) else { return }
+                savedActionAfterDismiss = .view(active.docs, idx)
+                savedConfirmation = nil
+            },
+            onAttachToEncounter: { ids in
+                guard !ids.isEmpty else { return }
+                guard let memberID = info.memberID ?? active.docs.first?.member?.id else {
+                    state.toastMessage = "无法确定文件所属成员，请刷新后重试"
+                    return
+                }
+                let targetMember = members.first(where: { $0.id == memberID }) ?? active.docs.first?.member
+                guard AttachmentActions.canAttach(member: targetMember, state: state) else { return }
+                savedActionAfterDismiss = .attachToEncounter(memberID: memberID, documentIDs: ids)
+                savedConfirmation = nil
+            },
+            onReview: onReviewAction,
+            onOpenDuplicate: { dup in
+                let docID = dup.documentID
+                guard let doc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first else {
+                    state.toastMessage = "未找到已有原件"
+                    return
+                }
+                savedActionAfterDismiss = .openDuplicate(doc, ownerID: dup.ownerID)
+                savedConfirmation = nil
+            },
+            onPrepareTransfer: { dup in
+                let docID = dup.documentID
+                guard let targetID = info.memberID,
+                      let target = members.first(where: { $0.id == targetID }),
+                      let doc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first,
+                      let impact = try? ArchiveRepository(context: context).transferImpact(for: doc, to: target) else {
+                    state.toastMessage = "无法核对归属信息，请确认成员仍存在后重试"
+                    return nil
+                }
+                return impact
+            },
+            onConfirmTransfer: { dup in
+                let docID = dup.documentID
+                guard let targetID = info.memberID,
+                      let expectedFrom = dup.ownerID,
+                      let target = members.first(where: { $0.id == targetID }),
+                      let doc = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first else {
+                    state.toastMessage = "成员或单据已变化，已取消转移"
+                    return
+                }
+                let ownerName = target.displayName
+                do {
+                    try Persistence.transaction(context) {
+                        try ArchiveRepository(context: context).reassignDocument(doc, expectedFromMemberID: expectedFrom, to: target)
+                    }
+                } catch {
+                    state.toastMessage = error.localizedDescription
+                    return
+                }
+                state.toastMessage = "已从「\(dup.ownerName)」转到「\(ownerName)」名下，请重新关联就诊"
+                savedActionAfterDismiss = .openDuplicate(doc, ownerID: targetID)
+                savedConfirmation = nil
+            },
+            onRetry: { source in
+                savedActionAfterDismiss = .retry(source)
+                savedConfirmation = nil
+            }
+        )
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func realMemberForImport() -> FamilyMember? {

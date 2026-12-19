@@ -291,47 +291,7 @@ struct SavedFilesConfirmationSheet: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(spacing: 14) {
-                        if outcome.isPureSuccess {
-                            HStack(spacing: 12) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.system(size: 32))
-                                    .foregroundStyle(AppTheme.primary)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(headlineText)
-                                        .font(.headline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.ink)
-                                    Text(subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(AppTheme.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.top, 4)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            ZStack {
-                                Circle()
-                                    .fill(headerTint.opacity(0.12))
-                                    .frame(width: 64, height: 64)
-                                Image(systemName: headerIcon)
-                                    .font(.system(size: 34))
-                                    .foregroundStyle(headerTint)
-                            }
-                            .padding(.top, 10)
-
-                            VStack(spacing: 6) {
-                                Text(headlineText)
-                                    .font(.title3.weight(.bold))
-                                    .foregroundStyle(AppTheme.ink)
-                                    .multilineTextAlignment(.center)
-                                Text(subtitle)
-                                    .font(.subheadline)
-                                    .foregroundStyle(AppTheme.secondary)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.horizontal, 8)
-                            }
-                        }
+                        headerBlock
 
                         if outcome.isPureSuccess, !savedDocs.isEmpty {
                             pureSuccessThumbnails
@@ -398,6 +358,51 @@ struct SavedFilesConfirmationSheet: View {
                 if eligibleDocs.count == 1, let only = eligibleDocs.first {
                     selectedDocIDs.insert(only.id)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var headerBlock: some View {
+        if outcome.isPureSuccess {
+            HStack(spacing: 12) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 32))
+                    .foregroundStyle(AppTheme.primary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(headlineText)
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(AppTheme.ink)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            ZStack {
+                Circle()
+                    .fill(headerTint.opacity(0.12))
+                    .frame(width: 64, height: 64)
+                Image(systemName: headerIcon)
+                    .font(.system(size: 34))
+                    .foregroundStyle(headerTint)
+            }
+            .padding(.top, 10)
+
+            VStack(spacing: 6) {
+                Text(headlineText)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(AppTheme.ink)
+                    .multilineTextAlignment(.center)
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 8)
             }
         }
     }

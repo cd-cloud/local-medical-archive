@@ -1,13 +1,14 @@
 import Foundation
 
 enum EncounterKind: String, Codable, CaseIterable, Identifiable {
-    case outpatient, emergency, inpatient, checkup, other
+    case outpatient, emergency, inpatient, exam, checkup, other
     var id: String { rawValue }
     var label: String {
         switch self {
         case .outpatient: "门诊"
         case .emergency: "急诊"
         case .inpatient: "住院"
+        case .exam: "检查检验"
         case .checkup: "体检"
         case .other: "其他"
         }

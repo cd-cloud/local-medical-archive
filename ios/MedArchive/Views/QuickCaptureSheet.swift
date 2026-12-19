@@ -85,7 +85,7 @@ struct QuickCaptureSheet: View {
             }
 
             Button(action: onManualVisit) {
-                Label("记一次看病（没有单据也能记）", systemImage: "calendar.badge.plus")
+                Label("添加就诊 / 检查检验", systemImage: "calendar.badge.plus")
                     .font(.subheadline.weight(.medium))
                     .frame(maxWidth: .infinity, minHeight: 44)
             }

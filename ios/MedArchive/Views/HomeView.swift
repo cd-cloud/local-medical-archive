@@ -271,7 +271,7 @@ struct HomeView: View {
                         guard state.guardWritableArchive() else { return }
                         showManualEncounter = true
                     } label: {
-                        Label("没有单据？记一次看病", systemImage: "square.and.pencil")
+                        Label("手动添加就诊 / 检查", systemImage: "square.and.pencil")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.primary)
                             .frame(maxWidth: .infinity, minHeight: 48)

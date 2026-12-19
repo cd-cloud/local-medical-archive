@@ -2902,105 +2902,109 @@ struct RegressionTests {
     }
 
     @Test func quickAttachIngestFourFilesSurvivesDiskReopenAndLateOCRNeverMovesFile() async throws {
-        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-i1-\(UUID().uuidString)", isDirectory: true)
         let originalsDir = dir.appendingPathComponent("originals", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+
         let storeURL = dir.appendingPathComponent("default.store")
         let store = DocumentStore(originalsDirectory: originalsDir)
-
         let memberID = UUID()
         let encounterID = UUID()
-        var docIDs: [UUID] = []
 
-        // 第一次打开：空就诊 -> 补拍 2 张 + 相册 1 张 + 文件 PDF 1 份，全部通过快捷关联进入同一就诊
-        do {
-            let container = try ModelContainer(for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [
-                ModelConfiguration(schema: schema, url: storeURL)
-            ])
-            let ctx = container.mainContext
-            ctx.autosaveEnabled = false
-            let repo = ArchiveRepository(context: ctx, store: store)
-            try repo.ensureSeedIndicators()
-            let member = FamilyMember(displayName: "妈妈")
-            member.id = memberID
-            ctx.insert(member)
-            let visitDay = ArchiveRepository.parseISODate("2026-12-10")
-            let enc = Encounter(member: member, encounterDate: visitDay, hospital: "市第一医院", department: "内分泌科")
-            enc.id = encounterID
-            ctx.insert(enc)
-            try ctx.save()
+        let docIDs = try await runI1QuickAttachPhaseOne(
+            storeURL: storeURL, store: store, memberID: memberID, encounterID: encounterID
+        )
 
-            func makeImageData(_ tag: String, _ color: UIColor) -> Data {
-                UIGraphicsImageRenderer(size: CGSize(width: 80, height: 40)).image { _ in
-                    color.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 80, height: 40))
-                    (tag as NSString).draw(at: CGPoint(x: 4, y: 10), withAttributes: [.font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.black])
-                }.pngData()!
-            }
-            let pdfData: Data = {
-                let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 200))
-                return renderer.pdfData { ctx in
-                    ctx.beginPage()
-                    ("市第一医院 检验报告单 2026-12-12 空腹血糖 6.7 mmol/L" as NSString).draw(at: CGPoint(x: 20, y: 40), withAttributes: [.font: UIFont.systemFont(ofSize: 13)])
-                }
-            }()
-
-            let inputs: [(Data, String, String)] = [
-                (makeImageData("scan1", .red), "补拍单据-1.jpg", "image/jpeg"),
-                (makeImageData("scan2", .blue), "补拍单据-2.jpg", "image/jpeg"),
-                (makeImageData("album1", .green), "相册照片-1.jpg", "image/jpeg"),
-                (pdfData, "报告原件.pdf", "application/pdf"),
-            ]
-            var ingested: [MedicalDocument] = []
-            for (data, name, mime) in inputs {
-                let normalized = mime.hasPrefix("image/") ? (OCRService.normalizePhotoToJPEG(data) ?? data) : data
-                DocumentIngestService.importAndRecognize(
-                    data: normalized, name: name, mime: mime,
-                    member: member, memberID: memberID, store: store, context: ctx,
-                    onIngested: { doc in
-                        // 与协调器一致：先按成员落库，不继承就诊日期为报告日期
-                        ingested.append(doc)
-                    },
-                    onReady: { _ in }, onError: { _ in }
-                )
-            }
-            #expect(ingested.count == 4)
-            docIDs = ingested.map(\.id)
-
-            // 识别尚未完成（后台运行中）就先完成归属关联
-            let receipt = try repo.attachDocuments(documentIDs: docIDs, memberID: memberID, toEncounterID: encounterID)
-            #expect(receipt.addedDocumentIDs.count == 4)
-            #expect(enc.documents.count == 4)
-
-            // 等待后台识别全部收尾，再验证识别完成不改变归属
-            for _ in 0..<200 where !ingested.allSatisfy({ $0.isReady || $0.recognitionError != nil }) {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            try? await Task.sleep(for: .milliseconds(150))
-            for doc in ingested {
-                #expect(doc.encounter?.id == encounterID, "识别完成不得改动已建立的就诊归属")
-                #expect(doc.documentDate == nil, "快捷关联不得把就诊日期填成报告日期")
-            }
+        // 重新打开同一磁盘库：4 份文件与原件都完整可读
+        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+        let reopened = try ModelContainer(for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [
+            ModelConfiguration(schema: schema, url: storeURL)
+        ])
+        let ctx = reopened.mainContext
+        ctx.autosaveEnabled = false
+        let enc = try #require(try ctx.fetch(FetchDescriptor<Encounter>()).first)
+        #expect(enc.id == encounterID && enc.documents.count == 4)
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1)
+        let ids = Set(docIDs)
+        #expect(Set(enc.documents.map(\.id)) == ids)
+        for doc in enc.documents {
+            let data = DocumentStore(originalsDirectory: originalsDir).data(for: doc.storedFileName)
+            #expect(data != nil && !data!.isEmpty, "重启后原件必须仍能打开")
         }
+    }
 
-        // 重启重开同一磁盘库：4 份文件与原件都完整可读
-        do {
-            let reopened = try ModelContainer(for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [
-                ModelConfiguration(schema: schema, url: storeURL)
-            ])
-            let ctx = reopened.mainContext
-            ctx.autosaveEnabled = false
-            let enc = try #require(try ctx.fetch(FetchDescriptor<Encounter>()).first)
-            #expect(enc.id == encounterID && enc.documents.count == 4)
-            #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1)
-            let ids = Set(docIDs)
-            #expect(Set(enc.documents.map(\.id)) == ids)
-            for doc in enc.documents {
-                let data = DocumentStore(originalsDirectory: originalsDir).data(for: doc.storedFileName)
-                #expect(data != nil && !data!.isEmpty, "重启后原件必须仍能打开")
-            }
+    private func runI1QuickAttachPhaseOne(
+        storeURL: URL, store: DocumentStore, memberID: UUID, encounterID: UUID
+    ) async throws -> [UUID] {
+        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+        let container = try ModelContainer(for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [
+            ModelConfiguration(schema: schema, url: storeURL)
+        ])
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        let repo = ArchiveRepository(context: context, store: store)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "妈妈")
+        member.id = memberID
+        context.insert(member)
+        let visitDay = ArchiveRepository.parseISODate("2026-12-10")
+        let enc = Encounter(member: member, encounterDate: visitDay, hospital: "市第一医院", department: "内分泌科")
+        enc.id = encounterID
+        context.insert(enc)
+        try context.save()
+
+        func makeImageData(_ tag: String, _ color: UIColor) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: 80, height: 40)).image { _ in
+                color.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 80, height: 40))
+                (tag as NSString).draw(at: CGPoint(x: 4, y: 10), withAttributes: [.font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.black])
+            }.pngData()!
         }
+        let pdfData: Data = {
+            let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 200))
+            return renderer.pdfData { pdfCtx in
+                pdfCtx.beginPage()
+                ("市第一医院 检验报告单 2026-12-12 空腹血糖 6.7 mmol/L" as NSString).draw(at: CGPoint(x: 20, y: 40), withAttributes: [.font: UIFont.systemFont(ofSize: 13)])
+            }
+        }()
+
+        let inputs: [(Data, String, String)] = [
+            (makeImageData("scan1", .red), "补拍单据-1.jpg", "image/jpeg"),
+            (makeImageData("scan2", .blue), "补拍单据-2.jpg", "image/jpeg"),
+            (makeImageData("album1", .green), "相册照片-1.jpg", "image/jpeg"),
+            (pdfData, "报告原件.pdf", "application/pdf"),
+        ]
+        var ingested: [MedicalDocument] = []
+        for (data, name, mime) in inputs {
+            let normalized = mime.hasPrefix("image/") ? (OCRService.normalizePhotoToJPEG(data) ?? data) : data
+            DocumentIngestService.importAndRecognize(
+                data: normalized, name: name, mime: mime,
+                member: member, memberID: memberID, store: store, context: context,
+                onIngested: { doc in
+                    ingested.append(doc)
+                },
+                onReady: { _ in }, onError: { _ in }
+            )
+        }
+        #expect(ingested.count == 4)
+        let docIDs = ingested.map(\.id)
+
+        // 识别尚未完成（后台运行中）就先完成归属关联
+        let receipt = try repo.attachDocuments(documentIDs: docIDs, memberID: memberID, toEncounterID: encounterID)
+        #expect(receipt.addedDocumentIDs.count == 4)
+        #expect(enc.documents.count == 4)
+
+        // 等待后台识别全部收尾，再验证识别完成不改变归属
+        for _ in 0..<200 where !ingested.allSatisfy({ $0.isReady || $0.recognitionError != nil }) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        for doc in ingested {
+            #expect(doc.encounter?.id == encounterID, "识别完成不得改动已建立的就诊归属")
+            #expect(doc.documentDate == nil, "快捷关联不得把就诊日期填成报告日期")
+        }
+        try context.save()
+        return docIDs
     }
 
     // MARK: - Fresh-eyes 复查回归：分支判定、显式归档文案、撤销代次与派生范围、回调顺序
@@ -3034,8 +3038,11 @@ struct RegressionTests {
         let target = Encounter(member: member, encounterDate: Date(), hospital: "市第一医院", department: "内分泌科")
         ctx.insert(target)
 
+        let originalsDir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-test-docs-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: originalsDir) }
+        let ingestRepo = ArchiveRepository(context: ctx, store: DocumentStore(originalsDirectory: originalsDir))
         func makeDoc(_ name: String, _ date: String, _ hospital: String) throws -> MedicalDocument {
-            let d = try repoFor(ctx).ingest(data: Data("\(name)-\(UUID().uuidString)".utf8), originalFileName: "\(name).jpg", mimeType: "image/jpeg", member: member)
+            let d = try ingestRepo.ingest(data: Data("\(name)-\(UUID().uuidString)".utf8), originalFileName: "\(name).jpg", mimeType: "image/jpeg", member: member)
             d.documentDate = ArchiveRepository.parseISODate(date)
             d.hospital = hospital
             d.isReady = true
@@ -3055,10 +3062,6 @@ struct RegressionTests {
         #expect(conflictVM.explicitArchiveButtonTitle(context: ctx) == "加到所选就诊（2）")
         conflictVM.archiveChoice = .leaveInInbox
         #expect(conflictVM.explicitArchiveButtonTitle(context: ctx) == nil, "用户主动选先分开保存时不得显示归档到就诊按钮")
-    }
-
-    private func repoFor(_ ctx: ModelContext) -> ArchiveRepository {
-        ArchiveRepository(context: ctx, store: DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-test-docs-\(UUID().uuidString)")))
     }
 
     @Test func undoPromptGenerationInvalidatesAfterNonReceiptChanges() {
@@ -3089,7 +3092,9 @@ struct RegressionTests {
     @Test func undoQuickAttachOnlyDetachesOwnedOrPostAttachDerivedRecords() throws {
         let c = try container()
         let ctx = c.mainContext
-        let repo = ArchiveRepository(context: ctx, store: DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-undo-scope-\(UUID().uuidString)")))
+        let originalsDir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-undo-scope-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: originalsDir) }
+        let repo = ArchiveRepository(context: ctx, store: DocumentStore(originalsDirectory: originalsDir))
         try repo.ensureSeedIndicators()
         let member = FamilyMember(displayName: "妈妈")
         ctx.insert(member)
@@ -3139,8 +3144,9 @@ struct RegressionTests {
     @Test func ingestFallbackNoticeArrivesAfterOnStartSoReasonIsNotOverwritten() async throws {
         let c = try container()
         let ctx = c.mainContext
-        let store = DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-cb-\(UUID().uuidString)"))
-        defer { try? FileManager.default.removeItem(at: store.url(for: "").deletingLastPathComponent()) }
+        let originalsDir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-cb-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: originalsDir) }
+        let store = DocumentStore(originalsDirectory: originalsDir)
         let repo = ArchiveRepository(context: ctx, store: store)
         let member = FamilyMember(displayName: "妈妈")
         ctx.insert(member)
@@ -3178,6 +3184,123 @@ struct RegressionTests {
             try? await Task.sleep(for: .milliseconds(50))
         }
         try? await Task.sleep(for: .milliseconds(150))
+    }
+
+    // MARK: - 新建就诊高把握预填与类型选择
+
+    private func prefillInput(
+        dateISO: String? = nil, hospital: String? = nil, kindRaw: String? = nil, ocr: String? = nil,
+        candDates: [String] = [], candHospitals: [String] = [], candKinds: [String] = []
+    ) -> EncounterPrefillInput {
+        EncounterPrefillInput(
+            documentDateISO: dateISO, hospitalField: hospital, kindRaw: kindRaw, ocrText: ocr,
+            candidateDatesISO: candDates, candidateHospitals: candHospitals, candidateKindRaws: candKinds
+        )
+    }
+
+    @Test func encounterPrefillFillsOnlyConfidentOCRValuesNeverGuesses() {
+        let ref = ArchiveRepository.parseISODate("2026-12-19")!
+
+        // 未确认但唯一且合法的 OCR 日期/医院候选可以预填；检验报告类型可判定为医院检查检验
+        let ok = EncounterPrefill.make(from: [prefillInput(
+            candDates: ["2026-12-12"], candHospitals: ["市第一医院"], candKinds: ["lab_report"]
+        )], referenceDate: ref)
+        #expect(ok.date?.medicalDateString == "2026-12-12")
+        #expect(ok.hasConfidentDate)
+        #expect(ok.hospital == "市第一医院")
+        #expect(ok.kind == .exam)
+        #expect(EncounterKind.exam.rawValue == "exam" && EncounterKind.exam.label == "检查检验")
+        #expect(EncounterKind(rawValue: "exam") == .exam, "备份/重开 raw 值必须无损映射回 exam")
+
+        // 两份单据日期一致、医院一致 -> 预填；医院不一致 -> 医院不填但日期仍可填
+        let same = EncounterPrefill.make(from: [
+            prefillInput(candDates: ["2026-12-12"], candHospitals: ["市第一医院"], candKinds: ["lab_report"]),
+            prefillInput(candDates: ["2026-12-12"], candHospitals: ["市第一医院"], candKinds: ["imaging_report"]),
+        ], referenceDate: ref)
+        #expect(same.date != nil && same.hospital == "市第一医院" && same.kind == .exam)
+
+        let diffHosp = EncounterPrefill.make(from: [
+            prefillInput(candDates: ["2026-12-12"], candHospitals: ["市第一医院"]),
+            prefillInput(candDates: ["2026-12-12"], candHospitals: ["中医院"]),
+        ], referenceDate: ref)
+        #expect(diffHosp.hospital == nil, "医院冲突不得任选一个乱填")
+        #expect(diffHosp.date?.medicalDateString == "2026-12-12", "医院冲突不影响无冲突的日期预填")
+        #expect(diffHosp.kind == nil)
+
+        // 日期冲突或单张内多个不同日期候选 -> 不预填日期，绝不拿今天兜底
+        let diffDates = EncounterPrefill.make(from: [
+            prefillInput(candDates: ["2026-12-12"], candHospitals: ["市第一医院"]),
+            prefillInput(candDates: ["2026-11-05"], candHospitals: ["市第一医院"]),
+        ], referenceDate: ref)
+        #expect(diffDates.date == nil && !diffDates.hasConfidentDate)
+        #expect(diffDates.hospital == "市第一医院")
+
+        let multiDatesOneDoc = EncounterPrefill.make(from: [
+            prefillInput(candDates: ["2026-12-12", "2026-12-10"], candHospitals: ["市第一医院"])
+        ], referenceDate: ref)
+        #expect(multiDatesOneDoc.date == nil, "同一张单据多个不同日期候选属歧义，不预填")
+
+        // 空批次完全无 OCR 信息 -> 三项全空，不默认今天、不乱猜类型
+        let empty = EncounterPrefill.make(from: [prefillInput()], referenceDate: ref)
+        #expect(empty.date == nil && empty.hospital == nil && empty.kind == nil)
+    }
+
+    @Test func encounterPrefillRejectsGarbageHospitalsAndImplausibleDatesAndReadsRejectedAsIgnored() throws {
+        let ref = ArchiveRepository.parseISODate("2026-12-19")!
+
+        for badHosp in ["医院", "未知医院", "不详", "结果", "12", "AB"] {
+            let r = EncounterPrefill.make(from: [prefillInput(candHospitals: [badHosp])], referenceDate: ref)
+            #expect(r.hospital == nil, "无机构后缀或过短的医院候选不得预填：\(badHosp)")
+        }
+        for badDate in ["1899-05-01", "2099-01-01", "2027-05-01", "not-a-date", "2026-13-40"] {
+            let r = EncounterPrefill.make(from: [prefillInput(candDates: [badDate])], referenceDate: ref)
+            #expect(r.date == nil, "超出合理范围的日期不得预填：\(badDate)")
+        }
+        // 已确认/人工填写的医院字段（即使无标准后缀）只要不是占位文案即可预填
+        let manualField = EncounterPrefill.make(from: [prefillInput(hospital: "协和")], referenceDate: ref)
+        #expect(manualField.hospital == "协和")
+
+        // 类型高把握规则：体检机构优先 checkup；化验单+门诊处方混合归医院门诊；仅发票不猜类型
+        let checkupByHospital = EncounterPrefill.make(from: [
+            prefillInput(hospital: "美年大健康体检中心", candKinds: ["lab_report"])
+        ], referenceDate: ref)
+        #expect(checkupByHospital.kind == .checkup && checkupByHospital.hospital == "美年大健康体检中心")
+
+        let checkupByOCR = EncounterPrefill.make(from: [
+            prefillInput(ocr: "某某机构\n健康体检报告\n姓名：张三", candKinds: ["lab_report"])
+        ], referenceDate: ref)
+        #expect(checkupByOCR.kind == .checkup)
+
+        let mixedVisitAndLab = EncounterPrefill.make(from: [
+            prefillInput(candKinds: ["outpatient_record"]), prefillInput(candKinds: ["lab_report"]), prefillInput(candKinds: ["prescription"])
+        ], referenceDate: ref)
+        #expect(mixedVisitAndLab.kind == .outpatient, "门诊病历/处方与化验单同批时按医院门诊处理")
+
+        #expect(EncounterPrefill.make(from: [prefillInput(candKinds: ["emergency_record"])], referenceDate: ref).kind == .emergency)
+        #expect(EncounterPrefill.make(from: [prefillInput(candKinds: ["discharge_summary"])], referenceDate: ref).kind == .inpatient)
+        #expect(EncounterPrefill.make(from: [prefillInput(candKinds: ["invoice"])], referenceDate: ref).kind == nil)
+
+        // 真实模型集成：被忽略（rejected）的日期/医院候选绝不用于预填，未确认有效候选可用
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let doc = MedicalDocument(member: member, title: "t", storedFileName: "s", originalFileName: "s", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        doc.isReady = true
+        ctx.insert(doc)
+        try ctx.save()
+        let repo = ArchiveRepository(context: ctx)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-11-01"),
+            ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-12-12"),
+            ParsedCandidate(kind: .hospital, provider: "rules", hospital: "市第一医院"),
+            ParsedCandidate(kind: .documentType, provider: "rules", documentType: "lab_report"),
+        ], on: doc)
+        doc.rejectedIndices = [0]
+        try ctx.save()
+        let pre = EncounterPrefill.from(docs: [doc], referenceDate: ref)
+        #expect(pre.date?.medicalDateString == "2026-12-12")
+        #expect(pre.hospital == "市第一医院" && pre.kind == .exam)
     }
 }
 

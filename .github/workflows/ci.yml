@@ -191,13 +191,14 @@ jobs:
               -only-testing:MedArchiveTests/MoneyParserTests \
               -only-testing:MedArchiveTests/OCRReconstructionTests \
               -only-testing:MedArchiveTests/ZipArchiveTests \
-              -skip-testing:MedArchiveTests/ZipArchiveTests/largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips \
+              "-skip-testing:MedArchiveTests/ZipArchiveTests/largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips()" \
               2>&1 | tee ios-unit-core.log
           }
           if ! run_group; then
             python3 scripts/report_xcode_test_failure.py ios-unit-core.log artifacts/ios-unit-core.xcresult
             exit 1
           fi
+          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-unit-core.xcresult --min 10
       - name: Unit tests - SwiftData and repository
         shell: bash
         run: |
@@ -222,6 +223,7 @@ jobs:
             python3 scripts/report_xcode_test_failure.py ios-unit-data.log artifacts/ios-unit-data.xcresult
             exit 1
           fi
+          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-unit-data.xcresult --min 50
       - name: Unit tests - Vision and PDF OCR integration
         shell: bash
         run: |
@@ -239,6 +241,7 @@ jobs:
             python3 scripts/report_xcode_test_failure.py ios-unit-ocr.log artifacts/ios-unit-ocr.xcresult
             exit 1
           fi
+          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-unit-ocr.xcresult --min 1
       - name: Large encrypted backup integration test (32x8 MiB)
         shell: bash
         run: |
@@ -250,13 +253,15 @@ jobs:
               -derivedDataPath artifacts/DerivedData \
               -resultBundlePath artifacts/ios-large-backup.xcresult \
               test-without-building \
-              -only-testing:MedArchiveTests/ZipArchiveTests/largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips \
+              "-only-testing:MedArchiveTests/ZipArchiveTests/largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips()" \
               2>&1 | tee ios-large-backup.log
           }
           if ! run_large_test; then
             python3 scripts/report_xcode_test_failure.py ios-large-backup.log artifacts/ios-large-backup.xcresult
             exit 1
           fi
+          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-large-backup.xcresult --min 1 \
+            --require-passed-name "largeEncryptedBackup32x8MiBRecognizesPasswordAndRoundTrips"
       - name: Native UI walkthrough tests
         shell: bash
         run: |
@@ -300,6 +305,7 @@ jobs:
           PYFAIL
             exit 1
           fi
+          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-ui.xcresult --min 10
       - name: Release compilation without signing
         if: always()
         shell: bash
