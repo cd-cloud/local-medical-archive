@@ -211,9 +211,24 @@ final class TestPlanFunctionalUITests: XCTestCase {
     private func dismissKeyboardInPickerIfNeeded(_ app: XCUIApplication) {
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else { return }
-        let bar = app.navigationBars["添加到哪次就诊？"]
-        if bar.exists { bar.tap() } else { app.navigationBars.firstMatch.tap() }
-        _ = keyboard.waitForNonExistence(timeout: 3)
+        let returnKey = keyboard.buttons.matching(NSPredicate(
+            format: "identifier IN {'Search', 'search', 'Return', 'return', 'Done', 'done', 'Go'} OR label IN {'搜索', 'Search', 'search', '完成', 'Done', 'return', 'Return'}"
+        )).firstMatch
+        if returnKey.exists {
+            returnKey.tap()
+            if keyboard.waitForNonExistence(timeout: 2) { return }
+        }
+        let navBar = app.navigationBars["添加到哪次就诊？"]
+        let titleText = navBar.staticTexts["添加到哪次就诊？"]
+        if titleText.exists {
+            titleText.tap()
+            if keyboard.waitForNonExistence(timeout: 2) { return }
+        }
+        let closeSearchBtn = navBar.buttons["关闭"]
+        if keyboard.exists, closeSearchBtn.exists {
+            closeSearchBtn.tap()
+            _ = keyboard.waitForNonExistence(timeout: 3)
+        }
     }
 
     private func pickExistingEndoInPicker(_ app: XCUIApplication) {
@@ -231,8 +246,8 @@ final class TestPlanFunctionalUITests: XCTestCase {
         if endoRow.exists {
             dismissKeyboardInPickerIfNeeded(app)
             endoRow.tap()
-            _ = pickerBar.waitForNonExistence(timeout: 4)
         }
+        XCTAssertTrue(pickerBar.waitForNonExistence(timeout: 4), "选择内分泌科后选就诊弹窗应关闭（若未关闭说明行点按未生效）")
     }
 
     func testI2ViewerAttachPicksCorrectDepartmentAmongSameDaySameHospital() {
@@ -591,5 +606,87 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.buttons["新建并添加"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.navigationBars["体检"].waitForExistence(timeout: 5))
+    }
+
+    func testInboxBatchSelectReviewAllAndAddedTimeLayout() {
+        let app = launch(seedArgument: "-UITestSeedInboxManage")
+        let banner = app.buttons.matching(NSPredicate(format: "label CONTAINS '4 份文件待整理'")).firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 6))
+        banner.tap()
+        XCTAssertTrue(app.navigationBars["待整理文件"].waitForExistence(timeout: 4))
+
+        // 1. 按添加日期分组、显示每份添加时间，去掉「未分类」标签与「未定日期 · 未知医院」分组头
+        XCTAssertTrue(app.staticTexts["今天添加"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["昨天添加"].exists)
+        XCTAssertFalse(app.staticTexts["未定日期 · 未知医院"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '未分类'")).firstMatch.exists)
+        for suffix in 1...4 {
+            let id = String(format: "C0000000-0000-0000-0000-%012d", suffix)
+            let timeLabel = app.staticTexts["inbox_added_time_\(id)"]
+            XCTAssertTrue(timeLabel.exists, "第 \(suffix) 份应显示添加时间")
+            XCTAssertTrue(timeLabel.label.hasSuffix(" 添加"), "添加时间格式应可读，实际：\(timeLabel.label)")
+        }
+
+        // 2. 「全部核对」一次进入连续核对 4 张，中途不退出核对页，最后一张自动关闭且不自动归档
+        app.buttons["inbox_review_all"].tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["第 1 / 4 张"].waitForExistence(timeout: 4))
+        let confirm = app.buttons["confirm_review_button"]
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["第 2 / 4 张"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["核对单据"].exists, "核对完第 1 张不应退回列表")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["第 3 / 4 张"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["核对单据"].exists)
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["第 4 / 4 张"].waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 6), "最后一张确认后应自动关闭核对页")
+        XCTAssertTrue(app.navigationBars["待整理文件"].waitForExistence(timeout: 4))
+        shot(app, "52-待整理全部核对后按添加时间分组无未分类标签")
+
+        // 3. 「批量添加」默认全选，支持单卡勾选/取消与全选切换
+        app.buttons["inbox_batch_select_enter"].tap()
+        let confirmBatch = app.buttons["inbox_batch_attach_confirm"]
+        XCTAssertTrue(confirmBatch.waitForExistence(timeout: 3))
+        XCTAssertEqual(confirmBatch.label, "添加到就诊（4）")
+
+        let id2 = "C0000000-0000-0000-0000-000000000002"
+        let id3 = "C0000000-0000-0000-0000-000000000003"
+        let id4 = "C0000000-0000-0000-0000-000000000004"
+        app.buttons["inbox_select_card_\(id4)"].tap()
+        XCTAssertEqual(confirmBatch.label, "添加到就诊（3）")
+        XCTAssertFalse(app.buttons["inbox_select_card_\(id4)"].isSelected)
+
+        app.buttons["inbox_select_all_toggle"].tap()
+        XCTAssertEqual(confirmBatch.label, "添加到就诊（4）")
+        app.buttons["inbox_select_all_toggle"].tap()
+        XCTAssertEqual(confirmBatch.label, "添加到就诊（0）")
+        XCTAssertFalse(confirmBatch.isEnabled)
+
+        app.buttons["inbox_select_card_\(id2)"].tap()
+        app.buttons["inbox_select_card_\(id3)"].tap()
+        XCTAssertEqual(confirmBatch.label, "添加到就诊（2）")
+        XCTAssertTrue(app.buttons["inbox_select_card_\(id2)"].isSelected)
+        XCTAssertFalse(app.buttons["inbox_select_card_\(id4)"].isSelected)
+        shot(app, "53-待整理勾选批量添加")
+
+        // 4. 只把勾选的 2 份新建就诊并加入，未勾选的 2 份仍留在待整理
+        confirmBatch.tap()
+        XCTAssertTrue(app.buttons["picker_new_encounter"].waitForExistence(timeout: 4))
+        app.buttons["picker_new_encounter"].tap()
+        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 4))
+        app.buttons["新建并添加"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["encounter_doc_row_\(id2)"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["encounter_doc_row_\(id3)"].exists)
+        XCTAssertFalse(app.buttons["encounter_doc_row_\(id4)"].exists)
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["待整理文件"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["inbox_attach_C0000000-0000-0000-0000-000000000001"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["inbox_attach_\(id4)"].exists)
+        XCTAssertTrue(app.buttons["inbox_attach_\(id2)"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["inbox_attach_\(id3)"].waitForNonExistence(timeout: 3))
     }
 }

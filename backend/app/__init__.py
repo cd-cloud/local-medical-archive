@@ -1,1 +1,1 @@
-APP_VERSION = "0.2.69"
+APP_VERSION = "0.2.70"

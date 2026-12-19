@@ -51,6 +51,20 @@ enum AttachmentActions {
         state.undoAttachmentPrompt = nil
     }
 
+    static func completeDefaultAttach(enc: Encounter, receipt: AttachmentReceipt, state: AppState) {
+        if receipt.addedDocumentIDs.isEmpty {
+            state.toastMessage = "所选文件已在该就诊中"
+            openEncounter(enc.id, memberID: receipt.memberID, state: state, delay: 0)
+        } else {
+            presentUndoBanner(
+                message: "已添加 \(receipt.addedDocumentIDs.count) 份文件", receipt: receipt, state: state
+            )
+            openEncounter(
+                enc.id, highlightDocIDs: receipt.addedDocumentIDs, memberID: receipt.memberID, state: state, delay: 0
+            )
+        }
+    }
+
     static func isUndoPromptCurrent(_ prompt: UndoAttachmentPrompt, state: AppState) -> Bool {
         state.undoAttachmentPrompt?.id == prompt.id && prompt.generation == state.attachmentGeneration
     }

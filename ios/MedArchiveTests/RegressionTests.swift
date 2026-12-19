@@ -3302,6 +3302,38 @@ struct RegressionTests {
         #expect(pre.date?.medicalDateString == "2026-12-12")
         #expect(pre.hospital == "市第一医院" && pre.kind == .exam)
     }
+
+    @Test func inboxDisplayLogicGroupsByAddedDayAndFormatsReadableTimes() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 20, minute: 30))!
+
+        #expect(InboxDisplayLogic.addedTimeText(for: cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 20, minute: 3))!, now: now, calendar: cal) == "今天 20:03 添加")
+        #expect(InboxDisplayLogic.addedTimeText(for: cal.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 19, minute: 30))!, now: now, calendar: cal) == "昨天 19:30 添加")
+        #expect(InboxDisplayLogic.addedTimeText(for: cal.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 8, minute: 5))!, now: now, calendar: cal) == "12月15日 08:05 添加")
+        #expect(InboxDisplayLogic.addedTimeText(for: cal.date(from: DateComponents(year: 2025, month: 12, day: 15, hour: 8, minute: 5))!, now: now, calendar: cal) == "2025年12月15日 08:05 添加")
+
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        func makeDoc(_ tag: String, _ date: Date) -> MedicalDocument {
+            let doc = MedicalDocument(member: member, title: tag, storedFileName: tag, originalFileName: tag, mimeType: "image/png", sha256: tag)
+            doc.createdAt = date
+            ctx.insert(doc)
+            return doc
+        }
+        let dTodayEarly = makeDoc("t1", cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 9, minute: 0))!)
+        let dYesterday = makeDoc("y1", cal.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 19, minute: 0))!)
+        let dTodayLate = makeDoc("t2", cal.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 18, minute: 0))!)
+        let dLastYear = makeDoc("old", cal.date(from: DateComponents(year: 2025, month: 12, day: 15, hour: 8, minute: 0))!)
+
+        let groups = InboxDisplayLogic.groupByAddedDay([dYesterday, dTodayEarly, dLastYear, dTodayLate], calendar: cal)
+        #expect(groups.count == 3)
+        #expect(groups.map(\.docs.count) == [2, 1, 1])
+        #expect(groups[0].docs.map(\.id) == [dTodayLate.id, dTodayEarly.id], "同一天内按添加时间倒序")
+        #expect(groups.map { InboxDisplayLogic.dayGroupTitle(forDayStart: $0.dayStart, now: now, calendar: cal) } == ["今天添加", "昨天添加", "2025年12月15日添加"])
+    }
 }
 
 private final class RegressionBundleToken {}

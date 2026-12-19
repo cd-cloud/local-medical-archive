@@ -44,26 +44,12 @@ private struct AttachToEncounterFlowModifier: ViewModifier {
                         if let onFinished {
                             onFinished(enc, receipt)
                         } else {
-                            runDefaultCompletion(enc: enc, receipt: receipt)
+                            AttachmentActions.completeDefaultAttach(enc: enc, receipt: receipt, state: state)
                         }
                     }
                 }
             )
             .environment(state)
-        }
-    }
-
-    private func runDefaultCompletion(enc: Encounter, receipt: AttachmentReceipt) {
-        if receipt.addedDocumentIDs.isEmpty {
-            state.toastMessage = "所选文件已在该就诊中"
-            AttachmentActions.openEncounter(enc.id, memberID: receipt.memberID, state: state, delay: 0)
-        } else {
-            AttachmentActions.presentUndoBanner(
-                message: "已添加 \(receipt.addedDocumentIDs.count) 份文件", receipt: receipt, state: state
-            )
-            AttachmentActions.openEncounter(
-                enc.id, highlightDocIDs: receipt.addedDocumentIDs, memberID: receipt.memberID, state: state, delay: 0
-            )
         }
     }
 }

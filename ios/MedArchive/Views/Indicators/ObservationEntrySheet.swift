@@ -316,7 +316,6 @@ private struct IndicatorPickerSheet: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ind.canonicalName)
         .accessibilityHint(ind.commonUnits.first.map { "常用单位：\($0)" } ?? "")

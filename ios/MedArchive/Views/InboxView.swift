@@ -1,14 +1,41 @@
 import SwiftData
 import SwiftUI
 
-struct OrganizeRequest: Identifiable {
-    let id = UUID()
-    let docs: [MedicalDocument]
-    var autoPresented: Bool = false
+@MainActor
+enum InboxDisplayLogic {
+    static func groupByAddedDay(_ docs: [MedicalDocument], calendar: Calendar = .current) -> [(dayStart: Date, docs: [MedicalDocument])] {
+        let grouped = Dictionary(grouping: docs) { calendar.startOfDay(for: $0.createdAt) }
+        return grouped.map { (dayStart: $0.key, docs: $0.value.sorted { $0.createdAt > $1.createdAt }) }
+            .sorted { $0.dayStart > $1.dayStart }
+    }
+
+    static func dayGroupTitle(forDayStart dayStart: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        if calendar.isDateInToday(dayStart) { return "今天添加" }
+        if calendar.isDateInYesterday(dayStart) { return "昨天添加" }
+        let y = calendar.component(.year, from: dayStart)
+        let m = calendar.component(.month, from: dayStart)
+        let d = calendar.component(.day, from: dayStart)
+        return y == calendar.component(.year, from: now) ? "\(m)月\(d)日添加" : "\(y)年\(m)月\(d)日添加"
+    }
+
+    static func addedTimeText(for date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.calendar = Calendar(identifier: .gregorian)
+        f.timeZone = calendar.timeZone
+        f.dateFormat = "HH:mm"
+        let hm = f.string(from: date)
+        if calendar.isDateInToday(date) { return "今天 \(hm) 添加" }
+        if calendar.isDateInYesterday(date) { return "昨天 \(hm) 添加" }
+        let y = calendar.component(.year, from: date)
+        let m = calendar.component(.month, from: date)
+        let d = calendar.component(.day, from: date)
+        return y == calendar.component(.year, from: now) ? "\(m)月\(d)日 \(hm) 添加" : "\(y)年\(m)月\(d)日 \(hm) 添加"
+    }
 }
 
-/// 待整理单据列表（从病历页顶部提醒条进入）：
-/// 每份未归档文件（含未核对与识别未完成原件）均可直接「添加到就诊」，也可保留「去核对」入口单独确认指标。
+/// 待整理单据列表（从病历页顶部提醒条进入）：按添加日期分组并显示每份添加时间，去掉未核对前无意义的「未分类」标签。
+/// 支持「全部核对」一次进入连续核对，以及「批量添加」勾选多份后统一添加到既有或新建就诊；单份仍可直接「添加到就诊」「去核对」。
 struct InboxView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
@@ -16,32 +43,39 @@ struct InboxView: View {
     @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil }, sort: \MedicalDocument.createdAt, order: .reverse)
     private var allDocs: [MedicalDocument]
 
-    @State private var organizeDocs: OrganizeRequest?
     @State private var reviewSession: ReviewSession?
     @State private var attachRequest: AttachDocumentsRequest?
+    @State private var isSelecting = false
+    @State private var selectedIDs = Set<UUID>()
 
     init(member: FamilyMember?) {
         self.member = member
     }
 
-    struct GroupKey: Hashable {
-        let date: String
-        let hospital: String
-    }
-
     private var inboxDocs: [MedicalDocument] {
         allDocs.filter { $0.member?.id == member?.id }
     }
-    private var groupedInbox: [(key: GroupKey, docs: [MedicalDocument])] {
-        let grouped = Dictionary(grouping: inboxDocs) { doc in
-            GroupKey(date: doc.documentDate?.medicalDateString ?? "未定日期",
-                     hospital: doc.hospital?.isEmpty == false ? doc.hospital! : "未知医院")
-        }
-        return grouped.map { ($0.key, $0.value) }.sorted { $0.key.date > $1.key.date }
+
+    private var addedDayGroups: [(dayStart: Date, docs: [MedicalDocument])] {
+        InboxDisplayLogic.groupByAddedDay(inboxDocs)
+    }
+
+    private var orderedInboxDocs: [MedicalDocument] {
+        addedDayGroups.flatMap(\.docs)
+    }
+
+    private var liveSelectedIDs: Set<UUID> {
+        selectedIDs.intersection(Set(inboxDocs.map(\.id)))
+    }
+
+    private var allSelected: Bool {
+        !inboxDocs.isEmpty && liveSelectedIDs.count == inboxDocs.count
     }
 
     var body: some View {
-        ScrollView {
+        let repo = ArchiveRepository(context: context)
+        let reviewedIDs = Set(inboxDocs.filter { repo.isReviewComplete($0) }.map(\.id))
+        return ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if inboxDocs.isEmpty {
                     EmptyStateView(
@@ -52,27 +86,9 @@ struct InboxView: View {
                         action: { state.showCaptureSheet = true }
                     )
                 } else {
-                    let repo = ArchiveRepository(context: context)
-                    ForEach(groupedInbox, id: \.key) { group in
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Text("\(group.key.date) · \(group.key.hospital)")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.secondary)
-                                    .lineLimit(1)
-                                Spacer()
-                                let reviewedInGroup = group.docs.filter { repo.isReviewComplete($0) }
-                                if reviewedInGroup.count > 1 {
-                                    Button("一起归档(\(reviewedInGroup.count))") {
-                                        organizeDocs = OrganizeRequest(docs: reviewedInGroup, autoPresented: true)
-                                    }
-                                    .font(.caption.weight(.medium))
-                                }
-                            }
-                            ForEach(group.docs, id: \.id) { doc in
-                                inboxCard(doc, reviewed: repo.isReviewComplete(doc), groupDate: group.key.date)
-                            }
-                        }
+                    topActionBar
+                    ForEach(addedDayGroups, id: \.dayStart) { group in
+                        addedDaySection(group, reviewedIDs: reviewedIDs)
                     }
                 }
             }
@@ -81,99 +97,266 @@ struct InboxView: View {
         .background(AppTheme.bg)
         .navigationTitle("待整理文件")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !inboxDocs.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isSelecting ? "取消" : "选择", action: toggleSelectionMode)
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityIdentifier("inbox_toggle_selection")
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting && !inboxDocs.isEmpty {
+                selectionBottomBar
+            }
+        }
         .onChange(of: member?.id) { _, _ in
             reviewSession = nil
-            organizeDocs = nil
             attachRequest = nil
+            isSelecting = false
+            selectedIDs = []
+        }
+        .onChange(of: inboxDocs.map(\.id)) { _, ids in
+            selectedIDs.formIntersection(Set(ids))
+            if ids.isEmpty { isSelecting = false }
         }
         .sheet(item: $reviewSession) { session in
             DocumentReviewSheet(session: session)
         }
-        .attachToEncounterFlow(request: $attachRequest)
-        .sheet(item: $organizeDocs) { req in
-            if let member {
-                OrganizeSheet(
-                    member: member, docs: req.docs,
-                    isAutoPresented: req.autoPresented,
-                    onDone: {
-                        organizeDocs = nil
-                        AttachmentActions.registerNonReceiptChange(state: state)
-                        state.selectedTab = .records
-                        state.recordsSubTab = .encounters
-                        state.recordsPath = []
-                    },
-                    onCancel: { organizeDocs = nil }
-                )
-            }
+        .attachToEncounterFlow(request: $attachRequest) { enc, receipt in
+            isSelecting = false
+            selectedIDs = []
+            AttachmentActions.completeDefaultAttach(enc: enc, receipt: receipt, state: state)
         }
     }
 
-    /// 分组头已展示日期时，与首页最近保存、全部文件、搜索、阅读器共用同一套可读标题规则（去日期前缀、识别默认文件名）
-    private func displayTitle(for doc: MedicalDocument, groupDate: String) -> String {
-        DocumentDisplayNaming.title(for: doc)
-    }
-
-    private func inboxCard(_ doc: MedicalDocument, reviewed: Bool, groupDate: String) -> some View {
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Button {
-                    // 未核对单据无论点卡片还是点「去核对」，确认后都进入内嵌归档流程；已核对单据仅复查
-                    reviewSession = ReviewSession(docs: [doc], isBatchImport: !reviewed)
-                } label: {
-                    HStack(spacing: 12) {
-                        DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                            .frame(width: 42, height: 46)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(displayTitle(for: doc, groupDate: groupDate))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(AppTheme.ink)
-                                .lineLimit(1)
-                            Text(reviewed ? "已核对 · 待归档" : (doc.recognitionError != nil ? "识别未完成，点此处理" : (doc.isReady ? "待核对" : "识别中…")))
-                                .font(.caption)
-                                .foregroundStyle(reviewed ? .green : .orange)
-                        }
-                        Spacer(minLength: 4)
+    @ViewBuilder
+    private var topActionBar: some View {
+        if isSelecting {
+            HStack(spacing: 10) {
+                Button(allSelected ? "取消全选" : "全选") {
+                    if allSelected {
+                        selectedIDs = []
+                    } else {
+                        selectedIDs = Set(inboxDocs.map(\.id))
                     }
-                    .contentShape(Rectangle())
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppTheme.primary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("inbox_select_all_toggle")
+
+                Spacer(minLength: 8)
+                Text("已选 \(liveSelectedIDs.count) 份")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                    .accessibilityIdentifier("inbox_selected_count")
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+        } else {
+            HStack(spacing: 10) {
+                Button {
+                    startReviewAll()
+                } label: {
+                    Label("全部核对", systemImage: "checklist")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(AppTheme.onPrimary)
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("inbox_review_all")
 
-                DocumentKindPickerBadge(
-                    doc: doc,
-                    tint: doc.kind == nil ? AppTheme.secondary : AppTheme.primary
-                )
-                .padding(.leading, 54)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(spacing: 6) {
-                Button("添加到就诊") {
-                    guard AttachmentActions.canAttach(member: member, state: state) else { return }
-                    attachRequest = AttachDocumentsRequest(memberID: member!.id, documentIDs: [doc.id])
+                Button {
+                    enterSelectionMode()
+                } label: {
+                    Label("批量添加", systemImage: "square.on.square")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.primary.opacity(0.35), lineWidth: 1))
+                        .foregroundStyle(AppTheme.primary)
+                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primary)
-                .controlSize(.small)
-                .accessibilityIdentifier("inbox_attach_\(doc.id.uuidString)")
-
-                if !reviewed {
-                    Button("去核对") {
-                        reviewSession = ReviewSession(docs: [doc], isBatchImport: true)
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("inbox_review_\(doc.id.uuidString)")
-                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("inbox_batch_select_enter")
             }
         }
-        .padding(12)
-        .appCardBackground(cornerRadius: 14)
     }
 
+    private var selectionBottomBar: some View {
+        let count = liveSelectedIDs.count
+        return VStack(spacing: 0) {
+            Divider().opacity(0.5)
+            Button {
+                startBatchAttach()
+            } label: {
+                Text("添加到就诊（\(count)）")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(count == 0 ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.onPrimary)
+            }
+            .buttonStyle(.plain)
+            .disabled(count == 0)
+            .accessibilityIdentifier("inbox_batch_attach_confirm")
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
+    }
+
+    @ViewBuilder
+    private func addedDaySection(_ group: (dayStart: Date, docs: [MedicalDocument]), reviewedIDs: Set<UUID>) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(InboxDisplayLogic.dayGroupTitle(forDayStart: group.dayStart))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.secondary)
+                .padding(.horizontal, 2)
+            ForEach(group.docs, id: \.id) { doc in
+                inboxCard(doc, reviewed: reviewedIDs.contains(doc.id))
+            }
+        }
+    }
+
+    private func statusText(for doc: MedicalDocument, reviewed: Bool) -> String {
+        if reviewed { return "已核对 · 待归档" }
+        if doc.recognitionError != nil { return "识别未完成，点此处理" }
+        return doc.isReady ? "待核对" : "识别中…"
+    }
+
+    @ViewBuilder
+    private func cardInfoContent(_ doc: MedicalDocument, reviewed: Bool) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                .frame(width: 44, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.line.opacity(0.4)))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(DocumentDisplayNaming.title(for: doc))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.ink)
+                    .lineLimit(1)
+                Text(statusText(for: doc, reviewed: reviewed))
+                    .font(.caption)
+                    .foregroundStyle(reviewed ? AppTheme.primary : .orange)
+                Text(InboxDisplayLogic.addedTimeText(for: doc.createdAt))
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                    .accessibilityIdentifier("inbox_added_time_\(doc.id.uuidString)")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func inboxCard(_ doc: MedicalDocument, reviewed: Bool) -> some View {
+        if isSelecting {
+            let selected = liveSelectedIDs.contains(doc.id)
+            Button {
+                toggleSelection(for: doc.id)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                    cardInfoContent(doc, reviewed: reviewed)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(selected ? AppTheme.primarySoft : AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(selected ? AppTheme.primary.opacity(0.6) : AppTheme.line.opacity(0.4), lineWidth: selected ? 1.5 : 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("inbox_select_card_\(doc.id.uuidString)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            HStack(alignment: .center, spacing: 10) {
+                Button {
+                    reviewSession = ReviewSession(docs: [doc], isBatchImport: !reviewed)
+                } label: {
+                    cardInfoContent(doc, reviewed: reviewed)
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .contain)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("inbox_doc_row_\(doc.id.uuidString)")
+
+                VStack(spacing: 6) {
+                    Button("添加到就诊") {
+                        guard AttachmentActions.canAttach(member: member, state: state) else { return }
+                        attachRequest = AttachDocumentsRequest(memberID: member!.id, documentIDs: [doc.id])
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppTheme.primary)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("inbox_attach_\(doc.id.uuidString)")
+
+                    if !reviewed {
+                        Button("去核对") {
+                            reviewSession = ReviewSession(docs: [doc], isBatchImport: true)
+                        }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("inbox_review_\(doc.id.uuidString)")
+                    }
+                }
+            }
+            .padding(12)
+            .appCardBackground(cornerRadius: 14)
+        }
+    }
+
+    private func enterSelectionMode() {
+        selectedIDs = Set(inboxDocs.map(\.id))
+        isSelecting = true
+    }
+
+    private func toggleSelectionMode() {
+        if isSelecting {
+            isSelecting = false
+            selectedIDs = []
+        } else {
+            enterSelectionMode()
+        }
+    }
+
+    private func toggleSelection(for id: UUID) {
+        if selectedIDs.contains(id) {
+            selectedIDs.remove(id)
+        } else {
+            selectedIDs.insert(id)
+        }
+    }
+
+    private func startReviewAll() {
+        guard !inboxDocs.isEmpty else { return }
+        let repo = ArchiveRepository(context: context)
+        let unreviewed = orderedInboxDocs.filter { !repo.isReviewComplete($0) }
+        let actionable = unreviewed.filter { $0.isReady || $0.recognitionError != nil }
+        let targets = actionable.isEmpty ? (unreviewed.isEmpty ? orderedInboxDocs : unreviewed) : actionable
+        reviewSession = ReviewSession(docs: targets, isBatchImport: true)
+    }
+
+    private func startBatchAttach() {
+        guard let member, AttachmentActions.canAttach(member: member, state: state) else { return }
+        let live = liveSelectedIDs
+        let orderedIDs = orderedInboxDocs.map(\.id).filter { live.contains($0) }
+        guard !orderedIDs.isEmpty else { return }
+        attachRequest = AttachDocumentsRequest(memberID: member.id, documentIDs: orderedIDs)
+    }
 }
 
 struct OrganizeSheet: View {

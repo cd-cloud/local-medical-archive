@@ -55,31 +55,33 @@ struct EncounterPickerSheet: View {
                 } else {
                     Section {
                         ForEach(filtered, id: \.id) { enc in
-                            Button {
-                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                                onPick(enc)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text(enc.encounterDate?.medicalDateString ?? "未定日期")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(AppTheme.ink)
-                                        BadgeView(text: enc.kind.label)
+                            HStack(spacing: 0) {
+                                Button {
+                                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                    onPick(enc)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Text(enc.encounterDate?.medicalDateString ?? "未定日期")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(AppTheme.ink)
+                                            BadgeView(text: enc.kind.label)
+                                        }
+                                        Text([enc.hospital ?? "未知医院", enc.department].compactMap { $0?.nilIfEmpty }.joined(separator: " · "))
+                                            .font(.subheadline)
+                                            .foregroundStyle(enc.department?.isEmpty == false ? AppTheme.primary : AppTheme.secondary)
+                                        if let diag = enc.diagnosisText, !diag.isEmpty {
+                                            Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                                        } else if let sum = enc.summaryText, !sum.isEmpty {
+                                            Text(sum).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                                        }
                                     }
-                                    Text([enc.hospital ?? "未知医院", enc.department].compactMap { $0?.nilIfEmpty }.joined(separator: " · "))
-                                        .font(.subheadline)
-                                        .foregroundStyle(enc.department?.isEmpty == false ? AppTheme.primary : AppTheme.secondary)
-                                    if let diag = enc.diagnosisText, !diag.isEmpty {
-                                        Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
-                                    } else if let sum = enc.summaryText, !sum.isEmpty {
-                                        Text(sum).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
-                                    }
+                                    .padding(.vertical, 2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(.vertical, 2)
-                                .contentShape(Rectangle())
+                                .accessibilityIdentifier("encounter_picker_row_\(enc.id.uuidString)")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("encounter_picker_row_\(enc.id.uuidString)")
                         }
                     }
                 }

@@ -281,7 +281,43 @@ struct MedArchiveApp: App {
                 ctx: ctx, repo: repo, appState: appState, tinyImageData: tinyImageData,
                 dateISOs: ["2026-12-12", "2026-11-05"], hospitals: ["结果", "不详"], kindRaw: "invoice"
             )
+        } else if args.contains("-UITestSeedInboxManage") {
+            seedInboxManage(ctx: ctx, repo: repo, appState: appState, tinyImageData: tinyImageData)
         }
+    }
+
+    @MainActor
+    private static func seedInboxManage(
+        ctx: ModelContext, repo: ArchiveRepository, appState: AppState,
+        tinyImageData: (String) -> Data
+    ) {
+        let mom = FamilyMember(displayName: "妈妈")
+        ctx.insert(mom)
+        let cal = Calendar.current
+        let now = Date()
+        let todayStart = cal.startOfDay(for: now)
+        let yesterdayStart = cal.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart.addingTimeInterval(-86_400)
+        let createdAts = [now, todayStart, yesterdayStart.addingTimeInterval(19 * 3600), yesterdayStart.addingTimeInterval(18 * 3600)]
+        for idx in 0..<4 {
+            let title = "医院单据"
+            guard let doc = try? repo.ingest(data: tinyImageData("InboxManage-\(idx)"), originalFileName: "医院单据\(idx + 1).png", mimeType: "image/png", member: mom) else { continue }
+            doc.id = UUID(uuidString: String(format: "C0000000-0000-0000-0000-%012d", idx + 1))!
+            doc.title = title
+            doc.createdAt = createdAts[idx]
+            doc.documentDate = nil
+            doc.hospital = nil
+            doc.kindRaw = nil
+            doc.isReady = true
+            doc.candidatesData = try? JSONEncoder().encode([
+                ParsedCandidate(kind: .documentType, provider: "rules", documentType: "lab_report"),
+                ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.5 + Double(idx) * 0.1, unit: "mmol/L"),
+            ])
+            doc.confirmedIndices = []
+            doc.rejectedIndices = []
+            ctx.insert(doc)
+        }
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
     }
 
     @MainActor
