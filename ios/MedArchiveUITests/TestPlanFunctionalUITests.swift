@@ -457,21 +457,28 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.buttons["encounter_add_scan"].waitForExistence(timeout: 3))
         app.buttons["encounter_add_scan"].tap()
 
-        // 模拟器不支持相机时会回退到系统文件选择器（菜单收起+延迟拉起约 1s，必须显式等它出现再关）
-        let pickerBrowseTab = app.buttons["浏览"]
-        let pickerAppeared = pickerBrowseTab.waitForExistence(timeout: 10)
+        // 模拟器不支持相机时会回退到系统文件选择器（菜单收起+延迟拉起约 1s，必须显式等它出现再关）。
+        // 系统文件选择器文案随模拟器语言变化（英文系统标签是 Browse 而非「浏览」），优先用系统稳定标识 DOC.browsingModeTabBar。
+        let pickerMarker = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'DOC.browsingModeTabBar' OR label IN {'浏览', 'Browse'}"
+        )).firstMatch
+        let pickerAppeared = pickerMarker.waitForExistence(timeout: 10)
         XCTAssertTrue(pickerAppeared, "模拟器不支持扫描时应回退弹出系统文件选择器")
         if pickerAppeared {
             sleep(1)
+            let cancelPred = NSPredicate(format: "label IN {'取消', 'Cancel'}")
             for _ in 0..<4 {
-                if !pickerBrowseTab.exists { break }
-                let cancels = app.buttons.matching(NSPredicate(format: "label == '取消' OR label == 'Cancel'")).allElementsBoundByIndex.filter { $0.exists }
-                if let c = cancels.last {
-                    c.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if !pickerMarker.exists { break }
+                let hittableCancels = app.buttons.matching(cancelPred).allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+                if let c = hittableCancels.last {
+                    c.tap()
+                } else {
+                    let anyCancel = app.buttons.matching(cancelPred).firstMatch
+                    if anyCancel.exists { anyCancel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
                 }
                 sleep(1)
             }
-            XCTAssertTrue(pickerBrowseTab.waitForNonExistence(timeout: 4), "系统文件选择器取消后必须真正关闭")
+            XCTAssertTrue(pickerMarker.waitForNonExistence(timeout: 5), "系统文件选择器取消后必须真正关闭")
         }
         XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 5), "取消选择后应回到原就诊详情")
         XCTAssertFalse(app.navigationBars["核对单据"].exists)
@@ -479,7 +486,8 @@ final class TestPlanFunctionalUITests: XCTestCase {
         // 回到首页点底部「+」：必须是普通全局录入面板，绝不继承上次就诊目标
         for _ in 0..<5 {
             if app.buttons["tab_add"].exists { break }
-            let back = app.buttons["BackButton"].firstMatch
+            let navBack = app.navigationBars.buttons.element(boundBy: 0)
+            let back = (navBack.exists && navBack.isHittable) ? navBack : app.buttons["BackButton"].firstMatch
             if back.exists && back.isHittable { back.tap() }
             sleep(1)
         }
