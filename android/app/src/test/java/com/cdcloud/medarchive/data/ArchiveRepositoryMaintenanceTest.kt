@@ -312,4 +312,21 @@ class ArchiveRepositoryMaintenanceTest {
         assertEquals(ArchiveRepository.AttachStatus.FAILED, repo.attachDocuments(mom.id, encA.id, listOf(d2.id)).status)
         assertEquals(encB.id, db.documentDao().byId(d2.id)!!.encounterId)
     }
+    @Test
+    fun examEncounterTypeSupportedInUpdateAndLabel() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = ArchiveRepository(context)
+        val db = AppDatabase.get(context)
+        val mom = repo.createMember("妈妈")
+        val mar1 = CalendarDates.parseIsoToUtcMillis("2026-03-01")!!
+        val enc = repo.createManualEncounter(mom.id, mar1, "市一医院", "放射科", "exam", "", "")
+        assertEquals("exam", enc.encounterType)
+        repo.updateEncounter(enc.id, mar1, "市二医院", "超声科", "exam", "", "复查B超")
+        val saved = db.encounterDao().byId(enc.id)!!
+        assertEquals("exam", saved.encounterType)
+        assertEquals("超声科", saved.department)
+        assertEquals("检查检验", com.cdcloud.medarchive.ui.screens.encounterKindLabel("exam"))
+        assertEquals("门诊", com.cdcloud.medarchive.ui.screens.encounterKindLabel("outpatient"))
+        assertEquals("体检", com.cdcloud.medarchive.ui.screens.encounterKindLabel("checkup"))
+    }
 }

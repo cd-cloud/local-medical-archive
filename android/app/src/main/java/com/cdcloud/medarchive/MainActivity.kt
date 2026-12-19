@@ -157,16 +157,17 @@ private fun RootHost(
         val requestId: String,
         val memberId: String,
         val docIds: List<String>,
-        val ingestToConsume: com.cdcloud.medarchive.data.IngestBatchResult? = null
+        val ingestToConsume: com.cdcloud.medarchive.data.IngestBatchResult? = null,
+        val allowPrefill: Boolean = false
     )
     val rootPickerSaver = remember {
         Saver<RootPickerRequest?, ArrayList<String>>(
-            save = { r -> arrayListOf(r?.let { listOf(it.requestId, it.memberId, it.docIds.joinToString("\u001F")).joinToString("|") } ?: "") },
+            save = { r -> arrayListOf(r?.let { listOf(it.requestId, it.memberId, it.docIds.joinToString("\u001F"), if (it.allowPrefill) "1" else "0").joinToString("|") } ?: "") },
             restore = { saved ->
                 val s = saved.firstOrNull().orEmpty()
                 if (s.isBlank()) null else {
                     val p = s.split("|")
-                    if (p.size == 3) RootPickerRequest(p[0], p[1], p[2].split("\u001F").filter { it.isNotEmpty() }) else null
+                    if (p.size >= 3) RootPickerRequest(p[0], p[1], p[2].split("\u001F").filter { it.isNotEmpty() }, allowPrefill = p.getOrNull(3) == "1") else null
                 }
             }
         )
@@ -547,7 +548,7 @@ private fun RootHost(
                                         vm.toast("本批文件均已添加到就诊")
                                     } else if (ids.size == 1) {
                                         vm.dismissIngestResult(successResult)
-                                        rootPicker = RootPickerRequest(java.util.UUID.randomUUID().toString(), successResult.memberId, ids, ingestToConsume = null)
+                                        rootPicker = RootPickerRequest(java.util.UUID.randomUUID().toString(), successResult.memberId, ids, ingestToConsume = null, allowPrefill = true)
                                     } else {
                                         rootBatchIds = ids
                                         rootBatchIngestReport = successResult
@@ -794,7 +795,7 @@ private fun RootHost(
                                         vm.dismissIngestResult(report)
                                         vm.toast("新保存的文件均已添加到就诊")
                                     } else if (ids.size == 1) {
-                                        rootPicker = RootPickerRequest(java.util.UUID.randomUUID().toString(), report.memberId, ids, ingestToConsume = report)
+                                        rootPicker = RootPickerRequest(java.util.UUID.randomUUID().toString(), report.memberId, ids, ingestToConsume = report, allowPrefill = true)
                                     } else {
                                         rootBatchIds = ids
                                         rootBatchIngestReport = report
@@ -857,7 +858,8 @@ private fun RootHost(
                     if (mid != null && chosen.isNotEmpty()) {
                         rootPicker = RootPickerRequest(
                             java.util.UUID.randomUUID().toString(), mid, chosen,
-                            ingestToConsume = rootBatchIngestReport?.takeIf { r -> vm.currentIngestResult.value === r }
+                            ingestToConsume = rootBatchIngestReport?.takeIf { r -> vm.currentIngestResult.value === r },
+                            allowPrefill = true
                         )
                     }
                     rootBatchIngestReport = null
@@ -870,6 +872,9 @@ private fun RootHost(
         key(req.requestId) {
             EncounterPickerSheet(
                 vm = vm, memberId = req.memberId, docIds = req.docIds,
+                prefillProvider = if (req.allowPrefill) {
+                    { vm.repo.encounterPrefillFor(vm.documents.value.filter { d -> d.id in req.docIds }) }
+                } else null,
                 onDismiss = { rootPicker = null },
                 onAttached = { res ->
                     req.ingestToConsume?.let { vm.dismissIngestResult(it) }

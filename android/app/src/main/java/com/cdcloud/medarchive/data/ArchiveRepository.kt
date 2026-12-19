@@ -307,6 +307,25 @@ class ArchiveRepository(private val context: Context) {
         }
     }
 
+    /** 按单据当前字段与未忽略 OCR 候选生成高把握就诊预填（被忽略候选一律不用，跨单据冲突不猜值） */
+    fun encounterPrefillFor(docs: List<DocumentEntity>, referenceDate: java.time.LocalDate = java.time.LocalDate.now()): EncounterPrefill {
+        val inputs = docs.map { d ->
+            val decoded = CandidateListCodec.decode(d.candidatesJson, d.confirmedIndices, d.rejectedIndices)
+            val rejected = decoded.rejectedIndices.toSet()
+            val keptCands = decoded.candidates.filterIndexed { idx, _ -> idx !in rejected }
+            EncounterPrefillInput(
+                documentDateISO = d.documentDate?.let { formatDate(it) },
+                hospitalField = d.hospital,
+                kindRaw = d.documentType,
+                ocrText = d.ocrText,
+                candidateDatesISO = keptCands.filter { it.kind == CandidateKind.DATE }.mapNotNull { it.dateString },
+                candidateHospitals = keptCands.filter { it.kind == CandidateKind.HOSPITAL }.mapNotNull { it.hospital },
+                candidateKindRaws = keptCands.filter { it.kind == CandidateKind.DOCUMENT_TYPE }.mapNotNull { it.documentType }
+            )
+        }
+        return EncounterPrefill.make(inputs, referenceDate)
+    }
+
     fun isReviewComplete(doc: DocumentEntity): Boolean {
         if (!doc.isReady) return false
         return CandidateListCodec.isReviewComplete(decodeCandidates(doc).size, doc.confirmedIndices, doc.rejectedIndices)
@@ -769,7 +788,7 @@ class ArchiveRepository(private val context: Context) {
         encounterType: String, diagnosis: String, summary: String
     ) = withContext(Dispatchers.IO) {
         val existing = db.encounterDao().byId(id) ?: throw IllegalArgumentException("看病记录不存在")
-        require(encounterType in listOf("outpatient", "emergency", "inpatient", "checkup")) { "无效的就诊类型" }
+        require(encounterType in listOf("outpatient", "emergency", "inpatient", "exam", "checkup")) { "无效的就诊类型" }
         db.encounterDao().upsert(
             existing.copy(
                 encounterDate = dateMillis,

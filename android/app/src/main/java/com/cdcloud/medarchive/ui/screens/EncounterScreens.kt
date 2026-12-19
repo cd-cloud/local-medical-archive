@@ -4,9 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -14,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
@@ -33,7 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import com.cdcloud.medarchive.core.backup.CalendarDates
 import com.cdcloud.medarchive.core.model.DocumentKind
+import com.cdcloud.medarchive.core.model.EncounterPrefill
 import com.cdcloud.medarchive.core.parser.MoneyParser
 import com.cdcloud.medarchive.core.parser.ObservationAbnormality
 import com.cdcloud.medarchive.data.*
@@ -618,43 +623,210 @@ private suspend fun shareOriginal(context: android.content.Context, repo: Archiv
         }.getOrDefault(false)
     }
 
+private const val SCENE_HOSPITAL = "hospital"
+private const val SCENE_EXAM = "exam"
+private const val SCENE_CHECKUP = "checkup"
+
+@Composable
+private fun SceneOptionCard(glyph: VisitGlyph, label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) Brand.primarySoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else BorderStroke(1.dp, Color.Transparent),
+        modifier = modifier
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            VisitGlyphIcon(
+                glyph,
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(24.dp)
+            )
+            Text(
+                label, style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManualVisitDialog(
     onDismiss: () -> Unit,
     onSave: (Long?, String, String, String, String, String) -> Unit,
     initial: EncounterEntity? = null,
     title: String? = null,
-    confirmLabel: String? = null
+    confirmLabel: String? = null,
+    prefill: EncounterPrefill? = null
 ) {
-    var hospital by remember { mutableStateOf(initial?.hospital.orEmpty()) }
+    val activePrefill = if (initial == null) prefill else null
+    val initialRawKind = initial?.encounterType ?: activePrefill?.kindRaw ?: "outpatient"
+    var scene by remember {
+        mutableStateOf(
+            when (initialRawKind) {
+                "exam" -> SCENE_EXAM
+                "checkup" -> SCENE_CHECKUP
+                else -> SCENE_HOSPITAL
+            }
+        )
+    }
+    var visitSub by remember {
+        mutableStateOf(
+            when (initialRawKind) {
+                "emergency" -> "emergency"
+                "inpatient" -> "inpatient"
+                else -> "outpatient"
+            }
+        )
+    }
+    var hospital by remember { mutableStateOf(initial?.hospital ?: activePrefill?.hospital.orEmpty()) }
     var dept by remember { mutableStateOf(initial?.department.orEmpty()) }
     var diagnosis by remember { mutableStateOf(initial?.diagnosisText.orEmpty()) }
     var summary by remember { mutableStateOf(initial?.summaryText.orEmpty()) }
-    var type by remember { mutableStateOf(initial?.encounterType ?: "outpatient") }
-    var dateMillis by remember { mutableStateOf<Long?>(initial?.encounterDate ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis()) }
+    var dateMillis by remember { mutableStateOf<Long?>(initial?.encounterDate ?: activePrefill?.dateUtcMillis ?: CalendarDates.todayUtcMillis()) }
+    var showExtras by remember {
+        mutableStateOf(initial != null && (!initial.diagnosisText.isNullOrBlank() || !initial.summaryText.isNullOrBlank()))
+    }
+
+    val prefillParts = buildList {
+        if (activePrefill?.hasConfidentDate == true) add("日期")
+        if (!activePrefill?.hospital.isNullOrBlank()) add(if (activePrefill?.kindRaw == "checkup") "机构" else "医院")
+        if (activePrefill?.kindRaw != null) add("类型")
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title ?: if (initial != null) "编辑看病记录" else "记一次看病") },
+        title = {
+            Text(
+                title ?: if (initial != null) "编辑看病记录" else "记一次看病",
+                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold
+            )
+        },
         text = {
-            Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf("outpatient" to "门诊", "emergency" to "急诊", "inpatient" to "住院", "checkup" to "体检").forEach { (raw, label) ->
-                        FilterChip(selected = type == raw, onClick = { type = raw }, label = { Text(label, style = MaterialTheme.typography.labelSmall) })
+            Column(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.weight(1f, fill = false).heightIn(max = 420.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("类型", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SceneOptionCard(VisitGlyph.HOSPITAL, "医院就诊", scene == SCENE_HOSPITAL, { scene = SCENE_HOSPITAL }, Modifier.weight(1f))
+                        SceneOptionCard(VisitGlyph.LAB_TUBE, "检查检验", scene == SCENE_EXAM, { scene = SCENE_EXAM }, Modifier.weight(1f))
+                        SceneOptionCard(VisitGlyph.CHECKUP_SHIELD, "体检中心", scene == SCENE_CHECKUP, { scene = SCENE_CHECKUP }, Modifier.weight(1f))
+                    }
+
+                    if (scene == SCENE_HOSPITAL) {
+                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            listOf("outpatient" to "门诊", "emergency" to "急诊", "inpatient" to "住院").forEachIndexed { i, (raw, label) ->
+                                SegmentedButton(
+                                    selected = visitSub == raw, onClick = { visitSub = raw },
+                                    shape = SegmentedButtonDefaults.itemShape(index = i, count = 3),
+                                    icon = {}
+                                ) { Text(label) }
+                            }
+                        }
+                    }
+
+                    CalendarDateField(
+                        when (scene) {
+                            SCENE_HOSPITAL -> "就诊日期"
+                            SCENE_EXAM -> "检查日期"
+                            else -> "体检日期"
+                        },
+                        dateMillis, { dateMillis = it }
+                    )
+
+                    OutlinedTextField(
+                        value = hospital, onValueChange = { hospital = it },
+                        label = {
+                            Text(
+                                when (scene) {
+                                    SCENE_HOSPITAL -> "医院（可选）"
+                                    SCENE_EXAM -> "医院名称（可选）"
+                                    else -> "体检机构（可选）"
+                                }
+                            )
+                        },
+                        singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = dept, onValueChange = { dept = it },
+                        label = { Text(if (scene == SCENE_CHECKUP) "科室 / 部门（可选）" else "科室（可选）") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (scene == SCENE_EXAM) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(listOf("检验科", "放射科", "超声科", "内镜室", "心电图室", "病理科"), key = { it }) { tag ->
+                                FilterChip(
+                                    selected = dept == tag,
+                                    onClick = { dept = if (dept == tag) "" else tag },
+                                    label = { Text(tag, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(32.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!showExtras) {
+                        TextButton(onClick = { showExtras = true }, contentPadding = PaddingValues(0.dp)) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("补充诊断与备注（可选）", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = diagnosis, onValueChange = { diagnosis = it },
+                            label = { Text(if (scene == SCENE_HOSPITAL) "诊断（可选）" else "结论 / 诊断（可选）") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = summary, onValueChange = { summary = it },
+                            label = { Text(if (scene == SCENE_HOSPITAL) "摘要 / 医嘱（可选）" else "摘要 / 备注（可选）") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
-                CalendarDateField("看病日期", dateMillis, { dateMillis = it })
-                OutlinedTextField(value = hospital, onValueChange = { hospital = it }, label = { Text("医院（可选）") }, singleLine = true)
-                OutlinedTextField(value = dept, onValueChange = { dept = it }, label = { Text("科室（可选）") }, singleLine = true)
-                OutlinedTextField(value = diagnosis, onValueChange = { diagnosis = it }, label = { Text("诊断（可选）") })
-                OutlinedTextField(value = summary, onValueChange = { summary = it }, label = { Text("摘要 / 医嘱（可选）") })
+
+                if (prefillParts.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "已预填识别出的${prefillParts.joinToString("、")}，可修改",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Button(
+                        onClick = {
+                            val type = when (scene) {
+                                SCENE_HOSPITAL -> visitSub
+                                SCENE_EXAM -> "exam"
+                                else -> "checkup"
+                            }
+                            onSave(dateMillis ?: CalendarDates.todayUtcMillis(), hospital, dept, diagnosis, summary, type)
+                        },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(confirmLabel ?: if (initial != null) "保存修改" else "保存", style = MaterialTheme.typography.titleSmall)
+                    }
+                    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                        Text("取消", style = MaterialTheme.typography.titleSmall)
+                    }
+                }
             }
         },
-        confirmButton = {
-            TextButton(onClick = {
-                onSave(dateMillis ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis(), hospital, dept, diagnosis, summary, type)
-            }) { Text(confirmLabel ?: if (initial != null) "保存修改" else "保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = {}
     )
 }
 

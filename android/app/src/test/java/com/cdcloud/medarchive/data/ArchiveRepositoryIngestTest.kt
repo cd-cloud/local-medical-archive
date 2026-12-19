@@ -356,4 +356,30 @@ class ArchiveRepositoryIngestTest {
         assertEquals("2026-09-07", ArchiveRepository.formatDate(fresh.documentDate!!))
         assertTrue(fresh.title.startsWith("2026-09-07"))
     }
+    @Test
+    fun repoEncounterPrefillSkipsRejectedCandidatesAndKeepsFieldsConsistent() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = ArchiveRepository(context)
+        val db = AppDatabase.get(context)
+        val mom = repo.createMember("妈妈")
+        val doc = (repo.ingestBytesDetailed(("prefill-rej-" + java.util.UUID.randomUUID()).toByteArray(), "lab.jpg", "image/jpeg", mom.id) as ArchiveRepository.IngestOutcome.Added).doc
+
+        val cands = listOf(
+            ParsedCandidate(kind = CandidateKind.DATE, provider = "test", dateString = "2026-11-01"),
+            ParsedCandidate(kind = CandidateKind.DATE, provider = "test", dateString = "2026-12-12"),
+            ParsedCandidate(kind = CandidateKind.HOSPITAL, provider = "test", hospital = "市第一医院"),
+            ParsedCandidate(kind = CandidateKind.DOCUMENT_TYPE, provider = "test", documentType = "lab_report")
+        )
+        repo.saveRecognition(doc.id, "x", "test", null)
+        // saveRecognition 会解析 text，这里直接写入受控候选再标第 0 个日期为忽略
+        val json = repo.encodeCandidates(cands)
+        db.documentDao().updateCandidatesJson(doc.id, json)
+        repo.setCandidateIgnored(doc.id, 0, true, cands)
+
+        val fresh = db.documentDao().byId(doc.id)!!
+        val pre = repo.encounterPrefillFor(listOf(fresh), java.time.LocalDate.of(2026, 12, 19))
+        assertEquals(com.cdcloud.medarchive.core.backup.CalendarDates.parseIsoToUtcMillis("2026-12-12"), pre.dateUtcMillis)
+        assertEquals("市第一医院", pre.hospital)
+        assertEquals("exam", pre.kindRaw)
+    }
 }

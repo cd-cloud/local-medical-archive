@@ -6,6 +6,8 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -16,7 +18,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
@@ -35,6 +41,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cdcloud.medarchive.core.backup.CalendarDates
+import com.cdcloud.medarchive.core.model.EncounterPrefill
 import com.cdcloud.medarchive.data.ArchiveRepository
 import com.cdcloud.medarchive.data.DocumentEntity
 import com.cdcloud.medarchive.data.EncounterEntity
@@ -123,8 +130,55 @@ fun DocThumbnail(repo: ArchiveRepository, doc: DocumentEntity, size: Dp = 56.dp)
     }
 }
 
+@Composable
+private fun ActionMenuCard(
+    glyph: VisitGlyph,
+    title: String,
+    subtitle: String,
+    expanded: Boolean? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Brand.primarySoft,
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    VisitGlyphIcon(glyph, MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (expanded != null) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
 /**
- * 就诊详情内的统一添加菜单：拍照扫描 / 从相册或文件选择（相册、文件二级选项）/ 从已存文件选择。
+ * 就诊详情内的统一添加菜单：拍照扫描 / 从相册或文件选择（内联展开相册、文件）/ 从已存文件选择。
  * 菜单内不出现新建就诊或核对指标。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -138,6 +192,7 @@ fun AttachToVisitMenuDialog(
     onAttached: (ArchiveRepository.AttachResult) -> Unit
 ) {
     var mode by rememberSaveable { mutableStateOf("menu") }
+    var libraryExpanded by rememberSaveable { mutableStateOf(false) }
 
     if (mode == "unfiled") {
         UnfiledDocumentPicker(
@@ -149,51 +204,67 @@ fun AttachToVisitMenuDialog(
         return
     }
 
-    val titleParts = listOfNotNull(
-        "添加到 $memberName",
+    val targetSummary = listOfNotNull(
+        memberName,
         encounter.encounterDate?.let { ArchiveRepository.formatDate(it) },
         encounter.hospital?.trim()?.takeIf { it.isNotEmpty() },
         encounter.department?.trim()?.takeIf { it.isNotEmpty() }
-    )
+    ).joinToString(" · ")
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(titleParts.joinToString(" · "), style = MaterialTheme.typography.titleMedium) },
+        title = { Text("添加到本次就诊", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                if (mode == "menu") {
-                    OutlinedButton(
-                        onClick = { onLaunchSource("scan", encounter.memberId, encounter.id) },
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Brand.primarySoft,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        targetSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+                ActionMenuCard(
+                    glyph = VisitGlyph.CAMERA, title = "拍照扫描",
+                    subtitle = "连拍多张纸质单据"
+                ) { onLaunchSource("scan", encounter.memberId, encounter.id) }
+
+                ActionMenuCard(
+                    glyph = VisitGlyph.PHOTOS, title = "从相册或文件选择",
+                    subtitle = if (libraryExpanded) "请选择相册或文件" else "截图、照片或 PDF",
+                    expanded = libraryExpanded
+                ) { libraryExpanded = !libraryExpanded }
+                AnimatedVisibility(visible = libraryExpanded) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("拍照扫描", modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleSmall)
+                        OutlinedButton(
+                            onClick = { onLaunchSource("photos", encounter.memberId, encounter.id) },
+                            modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(12.dp)
+                        ) { Text("相册", style = MaterialTheme.typography.titleSmall) }
+                        OutlinedButton(
+                            onClick = { onLaunchSource("files", encounter.memberId, encounter.id) },
+                            modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(12.dp)
+                        ) { Text("文件 / PDF", style = MaterialTheme.typography.titleSmall) }
                     }
-                    OutlinedButton(
-                        onClick = { mode = "pickSource" },
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
-                    ) {
-                        Text("从相册或文件选择", modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleSmall)
-                    }
-                    OutlinedButton(
-                        onClick = { mode = "unfiled" },
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
-                    ) {
-                        Text("从已存文件选择", modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleSmall)
-                    }
-                } else {
-                    TextButton(onClick = { mode = "menu" }, contentPadding = PaddingValues(0.dp)) { Text("‹ 返回") }
-                    OutlinedButton(
-                        onClick = { onLaunchSource("photos", encounter.memberId, encounter.id) },
-                        modifier = Modifier.fillMaxWidth().height(50.dp)
-                    ) { Text("相册", modifier = Modifier.fillMaxWidth()) }
-                    OutlinedButton(
-                        onClick = { onLaunchSource("files", encounter.memberId, encounter.id) },
-                        modifier = Modifier.fillMaxWidth().height(50.dp)
-                    ) { Text("文件（PDF / 图片）", modifier = Modifier.fillMaxWidth()) }
+                }
+
+                ActionMenuCard(
+                    glyph = VisitGlyph.INBOX, title = "从已存文件选择",
+                    subtitle = "勾选待整理的原文件"
+                ) { mode = "unfiled" }
+
+                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                    Text("取消", style = MaterialTheme.typography.titleSmall)
                 }
             }
         },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+        confirmButton = {}
     )
 }
 
@@ -267,7 +338,13 @@ fun UnfiledDocumentPicker(
                             enabled = effectiveSelected.isNotEmpty() && !submitting,
                             modifier = Modifier.fillMaxWidth().height(50.dp)
                         ) {
-                            Text(if (submitting) "正在添加…" else "添加 ${effectiveSelected.size} 份到本次就诊")
+                            Text(
+                                when {
+                                    submitting -> "正在添加…"
+                                    effectiveSelected.isEmpty() -> "请先勾选文件"
+                                    else -> "添加 ${effectiveSelected.size} 份到本次就诊"
+                                }
+                            )
                         }
                     }
                 }
@@ -352,7 +429,8 @@ fun EncounterPickerSheet(
     memberId: String,
     docIds: List<String>,
     onDismiss: () -> Unit,
-    onAttached: (ArchiveRepository.AttachResult) -> Unit
+    onAttached: (ArchiveRepository.AttachResult) -> Unit,
+    prefillProvider: (() -> EncounterPrefill)? = null
 ) {
     val encounters by vm.encounters.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -364,6 +442,12 @@ fun EncounterPickerSheet(
     var query by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var showNewVisit by remember { mutableStateOf(false) }
+    var newVisitPrefill by remember { mutableStateOf<EncounterPrefill?>(null) }
+
+    val openNewVisit = {
+        newVisitPrefill = prefillProvider?.invoke()
+        showNewVisit = true
+    }
 
     val filtered = remember(memberEncs, query) {
         val tokens = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -398,15 +482,19 @@ fun EncounterPickerSheet(
                 )
             },
             bottomBar = {
-                Surface(tonalElevation = 3.dp) {
-                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp)) {
+                Surface(tonalElevation = 2.dp) {
+                    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
                         if (memberEncs.isEmpty()) {
-                            Button(onClick = { showNewVisit = true }, enabled = !submitting, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                                Text("新建就诊")
+                            Button(onClick = openNewVisit, enabled = !submitting, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("新建就诊", style = MaterialTheme.typography.titleSmall)
                             }
                         } else {
-                            OutlinedButton(onClick = { showNewVisit = true }, enabled = !submitting, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                                Text("新建就诊")
+                            OutlinedButton(onClick = openNewVisit, enabled = !submitting, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp)) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("新建就诊", style = MaterialTheme.typography.titleSmall)
                             }
                         }
                     }
@@ -459,24 +547,38 @@ fun EncounterPickerSheet(
                                 enabled = !submitting,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Badge(containerColor = Brand.primarySoft, contentColor = MaterialTheme.colorScheme.primary) {
-                                            Text(encounterKindLabel(enc.encounterType))
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            listOfNotNull(
+                                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
                                                 enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期",
-                                                enc.hospital?.takeIf { h -> h.isNotBlank() },
-                                                enc.department?.takeIf { d -> d.isNotBlank() }
-                                            ).joinToString(" · "),
-                                            fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium
+                                                fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Brand.primarySoft
+                                            ) {
+                                                Text(
+                                                    encounterKindLabel(enc.encounterType),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        val placeLine = listOfNotNull(
+                                            enc.hospital?.takeIf { h -> h.isNotBlank() },
+                                            enc.department?.takeIf { d -> d.isNotBlank() }
+                                        ).joinToString(" · ").ifEmpty { "未填医院 / 科室" }
+                                        Text(
+                                            placeLine, style = MaterialTheme.typography.bodyMedium,
+                                            color = if (!enc.department.isNullOrBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (!enc.diagnosisText.isNullOrBlank()) {
+                                            Text(enc.diagnosisText.replace(";", " · ").replace("；", " · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
-                                    if (!enc.diagnosisText.isNullOrBlank()) {
-                                        Text(enc.diagnosisText.replace(";", " · ").replace("；", " · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    }
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                                 }
                             }
                         }
@@ -491,6 +593,7 @@ fun EncounterPickerSheet(
             onDismiss = { if (!submitting) showNewVisit = false },
             title = "新建就诊并添加",
             confirmLabel = if (submitting) "正在添加…" else "新建并添加",
+            prefill = newVisitPrefill,
             onSave = { d, h, dep, diag, sum, type ->
                 if (!submitting) {
                     submitting = true

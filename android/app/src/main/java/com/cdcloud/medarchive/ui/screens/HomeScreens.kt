@@ -386,6 +386,7 @@ fun encounterKindLabel(raw: String): String = when (raw) {
     "outpatient" -> "门诊"
     "emergency" -> "急诊"
     "inpatient" -> "住院"
+    "exam" -> "检查检验"
     "checkup" -> "体检"
     else -> "其他"
 }
