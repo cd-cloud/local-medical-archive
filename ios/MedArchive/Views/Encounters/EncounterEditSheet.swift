@@ -91,9 +91,10 @@ struct EncounterEditSheet: View {
     var body: some View {
         @Bindable var state = state
         NavigationStack {
+            ScrollViewReader { proxy in
             Form {
                 kindSelectionSection
-                basicInfoSection
+                basicInfoSection(proxy: proxy)
 
                 if showsQuickExtras {
                     quickExtrasSection
@@ -164,7 +165,7 @@ struct EncounterEditSheet: View {
                 }
             }
             .appListBackground()
-            .scrollDismissesKeyboard(.immediately)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(existing == nil ? (submitTitle == "新建并添加" ? "新建就诊" : "添加就诊") : "编辑看病记录")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -264,6 +265,7 @@ struct EncounterEditSheet: View {
                 if let owner = pendingNewOwner {
                     Text("这次看病及其包含的单据、指标、费用和用药将一并转到「\(owner.displayName)」的档案中。")
                 }
+            }
             }
         }
     }
@@ -389,7 +391,7 @@ struct EncounterEditSheet: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private var basicInfoSection: some View {
+    private func basicInfoSection(proxy: ScrollViewProxy) -> some View {
         Section {
             if existing != nil || defaultHasDate != nil {
                 Toggle("已知就诊日期", isOn: $hasDate)
@@ -397,12 +399,12 @@ struct EncounterEditSheet: View {
             if hasDate {
                 DatePicker("就诊日期", selection: $date, displayedComponents: .date)
             }
-            SmartSuggestField(placeholder: hospitalPlaceholder, text: $hospital, kind: .hospital, history: hospitalHist)
+            SmartSuggestField(placeholder: hospitalPlaceholder, text: $hospital, kind: .hospital, history: hospitalHist, scrollProxy: proxy)
             if isExamGroup {
-                SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist)
+                SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist, scrollProxy: proxy)
             } else {
-                SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
-                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
+                SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist, scrollProxy: proxy)
+                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, scrollProxy: proxy)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
             }
         } header: {

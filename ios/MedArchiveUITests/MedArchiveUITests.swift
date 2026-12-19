@@ -84,6 +84,11 @@ final class MedArchiveUITests: XCTestCase {
         typeTextReliably("bysy", into: hospitalField)
         let bysySuggestion = app.buttons["suggest_hospital_北京大学第三医院"]
         XCTAssertTrue(bysySuggestion.waitForExistence(timeout: 3), "输入拼音首字母 bysy 应联想出北京大学第三医院")
+        Thread.sleep(forTimeInterval: 0.45)
+        let suggestShot = XCTAttachment(screenshot: app.screenshot())
+        suggestShot.name = "联想建议自动滚动到键盘上方可见区"
+        suggestShot.lifetime = .keepAlways
+        add(suggestShot)
         bysySuggestion.tap()
         XCTAssertEqual(hospitalField.value as? String, "北京大学第三医院")
 
@@ -91,13 +96,16 @@ final class MedArchiveUITests: XCTestCase {
         typeTextReliably("nfm", into: deptField)
         let deptSuggestion = app.buttons["suggest_department_内分泌科"]
         XCTAssertTrue(deptSuggestion.waitForExistence(timeout: 3))
+        Thread.sleep(forTimeInterval: 0.35)
         deptSuggestion.tap()
 
         let diagField = app.textFields["诊断"]
         typeTextReliably("gxy", into: diagField)
         let diagSuggestion = app.buttons["suggest_condition_高血压"]
         XCTAssertTrue(diagSuggestion.waitForExistence(timeout: 3))
+        Thread.sleep(forTimeInterval: 0.35)
         diagSuggestion.tap()
+        Thread.sleep(forTimeInterval: 0.3)
 
         app.buttons["save_encounter_nav"].tap()
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
@@ -110,6 +118,7 @@ final class MedArchiveUITests: XCTestCase {
         app.textFields["医院"].tap()
         let historySuggestion = app.buttons["suggest_hospital_北京大学第三医院"]
         XCTAssertTrue(historySuggestion.waitForExistence(timeout: 3), "聚焦空医院框应展示最近保存的医院")
+        Thread.sleep(forTimeInterval: 0.4)
         historySuggestion.tap()
         app.buttons["取消"].tap()
 

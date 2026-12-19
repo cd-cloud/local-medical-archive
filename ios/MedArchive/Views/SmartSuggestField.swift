@@ -9,6 +9,7 @@ struct SmartSuggestField: View {
     let history: [String: SuggestionHistoryStat]
     var service: SmartSuggestionService = .shared
     var onPick: (() -> Void)? = nil
+    var scrollProxy: ScrollViewProxy? = nil
 
     @FocusState private var isFocused: Bool
     @State private var dismissed = false
@@ -16,6 +17,10 @@ struct SmartSuggestField: View {
     private var items: [SmartSuggestion] {
         guard isFocused, !dismissed else { return [] }
         return service.suggestions(for: kind, query: text, history: history, limit: 5)
+    }
+
+    private var suggestionBoxID: String {
+        "smart_suggest_box_\(kind.rawValue)_\(placeholder)"
     }
 
     var body: some View {
@@ -79,6 +84,13 @@ struct SmartSuggestField: View {
                 }
                 .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppTheme.line.opacity(0.45)))
+                .id(suggestionBoxID)
+                .task(id: suggestions.map(\.title)) {
+                    guard !suggestions.isEmpty, let scrollProxy else { return }
+                    try? await Task.sleep(for: .seconds(0.12))
+                    guard !Task.isCancelled else { return }
+                    scrollProxy.scrollTo(suggestionBoxID, anchor: .bottom)
+                }
             }
         }
     }
