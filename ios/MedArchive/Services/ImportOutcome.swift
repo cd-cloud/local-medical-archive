@@ -39,6 +39,56 @@ enum ImportRetrySource: Equatable, Sendable {
     case scanner
 }
 
+struct OtherEncounterItem: Equatable, Sendable {
+    let documentID: UUID
+    let encounterID: UUID
+    let label: String
+}
+
+/// 快捷添加时同批重复原件按第 4 节四态表分桶后的结果
+struct QuickAttachDuplicateBuckets: Equatable, Sendable {
+    var unfiledIDs: [UUID] = []
+    var alreadyInTargetIDs: [UUID] = []
+    var otherEncounterItems: [OtherEncounterItem] = []
+    var otherMemberCount: Int = 0
+
+    var isEmpty: Bool {
+        unfiledIDs.isEmpty && alreadyInTargetIDs.isEmpty && otherEncounterItems.isEmpty && otherMemberCount == 0
+    }
+}
+
+struct QuickAttachDispositionInput: Equatable, Sendable {
+    let addedCount: Int
+    let unfiledDuplicateCount: Int
+    let alreadyInTargetCount: Int
+    let otherEncounterCount: Int
+    let otherMemberCount: Int
+    let failureCount: Int
+    let noticeCount: Int
+}
+
+enum QuickAttachFeedbackDisposition: Equatable, Sendable {
+    case bannerAndHighlight
+    case toastAndHighlightExisting
+    case summarySheet
+}
+
+/// 快捷添加完成后的反馈分流（纯函数，避免互斥条件写死导致分支永不触发）：
+/// - 纯新增且无其它附带项：底部撤销横幅 + 定位高亮，不弹窗；
+/// - 零新增且仅为已在本次就诊：轻提示 + 原地高亮已有文件，不弹窗；
+/// - 其余混合/重复待处理/失败/目标变动：汇总页如实列数。
+func quickAttachFeedbackDisposition(_ input: QuickAttachDispositionInput) -> QuickAttachFeedbackDisposition {
+    let hasOtherSideItems = input.unfiledDuplicateCount > 0 || input.otherEncounterCount > 0
+        || input.otherMemberCount > 0 || input.failureCount > 0 || input.noticeCount > 0
+    if input.addedCount > 0, input.alreadyInTargetCount == 0, !hasOtherSideItems {
+        return .bannerAndHighlight
+    }
+    if input.addedCount == 0, input.alreadyInTargetCount > 0, !hasOtherSideItems {
+        return .toastAndHighlightExisting
+    }
+    return .summarySheet
+}
+
 /// 一次导入（拍照 / 相册 / 文件 / 外部分享）的完整落盘结果：逐项区分读取失败、截图拼接、落盘失败与重复归属
 struct ImportOutcomeSummary: Equatable, Sendable {
     var savedDocumentIDs: [UUID] = []

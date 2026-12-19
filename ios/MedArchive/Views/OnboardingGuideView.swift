@@ -218,14 +218,14 @@ struct OnboardingIntroPager: View {
                         detail: "点底部「+」拍照扫描，或从相册、PDF、微信转发导入"
                     )
                     guideStep(
-                        number: "2", icon: "checkmark.circle.fill",
-                        title: "核对一下",
-                        detail: "自动提取指标、用药和费用，点错漏处即可修改"
+                        number: "2", icon: "calendar.badge.plus",
+                        title: "放到那次看病",
+                        detail: "拍完可直接加到已有就诊，也可稍后在待整理或最近保存里添加"
                     )
                     guideStep(
-                        number: "3", icon: "calendar.badge.plus",
-                        title: "记为一次看病",
-                        detail: "确认后自动归入时间线，生成指标趋势与费用汇总"
+                        number: "3", icon: "checkmark.circle.fill",
+                        title: "需要时再核对指标",
+                        detail: "核对只确认指标数值，不会自动新建或搬移就诊"
                     )
                 }
                 .padding(.horizontal, 24)
@@ -289,7 +289,7 @@ struct AppGuideView: View {
                 Section("日常使用三步走") {
                     guideRow("1. 拍照或导入", "点底部「+」拍照扫描、相册选图或「从文件导入」。微信文件可在「分享 → 更多」选「存入就诊档案」，或「用其他应用打开 → 就诊档案」。存好即可退出。")
                     guideRow("2. 随时找到原件", "在首页「最近保存 / 全部文件」直接翻看，或点搜索框输入「3月 市一医院 血常规」等多条线索组合查找，点结果直接看原件并一键分享。")
-                    guideRow("3. 需要时核对归档", "想看指标趋势或费用汇总时，再进入「核对指标」确认识别内容并归入一次看病；未核对的内容不会计入趋势。")
+                    guideRow("3. 添加到就诊与核对", "打开就诊点「添加文件」可补拍或勾选已存文件；待整理、最近保存和搜索里的文件也能直接「添加到就诊」。核对只确认指标，不会自动新建就诊；未确认的内容不计入趋势。")
                 }
                 Section("输入小技巧") {
                     guideRow("智能联想", "在医院、科室、疾病输入框点一下，即可选择最近或高频选项；输入「北」「北京大学」或拼音首字母「bysy」都能联想「北京大学第三医院」。")

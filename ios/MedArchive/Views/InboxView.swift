@@ -8,26 +8,20 @@ struct OrganizeRequest: Identifiable {
 }
 
 /// 待整理单据列表（从病历页顶部提醒条进入）：
-/// 未核对显示「去核对」，核对确认时即可一步选择放入哪次看病；已核对未归档显示「放到看病记录」。
+/// 每份未归档文件（含未核对与识别未完成原件）均可直接「添加到就诊」，也可保留「去核对」入口单独确认指标。
 struct InboxView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil }, sort: \MedicalDocument.createdAt, order: .reverse)
     private var allDocs: [MedicalDocument]
-    @Query private var allEncounters: [Encounter]
 
     @State private var organizeDocs: OrganizeRequest?
     @State private var reviewSession: ReviewSession?
-    @State private var pickerTargetDoc: MedicalDocument?
+    @State private var attachRequest: AttachDocumentsRequest?
 
     init(member: FamilyMember?) {
         self.member = member
-        let mid: UUID = (member?.id).orUnmatchable
-        _allEncounters = Query(
-            filter: #Predicate<Encounter> { $0.member?.id == mid },
-            sort: \Encounter.encounterDate, order: .reverse
-        )
     }
 
     struct GroupKey: Hashable {
@@ -38,7 +32,6 @@ struct InboxView: View {
     private var inboxDocs: [MedicalDocument] {
         allDocs.filter { $0.member?.id == member?.id }
     }
-    private var memberEncounters: [Encounter] { allEncounters }
     private var groupedInbox: [(key: GroupKey, docs: [MedicalDocument])] {
         let grouped = Dictionary(grouping: inboxDocs) { doc in
             GroupKey(date: doc.documentDate?.medicalDateString ?? "未定日期",
@@ -54,7 +47,7 @@ struct InboxView: View {
                     EmptyStateView(
                         icon: "checkmark.circle",
                         title: "所有单据都已整理完",
-                        hint: "拍照或导入后原件会立即存好，可随时来这里核对归档。",
+                        hint: "拍照或导入后原件会立即存好，可随时来这里核对或添加到就诊。",
                         buttonTitle: "添加新单据",
                         action: { state.showCaptureSheet = true }
                     )
@@ -91,21 +84,12 @@ struct InboxView: View {
         .onChange(of: member?.id) { _, _ in
             reviewSession = nil
             organizeDocs = nil
+            attachRequest = nil
         }
         .sheet(item: $reviewSession) { session in
             DocumentReviewSheet(session: session)
         }
-        .sheet(item: $pickerTargetDoc) { doc in
-            EncounterPickerSheet(
-                title: "放到哪次看病？",
-                encounters: memberEncounters,
-                onPick: { enc in
-                    pickerTargetDoc = nil
-                    assign(doc, to: enc.id)
-                },
-                onCancel: { pickerTargetDoc = nil }
-            )
-        }
+        .attachToEncounterFlow(request: $attachRequest)
         .sheet(item: $organizeDocs) { req in
             if let member {
                 OrganizeSheet(
@@ -113,6 +97,7 @@ struct InboxView: View {
                     isAutoPresented: req.autoPresented,
                     onDone: {
                         organizeDocs = nil
+                        AttachmentActions.registerNonReceiptChange(state: state)
                         state.selectedTab = .records
                         state.recordsSubTab = .encounters
                         state.recordsPath = []
@@ -163,53 +148,30 @@ struct InboxView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if !reviewed {
-                Button("去核对") {
-                    // 核对页内已内嵌「保存到」归档行，确认后直接放入看病记录，无需二次弹窗
-                    reviewSession = ReviewSession(docs: [doc], isBatchImport: true)
+            VStack(spacing: 6) {
+                Button("添加到就诊") {
+                    guard AttachmentActions.canAttach(member: member, state: state) else { return }
+                    attachRequest = AttachDocumentsRequest(memberID: member!.id, documentIDs: [doc.id])
                 }
+                .font(.caption.weight(.semibold))
                 .buttonStyle(.borderedProminent)
+                .tint(AppTheme.primary)
                 .controlSize(.small)
-            } else {
-                Menu {
-                    Button {
-                        organizeDocs = OrganizeRequest(docs: [doc])
-                    } label: {
-                        Label("记为一次新看病…", systemImage: "plus.rectangle.on.folder")
+                .accessibilityIdentifier("inbox_attach_\(doc.id.uuidString)")
+
+                if !reviewed {
+                    Button("去核对") {
+                        reviewSession = ReviewSession(docs: [doc], isBatchImport: true)
                     }
-                    if !memberEncounters.isEmpty {
-                        Divider()
-                        ForEach(memberEncounters.prefix(8), id: \.id) { enc in
-                            Button("放入 \(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")") {
-                                assign(doc, to: enc.id)
-                            }
-                        }
-                        if memberEncounters.count > 8 {
-                            Button("搜索全部 \(memberEncounters.count) 次看病记录…") {
-                                pickerTargetDoc = doc
-                            }
-                        }
-                    }
-                } label: {
-                    Text("放到看病记录")
-                        .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("inbox_review_\(doc.id.uuidString)")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
         }
         .padding(12)
         .appCardBackground(cornerRadius: 14)
-    }
-
-    private func assign(_ doc: MedicalDocument, to encounterID: UUID) {
-        guard let member else { return }
-        guard Persistence.update(context, {
-            _ = try ArchiveRepository(context: context).organize(
-                documents: [doc], member: member, draft: OrganizeDraft(encounterID: encounterID)
-            )
-        }) else { return }
-        state.toastMessage = "已归入所选看病记录"
     }
 
 }

@@ -4,7 +4,7 @@ import XCTest
 final class MedArchiveUITests: XCTestCase {
     private func launchApp(extraArgs: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark"] + extraArgs
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-UITestDisableAnimations"] + extraArgs
         app.launch()
         return app
     }
@@ -61,7 +61,7 @@ final class MedArchiveUITests: XCTestCase {
     func testEmptyHeroSingleCTAAndSmartInputSuggestions() {
         let app = launchApp()
         app.terminate()
-        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-ResetOnboardingState"]
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-ResetOnboardingState", "-UITestDisableAnimations"]
         app.launch()
 
         XCTAssertTrue(app.staticTexts["这份资料存给谁？"].waitForExistence(timeout: 3))
@@ -124,7 +124,7 @@ final class MedArchiveUITests: XCTestCase {
 
     func testDemoModeShowsActionableInboxAndTrendWithoutBubble() {
         let app = XCUIApplication()
-        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableAppLock"]
+        app.launchArguments = ["-DemoMode", "-InMemoryStore", "-DisableAppLock", "-UITestDisableAnimations"]
         app.launch()
 
         // 演示数据包含 1 份已归档单据与 1 份待整理单据,首页不再弹悬浮气泡或重复手动建档按钮
@@ -294,6 +294,7 @@ final class MedArchiveUITests: XCTestCase {
         app.launchArguments = [
             "-DemoMode", "-InMemoryStore", "-DisableCoachMark",
             "-UITestStartUnlockedThenHoldLock", "-medarchive.applock.enabled", "YES",
+            "-UITestDisableAnimations",
         ]
         app.launch()
 
@@ -317,7 +318,7 @@ final class MedArchiveUITests: XCTestCase {
 
     func testFreshInstallDefaultDoesNotLockOutNewUser() {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore"]
+        app.launchArguments = ["-InMemoryStore", "-UITestDisableAnimations"]
         app.launch()
 
         XCTAssertFalse(app.otherElements["app_lock_screen"].waitForExistence(timeout: 2),
@@ -395,7 +396,9 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["补充资料"].tap()
         XCTAssertTrue(app.buttons["记一项指标"].waitForExistence(timeout: 2))
         XCTAssertFalse(app.buttons["编辑就诊信息"].exists, "编辑/删除应从「+」补充菜单拆出到「···」")
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+        sleep(1)
+        app.navigationBars.firstMatch.tap()
+        _ = app.buttons["记一项指标"].waitForNonExistence(timeout: 3)
         XCTAssertTrue(app.buttons["就诊管理"].waitForExistence(timeout: 3))
         sleep(1)
         app.buttons["就诊管理"].tap()
@@ -635,7 +638,7 @@ final class MedArchiveUITests: XCTestCase {
         // 3. 就诊详情单份单据不重复显示顶部汇总胶囊，行内缩略图+徽标直看原图，再经 onDismiss 接力打开编辑页
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
-        app.swipeUp()
+        app.swipeDown()
         XCTAssertFalse(app.staticTexts["检验报告 1"].exists, "只有 1 份单据时不重复显示类型汇总胶囊")
         let docRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '点击查看原图'")).firstMatch
         XCTAssertTrue(docRow.waitForExistence(timeout: 3))

@@ -436,3 +436,289 @@ extension ArchiveRepository {
         }
     }
 }
+
+struct AttachmentTagLink: Sendable, Equatable {
+    let tagID: UUID
+    let encounterID: UUID
+}
+
+/// 一次快捷关联的回执：记录本次确实新增的文件、原有关联、新增的疾病标签关联与是否新建了就诊，供精确撤销
+struct AttachmentReceipt: Sendable, Equatable {
+    let id: UUID
+    let memberID: UUID
+    let targetEncounterID: UUID
+    let addedDocumentIDs: [UUID]
+    let previousEncounterIDs: [UUID: UUID]
+    let addedTagLinks: [AttachmentTagLink]
+    let createdEncounterID: UUID?
+    let createdAt: Date
+    let linkedObservationIDs: [UUID]
+    let linkedExpenseIDs: [UUID]
+    let linkedMedicationIDs: [UUID]
+
+    init(
+        id: UUID, memberID: UUID, targetEncounterID: UUID,
+        addedDocumentIDs: [UUID], previousEncounterIDs: [UUID: UUID], addedTagLinks: [AttachmentTagLink],
+        createdEncounterID: UUID?, createdAt: Date,
+        linkedObservationIDs: [UUID] = [], linkedExpenseIDs: [UUID] = [], linkedMedicationIDs: [UUID] = []
+    ) {
+        self.id = id
+        self.memberID = memberID
+        self.targetEncounterID = targetEncounterID
+        self.addedDocumentIDs = addedDocumentIDs
+        self.previousEncounterIDs = previousEncounterIDs
+        self.addedTagLinks = addedTagLinks
+        self.createdEncounterID = createdEncounterID
+        self.createdAt = createdAt
+        self.linkedObservationIDs = linkedObservationIDs
+        self.linkedExpenseIDs = linkedExpenseIDs
+        self.linkedMedicationIDs = linkedMedicationIDs
+    }
+
+    func merging(_ other: AttachmentReceipt) -> AttachmentReceipt {
+        func union(_ lhs: [UUID], _ rhs: [UUID]) -> [UUID] {
+            var out = lhs
+            for id in rhs where !out.contains(id) { out.append(id) }
+            return out
+        }
+        var mergedLinks = addedTagLinks
+        for link in other.addedTagLinks where !mergedLinks.contains(link) { mergedLinks.append(link) }
+        var prev = previousEncounterIDs
+        for (k, v) in other.previousEncounterIDs where prev[k] == nil { prev[k] = v }
+        return AttachmentReceipt(
+            id: id, memberID: memberID, targetEncounterID: targetEncounterID,
+            addedDocumentIDs: union(addedDocumentIDs, other.addedDocumentIDs), previousEncounterIDs: prev,
+            addedTagLinks: mergedLinks,
+            createdEncounterID: createdEncounterID ?? other.createdEncounterID,
+            createdAt: min(createdAt, other.createdAt),
+            linkedObservationIDs: union(linkedObservationIDs, other.linkedObservationIDs),
+            linkedExpenseIDs: union(linkedExpenseIDs, other.linkedExpenseIDs),
+            linkedMedicationIDs: union(linkedMedicationIDs, other.linkedMedicationIDs)
+        )
+    }
+}
+
+struct AttachmentUndoResult: Sendable, Equatable {
+    let detachedDocumentIDs: [UUID]
+    let skippedDocumentIDs: [UUID]
+    let keptCreatedEncounter: Bool
+    let retainedTagNote: Bool
+}
+
+extension ArchiveRepository {
+    /// 快捷关联（非事务入口，供外层事务组合「新建就诊 + 关联」）：
+    /// 只同步文件及派生指标/费用/用药的就诊关系，不改日期、医院、标题、人工字段与确认状态。
+    /// 已在本次就诊的文件跳过；任一文件跨成员、缺失或已属其他就诊则抛错，由外层事务整批回滚。
+    func attachDocumentsInCurrentContext(
+        documentIDs: [UUID],
+        memberID: UUID,
+        encounter target: Encounter,
+        createdEncounterID: UUID? = nil,
+        now: Date = Date()
+    ) throws -> AttachmentReceipt {
+        var seen = Set<UUID>()
+        let uniqueIDs = documentIDs.filter { seen.insert($0).inserted }
+        guard !uniqueIDs.isEmpty else {
+            throw RepositoryError.invalidInput("请先选择要添加的文件")
+        }
+        guard let member = try context.fetch(FetchDescriptor<FamilyMember>(predicate: #Predicate { $0.id == memberID })).first,
+              !member.isDeleted, !Self.isDemoMember(member) else {
+            throw RepositoryError.invalidInput("家庭成员不存在或为演示档案，请重新选择")
+        }
+        guard !target.isDeleted, target.modelContext != nil, target.member?.id == memberID else {
+            throw RepositoryError.invalidInput("目标就诊不存在或不属于该成员，请刷新后重选")
+        }
+
+        let fetched = try context.fetch(FetchDescriptor<MedicalDocument>(
+            predicate: #Predicate { uniqueIDs.contains($0.id) }
+        ))
+        let byID = Dictionary(fetched.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var docs: [MedicalDocument] = []
+        for id in uniqueIDs {
+            guard let doc = byID[id], !doc.isDeleted else {
+                throw RepositoryError.invalidInput("部分文件已被删除或不存在，已整批取消，请刷新后重试")
+            }
+            guard let owner = doc.member, owner.id == memberID else {
+                throw RepositoryError.invalidInput("包含其他家庭成员的文件，已整批取消")
+            }
+            if let current = doc.encounter, current.id != target.id {
+                throw RepositoryError.invalidInput("部分文件已归入其他就诊，不能重复添加，已整批取消，请刷新后重试")
+            }
+            docs.append(doc)
+        }
+
+        let targetID = target.id
+        var addedIDs: [UUID] = []
+        var previousEncounterIDs: [UUID: UUID] = [:]
+        var linkedObsIDs: [UUID] = []
+        var linkedExpIDs: [UUID] = []
+        var linkedMedIDs: [UUID] = []
+        var confirmedConditionNames = Set<String>()
+        for doc in docs {
+            if doc.encounter?.id == targetID { continue }
+            if let prev = doc.encounter?.id { previousEncounterIDs[doc.id] = prev }
+            doc.encounter = target
+            addedIDs.append(doc.id)
+            for obs in try observations(forDocumentID: doc.id) where obs.encounter == nil && obs.isConfirmed {
+                obs.encounter = target
+                linkedObsIDs.append(obs.id)
+            }
+            for exp in try expenses(forDocumentID: doc.id) where exp.encounter == nil && exp.isConfirmed {
+                exp.encounter = target
+                linkedExpIDs.append(exp.id)
+            }
+            for med in try medications(forDocumentID: doc.id) where med.encounter == nil && med.isConfirmed {
+                med.encounter = target
+                linkedMedIDs.append(med.id)
+            }
+            let snapshot = Self.decodeSnapshot(of: doc)
+            for idx in snapshot.confirmedIndices where snapshot.items.indices.contains(idx) {
+                let cand = snapshot.items[idx]
+                if cand.kind == .conditionLink,
+                   let name = cand.name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                    confirmedConditionNames.insert(name.lowercased())
+                }
+            }
+        }
+
+        var addedTagLinks: [AttachmentTagLink] = []
+        if !confirmedConditionNames.isEmpty {
+            let allTags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in allTags where confirmedConditionNames.contains(tag.name.lowercased()) {
+                if !tag.encounterIDs.contains(targetID) {
+                    tag.encounterIDs.append(targetID)
+                    addedTagLinks.append(AttachmentTagLink(tagID: tag.id, encounterID: targetID))
+                }
+            }
+        }
+
+        return AttachmentReceipt(
+            id: UUID(), memberID: memberID, targetEncounterID: targetID,
+            addedDocumentIDs: addedIDs, previousEncounterIDs: previousEncounterIDs,
+            addedTagLinks: addedTagLinks, createdEncounterID: createdEncounterID, createdAt: now,
+            linkedObservationIDs: linkedObsIDs, linkedExpenseIDs: linkedExpIDs, linkedMedicationIDs: linkedMedIDs
+        )
+    }
+
+    /// 将未归档的已有文件按 ID 关联到一次已存在的就诊（单事务，失败整批回滚）
+    @discardableResult
+    func attachDocuments(
+        documentIDs: [UUID],
+        memberID: UUID,
+        toEncounterID encounterID: UUID,
+        now: Date = Date()
+    ) throws -> AttachmentReceipt {
+        try Persistence.transaction(context) {
+            guard let target = try context.fetch(FetchDescriptor<Encounter>(predicate: #Predicate { $0.id == encounterID })).first,
+                  !target.isDeleted else {
+                throw RepositoryError.invalidInput("目标就诊已被删除，请刷新后重新选择")
+            }
+            return try attachDocumentsInCurrentContext(
+                documentIDs: documentIDs, memberID: memberID, encounter: target, now: now
+            )
+        }
+    }
+
+    /// 新建一次就诊并关联文件：创建与关联在同一事务内完成，取消或失败不落任何记录
+    @discardableResult
+    func createEncounterAndAttach(
+        documentIDs: [UUID],
+        memberID: UUID,
+        date: Date?,
+        hospital: String?,
+        department: String?,
+        kind: EncounterKind = .outpatient,
+        diagnosis: String? = nil
+    ) throws -> (encounter: Encounter, receipt: AttachmentReceipt) {
+        try Persistence.transaction(context) {
+            guard let member = try context.fetch(FetchDescriptor<FamilyMember>(predicate: #Predicate { $0.id == memberID })).first,
+                  !member.isDeleted, !Self.isDemoMember(member) else {
+                throw RepositoryError.invalidInput("家庭成员不存在或为演示档案，请重新选择")
+            }
+            let enc = Encounter(
+                member: member,
+                encounterDate: date,
+                hospital: hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                department: department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                kind: kind,
+                diagnosisText: diagnosis?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            )
+            context.insert(enc)
+            let receipt = try attachDocumentsInCurrentContext(
+                documentIDs: documentIDs, memberID: memberID, encounter: enc, createdEncounterID: enc.id
+            )
+            return (enc, receipt)
+        }
+    }
+
+    /// 精确撤销一次快捷关联：只移出仍属于本次操作（文件存在、成员未变、仍挂在本次目标就诊下）的关系；
+    /// 同步解除这些文件派生指标/费用/用药在本次就诊下的关系但保留记录与数值；不删除原件、不删除新建的就诊。
+    func undoQuickAttach(
+        _ receipt: AttachmentReceipt,
+        expectedSelectedMemberID: UUID? = nil
+    ) throws -> AttachmentUndoResult {
+        if let selected = expectedSelectedMemberID, selected != receipt.memberID {
+            throw RepositoryError.invalidInput("当前查看的成员已切换，未执行撤销；可在对应文件上手动移出")
+        }
+        return try Persistence.transaction(context) {
+            let targetID = receipt.targetEncounterID
+            let target = try context.fetch(FetchDescriptor<Encounter>(predicate: #Predicate { $0.id == targetID })).first
+            let targetExists = target != nil && target?.isDeleted == false
+
+            var detached: [UUID] = []
+            var skipped: [UUID] = []
+            let linkedObs = Set(receipt.linkedObservationIDs)
+            let linkedExp = Set(receipt.linkedExpenseIDs)
+            let linkedMed = Set(receipt.linkedMedicationIDs)
+            for docID in receipt.addedDocumentIDs {
+                guard let doc = try context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first,
+                      !doc.isDeleted,
+                      doc.member?.id == receipt.memberID,
+                      doc.encounter?.id == targetID else {
+                    skipped.append(docID)
+                    continue
+                }
+                doc.encounter = nil
+                for obs in try observations(forDocumentID: docID) where obs.encounter?.id == targetID
+                    && (linkedObs.contains(obs.id) || obs.createdAt >= receipt.createdAt) {
+                    obs.encounter = nil
+                }
+                for exp in try expenses(forDocumentID: docID) where exp.encounter?.id == targetID
+                    && (linkedExp.contains(exp.id) || exp.createdAt >= receipt.createdAt) {
+                    exp.encounter = nil
+                }
+                for med in try medications(forDocumentID: docID) where med.encounter?.id == targetID
+                    && (linkedMed.contains(med.id) || med.createdAt >= receipt.createdAt) {
+                    med.encounter = nil
+                }
+                detached.append(docID)
+            }
+
+            var retainedTagNote = false
+            if targetExists, !detached.isEmpty {
+                let detachedSet = Set(detached)
+                let remainingDocs = try context.fetch(FetchDescriptor<MedicalDocument>(
+                    predicate: #Predicate { $0.encounter?.id == targetID }
+                )).filter { !detachedSet.contains($0.id) && $0.member?.id == receipt.memberID }
+                for link in receipt.addedTagLinks where link.encounterID == targetID {
+                    let tagID = link.tagID
+                    guard let tag = try context.fetch(FetchDescriptor<ConditionTag>(predicate: #Predicate { $0.id == tagID })).first,
+                          tag.encounterIDs.contains(targetID) else { continue }
+                    let backedByRemainingDoc = remainingDocs.contains { tag.documentIDs.contains($0.id) }
+                    if backedByRemainingDoc {
+                        retainedTagNote = true
+                    } else {
+                        tag.encounterIDs.removeAll { $0 == targetID }
+                    }
+                }
+            }
+
+            return AttachmentUndoResult(
+                detachedDocumentIDs: detached,
+                skippedDocumentIDs: skipped,
+                keptCreatedEncounter: receipt.createdEncounterID != nil && targetExists,
+                retainedTagNote: retainedTagNote
+            )
+        }
+    }
+}

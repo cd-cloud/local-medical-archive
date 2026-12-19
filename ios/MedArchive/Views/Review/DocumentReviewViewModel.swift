@@ -183,20 +183,14 @@ final class DocumentReviewViewModel {
     func primaryActionTitle(context: ModelContext) -> String {
         if analyzing { return "正在识别…" }
         if aiExtracting { return "AI 正在重读…" }
-        let remaining = remainingBatchCount(context: context)
-        if !pendingIndices.isEmpty {
-            if remaining > 0 { return "确认本张（还剩 \(remaining) 张）" }
-            if session.isBatchImport {
-                switch effectiveArchiveChoice(summary: ArchiveRepository(context: context).summarizeBatch(unfiledSessionDocs)) {
-                case .newEncounter: return "确认并记为一次看病"
-                case .existingEncounter: return "加到这次就诊"
-                case .leaveInInbox: return "确认保存（稍后整理）"
-                }
-            }
-            return "确认保存"
+        let repo = ArchiveRepository(context: context)
+        let hasOtherUnreviewed = session.docs.indices.contains {
+            $0 != currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
         }
-        if remaining > 0 { return "前往下一张 →" }
-        return session.isBatchImport ? "完成核对并归档" : "完成核对 ✓"
+        if hasOtherUnreviewed {
+            return pendingIndices.isEmpty ? "核对下一张 →" : "确认并核对下一张"
+        }
+        return "确认指标"
     }
 
     var canMergeWithPrevious: Bool {
@@ -502,13 +496,8 @@ final class DocumentReviewViewModel {
             return
         }
         closingAfterDeletingCurrent = true
-        let remaining = unfiledSessionDocs
-        if session.isBatchImport && !remaining.isEmpty {
-            finishBatchArchive(unfiled: remaining, deletedLastDoc: true, context: context, onToast: onToast, onDismiss: onDismiss)
-        } else {
-            onToast("单据已删除")
-            onDismiss()
-        }
+        onToast("单据已删除，其余文件保留在原位置")
+        onDismiss()
     }
 
     private func nextUnreviewedIndex(repo: ArchiveRepository) -> Int? {
@@ -526,24 +515,57 @@ final class DocumentReviewViewModel {
         onSingleFinished: (() -> Void)?
     ) {
         let repo = ArchiveRepository(context: context)
-        if let nextIdx = session.docs.indices.first(where: {
+        let nextIdx = session.docs.indices.first(where: {
             $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
-        }) {
+        }) ?? session.docs.indices.first(where: {
+            $0 != currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
+        })
+        if let nextIdx {
             let finishedNo = currentIndex + 1
             currentIndex = nextIdx
-            onToast("第 \(finishedNo) 张已保存，请核对第 \(nextIdx + 1) / \(session.docs.count) 张")
+            onToast("第 \(finishedNo) 张已确认，继续核对第 \(nextIdx + 1) / \(session.docs.count) 张")
             return
         }
+        // 核对与归档解耦：核对完成只保存指标，不自动调用 finishBatchArchive；未归档文件留在待整理，由用户显式归档
+        onDismiss()
+        onToast("指标已确认保存，可随时添加到就诊")
+        onSingleFinished?()
+    }
+
+    /// 显式归档按钮文案与真实去向严格一致；有效去向为留在待整理（含冲突默认回退）时返回 nil 不显示该按钮
+    func explicitArchiveButtonTitle(context: ModelContext) -> String? {
         let unfiled = unfiledSessionDocs
-        guard session.isBatchImport, !unfiled.isEmpty else {
-            onDismiss()
-            if !session.isBatchImport {
-                onToast("单据已保存")
-                onSingleFinished?()
+        guard !unfiled.isEmpty else { return nil }
+        let summary = ArchiveRepository(context: context).summarizeBatch(unfiled)
+        switch effectiveArchiveChoice(summary: summary) {
+        case .newEncounter:
+            return "新建就诊并归档（\(unfiled.count)）"
+        case .existingEncounter:
+            return "加到所选就诊（\(unfiled.count)）"
+        case .leaveInInbox:
+            return nil
+        }
+    }
+
+    /// 显式归档入口：先确认当前张未确认的候选，再只对仍处于未归档状态的 `unfiledSessionDocs` 执行归档
+    func archiveUnfiledExplicitly(context: ModelContext, onToast: (String) -> Void, onDismiss: () -> Void) {
+        if !pendingIndices.isEmpty {
+            guard saveDrafts(context: context) else { return }
+            let errors = ArchiveRepository(context: context).confirmAll(on: currentDoc, overrides: allOverrides())
+            if !errors.isEmpty {
+                applyConfirmErrors(errors)
+                return
             }
+            confirmError = nil
+            confirmErrorIndex = nil
+        }
+        let liveUnfiled = unfiledSessionDocs.filter { !$0.isDeleted && $0.encounter == nil }
+        guard !liveUnfiled.isEmpty else {
+            onToast("所选文件已归入就诊")
+            onDismiss()
             return
         }
-        finishBatchArchive(unfiled: unfiled, deletedLastDoc: false, context: context, onToast: onToast, onDismiss: onDismiss)
+        finishBatchArchive(unfiled: liveUnfiled, deletedLastDoc: false, context: context, onToast: onToast, onDismiss: onDismiss)
     }
 
     func finishBatchArchive(

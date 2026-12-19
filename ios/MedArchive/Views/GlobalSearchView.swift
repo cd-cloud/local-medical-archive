@@ -540,7 +540,7 @@ private struct GlobalSearchMemberResults: View {
                 if !matchedEncounters.isEmpty {
                     Section("按次就诊（\(matchedEncounters.count)）") {
                         ForEach(matchedEncounters, id: \.id) { enc in
-                            NavigationLink(destination: EncounterDetailView(encounter: enc)) {
+                            NavigationLink(value: RecordsDestination.encounter(enc.id)) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
                                         .font(.subheadline.weight(.medium))

@@ -6,18 +6,22 @@ import SwiftUI
 struct DocumentViewerSheet: View {
     let docs: [MedicalDocument]
     let initialIndex: Int
+    var showsEncounterBar: Bool = true
     var onEdit: ((MedicalDocument) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppState.self) private var state
     @State private var index: Int
     @State private var shareURL: URL?
     @State private var shareTempDir: URL?
     @State private var shareTask: Task<Void, Never>?
     @State private var showMetaEdit = false
+    @State private var attachRequest: AttachDocumentsRequest?
 
-    init(docs: [MedicalDocument], initialIndex: Int = 0, onEdit: ((MedicalDocument) -> Void)? = nil) {
+    init(docs: [MedicalDocument], initialIndex: Int = 0, showsEncounterBar: Bool = true, onEdit: ((MedicalDocument) -> Void)? = nil) {
         self.docs = docs
         self.initialIndex = initialIndex
+        self.showsEncounterBar = showsEncounterBar
         self.onEdit = onEdit
         _index = State(initialValue: min(max(0, initialIndex), max(0, docs.count - 1)))
     }
@@ -67,6 +71,24 @@ struct DocumentViewerSheet: View {
                 .tabViewStyle(.page(indexDisplayMode: .never))
             }
             .background(AppTheme.bg.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showsEncounterBar, let doc = currentDoc {
+                    encounterBar(for: doc)
+                }
+            }
+            .attachToEncounterFlow(request: $attachRequest) { enc, receipt in
+                dismiss()
+                if receipt.addedDocumentIDs.isEmpty {
+                    state.toastMessage = "这份文件已在该就诊中"
+                } else {
+                    AttachmentActions.presentUndoBanner(
+                        message: "已添加 \(receipt.addedDocumentIDs.count) 份文件", receipt: receipt, state: state
+                    )
+                }
+                AttachmentActions.openEncounter(
+                    enc.id, highlightDocIDs: receipt.addedDocumentIDs, memberID: receipt.memberID, state: state, delay: 0.35
+                )
+            }
             .navigationTitle(currentDoc.map { DocumentDisplayNaming.title(for: $0) } ?? "单据原件")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -130,6 +152,60 @@ struct DocumentViewerSheet: View {
                 shareTask = nil
                 cleanupShareTempFile()
             }
+        }
+    }
+
+    @ViewBuilder
+    private func encounterBar(for doc: MedicalDocument) -> some View {
+        if doc.encounter == nil {
+            Button {
+                guard AttachmentActions.canAttach(member: doc.member, state: state) else { return }
+                attachRequest = AttachDocumentsRequest(memberID: doc.member!.id, documentIDs: [doc.id])
+            } label: {
+                Label("添加到就诊", systemImage: "calendar.badge.plus")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .foregroundStyle(AppTheme.onPrimary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("viewer_attach_encounter")
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(.bar)
+        } else if let enc = doc.encounter {
+            let parts = [
+                "所属就诊",
+                enc.encounterDate?.medicalDateString ?? "未定日期",
+                enc.hospital ?? "未知医院",
+            ] + (enc.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty.map { [$0] } ?? [])
+            Button {
+                AttachmentActions.openEncounter(
+                    enc.id, memberID: enc.member?.id, state: state,
+                    dismissSheet: { dismiss() }, delay: 0.3
+                )
+            } label: {
+                HStack(spacing: 6) {
+                    Text(parts.joined(separator: " · "))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.primary)
+                        .accessibilityHidden(true)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(parts.joined(separator: " · "))
+            .accessibilityIdentifier("viewer_open_encounter")
+            .background(.bar)
         }
     }
 

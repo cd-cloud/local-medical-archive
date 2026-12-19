@@ -64,10 +64,7 @@ struct DocumentReviewSheet: View {
         state.toastMessage = message
     }
 
-    private func returnToRecordsAndDismiss() {
-        state.selectedTab = .records
-        state.recordsSubTab = .encounters
-        state.recordsPath = []
+    private func dismissReview() {
         dismiss()
     }
 
@@ -75,7 +72,7 @@ struct DocumentReviewSheet: View {
         vm.handleCurrentDocCompleted(
             context: context,
             onToast: showToast,
-            onDismiss: returnToRecordsAndDismiss,
+            onDismiss: dismissReview,
             onSingleFinished: onSingleFinished
         )
     }
@@ -184,7 +181,7 @@ struct DocumentReviewSheet: View {
                     VStack(spacing: 0) {
                         Divider().opacity(0.6)
                         VStack(spacing: 8) {
-                            if vm.session.isBatchImport {
+                            if !vm.unfiledSessionDocs.isEmpty {
                                 inlineArchiveBar
                             }
                             if let confirmError = vm.confirmError {
@@ -211,13 +208,35 @@ struct DocumentReviewSheet: View {
                                 Text(vm.primaryActionTitle(context: context))
                                     .font(.headline)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 14)
+                                    .padding(.vertical, 13)
                                     .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     .foregroundStyle(AppTheme.onPrimary)
                             }
                             .buttonStyle(.plain)
                             .disabled(vm.analyzing || vm.aiExtracting)
                             .accessibilityIdentifier("confirm_review_button")
+
+                            if let archiveTitle = vm.explicitArchiveButtonTitle(context: context) {
+                                Button {
+                                    vm.archiveUnfiledExplicitly(context: context, onToast: showToast, onDismiss: {
+                                        AttachmentActions.registerNonReceiptChange(state: state)
+                                        state.selectedTab = .records
+                                        state.recordsSubTab = .encounters
+                                        state.recordsPath = []
+                                        dismiss()
+                                    })
+                                } label: {
+                                    Text(archiveTitle)
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 10)
+                                        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        .foregroundStyle(AppTheme.primary)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(vm.analyzing || vm.aiExtracting)
+                                .accessibilityIdentifier("explicit_archive_button")
+                            }
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -229,7 +248,7 @@ struct DocumentReviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("完成，稍后整理") {
+                    Button("稍后整理") {
                         guard vm.saveDrafts(context: context) else { return }
                         dismiss()
                     }
@@ -298,7 +317,8 @@ struct DocumentReviewSheet: View {
                         isAutoPresented: true,
                         onDone: {
                             vm.showCustomOrganize = false
-                            returnToRecordsAndDismiss()
+                            AttachmentActions.registerNonReceiptChange(state: state)
+                            dismissReview()
                         },
                         onCancel: { vm.showCustomOrganize = false }
                     )
@@ -346,7 +366,7 @@ struct DocumentReviewSheet: View {
                     .clipShape(RoundedRectangle(cornerRadius: 7))
                     .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(doc.title)
+                    Text(DocumentDisplayNaming.title(for: doc))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.ink)
                         .lineLimit(2)
@@ -447,7 +467,7 @@ struct DocumentReviewSheet: View {
             Text(vm.visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（点行可修改）")
         } footer: {
             if !vm.visibleCandidateIndices.isEmpty {
-                Text("点下方按钮即可全部确认；行尾 × 为忽略，修改自动保存。")
+                Text("点「确认指标」保存结果；行尾 × 为忽略。归入就诊请用「保存到」选择去向。")
             }
         }
 

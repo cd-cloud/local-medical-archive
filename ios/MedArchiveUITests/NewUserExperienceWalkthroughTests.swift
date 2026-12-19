@@ -15,7 +15,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
     func testFreshInstallFirstRunJourney() async throws {
         let app = XCUIApplication()
         // 纯净内存库，模拟全新未使用过的首启状态（欢迎引导会立即覆盖启动层）
-        app.launchArguments = ["-InMemoryStore"]
+        app.launchArguments = ["-InMemoryStore", "-UITestDisableAnimations"]
         app.launch()
 
         // 1. 首屏一步建档：直接询问「这份资料存给谁？」
@@ -61,7 +61,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
     func testDemoModeAllScreensJourney() async throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode"]
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode", "-UITestDisableAnimations"]
         app.launch()
 
         XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 5))
@@ -89,16 +89,20 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
             shot(app, "13b-核对页-展开正常指标")
         }
 
-        // 核对页内嵌「保存到」归档行：一步确认并记为一次看病，不再二次弹窗
+        // 核对页内嵌「保存到」归档行：核对与归档解耦，点显式归档按钮才归入就诊
         XCTAssertTrue(app.buttons["inline_archive_target"].waitForExistence(timeout: 3))
         shot(app, "14-核对页-内嵌归档去向")
-        app.buttons["confirm_review_button"].tap()
+        XCTAssertTrue(app.buttons["confirm_review_button"].exists)
+        app.buttons["explicit_archive_button"].tap()
         XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 4))
         shot(app, "15-归档后的首页")
 
-        // 就诊详情
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '内分泌科'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 5))
+        // 就诊详情（点开刚归档生成的 2026-12-01 就诊卡片，限定「1 份单据」避免误点「最近保存」原件行）
+        let visitCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '2026-12-01' AND label CONTAINS '1 份单据' AND label CONTAINS '门诊'")).firstMatch
+        XCTAssertTrue(visitCard.waitForExistence(timeout: 4))
+        if !visitCard.isHittable { app.swipeUp() }
+        visitCard.tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（1）"].waitForExistence(timeout: 5))
         shot(app, "16-就诊详情")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
@@ -123,7 +127,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
     func testDemoMoreAndSettingsScreens() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode"]
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode", "-UITestDisableAnimations"]
         app.launch()
         XCTAssertTrue(app.buttons["tab_more"].waitForExistence(timeout: 5))
 
@@ -192,7 +196,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
     func testDarkModeKeyScreens() async throws {
         let app = XCUIApplication()
         // 显式强制 SwiftUI 深色外观，确保截图为真实深色渲染（仅依赖模拟器外观设置曾被验证为漏配）
-        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode", "-UITestDarkMode"]
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode", "-UITestDarkMode", "-UITestDisableAnimations"]
         app.launch()
         XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 5))
         shot(app, "30-深色-首页")
@@ -204,7 +208,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS '糖化血红蛋白'")).firstMatch.tap()
         try? await Task.sleep(for: .milliseconds(600))
         shot(app, "32-深色-展开编辑指标")
-        app.buttons["完成，稍后整理"].tap()
+        app.buttons["稍后整理"].tap()
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["指标"].tap()
@@ -227,7 +231,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
     func testRecentFilesCombinedSearchAndDirectOriginalViewer() async throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode"]
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode", "-UITestDisableAnimations"]
         app.launch()
 
         // 1. 首页聚焦：搜索胶囊 + 最近保存 + 全部文件入口，点最近保存直接打开原件阅读器而非核对表单
@@ -292,7 +296,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
     func testSharedFileNeverLandsInDemoArchiveAndImportsAfterRealMemberCreated() {
         let app = XCUIApplication()
-        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-UITestSeedSharedInbox"]
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-UITestSeedSharedInbox", "-UITestDisableAnimations"]
         app.launch()
 
         // 1. 首启带有微信分享文件时，第一位明确询问存给谁，并说明演示不会导入真实文件
@@ -326,7 +330,9 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         let savedDone = app.buttons["saved_confirm_done"]
         XCTAssertTrue(savedDone.waitForExistence(timeout: 6), "建档后应自动接收暂存分享文件并弹出保存确认")
         let sheetTexts = app.staticTexts.allElementsBoundByIndex.map(\.label)
-        XCTAssertTrue(app.staticTexts["已保存到本人的档案 · 1 份"].exists, "确认页实际文案：\(sheetTexts)")
+        XCTAssertTrue(app.staticTexts["已保存到本人的档案"].exists, "确认页实际文案：\(sheetTexts)")
+        XCTAssertTrue(app.buttons["saved_attach_encounter"].exists)
+        XCTAssertFalse(app.buttons["saved_confirm_review"].exists, "纯成功页不再放大核对指标主按钮")
         savedDone.tap()
         let realFileRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '微信分享真实化验单'")).firstMatch
         XCTAssertTrue(realFileRow.waitForExistence(timeout: 4), "真实分享文件应出现在本人首页最近保存中；当前按钮：\(app.buttons.allElementsBoundByIndex.map(\.label))")

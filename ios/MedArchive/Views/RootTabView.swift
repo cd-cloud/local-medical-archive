@@ -5,6 +5,7 @@ import SwiftUI
 /// 录入/核对/归档/引导弹窗由 `CaptureAndReviewModifier` 统一承载；角标仅订阅未归档单据。
 struct RootTabView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil })
     private var inboxDocs: [MedicalDocument]
@@ -75,22 +76,29 @@ struct RootTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if showBottomBar {
-                MinimalBottomBar(
-                    selectedTab: $state.selectedTab,
-                    badgeCount: inboxBadgeCount,
-                    onTapRecordsAgain: { state.recordsPath = [] },
-                    onTapMoreAgain: { state.morePath = [] },
-                    onTapPlus: {
-                        // 系统相册/扫描/文件选择器打开期间不重入录入面板，防止 SwiftUI 丢弃选择结果
-                        guard state.guardWritableArchive(), !state.isCapturePickerActive else { return }
-                        if currentMember == nil {
-                            state.showAddMember = true
-                        } else {
-                            state.showCaptureSheet = true
+            VStack(spacing: 0) {
+                if let prompt = state.undoAttachmentPrompt {
+                    undoBanner(prompt)
+                }
+                if showBottomBar {
+                    MinimalBottomBar(
+                        selectedTab: $state.selectedTab,
+                        badgeCount: inboxBadgeCount,
+                        onTapRecordsAgain: { state.recordsPath = [] },
+                        onTapMoreAgain: { state.morePath = [] },
+                        onTapPlus: {
+                            // 系统相册/扫描/文件选择器打开期间不重入录入面板，防止 SwiftUI 丢弃选择结果
+                            guard state.guardWritableArchive(), !state.isCapturePickerActive else { return }
+                            if state.selectedTab == .records, case .encounter(let encounterID)? = state.recordsPath.last {
+                                state.encounterAddFilesMenuRequest = encounterID
+                            } else if currentMember == nil {
+                                state.showAddMember = true
+                            } else {
+                                state.showCaptureSheet = true
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
         .environment(state)
@@ -100,6 +108,62 @@ struct RootTabView: View {
         .onChange(of: members.map(\.id)) { _, _ in
             state.selectMember(from: members)
         }
+        .onChange(of: state.selectedMemberID) { _, newID in
+            if let prompt = state.undoAttachmentPrompt, prompt.receipt.memberID != newID {
+                state.undoAttachmentPrompt = nil
+            }
+        }
+        .onChange(of: state.selectedTab) { _, newTab in
+            if newTab == .more {
+                state.undoAttachmentPrompt = nil
+            }
+        }
+    }
+
+    private func undoBanner(_ prompt: UndoAttachmentPrompt) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(AppTheme.primary)
+            Text(prompt.message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(AppTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("撤销") {
+                guard state.undoAttachmentPrompt?.id == prompt.id else { return }
+                let isCurrent = AttachmentActions.isUndoPromptCurrent(prompt, state: state)
+                state.undoAttachmentPrompt = nil
+                guard isCurrent else {
+                    state.toastMessage = "文件归属已再次变更，未执行撤销；如需移出请左滑文件"
+                    return
+                }
+                AttachmentActions.undo(prompt.receipt, context: modelContext, state: state)
+            }
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(AppTheme.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(AppTheme.primarySoft, in: Capsule())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("undo_attachment")
+
+            Button {
+                state.undoAttachmentPrompt = nil
+            } label: {
+                Image(systemName: "xmark").font(.caption).foregroundStyle(AppTheme.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+            .accessibilityIdentifier("undo_banner_dismiss")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.primary.opacity(0.3)))
+        .shadow(color: .black.opacity(0.08), radius: 6, y: 2)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, showBottomBar ? 4 : 8)
     }
 
     private var showBottomBar: Bool {

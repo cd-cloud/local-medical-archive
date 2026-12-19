@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>就诊档案 · 扫描后的两条路径</title>
+<style>
+:root{--ink:#183433;--m:#586d70;--t:#08756a;--p:#e5f4ee;--line:#e2e9e8;--bg:#f4f6f7}
+*{box-sizing:border-box}
+body{margin:0;background:#eaf0ef;color:var(--ink);font:16px/1.55 system-ui,"PingFang SC","Microsoft Yahei",sans-serif}
+main{display:grid;grid-template-columns:350px minmax(320px,405px);justify-content:center;gap:7vw;align-items:center;min-height:100vh;padding:36px 20px}
+button{cursor:pointer;font:inherit;color:inherit;border:0;background:none;padding:0;min-height:44px;border-radius:12px;text-align:left;touch-action:manipulation}
+button:focus-visible{outline:3px solid #d18335;outline-offset:2px}
+button:active{opacity:.68}
+button:hover{filter:brightness(.95)}
+h1,h2,h3,p{margin:0}h1{font-size:36px;line-height:1.3;letter-spacing:-1px;margin:16px 0}
+.intro{color:var(--m);margin-bottom:25px}
+.cap{font-size:13px;font-weight:650;color:var(--t);letter-spacing:1.5px}
+nav{display:grid;gap:10px}
+nav button{display:grid;grid-template-columns:36px 1fr;background:#ffffff93;padding:14px;border:1px solid transparent;align-items:center;gap:10px}
+nav span{display:grid;place-items:center;background:white;color:var(--t);border-radius:50%;height:36px;font-size:14px;font-weight:750}
+nav button[aria-pressed=true]{background:white;border-color:var(--t);box-shadow:0 3px 7px #0c5a4312}
+nav button[aria-pressed=true] span{color:white;background:var(--t)}
+small,.meta{font-size:13px;color:var(--m);display:block;font-weight:400;line-height:1.6}
+.asideNote{font-size:14px;color:var(--m);margin-top:22px}
+.phone{max-width:405px;width:100%;background:var(--bg);border:7px solid white;border-radius:40px;box-shadow:0 32px 84px #214a4720,0 3px 9px #1a453918;min-height:705px;display:flex;flex-direction:column;overflow:hidden}
+header,.row,.line,.group{display:flex;align-items:center;gap:10px}
+header{padding:17px 18px 11px;justify-content:space-between}
+header strong{font-size:17px}header>button,.link{font-weight:600;font-size:15px;color:var(--t)}
+.badge{border-radius:20px;background:#dff2eb;padding:6px 13px;font-size:14px;color:#116957;font-weight:650}
+#screen{flex:1;display:flex;flex-direction:column}
+section{padding:8px 15px 20px}
+.card{background:white;border:1px solid #e7eceb;border-radius:20px;padding:16px;margin-bottom:14px}
+.card>.row+.row,.card>.line+.line{border-top:1px solid var(--line)}
+h2{font-size:22px;line-height:1.4;margin:7px 0 6px}h3{font-size:17px;margin-bottom:5px}
+.group{justify-content:space-between;margin:10px 3px;min-height:40px}
+.group b{font-size:16px}
+.row{width:100%;border-radius:0;padding:14px 0;gap:12px}
+.row>span:nth-child(2){flex:1}
+.row b{font-size:16px;display:block;line-height:1.5}
+.arrow{color:#78908d;font-size:23px;line-height:1}
+.stamp{width:44px;height:49px;background:var(--p);border-radius:11px;color:var(--t);font-size:12px;display:grid;place-content:center;font-weight:650;text-align:center;line-height:1.25;flex:none}
+.stamp b{font-size:18px}
+.sheet{width:42px;height:54px;border:1px solid #d4dddb;background:repeating-linear-gradient(0deg,transparent 0 5px,#dbe2de 5px 6px) center 65%/72% 51% no-repeat,linear-gradient(#6fac9f,#6fac9f) center 16%/52% 4px no-repeat,white;border-radius:4px;box-shadow:0 1px 4px #163f3910;flex:none}
+.main{border-radius:13px;text-align:center;width:100%;min-height:49px;font-weight:650;background:var(--t);color:white;padding:10px}
+.main:disabled{opacity:.4;cursor:auto}
+.tip{background:var(--p);border-radius:15px;padding:13px;color:#116555;font-size:15px;font-weight:650;display:flex;align-items:center;gap:8px}
+.tip .link{margin-left:auto;text-decoration:underline;min-height:30px}
+.compact{padding:0 15px}
+.success{border-color:#81c0af}
+.success>.tip{background:transparent;padding:0}
+.check{background:var(--t);color:white;font-size:13px;border-radius:50%;width:20px;height:20px;text-align:center;flex:none}
+.blank{text-align:center;padding:27px 14px;background:#fff;border-radius:16px;display:grid;gap:18px}
+.document{width:100%;min-height:300px;background:white;margin:14px auto;padding:32px 22px;box-shadow:0 2px 12px #192d3312;text-align:center;border-radius:6px}
+.document strong{font-size:19px}.document hr{border:0;border-top:1px solid var(--t);margin:18px 0}
+.document .meta{text-align:left;margin-bottom:16px}
+.bars{height:75px;background:repeating-linear-gradient(0deg,#e4ebeb 0 2px,transparent 2px 18px);margin:10px 0 34px}
+footer{margin-top:auto;text-align:center;color:var(--m);font-size:13px;padding:12px 18px 19px}
+.tick{color:var(--t);font-weight:700;font-size:22px}
+@media(max-width:790px){main{display:flex;flex-direction:column;gap:12px;padding:12px 8px}aside{width:100%;max-width:405px}h1{font-size:21px;margin:4px 0 9px}nav{display:flex;gap:5px}nav button{display:flex;flex:1;justify-content:center;padding:6px 2px;font-size:14px}nav small,nav span,.intro,.asideNote{display:none}.phone{min-height:620px;border-width:4px;border-radius:26px}section{padding:6px 12px 12px}.cap{font-size:11px}header{padding:10px 14px 5px}}
+</style>
+<main>
+<aside>
+<div class="cap">就诊档案　/　交互提案</div>
+<h1>给一次就诊<br>添加文件</h1>
+<p class="intro">如果已经选好就诊，拍完就归到这次就诊。先拍的文件会留在家人档案里，想整理时再选就诊。</p>
+<nav aria-label="切换示例">
+<button data-go="start0"><span>01</span><div><b>先拍再归类</b><small>已拍好，想放到上次门诊</small></div></button>
+<button data-go="start1"><span>02</span><div><b>先选就诊</b><small>从就诊详情直接补拍或选文件</small></div></button>
+<button data-go="start2"><span>03</span><div><b>已存的文件</b><small>从就诊里一次选取多份原件</small></div></button>
+</nav>
+<p class="asideNote">可点击操作 · 仅用虚构数据<br>此原型不使用相机，也不会改动档案。</p>
+</aside>
+<div class="phone"><div id="screen" aria-live="polite"></div><footer>交互示例 · 数据仅供演示 · 不会保存</footer></div>
+</main>
+<script>
+const el=document.getElementById("screen")
+const visits=[["12","16","市第一医院","内分泌科"],["12","16","市第一医院","眼科"],["11","08","市中心医院","内科"]]
+const files=["血常规报告","门诊处方","缴费票据"]
+let scenario,page,current,selected,assigned,openId,origin,notice,undo,returnPage,chooserBack
+const button=(go,txt,cls="link")=>'<button data-go="'+go+'" class="'+cls+'">'+txt+'</button>'
+const visitName=i=>visits[i].slice(2).join(" · ")
+const date=i=>visits[i][0]+"月"+visits[i][1]+"日"
+const header=(title,back)=>'<header>'+(back?button(back,"‹ 返回"):'<span class="badge">妈妈</span>')+'<strong>'+title+'</strong>'+button("reset","重演")+'</header>'
+const card=(html,cls='')=>'<div class="card '+cls+'">'+html+'</div>'
+const tip=(s,rev=false)=>'<div class="tip"><span class="check">✓</span>'+s+(rev?button('undo','撤销'):'')+'</div>'
+function row(go,icon,title,note,end='›'){return button(go,icon+'<span><b>'+title+'</b><small>'+note+'</small></span><span class="'+(end==='›'?'arrow':'tick')+'">'+end+'</span>',"row")}
+const file=(i,pick=false)=>row((pick?'toggle':'doc')+i,'<span class="sheet"></span>',files[i],assigned[i]==null?'妈妈 · 12月16日':'妈妈 · '+date(assigned[i])+' '+visits[assigned[i]][3],pick?(selected.includes(i)?'✓':'○'):'›')
+const visit=(i,go)=>row(go+i,'<span class="stamp">'+visits[i][0]+'月<b>'+visits[i][1]+'</b></span>',visits[i][2],visits[i][3]+' · '+assigned.filter(a=>a===i).length+' 份文件')
+const list=(go)=>card(visits.map((_,i)=>visit(i,go)).join(''),'compact')
+function start(n){
+ files.length=3;
+ scenario=n;current=0;page=n===0?'home':n===1?'visit':'library';assigned=[null,null,null];selected=[];notice='';undo=null;origin=null;returnPage='home'
+ document.querySelectorAll("nav button").forEach((b,i)=>b.setAttribute("aria-pressed",String(n===i)))
+ render()
+}
+function attach(ids,i){
+ undo={ids:[...ids],was:ids.map(k=>assigned[k]),from:page}
+ ids.forEach(k=>assigned[k]=i);current=i;page='visit';notice='已添加 '+ids.length+' 份文件';selected=[]
+}
+function render(){
+ let h='',body='',v=visitName(current),d=date(current)
+ const heading=(name,sub)=>'<div style="margin:0 3px 19px"><h2>'+name+'</h2><small>'+sub+'</small></div>'
+ if(page==='home'){
+ h=header("我的档案",null)
+ const pending=assigned[0]==null
+ body=card(tip(notice||"已保存到妈妈的档案")+file(0)+(pending?button("choose0","添加到就诊","main"):button("visit"+assigned[0],"查看所属就诊 ›")),"success")
+ +'<div class="group"><b>按次就诊</b><small>2026 年</small></div>'+list("visit")
+ } else if(page==='visits'){
+ h=header("添加到就诊",chooserBack)
+ body=heading("哪一次就诊？","妈妈 · "+files[openId]+"　选中即添加，可撤销")+list("attach")+button('stay','稍后再整理')
+ } else if(page==='visit'){
+ h=header("就诊详情","home")
+ let ids=files.map((_,i)=>i).filter(i=>assigned[i]===current)
+ body=heading(v,"妈妈 · 2026年"+d+" · 门诊")+(notice?tip(notice,!!undo):'')
+ +'<div class="group"><b>本次就诊的文件（'+ids.length+'）</b>'+(ids.length?button('add','＋ 添加文件'):'')+'</div>'
+ +(ids.length?card(ids.map(i=>file(i)).join(''),'compact'):'<div class="blank"><small>还没有文件，可以拍照或选取已存原件</small>'+button('add','＋ 添加文件','main')+'</div>')
+ } else if(page==='add'){
+ h=header("添加文件","visit")
+ body=heading("添加到这次就诊","妈妈 · "+d+" · "+v)
+ +card(row("scan",'<span class="stamp">拍</span>',"拍照扫描","支持一次拍多张")+row("local",'<span class="stamp">选</span>',"从相册或文件选择","照片或 PDF")+row("library",'<span class="stamp">存</span>',"从已存文件选择","已拍过的文件无需重拍"),'compact')
+ } else if(page==='library'){
+ h=header("从已存文件选择","add")
+ const available=files.map((_,i)=>i).filter(i=>assigned[i]==null)
+ body=heading("选出这次就诊的文件","妈妈 · "+d+" · "+v)
+ +(available.length?card(available.map(i=>file(i,true)).join(''),'compact'):'<div class="blank">没有未归类文件</div>')
+ +'<button class="main" data-go="confirm" '+(selected.length?'':'disabled')+'>'+(selected.length?'添加 '+selected.length+' 份到本次就诊':'请选择文件')+'</button>'
+ } else if(page==='capture'){
+ h=header(origin==='scan'?'扫描预览':'选择文件','add')
+ body=heading("将加入 "+d+" 的就诊","妈妈 · "+v)+paper(origin==='scan'?'扫描单据':'检验报告.pdf')+button('finish',origin==='scan'?'模拟拍完并保存':'模拟选取并保存','main')
+ } else if(page==='doc'){
+ h=header("原件",returnPage)
+ const id=assigned[openId]
+ body=heading(files[openId],id==null?"妈妈 · 已保存，未关联就诊":"妈妈 · "+date(id)+" · "+visitName(id))+paper(files[openId])+(id==null?button("choose"+openId,"添加到就诊","main"):button("visit"+id,"查看所属就诊 ›"))
+ }
+ el.innerHTML=h+'<section>'+body+'</section>'
+}
+function paper(title){return '<div class="document"><strong>'+(page==='capture'?visits[current][2]:'市第一医院')+'</strong><br>'+title+'<hr><div class="meta">示例文件</div><div class="bars"></div><small>虚构样本 · 仅用于演示查看原件</small></div>'}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-go]');if(!b)return
+ const g=b.dataset.go,n=Number(g.match(/\d+$/)?.[0])
+ if(g.startsWith('start'))return start(n)
+ if(g==='reset')return start(scenario)
+ if(g==='undo'&&undo){undo.ids.forEach((k,i)=>assigned[k]=undo.was[i]);notice="已撤销添加，原件仍在妈妈的档案里";if(undo.from==="visits")page="home";undo=null}
+ else if(g.startsWith("choose")){notice='';openId=Number(g.slice(6));chooserBack=page==='doc'?'doc':'home';page="visits"}
+ else if(g.startsWith("attach"))attach([openId],n)
+ else if(g.startsWith("toggle"))selected=selected.includes(n)?selected.filter(i=>i!==n):[...selected,n]
+ else if(g==="confirm")attach(selected,current)
+ else if(g==='finish'){openId=files.length;files.push(origin==='scan'?'扫描单据':'检验报告.pdf');assigned.push(null);attach([openId],current)}
+ else if(g==='scan'||g==='local'){origin=g;page='capture'}
+ else if(g==='stay'){notice='';page='home'}
+ else if(/^doc\d+$/.test(g)){returnPage=page;openId=Number(g.slice(3));page='doc'}
+ else if(g.startsWith('visit')&&g!=='visits'){if(g.length>5)current=n;notice='';undo=null;page='visit'}
+ else {selected=[];notice='';undo=null;page=g}
+ render()
+})
+start(0)
+</script>
+</html>

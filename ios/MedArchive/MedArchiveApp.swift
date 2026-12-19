@@ -39,6 +39,9 @@ struct MedArchiveApp: App {
         initialState.isInMemoryFallback = isFallback
         _appState = State(initialValue: initialState)
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestDisableAnimations") {
+            UIView.setAnimationsEnabled(false)
+        }
         if ProcessInfo.processInfo.arguments.contains("-UITestSeedSharedInbox") {
             Self.seedTestSharedInboxFileIfNeeded()
         }
@@ -225,7 +228,100 @@ struct MedArchiveApp: App {
             appState.selectedMemberID = mom.id
             appState.pendingReviewBatchIDs = ids
             appState.autoReviewDocID = ids[0]
+        } else if args.contains("-UITestSeedConflictReview2") {
+            let mom = FamilyMember(displayName: "妈妈")
+            ctx.insert(mom)
+            var ids: [UUID] = []
+            let inputs = [
+                ("12月市一化验单", "2026-12-12", "市第一医院"),
+                ("11月中医院处方", "2026-11-05", "中医院"),
+            ]
+            for (title, day, hospital) in inputs {
+                guard let doc = try? repo.ingest(data: tinyImageData(title), originalFileName: "\(title).png", mimeType: "image/png", member: mom) else { continue }
+                doc.documentDate = ArchiveRepository.parseISODate(day)
+                doc.hospital = hospital
+                doc.isReady = true
+                doc.candidatesData = try? JSONEncoder().encode([
+                    ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.6, unit: "mmol/L")
+                ])
+                doc.confirmedIndices = []
+                doc.rejectedIndices = []
+                ids.append(doc.id)
+            }
+            try? ctx.save()
+            appState.selectedMemberID = mom.id
+            appState.pendingReviewBatchIDs = ids
+            appState.autoReviewDocID = ids.first
+        } else if args.contains("-UITestSeedVisitAttachBase") {
+            seedVisitAttachBase(ctx: ctx, repo: repo, appState: appState, tinyImageData: tinyImageData)
+        } else if args.contains("-UITestSeedSavedMultiConflict") {
+            let mom = FamilyMember(displayName: "妈妈")
+            ctx.insert(mom)
+            let endo = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-10"), hospital: "市第一医院", department: "内分泌科")
+            endo.id = UUID(uuidString: "A0000001-0000-0000-0000-000000000001")!
+            ctx.insert(endo)
+            guard let d1 = try? repo.ingest(data: tinyImageData("冲突批次血糖单12月"), originalFileName: "12月血糖单.png", mimeType: "image/png", member: mom),
+                  let d2 = try? repo.ingest(data: tinyImageData("冲突批次处方11月"), originalFileName: "11月处方单.png", mimeType: "image/png", member: mom) else { return }
+            d1.id = UUID(uuidString: "A0000001-0000-0000-0000-000000000031")!
+            d2.id = UUID(uuidString: "A0000001-0000-0000-0000-000000000032")!
+            d1.documentDate = ArchiveRepository.parseISODate("2026-12-12"); d1.hospital = "市第一医院"; d1.isReady = true
+            d2.documentDate = ArchiveRepository.parseISODate("2026-11-05"); d2.hospital = "中医院"; d2.isReady = true
+            try? ctx.save()
+            appState.selectedMemberID = mom.id
+            appState.pendingSharedBatches = [
+                PendingImportBatch(memberID: mom.id, memberName: "妈妈", documentIDs: [d1.id, d2.id], outcome: ImportOutcomeSummary(savedDocumentIDs: [d1.id, d2.id]))
+            ]
         }
+    }
+
+    @MainActor
+    private static func seedVisitAttachBase(
+        ctx: ModelContext, repo: ArchiveRepository, appState: AppState,
+        tinyImageData: (String) -> Data
+    ) {
+        func fixedID(_ suffix: String) -> UUID { UUID(uuidString: "B0000000-0000-0000-0000-00000000\(suffix)")! }
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        ctx.insert(mom); ctx.insert(dad)
+
+        let endo = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-10"), hospital: "市第一医院", department: "内分泌科", diagnosisText: "2型糖尿病")
+        endo.id = fixedID("0001")
+        let eye = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-10"), hospital: "市第一医院", department: "眼科", diagnosisText: "干眼症")
+        eye.id = fixedID("0002")
+        let older = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-11-01"), hospital: "人民医院", department: "心内科")
+        older.id = fixedID("0003")
+        ctx.insert(endo); ctx.insert(eye); ctx.insert(older)
+
+        func makeDoc(_ id: UUID, _ title: String, _ owner: FamilyMember, _ enc: Encounter?, date: String?, hospital: String?, ready: Bool, error: String?, candidates: [ParsedCandidate]) -> MedicalDocument {
+            let doc = try! repo.ingest(data: tinyImageData(title), originalFileName: "\(title).png", mimeType: "image/png", member: owner)
+            doc.id = id
+            doc.title = title
+            doc.encounter = enc
+            doc.documentDate = date.flatMap { ArchiveRepository.parseISODate($0) }
+            doc.hospital = hospital
+            doc.isReady = ready
+            doc.recognitionError = error
+            if !candidates.isEmpty {
+                doc.candidatesData = try? JSONEncoder().encode(candidates)
+            }
+            ctx.insert(doc)
+            return doc
+        }
+
+        _ = makeDoc(fixedID("0011"), "眼科眼底照相单", mom, eye, date: "2026-12-10", hospital: "市第一医院", ready: true, error: nil, candidates: [
+            ParsedCandidate(kind: .documentType, provider: "rules", documentType: "exam_report")
+        ])
+        _ = makeDoc(fixedID("0021"), "已存血糖报告A", mom, nil, date: "2026-12-12", hospital: "市第一医院", ready: true, error: nil, candidates: [
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.7, unit: "mmol/L")
+        ])
+        _ = makeDoc(fixedID("0022"), "识别失败原件B", mom, nil, date: nil, hospital: nil, ready: false, error: "识别未完成（模拟）：可查看原件后直接添加", candidates: [])
+        _ = makeDoc(fixedID("0023"), "中医院处方单C", mom, nil, date: "2026-11-20", hospital: "中医院", ready: true, error: nil, candidates: [
+            ParsedCandidate(kind: .documentType, provider: "rules", documentType: "prescription")
+        ])
+        _ = makeDoc(fixedID("0024"), "爸爸专属病历", dad, nil, date: nil, hospital: nil, ready: false, error: "模拟识别失败", candidates: [])
+
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
     }
 
     @MainActor

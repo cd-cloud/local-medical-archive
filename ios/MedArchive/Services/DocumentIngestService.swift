@@ -3,38 +3,110 @@ import SwiftData
 import UIKit
 
 /// 统一的单据入库与本机识别入口:供收件箱、首页快捷拍照、微信分享投递箱共用。
+enum QuickAttachDuplicateState: Equatable, Sendable {
+    case alreadyInTarget
+    case sameMemberUnfiled
+    case sameMemberOtherEncounter(encounterID: UUID, label: String)
+    case otherMemberOrUnknown
+}
+
 @MainActor
 enum DocumentIngestService {
     private static var inFlight = Set<UUID>()
+
+    /// 快捷添加同批重复原件按四态表一次性分桶（去重且保持输入顺序）
+    static func bucketQuickAttachDuplicates(
+        _ docs: [MedicalDocument],
+        memberID: UUID,
+        encounterID: UUID
+    ) -> QuickAttachDuplicateBuckets {
+        var buckets = QuickAttachDuplicateBuckets()
+        for doc in docs where !doc.isDeleted {
+            let docID = doc.id
+            switch classifyDuplicateForQuickAttach(doc, memberID: memberID, encounterID: encounterID) {
+            case .alreadyInTarget:
+                if !buckets.alreadyInTargetIDs.contains(docID) { buckets.alreadyInTargetIDs.append(docID) }
+            case .sameMemberUnfiled:
+                if !buckets.unfiledIDs.contains(docID) { buckets.unfiledIDs.append(docID) }
+            case .sameMemberOtherEncounter(let encID, let label):
+                if !buckets.otherEncounterItems.contains(where: { $0.documentID == docID }) {
+                    buckets.otherEncounterItems.append(OtherEncounterItem(documentID: docID, encounterID: encID, label: label))
+                }
+            case .otherMemberOrUnknown:
+                buckets.otherMemberCount += 1
+            }
+        }
+        return buckets
+    }
+
+    /// 快捷添加场景下对重复原件的四态归类（禁止静默跨就诊移动或跨成员展示）
+    static func classifyDuplicateForQuickAttach(
+        _ doc: MedicalDocument,
+        memberID: UUID,
+        encounterID: UUID
+    ) -> QuickAttachDuplicateState {
+        guard let owner = doc.member, owner.id == memberID else {
+            return .otherMemberOrUnknown
+        }
+        guard let enc = doc.encounter else { return .sameMemberUnfiled }
+        if enc.id == encounterID { return .alreadyInTarget }
+        let datePart = enc.encounterDate?.medicalDateString ?? "未定日期"
+        let deptPart = enc.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let placePart = deptPart ?? enc.hospital?.nilIfEmpty ?? "就诊"
+        return .sameMemberOtherEncounter(encounterID: enc.id, label: "\(datePart) · \(placePart)")
+    }
 
     static func importAndRecognize(
         data: Data,
         name: String,
         mime: String,
         member: FamilyMember,
+        memberID: UUID? = nil,
         encounter: Encounter? = nil,
+        encounterID: UUID? = nil,
+        inheritEncounterMetadata: Bool = true,
+        store: DocumentStore = DocumentStore(),
         context: ModelContext,
         onStart: (() -> Void)? = nil,
         onFinish: (() -> Void)? = nil,
         onIngested: ((MedicalDocument) -> Void)? = nil,
         onDuplicate: ((MedicalDocument) -> Void)? = nil,
+        onNotice: ((String) -> Void)? = nil,
         onReady: @escaping (MedicalDocument) -> Void,
         onError: @escaping (String) -> Void
     ) {
-        let repo = ArchiveRepository(context: context)
+        let repo = ArchiveRepository(context: context, store: store)
+        let fixedMemberID = memberID ?? member.id
+        let fixedEncounterID = encounterID ?? encounter?.id
+        var fallbackNotice: String?
         do {
             let doc = try Persistence.transaction(context) {
-                let doc = try repo.ingest(data: data, originalFileName: name, mimeType: mime, member: member)
-                if let encounter {
-                    doc.encounter = encounter
-                    if doc.documentDate == nil { doc.documentDate = encounter.encounterDate }
-                    if doc.hospital == nil { doc.hospital = encounter.hospital }
+                guard let liveMember = try context.fetch(FetchDescriptor<FamilyMember>(
+                    predicate: #Predicate { $0.id == fixedMemberID }
+                )).first, !liveMember.isDeleted, !ArchiveRepository.isDemoMember(liveMember) else {
+                    throw RepositoryError.invalidInput("所选家庭成员已失效，请重新选择成员后再导入")
+                }
+                let doc = try repo.ingest(data: data, originalFileName: name, mimeType: mime, member: liveMember)
+                if let fixedEncounterID {
+                    let liveEnc = try context.fetch(FetchDescriptor<Encounter>(
+                        predicate: #Predicate { $0.id == fixedEncounterID }
+                    )).first
+                    if let liveEnc, !liveEnc.isDeleted, liveEnc.member?.id == fixedMemberID {
+                        doc.encounter = liveEnc
+                        if inheritEncounterMetadata {
+                            if doc.documentDate == nil { doc.documentDate = liveEnc.encounterDate }
+                            if doc.hospital == nil { doc.hospital = liveEnc.hospital }
+                        }
+                    } else {
+                        fallbackNotice = "目标就诊已删除，文件已保存到「\(liveMember.displayName)」的待整理"
+                    }
                 }
                 return doc
             }
             onIngested?(doc)
             onStart?()
-            recognizeExisting(doc, context: context, onFinish: onFinish, onReady: onReady)
+            if let fallbackNotice { onNotice?(fallbackNotice) }
+            recognizeExisting(doc, context: context, store: store, onFinish: onFinish, onReady: onReady)
         } catch RepositoryError.duplicateDocument {
             let digest = repo.store.sha256(of: data)
             if let onDuplicate, let existing = repo.findDocumentBySHA256(digest) {
@@ -167,6 +239,7 @@ enum DocumentIngestService {
     static func recognizeExisting(
         _ doc: MedicalDocument,
         context: ModelContext,
+        store: DocumentStore = DocumentStore(),
         payloadOverride: Data? = nil,
         onFinish: (() -> Void)? = nil,
         onReady: ((MedicalDocument) -> Void)? = nil
@@ -207,7 +280,7 @@ enum DocumentIngestService {
             return
         }
         let storedFileName = doc.storedFileName
-        guard !doc.isDeleted, payloadOverride != nil || FileManager.default.fileExists(atPath: DocumentStore().url(for: storedFileName).path) else {
+        guard !doc.isDeleted, payloadOverride != nil || FileManager.default.fileExists(atPath: store.url(for: storedFileName).path) else {
             fail("无法读取原件。请检查文件是否可用或重新导入原件后重试。")
             return
         }
@@ -234,7 +307,7 @@ enum DocumentIngestService {
                         payload = payloadOverride
                     } else {
                         do {
-                            payload = try Data(contentsOf: DocumentStore().url(for: storedFileName))
+                            payload = try Data(contentsOf: store.url(for: storedFileName))
                         } catch let nsError as NSError {
                             if nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileReadNoPermissionError {
                                 throw RecognitionFailure.protectedDataUnavailable

@@ -5,6 +5,13 @@ struct EncounterEditSheet: View {
     let member: FamilyMember
     var existing: Encounter?
     var onDone: () -> Void
+    var onCancel: (() -> Void)? = nil
+    var submitTitle: String? = nil
+    var showsQuickExtras: Bool = true
+    var defaultDate: Date? = nil
+    var defaultHospital: String? = nil
+    /// 在保存表单字段的同一个事务内执行额外写入（如新建并关联文件），任一步失败整批回滚
+    var newEncounterTransaction: ((Encounter) throws -> Void)? = nil
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query private var encounters: [Encounter]
@@ -34,10 +41,23 @@ struct EncounterEditSheet: View {
     @State private var deptHist: [String: SuggestionHistoryStat] = [:]
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
 
-    init(member: FamilyMember, existing: Encounter? = nil, onDone: @escaping () -> Void) {
+    init(member: FamilyMember, existing: Encounter? = nil,
+         submitTitle: String? = nil, showsQuickExtras: Bool = true,
+         defaultDate: Date? = nil, defaultHospital: String? = nil,
+         onCancel: (() -> Void)? = nil,
+         newEncounterTransaction: ((Encounter) throws -> Void)? = nil,
+         onDone: @escaping () -> Void) {
         self.member = member
         self.existing = existing
         self.onDone = onDone
+        self.onCancel = onCancel
+        self.submitTitle = submitTitle
+        self.showsQuickExtras = showsQuickExtras
+        self.defaultDate = defaultDate
+        self.defaultHospital = defaultHospital
+        self.newEncounterTransaction = newEncounterTransaction
+        _date = State(initialValue: defaultDate ?? Date())
+        _hospital = State(initialValue: defaultHospital ?? "")
         let mid = member.id
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
@@ -84,7 +104,9 @@ struct EncounterEditSheet: View {
                     Text("诊断填病名，摘要记症状或医嘱；均可留空")
                 }
 
-                quickExtrasSection
+                if showsQuickExtras {
+                    quickExtrasSection
+                }
 
                 let otherMembers = allMembers.filter { $0.id != existing?.member?.id }
                 if let existing, !activeConditions.isEmpty || !mergeableEncounters.isEmpty || !otherMembers.isEmpty {
@@ -151,11 +173,13 @@ struct EncounterEditSheet: View {
                 }
             }
             .appListBackground()
-            .navigationTitle(existing == nil ? "记一次看病" : "编辑看病记录")
+            .navigationTitle(existing == nil ? (submitTitle == "新建并添加" ? "新建就诊" : "记一次看病") : "编辑看病记录")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { if let onCancel { onCancel() } else { onDone() } }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: saveEncounter)
+                    Button(submitTitle ?? "保存", action: saveEncounter)
                         .fontWeight(.semibold)
                         .disabled(saved)
                         .accessibilityIdentifier("save_encounter_nav")
@@ -364,6 +388,13 @@ struct EncounterEditSheet: View {
                 try repo.propagateEncounterMetadata(enc, previousDate: previousDate, previousHospital: previousHospital)
             }
             try repo.attachManualExtras(currentExtras, to: enc, member: member)
+            try newEncounterTransaction?(enc)
+        }
+        if !succeeded && insertIfNew, !enc.isDeleted, enc.modelContext != nil {
+            for doc in enc.documents where !doc.isDeleted && doc.encounter?.id == enc.id {
+                doc.encounter = nil
+            }
+            context.delete(enc)
         }
         if succeeded {
             extras = ManualEncounterExtras()

@@ -17,6 +17,57 @@ enum AppTab: String, Hashable {
     case records, more
 }
 
+enum QuickAttachEntry: Equatable {
+    case scan, photos, files, savedDocuments
+}
+
+/// 就诊详情发起的一次快捷添加请求：绑定成员与就诊 ID，由统一协调器消费
+struct QuickAttachRequest: Equatable {
+    let id: UUID
+    let memberID: UUID
+    let encounterID: UUID
+    let entry: QuickAttachEntry
+
+    init(memberID: UUID, encounterID: UUID, entry: QuickAttachEntry, id: UUID = UUID()) {
+        self.id = id
+        self.memberID = memberID
+        self.encounterID = encounterID
+        self.entry = entry
+    }
+}
+
+struct QuickAttachTarget: Equatable {
+    let memberID: UUID
+    let encounterID: UUID
+    let label: String
+}
+
+struct DocumentHighlightRequest: Equatable {
+    let id: UUID
+    let encounterID: UUID
+    let documentIDs: [UUID]
+
+    init(encounterID: UUID, documentIDs: [UUID], id: UUID = UUID()) {
+        self.id = id
+        self.encounterID = encounterID
+        self.documentIDs = documentIDs
+    }
+}
+
+struct UndoAttachmentPrompt: Identifiable, Equatable {
+    let id: UUID
+    let message: String
+    let receipt: AttachmentReceipt
+    let generation: UInt
+
+    init(message: String, receipt: AttachmentReceipt, generation: UInt, id: UUID = UUID()) {
+        self.id = id
+        self.message = message
+        self.receipt = receipt
+        self.generation = generation
+    }
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -63,6 +114,20 @@ final class AppState {
     var isInMemoryFallback = false
     /// 用户从演示档案点「建我自己的档案」：先创建正式成员，成功后再安全清理演示样本；取消则不动演示数据
     var clearDemoAfterCreatingMember = false
+
+    /// 就诊详情快捷添加：一次性请求由协调器消费，目标绑定到当前请求，完成/取消/切成员即清除
+    var quickAttachRequest: QuickAttachRequest?
+    var quickAttachTarget: QuickAttachTarget?
+    /// 底栏「+」在就诊详情可见时请求打开该就诊的「添加文件」菜单
+    var encounterAddFilesMenuRequest: UUID?
+    /// 当前正在显示的就诊详情 ID（用于判断添加完成后是否仍在原就诊，避免强制跳回）
+    var activeEncounterDetailID: UUID?
+    /// 新增/定位文件滚动与高亮请求
+    var documentHighlightRequest: DocumentHighlightRequest?
+    /// 可撤销横幅（快捷添加完成后显示「已添加 N 份文件 · 撤销」，直到用户关闭、执行新操作或切换成员）
+    var undoAttachmentPrompt: UndoAttachmentPrompt?
+    /// 文件归属写入代次：每次快捷回执或外部归档/移出写入都递增，用于判定撤销回执是否已过期
+    var attachmentGeneration: UInt = 0
 
     @discardableResult
     func guardWritableArchive() -> Bool {

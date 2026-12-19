@@ -2345,6 +2345,840 @@ struct RegressionTests {
         let enc = try repo.organize(documents: [doc], member: member, draft: OrganizeDraft(date: summary.date, diagnosis: summary.diagnosis ?? ""))
         #expect(enc.encounterDate == nil)
     }
+
+    // MARK: - 快捷添加文件到就诊：关系同步、原子回滚与撤销
+
+    private func makeTempStore() -> (DocumentStore, () -> Void) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-attach-\(UUID().uuidString)", isDirectory: true)
+        let store = DocumentStore(originalsDirectory: dir)
+        return (store, { try? FileManager.default.removeItem(at: dir) })
+    }
+
+    @Test func quickAttachLinksOnlyRelationshipsAndPreservesDatesFieldsAndConfirmations() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let (store, cleanup) = makeTempStore()
+        defer { cleanup() }
+        let repo = ArchiveRepository(context: ctx, store: store)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let visitDay = try #require(ArchiveRepository.parseISODate("2026-12-10"))
+        let reportDay = try #require(ArchiveRepository.parseISODate("2026-12-18"))
+        let target = Encounter(member: member, encounterDate: visitDay, hospital: "市第一医院", department: "内分泌科")
+        let otherEnc = Encounter(member: member, encounterDate: visitDay, hospital: "市第一医院", department: "眼科")
+        ctx.insert(target); ctx.insert(otherEnc)
+
+        let doc1 = try repo.ingest(data: Data("attach-d1-\(UUID().uuidString)".utf8), originalFileName: "r1.jpg", mimeType: "image/jpeg", member: member)
+        doc1.title = "人工改过的标题"
+        doc1.documentDate = reportDay
+        doc1.hospital = "市第一医院检验科"
+        doc1.isReady = true
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .documentType, provider: "rules", documentType: "lab_report"),
+            ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 6.8, unit: "mmol/L"),
+            ParsedCandidate(kind: .conditionLink, provider: "rules", name: "糖尿病"),
+        ], on: doc1)
+        // 只确认指标与诊断（下标 1、2），类型候选不确认，验证快捷添加不改动确认状态
+        try repo.confirmCandidate(on: doc1, at: 1)
+        try repo.confirmCandidate(on: doc1, at: 2)
+        #expect(doc1.confirmedIndices == [1, 2] && doc1.kind == nil)
+        try ctx.save()
+
+        let doc2 = try repo.ingest(data: Data("attach-d2-\(UUID().uuidString)".utf8), originalFileName: "r2.jpg", mimeType: "image/jpeg", member: member)
+        doc2.encounter = target
+        let doc3 = try repo.ingest(data: Data("attach-d3-\(UUID().uuidString)".utf8), originalFileName: "r3.jpg", mimeType: "image/jpeg", member: member)
+        doc3.isReady = false
+        try ctx.save()
+
+        let unconfirmedObs = ObservationRecord(member: member, indicator: try #require(ctx.fetch(FetchDescriptor<IndicatorDefinition>()).first), observedAt: reportDay, valueNumeric: 9.9, unit: "mmol/L", document: doc3, encounter: nil, isConfirmed: false)
+        ctx.insert(unconfirmedObs)
+        let otherLinkedObs = ObservationRecord(member: member, indicator: unconfirmedObs.indicator!, observedAt: visitDay, valueNumeric: 5.1, unit: "mmol/L", document: doc1, encounter: otherEnc)
+        ctx.insert(otherLinkedObs)
+        try ctx.save()
+
+        let receipt = try repo.attachDocuments(
+            documentIDs: [doc1.id, doc2.id, doc3.id, doc1.id],
+            memberID: member.id,
+            toEncounterID: target.id
+        )
+
+        #expect(Set(receipt.addedDocumentIDs) == Set([doc1.id, doc3.id]))
+        #expect(!receipt.addedDocumentIDs.contains(doc2.id), "已在本次就诊的文件不应计入新增")
+        #expect(receipt.targetEncounterID == target.id && receipt.memberID == member.id)
+        #expect(receipt.previousEncounterIDs.isEmpty)
+        #expect(doc1.encounter?.id == target.id && doc3.encounter?.id == target.id && doc2.encounter?.id == target.id)
+        #expect(doc1.documentDate?.medicalDateString == "2026-12-18", "快捷添加不得把就诊日期覆盖报告签发日")
+        #expect(doc1.hospital == "市第一医院检验科")
+        #expect(doc1.title == "人工改过的标题")
+        #expect(doc1.confirmedIndices == [1, 2] && doc1.kind == nil, "不得改动确认状态与已确认字段")
+
+        let doc1Obs = try repo.observations(forDocumentID: doc1.id)
+        let confirmedObs = try #require(doc1Obs.first(where: { $0.valueNumeric == 6.8 }))
+        #expect(confirmedObs.encounter?.id == target.id, "未归档的已确认派生指标应同步到本次就诊")
+        #expect(confirmedObs.observedAt.medicalDateString == "2026-12-18", "同步就诊关系不得改动指标日期")
+        #expect(otherLinkedObs.encounter?.id == otherEnc.id, "已属其他就诊的派生记录不得被抢占")
+        #expect(unconfirmedObs.encounter == nil, "未确认候选对应的未归档记录保持原状")
+
+        let tag = try #require(ctx.fetch(FetchDescriptor<ConditionTag>()).first { $0.name == "糖尿病" })
+        #expect(tag.encounterIDs.contains(target.id), "已确认的疾病标签可关联到本次就诊")
+        #expect(receipt.addedTagLinks.contains(AttachmentTagLink(tagID: tag.id, encounterID: target.id)))
+        #expect(!tag.encounterIDs.contains(otherEnc.id))
+    }
+
+    @Test func quickAttachRollsBackWholeBatchOnCrossMemberMissingOtherEncounterOrInvalidTarget() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let (store, cleanup) = makeTempStore()
+        defer { cleanup() }
+        let repo = ArchiveRepository(context: ctx, store: store)
+        try repo.ensureSeedIndicators()
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        let demo = FamilyMember(displayName: "演示")
+        demo.isDemo = true
+        ctx.insert(mom); ctx.insert(dad); ctx.insert(demo)
+        let target = Encounter(member: mom, encounterDate: Date(), hospital: "市一医院")
+        let other = Encounter(member: mom, encounterDate: Date(), hospital: "市一医院", department: "眼科")
+        let dadEnc = Encounter(member: dad, encounterDate: Date(), hospital: "二院")
+        let demoEnc = Encounter(member: demo, encounterDate: Date(), hospital: "演示医院")
+        ctx.insert(target); ctx.insert(other); ctx.insert(dadEnc); ctx.insert(demoEnc)
+
+        func makeDoc(_ name: String, _ owner: FamilyMember) throws -> MedicalDocument {
+            let d = try repo.ingest(data: Data("\(name)-\(UUID().uuidString)".utf8), originalFileName: "\(name).jpg", mimeType: "image/jpeg", member: owner)
+            d.isReady = true
+            try repo.saveCandidates([ParsedCandidate(kind: .conditionLink, provider: "rules", name: "高血压")], on: d)
+            return d
+        }
+        let d1 = try makeDoc("d1", mom)
+        let d2 = try makeDoc("d2", mom)
+        let dadDoc = try makeDoc("daddoc", dad)
+        let otherDoc = try makeDoc("otherdoc", mom)
+        otherDoc.encounter = other
+        let alreadyInTarget = try makeDoc("intarget", mom)
+        alreadyInTarget.encounter = target
+        _ = repo.confirmAll(on: d1)
+        try ctx.save()
+
+        // 跨成员：整批回滚，d2 也不能被部分写入
+        #expect(throws: Error.self) {
+            _ = try repo.attachDocuments(documentIDs: [d2.id, dadDoc.id], memberID: mom.id, toEncounterID: target.id)
+        }
+        #expect(d2.encounter == nil && dadDoc.encounter == nil)
+
+        // 文件 ID 缺失：整批回滚
+        #expect(throws: Error.self) {
+            _ = try repo.attachDocuments(documentIDs: [d2.id, UUID()], memberID: mom.id, toEncounterID: target.id)
+        }
+        #expect(d2.encounter == nil)
+
+        // 已属另一次就诊：禁止静默移动，整批回滚
+        #expect(throws: Error.self) {
+            _ = try repo.attachDocuments(documentIDs: [d2.id, otherDoc.id], memberID: mom.id, toEncounterID: target.id)
+        }
+        #expect(d2.encounter == nil && otherDoc.encounter?.id == other.id)
+
+        // 目标就诊不属于该成员
+        #expect(throws: Error.self) {
+            _ = try repo.attachDocuments(documentIDs: [d2.id], memberID: mom.id, toEncounterID: dadEnc.id)
+        }
+        // 演示档案拒绝写入
+        #expect(throws: Error.self) {
+            _ = try repo.attachDocuments(documentIDs: [d2.id], memberID: demo.id, toEncounterID: demoEnc.id)
+        }
+        // 目标就诊已删除
+        let tempEnc = Encounter(member: mom, encounterDate: Date())
+        ctx.insert(tempEnc)
+        let tempID = tempEnc.id
+        try ctx.save()
+        try repo.deleteEncounter(tempEnc)
+        #expect(throws: Error.self) {
+            _ = try repo.attachDocuments(documentIDs: [d2.id], memberID: mom.id, toEncounterID: tempID)
+        }
+        #expect(d2.encounter == nil)
+
+        // 全部请求都已在本次就诊：成功返回且新增为 0，可重复调用幂等
+        let noop = try repo.attachDocuments(documentIDs: [alreadyInTarget.id], memberID: mom.id, toEncounterID: target.id)
+        #expect(noop.addedDocumentIDs.isEmpty)
+        #expect(d1.encounter == nil, "失败的批量事务不能留下 d1 的标签或派生关系残留")
+        #expect(throws: Error.self) {
+            _ = try repo.createEncounterAndAttach(
+                documentIDs: [d2.id, dadDoc.id], memberID: mom.id,
+                date: Date(), hospital: "不应保留的医院", department: nil
+            )
+        }
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).filter { $0.hospital == "不应保留的医院" }.isEmpty, "新建+关联同事务失败时新建就诊也不残留")
+        #expect(d2.encounter == nil)
+        let tags = try ctx.fetch(FetchDescriptor<ConditionTag>())
+        #expect(tags.first(where: { $0.name == "高血压" })?.encounterIDs.contains(target.id) == false)
+    }
+
+    @Test func quickAttachUndoRevertsOnlyOwnedRelationsAndKeepsCreatedEncounterAndExistingTags() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let (store, cleanup) = makeTempStore()
+        defer { cleanup() }
+        let repo = ArchiveRepository(context: ctx, store: store)
+        try repo.ensureSeedIndicators()
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        ctx.insert(mom); ctx.insert(dad)
+        let target = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-10"), hospital: "市一医院", department: "内分泌科")
+        let otherEnc = Encounter(member: mom, encounterDate: Date(), hospital: "市一医院", department: "眼科")
+        ctx.insert(target); ctx.insert(otherEnc)
+
+        let backingDoc = try repo.ingest(data: Data("backing-\(UUID().uuidString)".utf8), originalFileName: "b.jpg", mimeType: "image/jpeg", member: mom)
+        backingDoc.encounter = target
+        let d1 = try repo.ingest(data: Data("undo-d1-\(UUID().uuidString)".utf8), originalFileName: "u1.jpg", mimeType: "image/jpeg", member: mom)
+        d1.documentDate = ArchiveRepository.parseISODate("2026-12-18")
+        d1.isReady = true
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "rules", name: "肌酐", valueNumeric: 80, unit: "umol/L"),
+            ParsedCandidate(kind: .conditionLink, provider: "rules", name: "慢性肾病"),
+            ParsedCandidate(kind: .conditionLink, provider: "rules", name: "高血压"),
+        ], on: d1)
+        _ = repo.confirmAll(on: d1)
+        // 高血压标签事先已由其他文件关联到 target；慢性肾病仅由 d1 支撑
+        let tags = try ctx.fetch(FetchDescriptor<ConditionTag>())
+        let htTag = try #require(tags.first { $0.name == "高血压" })
+        let ckdTag = try #require(tags.first { $0.name == "慢性肾病" })
+        htTag.documentIDs.append(backingDoc.id)
+        htTag.encounterIDs = [target.id]
+        try ctx.save()
+
+        let receipt = try repo.attachDocuments(documentIDs: [d1.id], memberID: mom.id, toEncounterID: target.id)
+        #expect(receipt.addedDocumentIDs == [d1.id])
+        #expect(receipt.addedTagLinks.map(\.tagID) == [ckdTag.id], "原先已关联的标签不记入本次新增标签")
+
+        // 提交后新确认的指标（派生记录）与手动改放到其他就诊的指标
+        let extraCand = ParsedCandidate(kind: .observation, provider: "manual_add", name: "尿素氮", valueNumeric: 6.2, unit: "mmol/L")
+        var allItems = ArchiveRepository.decodeSnapshot(of: d1).items
+        allItems.append(extraCand)
+        try repo.saveCandidateDrafts(allItems, on: d1)
+        #expect(repo.confirmAll(on: d1).isEmpty)
+        let movedObs = try #require(repo.observations(forDocumentID: d1.id).first { $0.valueNumeric == 6.2 })
+        #expect(movedObs.encounter?.id == target.id, "核对确认后新产生的指标应继承单据当前就诊")
+        movedObs.encounter = otherEnc
+        // 加一条仍留在 target 的新派生费用，验证撤销会解除其就诊但保留数值
+        let exp = ExpenseRecord(encounter: target, expenseDate: d1.documentDate, totalCents: 5050, document: d1)
+        ctx.insert(exp)
+        try ctx.save()
+
+        // 成员已切换时不执行撤销
+        #expect(throws: Error.self) {
+            _ = try repo.undoQuickAttach(receipt, expectedSelectedMemberID: dad.id)
+        }
+        #expect(d1.encounter?.id == target.id)
+
+        let result = try repo.undoQuickAttach(receipt, expectedSelectedMemberID: mom.id)
+        #expect(result.detachedDocumentIDs == [d1.id] && result.skippedDocumentIDs.isEmpty)
+        #expect(!result.keptCreatedEncounter)
+        #expect(d1.encounter == nil, "撤销后原件回到待整理，绝不删除原件")
+        let d1ID = d1.id
+        #expect(try ctx.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == d1ID })).count == 1)
+        let obsAfter = try repo.observations(forDocumentID: d1.id)
+        #expect(try #require(obsAfter.first { $0.valueNumeric == 80 }).encounter == nil, "随本次就诊关联的既有指标同步解除就诊")
+        #expect(exp.encounter == nil && exp.totalCents == 5050, "派生费用解除就诊但保留金额")
+        #expect(movedObs.encounter?.id == otherEnc.id, "已改放到其他就诊的派生记录不被撤销覆盖")
+        #expect(htTag.encounterIDs.contains(target.id), "有其他文件支撑的标签保留")
+        #expect(!ckdTag.encounterIDs.contains(target.id), "仅由本次操作新增且无其他支撑的标签关联回退")
+
+        // 重新添加后再改放到其他就诊：陈旧撤销不得把文件从新的就诊抢走
+        let receipt2 = try repo.attachDocuments(documentIDs: [d1.id], memberID: mom.id, toEncounterID: target.id)
+        d1.encounter = otherEnc
+        try ctx.save()
+        let staleResult = try repo.undoQuickAttach(receipt2, expectedSelectedMemberID: mom.id)
+        #expect(staleResult.detachedDocumentIDs.isEmpty && staleResult.skippedDocumentIDs == [d1.id])
+        #expect(d1.encounter?.id == otherEnc.id)
+
+        // 新建就诊并添加：撤销保留新建就诊本身，仅移出文件
+        d1.encounter = nil
+        try ctx.save()
+        let (newEnc, newReceipt) = try repo.createEncounterAndAttach(
+            documentIDs: [d1.id], memberID: mom.id,
+            date: ArchiveRepository.parseISODate("2026-12-16"), hospital: "市第一医院", department: "内分泌科"
+        )
+        #expect(newEnc.documents.contains(where: { $0.id == d1.id }))
+        let undoNew = try repo.undoQuickAttach(newReceipt, expectedSelectedMemberID: mom.id)
+        #expect(undoNew.keptCreatedEncounter)
+        #expect(d1.encounter == nil)
+        #expect(newEnc.documents.isEmpty && !newEnc.isDeleted, "撤销后新建的就诊保留")
+
+        // 目标就诊已被删除：撤销不崩溃也不误改其他状态
+        let receipt3 = try repo.attachDocuments(documentIDs: [d1.id], memberID: mom.id, toEncounterID: target.id)
+        #expect(receipt3.addedDocumentIDs == [d1.id])
+        try repo.deleteEncounter(target)
+        let undoDeletedTarget = try repo.undoQuickAttach(receipt3, expectedSelectedMemberID: mom.id)
+        #expect(undoDeletedTarget.detachedDocumentIDs.isEmpty)
+        #expect(d1.encounter == nil)
+    }
+
+    @Test func ingestQuickAttachBindsIDsRevalidatesTargetAndNeverInheritsVisitDate() async throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx, store: DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-ingest-\(UUID().uuidString)")))
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let visitDay = ArchiveRepository.parseISODate("2026-12-10")
+        let enc = Encounter(member: member, encounterDate: visitDay, hospital: "市第一医院", department: "内分泌科")
+        ctx.insert(enc)
+        try ctx.save()
+
+        func tinyPNG(_ tag: String) -> Data {
+            UIGraphicsImageRenderer(size: CGSize(width: 60, height: 30)).image { renderCtx in
+                UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 60, height: 30))
+                (tag as NSString).draw(at: CGPoint(x: 4, y: 6), withAttributes: [.font: UIFont.systemFont(ofSize: 12), .foregroundColor: UIColor.black])
+            }.pngData()!
+        }
+        func waitOCRDone(_ docs: [MedicalDocument]) async {
+            for _ in 0..<200 where !docs.allSatisfy({ $0.isReady || $0.recognitionError != nil }) {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+
+        var ingested: [MedicalDocument] = []
+        var notices: [String] = []
+        DocumentIngestService.importAndRecognize(
+            data: tinyPNG("quick1"), name: "quick1.png", mime: "image/png",
+            member: member, encounter: enc, inheritEncounterMetadata: false, context: ctx,
+            onIngested: { ingested.append($0) },
+            onNotice: { notices.append($0) },
+            onReady: { _ in },
+            onError: { _ in }
+        )
+        #expect(ingested.count == 1)
+        let doc1 = try #require(ingested.first)
+        #expect(doc1.encounter?.id == enc.id)
+        #expect(doc1.documentDate == nil && doc1.hospital == nil, "快捷添加不得把就诊日期/医院回填为报告日期")
+        #expect(notices.isEmpty)
+
+        // 默认参数保持旧调用方继承元数据行为
+        var legacyDocs: [MedicalDocument] = []
+        DocumentIngestService.importAndRecognize(
+            data: tinyPNG("legacy1"), name: "legacy1.png", mime: "image/png",
+            member: member, encounter: enc, context: ctx,
+            onIngested: { legacyDocs.append($0) },
+            onReady: { _ in }, onError: { _ in }
+        )
+        #expect(legacyDocs.first?.documentDate?.medicalDateString == "2026-12-10")
+        await waitOCRDone(ingested + legacyDocs)
+
+        // 发起时固定的目标就诊随后被删除：文件保存到该成员待整理并发出说明
+        let doomedEnc = Encounter(member: member, encounterDate: visitDay, hospital: "旧就诊医院")
+        ctx.insert(doomedEnc)
+        try ctx.save()
+        let doomedID = doomedEnc.id
+        try repo.deleteEncounter(doomedEnc)
+        ingested = []
+        notices = []
+        DocumentIngestService.importAndRecognize(
+            data: tinyPNG("after-delete"), name: "after.png", mime: "image/png",
+            member: member, encounter: nil, encounterID: doomedID, inheritEncounterMetadata: false, context: ctx,
+            onIngested: { ingested.append($0) },
+            onNotice: { notices.append($0) },
+            onReady: { _ in }, onError: { _ in }
+        )
+        #expect(ingested.count == 1, "目标就诊被删但成员有效时仍应保存原件")
+        #expect(ingested.first?.encounter == nil)
+        #expect(notices.contains { $0.contains("待整理") })
+        await waitOCRDone(ingested)
+
+        // 成员已失效：停止写入并报错提示重选
+        let memberID = member.id
+        try repo.deleteMember(member)
+        let beforeCount = try ctx.fetch(FetchDescriptor<MedicalDocument>()).count
+        var failedMessages: [String] = []
+        DocumentIngestService.importAndRecognize(
+            data: tinyPNG("dead-member"), name: "dead2.png", mime: "image/png",
+            member: member, memberID: memberID, context: ctx,
+            onIngested: { _ in Issue.record("成员已删除时不应产生新单据") },
+            onReady: { _ in }, onError: { failedMessages.append($0) }
+        )
+        #expect(failedMessages.count == 1)
+        #expect(try ctx.fetch(FetchDescriptor<MedicalDocument>()).count == beforeCount)
+    }
+
+    @Test func quickAttachDuplicateClassificationCoversFourTableStates() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        ctx.insert(mom); ctx.insert(dad)
+        let target = Encounter(member: mom, encounterDate: Date(), hospital: "市一医院", department: "内分泌科")
+        let eye = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-01"), hospital: "市一医院", department: "眼科")
+        ctx.insert(target); ctx.insert(eye)
+
+        let inTarget = MedicalDocument(member: mom, title: "a", storedFileName: "a", originalFileName: "a", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        inTarget.encounter = target
+        let unfiled = MedicalDocument(member: mom, title: "b", storedFileName: "b", originalFileName: "b", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        let inOther = MedicalDocument(member: mom, title: "c", storedFileName: "c", originalFileName: "c", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        inOther.encounter = eye
+        let cross = MedicalDocument(member: dad, title: "d", storedFileName: "d", originalFileName: "d", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        let orphan = MedicalDocument(member: nil, title: "e", storedFileName: "e", originalFileName: "e", mimeType: "image/jpeg", sha256: UUID().uuidString)
+
+        #expect(DocumentIngestService.classifyDuplicateForQuickAttach(inTarget, memberID: mom.id, encounterID: target.id) == .alreadyInTarget)
+        #expect(DocumentIngestService.classifyDuplicateForQuickAttach(unfiled, memberID: mom.id, encounterID: target.id) == .sameMemberUnfiled)
+        guard case .sameMemberOtherEncounter(let encID, let label) = DocumentIngestService.classifyDuplicateForQuickAttach(inOther, memberID: mom.id, encounterID: target.id) else {
+            Issue.record("应识别为同成员已属另一次就诊")
+            return
+        }
+        #expect(encID == eye.id && label.contains("眼科") && label.contains("2026-12-01"))
+        #expect(DocumentIngestService.classifyDuplicateForQuickAttach(cross, memberID: mom.id, encounterID: target.id) == .otherMemberOrUnknown)
+        #expect(DocumentIngestService.classifyDuplicateForQuickAttach(orphan, memberID: mom.id, encounterID: target.id) == .otherMemberOrUnknown)
+
+        // I6「3 份中新增 1、重复、读取失败」混合批次：分桶各归各位，撤销集合只含真正新增的 1 份
+        let newAdded = MedicalDocument(member: mom, title: "new", storedFileName: "n", originalFileName: "n", mimeType: "image/jpeg", sha256: UUID().uuidString)
+        ctx.insert(newAdded); ctx.insert(inTarget); ctx.insert(unfiled); ctx.insert(inOther); ctx.insert(cross)
+        let buckets = DocumentIngestService.bucketQuickAttachDuplicates(
+            [newAdded, inTarget, unfiled, inOther, cross, unfiled], memberID: mom.id, encounterID: target.id
+        )
+        // newAdded 本身未归档但此处模拟已新增的不重复项：重复列表只应包含传入的重复原件
+        let dupOnly = DocumentIngestService.bucketQuickAttachDuplicates(
+            [inTarget, unfiled, inOther, cross, unfiled], memberID: mom.id, encounterID: target.id
+        )
+        #expect(!buckets.isEmpty)
+        #expect(dupOnly.alreadyInTargetIDs == [inTarget.id])
+        #expect(dupOnly.unfiledIDs == [unfiled.id], "重复输入同一原件 ID 只列一次")
+        #expect(dupOnly.otherEncounterItems.map(\.encounterID) == [eye.id])
+        #expect(dupOnly.otherMemberCount == 1)
+        #expect(!dupOnly.alreadyInTargetIDs.contains(newAdded.id) && !dupOnly.unfiledIDs.contains(newAdded.id))
+    }
+
+    @Test func reviewCompletionAndLastDeleteNeverAutoArchiveUnfiledDocs() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let alreadyVisit = Encounter(member: member, encounterDate: Date(), hospital: "市一医院", department: "眼科")
+        ctx.insert(alreadyVisit)
+
+        func makeDoc(_ tag: String) throws -> MedicalDocument {
+            let d = try repo.ingest(data: Data("\(tag)-\(UUID().uuidString)".utf8), originalFileName: "\(tag).jpg", mimeType: "image/jpeg", member: member)
+            d.isReady = true
+            try repo.saveCandidates([
+                ParsedCandidate(kind: .documentType, provider: "rules", documentType: "lab_report"),
+                ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 7.2, unit: "mmol/L"),
+            ], on: d)
+            return d
+        }
+        let d1 = try makeDoc("rev1")
+        let d2 = try makeDoc("rev2")
+        d2.encounter = alreadyVisit // 已先归档到就诊的文件
+        try ctx.save()
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
+        vm.loadCandidates(context: ctx)
+        #expect(vm.primaryActionTitle(context: ctx) == "确认并核对下一张")
+
+        var dismissed = false
+        vm.confirmAll(context: ctx, onAdvance: {
+            vm.handleCurrentDocCompleted(context: ctx, onToast: { _ in }, onDismiss: { dismissed = true }, onSingleFinished: nil)
+        })
+        #expect(!dismissed && vm.currentIndex == 1)
+
+        // d2 已属 alreadyVisit，因此主按钮只确认指标
+        vm.loadCandidates(context: ctx)
+        #expect(vm.primaryActionTitle(context: ctx) == "确认指标")
+        vm.confirmAll(context: ctx, onAdvance: {
+            vm.handleCurrentDocCompleted(context: ctx, onToast: { _ in }, onDismiss: { dismissed = true }, onSingleFinished: nil)
+        })
+        #expect(dismissed, "最后一张核对完成后应正常结束，不卡在弹窗")
+        #expect(d1.encounter == nil, "核对完成不得自动把未归档单据归入新就诊")
+        #expect(d2.encounter?.id == alreadyVisit.id, "已归档文件保持原就诊")
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1, "不得自动新建就诊")
+        // 指标仅在确认后生效
+        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).count == 2)
+
+        // 删除最后一张未归档单据也不触发自动归档
+        let d3 = try makeDoc("rev3")
+        try ctx.save()
+        let vm2 = DocumentReviewViewModel(session: ReviewSession(docs: [d3], isBatchImport: true))
+        vm2.loadCandidates(context: ctx)
+        var dismissed2 = false
+        vm2.deleteCurrentDocument(context: ctx, onToast: { _ in }, onDismiss: { dismissed2 = true })
+        #expect(dismissed2)
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1)
+        let d3ID = d3.id
+        #expect(try ctx.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == d3ID })).isEmpty)
+
+        // 显式归档只处理 unfiledSessionDocs（d1 未归档被归档，d2 留在原就诊）
+        d1.isReady = true
+        try ctx.save()
+        let vm3 = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
+        var archiveDismissed = false
+        vm3.finishBatchArchive(unfiled: vm3.unfiledSessionDocs, deletedLastDoc: false, context: ctx, onToast: { _ in }, onDismiss: { archiveDismissed = true })
+        #expect(archiveDismissed)
+        #expect(d1.encounter != nil && d1.encounter?.id != alreadyVisit.id)
+        #expect(d2.encounter?.id == alreadyVisit.id)
+    }
+
+    @Test func explicitArchiveOnlyArchivesUnfiledDocsAfterUserAction() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let (store, cleanup) = makeTempStore()
+        defer { cleanup() }
+        let repo = ArchiveRepository(context: ctx, store: store)
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let target = Encounter(member: member, encounterDate: ArchiveRepository.parseISODate("2026-12-10"), hospital: "市第一医院", department: "内分泌科")
+        ctx.insert(target)
+
+        func makeDoc(_ tag: String) throws -> MedicalDocument {
+            let d = try repo.ingest(data: Data("\(tag)-\(UUID().uuidString)".utf8), originalFileName: "\(tag).jpg", mimeType: "image/jpeg", member: member)
+            d.isReady = true
+            d.documentDate = ArchiveRepository.parseISODate("2026-12-12")
+            try repo.saveCandidates([
+                ParsedCandidate(kind: .observation, provider: "rules", name: "糖化血红蛋白", valueNumeric: 7.4, unit: "%", referenceLow: 4, referenceHigh: 6),
+            ], on: d)
+            return d
+        }
+        let unfiled = try makeDoc("unfiled")
+        try ctx.save()
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [unfiled], isBatchImport: false))
+        vm.loadCandidates(context: ctx)
+        vm.archiveChoice = .existingEncounter(target.id)
+        var dismissed = false
+        vm.archiveUnfiledExplicitly(context: ctx, onToast: { _ in }, onDismiss: { dismissed = true })
+        #expect(dismissed)
+        #expect(unfiled.encounter?.id == target.id, "显式归档后未归档文件进入所选就诊")
+        #expect(try repo.observations(forDocumentID: unfiled.id).first?.encounter?.id == target.id, "显式归档先确认当前候选使指标挂到目标就诊")
+
+        // 再试 leaveInInbox：即使存在未归档文件也只保留在档案，不建就诊
+        let stayDoc = try makeDoc("stay")
+        try ctx.save()
+        let vm2 = DocumentReviewViewModel(session: ReviewSession(docs: [stayDoc], isBatchImport: true))
+        vm2.archiveChoice = .leaveInInbox
+        var dismissed2 = false
+        vm2.archiveUnfiledExplicitly(context: ctx, onToast: { _ in }, onDismiss: { dismissed2 = true })
+        #expect(dismissed2 && stayDoc.encounter == nil)
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1)
+    }
+
+    @Test func savedConfirmationSelectionExcludesFiledAndDetectsKnownConflicts() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        ctx.insert(mom); ctx.insert(dad)
+        let enc = Encounter(member: mom, encounterDate: Date(), hospital: "市一医院")
+        ctx.insert(enc)
+
+        func makeDoc(_ sha: String, _ owner: FamilyMember, date: String?, hospital: String?, filed: Bool = false) -> MedicalDocument {
+            let d = MedicalDocument(member: owner, title: sha, storedFileName: "\(sha).jpg", originalFileName: "\(sha).jpg", mimeType: "image/jpeg", sha256: sha)
+            d.documentDate = date.flatMap { ArchiveRepository.parseISODate($0) }
+            d.hospital = hospital
+            d.encounter = filed ? enc : nil
+            ctx.insert(d)
+            return d
+        }
+        let d1 = makeDoc("s1", mom, date: "2026-12-12", hospital: "市一医院")
+        let d2 = makeDoc("s2", mom, date: "2026-12-12", hospital: "市一医院")
+        let d3 = makeDoc("s3", mom, date: "2026-12-13", hospital: "市一医院")
+        let d4 = makeDoc("s4", mom, date: "2026-12-12", hospital: "市一医院", filed: true)
+        let d5 = makeDoc("s5", dad, date: "2026-12-12", hospital: "市一医院")
+        try? ctx.save()
+
+        let eligible = SavedFilesConfirmationSheet.eligibleUnfiledDocs(savedDocs: [d1, d2, d4, d5, d1], memberID: mom.id)
+        #expect(eligible.map(\.id) == [d1.id, d2.id], "只保留本批同成员未归档且去重后的原件")
+        #expect(!SavedFilesConfirmationSheet.hasKnownConflict(eligible))
+
+        let conflict = SavedFilesConfirmationSheet.eligibleUnfiledDocs(savedDocs: [d1, d3], memberID: mom.id)
+        #expect(SavedFilesConfirmationSheet.hasKnownConflict(conflict), "已知报告日期不同即判定冲突，默认不勾选")
+    }
+
+    @Test func receiptMergingDeduplicatesDocumentsAndTagLinks() {
+        let base = Date()
+        let docA = UUID(), docB = UUID(), tagID = UUID(), encID = UUID()
+        let r1 = AttachmentReceipt(id: UUID(), memberID: UUID(), targetEncounterID: encID, addedDocumentIDs: [docA], previousEncounterIDs: [:], addedTagLinks: [AttachmentTagLink(tagID: tagID, encounterID: encID)], createdEncounterID: nil, createdAt: base)
+        let r2 = AttachmentReceipt(id: UUID(), memberID: r1.memberID, targetEncounterID: encID, addedDocumentIDs: [docA, docB], previousEncounterIDs: [:], addedTagLinks: [AttachmentTagLink(tagID: tagID, encounterID: encID)], createdEncounterID: nil, createdAt: base)
+        let merged = r1.merging(r2)
+        #expect(merged.addedDocumentIDs == [docA, docB])
+        #expect(merged.addedTagLinks.count == 1)
+    }
+
+    @Test func quickAttachIngestFourFilesSurvivesDiskReopenAndLateOCRNeverMovesFile() async throws {
+        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lma-i1-\(UUID().uuidString)", isDirectory: true)
+        let originalsDir = dir.appendingPathComponent("originals", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let storeURL = dir.appendingPathComponent("default.store")
+        let store = DocumentStore(originalsDirectory: originalsDir)
+
+        let memberID = UUID()
+        let encounterID = UUID()
+        var docIDs: [UUID] = []
+
+        // 第一次打开：空就诊 -> 补拍 2 张 + 相册 1 张 + 文件 PDF 1 份，全部通过快捷关联进入同一就诊
+        do {
+            let container = try ModelContainer(for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [
+                ModelConfiguration(schema: schema, url: storeURL)
+            ])
+            let ctx = container.mainContext
+            ctx.autosaveEnabled = false
+            let repo = ArchiveRepository(context: ctx, store: store)
+            try repo.ensureSeedIndicators()
+            let member = FamilyMember(displayName: "妈妈")
+            member.id = memberID
+            ctx.insert(member)
+            let visitDay = ArchiveRepository.parseISODate("2026-12-10")
+            let enc = Encounter(member: member, encounterDate: visitDay, hospital: "市第一医院", department: "内分泌科")
+            enc.id = encounterID
+            ctx.insert(enc)
+            try ctx.save()
+
+            func makeImageData(_ tag: String, _ color: UIColor) -> Data {
+                UIGraphicsImageRenderer(size: CGSize(width: 80, height: 40)).image { _ in
+                    color.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 80, height: 40))
+                    (tag as NSString).draw(at: CGPoint(x: 4, y: 10), withAttributes: [.font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.black])
+                }.pngData()!
+            }
+            let pdfData: Data = {
+                let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 300, height: 200))
+                return renderer.pdfData { ctx in
+                    ctx.beginPage()
+                    ("市第一医院 检验报告单 2026-12-12 空腹血糖 6.7 mmol/L" as NSString).draw(at: CGPoint(x: 20, y: 40), withAttributes: [.font: UIFont.systemFont(ofSize: 13)])
+                }
+            }()
+
+            let inputs: [(Data, String, String)] = [
+                (makeImageData("scan1", .red), "补拍单据-1.jpg", "image/jpeg"),
+                (makeImageData("scan2", .blue), "补拍单据-2.jpg", "image/jpeg"),
+                (makeImageData("album1", .green), "相册照片-1.jpg", "image/jpeg"),
+                (pdfData, "报告原件.pdf", "application/pdf"),
+            ]
+            var ingested: [MedicalDocument] = []
+            for (data, name, mime) in inputs {
+                let normalized = mime.hasPrefix("image/") ? (OCRService.normalizePhotoToJPEG(data) ?? data) : data
+                DocumentIngestService.importAndRecognize(
+                    data: normalized, name: name, mime: mime,
+                    member: member, memberID: memberID, store: store, context: ctx,
+                    onIngested: { doc in
+                        // 与协调器一致：先按成员落库，不继承就诊日期为报告日期
+                        ingested.append(doc)
+                    },
+                    onReady: { _ in }, onError: { _ in }
+                )
+            }
+            #expect(ingested.count == 4)
+            docIDs = ingested.map(\.id)
+
+            // 识别尚未完成（后台运行中）就先完成归属关联
+            let receipt = try repo.attachDocuments(documentIDs: docIDs, memberID: memberID, toEncounterID: encounterID)
+            #expect(receipt.addedDocumentIDs.count == 4)
+            #expect(enc.documents.count == 4)
+
+            // 等待后台识别全部收尾，再验证识别完成不改变归属
+            for _ in 0..<200 where !ingested.allSatisfy({ $0.isReady || $0.recognitionError != nil }) {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+            for doc in ingested {
+                #expect(doc.encounter?.id == encounterID, "识别完成不得改动已建立的就诊归属")
+                #expect(doc.documentDate == nil, "快捷关联不得把就诊日期填成报告日期")
+            }
+        }
+
+        // 重启重开同一磁盘库：4 份文件与原件都完整可读
+        do {
+            let reopened = try ModelContainer(for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [
+                ModelConfiguration(schema: schema, url: storeURL)
+            ])
+            let ctx = reopened.mainContext
+            ctx.autosaveEnabled = false
+            let enc = try #require(try ctx.fetch(FetchDescriptor<Encounter>()).first)
+            #expect(enc.id == encounterID && enc.documents.count == 4)
+            #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1)
+            let ids = Set(docIDs)
+            #expect(Set(enc.documents.map(\.id)) == ids)
+            for doc in enc.documents {
+                let data = DocumentStore(originalsDirectory: originalsDir).data(for: doc.storedFileName)
+                #expect(data != nil && !data!.isEmpty, "重启后原件必须仍能打开")
+            }
+        }
+    }
+
+    // MARK: - Fresh-eyes 复查回归：分支判定、显式归档文案、撤销代次与派生范围、回调顺序
+
+    @Test func quickAttachFeedbackDispositionNeverHitsDeadAlreadyInTargetBranch() {
+        func input(added: Int = 0, unfiledDup: Int = 0, inTarget: Int = 0, otherEnc: Int = 0,
+                   otherMember: Int = 0, failures: Int = 0, notices: Int = 0) -> QuickAttachDispositionInput {
+            QuickAttachDispositionInput(
+                addedCount: added, unfiledDuplicateCount: unfiledDup, alreadyInTargetCount: inTarget,
+                otherEncounterCount: otherEnc, otherMemberCount: otherMember,
+                failureCount: failures, noticeCount: notices
+            )
+        }
+        #expect(quickAttachFeedbackDisposition(input(added: 1)) == .bannerAndHighlight)
+        #expect(quickAttachFeedbackDisposition(input(inTarget: 1)) == .toastAndHighlightExisting)
+        #expect(quickAttachFeedbackDisposition(input(inTarget: 3)) == .toastAndHighlightExisting)
+        // 新增与「已在本次」混合时不能用纯新增横幅掩盖重复，进汇总页如实列数
+        #expect(quickAttachFeedbackDisposition(input(added: 1, inTarget: 1)) == .summarySheet)
+        #expect(quickAttachFeedbackDisposition(input(inTarget: 1, failures: 1)) == .summarySheet)
+        #expect(quickAttachFeedbackDisposition(input(unfiledDup: 1)) == .summarySheet)
+        #expect(quickAttachFeedbackDisposition(input(otherEnc: 1)) == .summarySheet)
+        #expect(quickAttachFeedbackDisposition(input(otherMember: 1)) == .summarySheet)
+        #expect(quickAttachFeedbackDisposition(input(notices: 1)) == .summarySheet)
+    }
+
+    @Test func explicitArchiveButtonTitleReflectsEffectiveDestination() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let target = Encounter(member: member, encounterDate: Date(), hospital: "市第一医院", department: "内分泌科")
+        ctx.insert(target)
+
+        func makeDoc(_ name: String, _ date: String, _ hospital: String) throws -> MedicalDocument {
+            let d = try repoFor(ctx).ingest(data: Data("\(name)-\(UUID().uuidString)".utf8), originalFileName: "\(name).jpg", mimeType: "image/jpeg", member: member)
+            d.documentDate = ArchiveRepository.parseISODate(date)
+            d.hospital = hospital
+            d.isReady = true
+            return d
+        }
+        let d1 = try makeDoc("a", "2026-12-12", "市第一医院")
+        let d2 = try makeDoc("b", "2026-11-05", "中医院")
+        try ctx.save()
+
+        let conflictVM = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
+        #expect(conflictVM.explicitArchiveButtonTitle(context: ctx) == nil, "冲突默认分开保存时不得显示承诺归档到就诊的按钮")
+
+        conflictVM.userExplicitlyChoseArchiveTarget = true
+        conflictVM.archiveChoice = .newEncounter
+        #expect(conflictVM.explicitArchiveButtonTitle(context: ctx) == "新建就诊并归档（2）")
+        conflictVM.archiveChoice = .existingEncounter(target.id)
+        #expect(conflictVM.explicitArchiveButtonTitle(context: ctx) == "加到所选就诊（2）")
+        conflictVM.archiveChoice = .leaveInInbox
+        #expect(conflictVM.explicitArchiveButtonTitle(context: ctx) == nil, "用户主动选先分开保存时不得显示归档到就诊按钮")
+    }
+
+    private func repoFor(_ ctx: ModelContext) -> ArchiveRepository {
+        ArchiveRepository(context: ctx, store: DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-test-docs-\(UUID().uuidString)")))
+    }
+
+    @Test func undoPromptGenerationInvalidatesAfterNonReceiptChanges() {
+        let state = AppState()
+        let memberID = UUID()
+        state.selectedMemberID = memberID
+        let receipt = AttachmentReceipt(
+            id: UUID(), memberID: memberID, targetEncounterID: UUID(),
+            addedDocumentIDs: [UUID()], previousEncounterIDs: [:], addedTagLinks: [],
+            createdEncounterID: nil, createdAt: Date()
+        )
+        AttachmentActions.presentUndoBanner(message: "已添加 1 份文件", receipt: receipt, state: state)
+        let prompt = state.undoAttachmentPrompt!
+        #expect(AttachmentActions.isUndoPromptCurrent(prompt, state: state))
+
+        // 非回执来源的归档/移出：清横幅并递增代次，旧引用也不再被认可
+        AttachmentActions.registerNonReceiptChange(state: state)
+        #expect(state.undoAttachmentPrompt == nil)
+        #expect(!AttachmentActions.isUndoPromptCurrent(prompt, state: state))
+
+        // 即使旧横幅引用还在，代次不一致也必须判定为失效
+        AttachmentActions.presentUndoBanner(message: "已添加 1 份文件", receipt: receipt, state: state)
+        let prompt2 = state.undoAttachmentPrompt!
+        state.attachmentGeneration &+= 1
+        #expect(!AttachmentActions.isUndoPromptCurrent(prompt2, state: state))
+    }
+
+    @Test func undoQuickAttachOnlyDetachesOwnedOrPostAttachDerivedRecords() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let repo = ArchiveRepository(context: ctx, store: DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-undo-scope-\(UUID().uuidString)")))
+        try repo.ensureSeedIndicators()
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let target = Encounter(member: member, encounterDate: Date(), hospital: "市第一医院")
+        ctx.insert(target)
+        let doc = try repo.ingest(data: Data("derived-scope-\(UUID().uuidString)".utf8), originalFileName: "d.jpg", mimeType: "image/jpeg", member: member)
+        doc.isReady = true
+        let indicator = try #require(try ctx.fetch(FetchDescriptor<IndicatorDefinition>()).first)
+
+        let oldDate = Date(timeIntervalSinceNow: -3600)
+        // 单据未归档前就单独挂在本次就诊下的指标/费用/用药
+        let preObs = ObservationRecord(member: member, indicator: indicator, observedAt: oldDate, valueNumeric: 50, unit: "mmol/L", document: doc, encounter: target)
+        preObs.createdAt = oldDate
+        let preExp = ExpenseRecord(encounter: target, expenseDate: oldDate, totalCents: 1000, document: doc)
+        preExp.createdAt = oldDate
+        let preMed = MedicationRecord(member: member, drugName: "既往药", startDate: oldDate, document: doc, encounter: target)
+        preMed.createdAt = oldDate
+        // 随单据原本未挂就诊、本次 attach 同步过去的已确认指标
+        let syncObs = ObservationRecord(member: member, indicator: indicator, observedAt: oldDate, valueNumeric: 60, unit: "mmol/L", document: doc, encounter: nil)
+        syncObs.createdAt = oldDate
+        ctx.insert(preObs); ctx.insert(preExp); ctx.insert(preMed); ctx.insert(syncObs)
+        try ctx.save()
+
+        let attachTime = Date()
+        let receipt = try repo.attachDocuments(documentIDs: [doc.id], memberID: member.id, toEncounterID: target.id, now: attachTime)
+        #expect(receipt.linkedObservationIDs.contains(syncObs.id))
+        #expect(!receipt.linkedObservationIDs.contains(preObs.id))
+        #expect(syncObs.encounter?.id == target.id)
+
+        // 关联提交后由该文件新确认的指标（创建时间晚于回执时间）
+        let postObs = ObservationRecord(member: member, indicator: indicator, observedAt: attachTime, valueNumeric: 70, unit: "mmol/L", document: doc, encounter: target)
+        postObs.createdAt = attachTime.addingTimeInterval(10)
+        ctx.insert(postObs)
+        try ctx.save()
+
+        let mergedCheck = receipt.merging(receipt)
+        #expect(mergedCheck.linkedObservationIDs.count == receipt.linkedObservationIDs.count)
+
+        let result = try repo.undoQuickAttach(receipt, expectedSelectedMemberID: member.id)
+        #expect(result.detachedDocumentIDs == [doc.id])
+        #expect(preObs.encounter?.id == target.id, "原本就挂在目标就诊下的既有指标不被本次撤销移出")
+        #expect(preExp.encounter?.id == target.id && preMed.encounter?.id == target.id)
+        #expect(syncObs.encounter == nil, "本次 attach 同步过去的指标随撤销解除就诊")
+        #expect(postObs.encounter == nil, "提交后由这些文件新确认的指标同步解除就诊")
+    }
+
+    @Test func ingestFallbackNoticeArrivesAfterOnStartSoReasonIsNotOverwritten() async throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let store = DocumentStore(originalsDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("lma-cb-\(UUID().uuidString)"))
+        defer { try? FileManager.default.removeItem(at: store.url(for: "").deletingLastPathComponent()) }
+        let repo = ArchiveRepository(context: ctx, store: store)
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let enc = Encounter(member: member, encounterDate: Date(), hospital: "市一医院")
+        ctx.insert(enc)
+        try ctx.save()
+        let encID = enc.id
+        try repo.deleteEncounter(enc)
+
+        var events: [String] = []
+        var simulatedToast = ""
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { _ in
+            UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 30, height: 30))
+        }.pngData()!
+
+        DocumentIngestService.importAndRecognize(
+            data: png, name: "cb.png", mime: "image/png",
+            member: member, encounter: nil, encounterID: encID, store: store, context: ctx,
+            onStart: {
+                events.append("start")
+                simulatedToast = "已加入本次就诊，正在本机识别…"
+            },
+            onIngested: { _ in events.append("ingested") },
+            onNotice: { msg in
+                events.append("notice")
+                simulatedToast = msg
+            },
+            onReady: { _ in }, onError: { _ in }
+        )
+        #expect(events == ["ingested", "start", "notice"], "必须先 onStart 再 onNotice，否则兜底原因会被开始提示覆盖")
+        #expect(simulatedToast.contains("待整理") && !simulatedToast.contains("已加入本次就诊"))
+
+        let doc = try #require(try ctx.fetch(FetchDescriptor<MedicalDocument>()).first)
+        for _ in 0..<200 where !(doc.isReady || doc.recognitionError != nil) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+    }
 }
 
 private final class RegressionBundleToken {}

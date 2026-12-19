@@ -53,6 +53,14 @@ struct CaptureAndReviewModifier: ViewModifier {
         var id: UUID { batch.id }
     }
 
+    private struct QuickAttachContext: Identifiable, Equatable {
+        let id: UUID
+        let memberID: UUID
+        let encounterID: UUID
+        let label: String
+        let entry: QuickAttachEntry
+    }
+
     private static let backupContentTypes: [UTType] = [
         UTType(exportedAs: "com.cdcloud.localmedicalarchive.backup"), .zip, .data
     ]
@@ -76,10 +84,17 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var savedConfirmation: ActiveConfirmation?
     @State private var savedActionAfterDismiss: PendingSavedAction?
     @State private var savedViewerRequest: DocumentViewerRequest?
+    @State private var quickAttachContext: QuickAttachContext?
+    @State private var quickAttachPickerDidDeliver = false
+    @State private var isFinishingQuickAttach = false
+    @State private var showUnfiledPicker = false
+    @State private var quickAttachResult: QuickAttachResultPayload?
+    @State private var attachDocumentsRequest: AttachDocumentsRequest?
 
     private enum PendingSavedAction {
-        case view([MedicalDocument])
+        case view([MedicalDocument], Int)
         case review([MedicalDocument])
+        case attachToEncounter(memberID: UUID, documentIDs: [UUID])
         case openDuplicate(MedicalDocument, ownerID: UUID?)
         case retry(ImportRetrySource)
     }
@@ -182,7 +197,64 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .onChange(of: showPhotoPicker || showScanner || activeFileImporter != nil) { _, active in
                 state.isCapturePickerActive = active
-                if !active { scheduleNextConfirmation() }
+                if !active {
+                    if quickAttachContext?.entry != .savedDocuments && !quickAttachPickerDidDeliver {
+                        clearQuickAttachContext()
+                    }
+                    quickAttachPickerDidDeliver = false
+                    scheduleNextConfirmation()
+                }
+            }
+            .sheet(isPresented: $showUnfiledPicker, onDismiss: {
+                if quickAttachContext?.entry == .savedDocuments {
+                    clearQuickAttachContext()
+                }
+                scheduleNextConfirmation(delay: 0.35)
+            }) {
+                if let ctx = quickAttachContext {
+                    UnfiledDocumentPicker(
+                        memberID: ctx.memberID,
+                        targetLabel: ctx.label,
+                        onCancel: {
+                            clearQuickAttachContext()
+                            showUnfiledPicker = false
+                        },
+                        onConfirm: { ids in
+                            performQuickAttachExisting(ids, context: ctx)
+                        }
+                    )
+                }
+            }
+            .sheet(item: $quickAttachResult, onDismiss: {
+                scheduleNextConfirmation(delay: 0.35)
+            }) { payload in
+                QuickAttachResultSheet(
+                    payload: payload,
+                    onClose: { quickAttachResult = nil },
+                    onUndo: { receipt in
+                        AttachmentActions.undo(receipt, context: context, state: state) != nil
+                    },
+                    onAttachExisting: { docID in
+                        attachSingleExistingDocument(docID, to: payload)
+                    },
+                    onLocateDoc: { docID in
+                        navigateAfterQuickSheet(encounterID: payload.targetEncounterID, memberID: payload.memberID, highlightIDs: [docID])
+                    },
+                    onOpenEncounter: { encID in
+                        navigateAfterQuickSheet(encounterID: encID, memberID: payload.memberID, highlightIDs: [])
+                    },
+                    onRetry: { source in
+                        quickAttachResult = nil
+                        let entry: QuickAttachEntry = switch source {
+                        case .photos: .photos
+                        case .files: .files
+                        case .scanner: .scan
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            state.quickAttachRequest = QuickAttachRequest(memberID: payload.memberID, encounterID: payload.targetEncounterID, entry: entry)
+                        }
+                    }
+                )
             }
             .sheet(item: $reviewSession, onDismiss: {
                 scheduleNextConfirmation()
@@ -197,10 +269,13 @@ struct CaptureAndReviewModifier: ViewModifier {
                 savedActionAfterDismiss = nil
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     switch action {
-                    case .view(let docs):
-                        savedViewerRequest = DocumentViewerRequest(docs: docs, initialIndex: 0)
+                    case .view(let docs, let initialIndex):
+                        savedViewerRequest = DocumentViewerRequest(docs: docs, initialIndex: initialIndex)
                     case .review(let docs):
                         openBatchReview(docs)
+                    case .attachToEncounter(let memberID, let docIDs):
+                        guard !docIDs.isEmpty else { return }
+                        attachDocumentsRequest = AttachDocumentsRequest(memberID: memberID, documentIDs: docIDs)
                     case .openDuplicate(let doc, let ownerID):
                         if let ownerID { state.selectedMemberID = ownerID }
                         savedViewerRequest = DocumentViewerRequest(docs: [doc], initialIndex: 0)
@@ -218,16 +293,30 @@ struct CaptureAndReviewModifier: ViewModifier {
                 let info = active.batch
                 SavedFilesConfirmationSheet(
                     memberName: info.memberName,
+                    memberID: info.memberID,
                     savedDocs: active.docs,
                     outcome: info.outcome,
                     onDone: { savedConfirmation = nil },
-                    onViewOriginals: {
-                        savedActionAfterDismiss = .view(active.docs)
+                    onPreviewDoc: { idx in
+                        guard active.docs.indices.contains(idx) else { return }
+                        savedActionAfterDismiss = .view(active.docs, idx)
                         savedConfirmation = nil
                     },
-                    onReview: {
-                        guard !active.docs.isEmpty else { return }
-                        savedActionAfterDismiss = .review(active.docs)
+                    onAttachToEncounter: { ids in
+                        guard !ids.isEmpty else { return }
+                        guard let memberID = info.memberID ?? active.docs.first?.member?.id else {
+                            state.toastMessage = "无法确定文件所属成员，请刷新后重试"
+                            return
+                        }
+                        let targetMember = members.first(where: { $0.id == memberID }) ?? active.docs.first?.member
+                        guard AttachmentActions.canAttach(member: targetMember, state: state) else { return }
+                        savedActionAfterDismiss = .attachToEncounter(memberID: memberID, documentIDs: ids)
+                        savedConfirmation = nil
+                    },
+                    onReview: info.outcome.isPureSuccess ? nil : {
+                        let unfiled = active.docs.filter { $0.encounter == nil }
+                        guard !unfiled.isEmpty else { return }
+                        savedActionAfterDismiss = .review(unfiled)
                         savedConfirmation = nil
                     },
                     onOpenDuplicate: { dup in
@@ -288,6 +377,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                         openBatchReview([target])
                     }
                 }
+            }
+            .attachToEncounterFlow(request: $attachDocumentsRequest)
+            .onChange(of: attachDocumentsRequest) { _, req in
+                if req == nil { scheduleNextConfirmation(delay: 0.45) }
             }
             .sheet(isPresented: $showOnboarding) {
                 OnboardingSheet(
@@ -357,13 +450,22 @@ struct CaptureAndReviewModifier: ViewModifier {
                 handleIncomingOpenDocumentIfNeeded()
                 drainSharedBatchesIntoQueue()
                 consumeAutoReviewIfNeeded()
+                consumeQuickAttachRequestIfNeeded()
             }
             .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
             .onChange(of: state.pendingOpenDocumentURL) { _, _ in handleIncomingOpenDocumentIfNeeded() }
             .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
             .onChange(of: state.pendingSharedBatches) { _, _ in drainSharedBatchesIntoQueue() }
+            .onChange(of: state.quickAttachRequest) { _, _ in consumeQuickAttachRequestIfNeeded() }
+            .onChange(of: state.selectedMemberID) { _, newID in
+                if let ctx = quickAttachContext, ctx.memberID != newID {
+                    clearQuickAttachContext()
+                }
+            }
             .onChange(of: lockService.isLocked) { _, isLocked in
-                if !isLocked {
+                if isLocked {
+                    clearQuickAttachContext()
+                } else {
                     handleIncomingBackupIfNeeded()
                     handleIncomingOpenDocumentIfNeeded()
                     drainSharedBatchesIntoQueue()
@@ -393,6 +495,17 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func realMemberForImport() -> FamilyMember? {
+        if let ctx = quickAttachContext {
+            let mid = ctx.memberID
+            guard let member = members.first(where: { $0.id == mid }), !ArchiveRepository.isDemoMember(member) else {
+                clearQuickAttachContext()
+                showScanner = false
+                state.isScannerActive = false
+                state.toastMessage = "目标家庭成员已失效，请重新选择成员后再添加"
+                return nil
+            }
+            return member
+        }
         guard let member = currentMember, !ArchiveRepository.isDemoMember(member) else {
             showScanner = false
             state.isScannerActive = false
@@ -410,12 +523,14 @@ struct CaptureAndReviewModifier: ViewModifier {
             state.isScannerActive = false
             return
         }
-        guard let member = realMemberForImport() else { return }
+        if quickAttachContext != nil { quickAttachPickerDidDeliver = true; isFinishingQuickAttach = true }
+        guard let member = realMemberForImport() else { isFinishingQuickAttach = false; return }
+        let quickID = quickAttachContext?.id
         showScanner = false
         state.isScannerActive = false
-        // 连拍的每张默认存为独立单据（化验单/处方/发票各自识别类型）；原件先落库并立即反馈已保存，
-        // 用户可放心退出，也可再进入核对归档；多页报告可在核对页点「与上一张合并」。
+        // 连拍的每张默认存为独立单据；快捷添加到就诊时只落库+关联，识别后台进行，不弹核对页。
         Task { @MainActor in
+            if let quickID, quickAttachContext?.id != quickID { return }
             var batch: [MedicalDocument] = []
             var outcome = ImportOutcomeSummary(retrySource: .scanner)
             for (idx, rawPage) in pages.enumerated() {
@@ -423,9 +538,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                 let data = await Task.detached(priority: .userInitiated) {
                     OCRService.normalizePhotoToJPEG(rawPage) ?? rawPage
                 }.value
+                if let quickID, quickAttachContext?.id != quickID { break }
                 DocumentIngestService.importAndRecognize(
                     data: data, name: name, mime: "image/jpeg",
-                    member: member, context: context,
+                    member: member, memberID: member.id, context: context,
                     onIngested: { doc in batch.append(doc); outcome.savedDocumentIDs.append(doc.id) },
                     onDuplicate: { existing in
                         outcome.recordDuplicate(.init(existing: existing, targetMemberID: member.id, fileName: name))
@@ -434,14 +550,24 @@ struct CaptureAndReviewModifier: ViewModifier {
                     onError: { outcome.failures.append(.init(itemLabel: "第 \(idx + 1) 张扫描件", reason: $0)) }
                 )
             }
-            presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
+            if let ctx = quickAttachContext, ctx.id == quickID {
+                finishQuickAttachIngest(context: ctx, outcome: outcome, memberName: member.displayName)
+            } else if quickID != nil {
+                isFinishingQuickAttach = false
+                if !batch.isEmpty { state.toastMessage = "本次添加已取消，已落库的 \(batch.count) 份原件保留在待整理" }
+                scheduleNextConfirmation()
+            } else {
+                presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
+            }
         }
     }
 
     private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
+        if quickAttachContext != nil { quickAttachPickerDidDeliver = true }
         photoItems = []
         guard let member = realMemberForImport() else { return }
+        let quickID = quickAttachContext?.id
         Task { @MainActor in
             var outcome = ImportOutcomeSummary(retrySource: .photos)
             var rawPhotos: [Data] = []
@@ -455,6 +581,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                     ))
                 }
             }
+            if let quickID, quickAttachContext?.id != quickID { return }
             let stitchResult = await Task.detached(priority: .userInitiated) {
                 ScreenshotStitcher.stitchSequentialImages(rawPhotos)
             }.value
@@ -471,7 +598,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                     ? "拼接长报告.jpg" : "相册照片-\(idx + 1).jpg"
                 DocumentIngestService.importAndRecognize(
                     data: data, name: name, mime: "image/jpeg",
-                    member: member, context: context,
+                    member: member, memberID: member.id, context: context,
                     onIngested: { doc in
                         batch.append(doc)
                         outcome.savedDocumentIDs.append(doc.id)
@@ -487,7 +614,15 @@ struct CaptureAndReviewModifier: ViewModifier {
             if stitchResult.didStitch, stitchedOutputsSaved == stitchResult.images.count {
                 outcome.savedStitchedSourceCount = stitchResult.mergedScreenshotCount
             }
-            presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
+            if let ctx = quickAttachContext, ctx.id == quickID {
+                finishQuickAttachIngest(context: ctx, outcome: outcome, memberName: member.displayName)
+            } else if quickID != nil {
+                isFinishingQuickAttach = false
+                if !batch.isEmpty { state.toastMessage = "本次添加已取消，已落库的 \(batch.count) 份原件保留在待整理" }
+                scheduleNextConfirmation()
+            } else {
+                presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
+            }
         }
     }
 
@@ -519,7 +654,9 @@ struct CaptureAndReviewModifier: ViewModifier {
             return
         case .success(let urls):
             guard !urls.isEmpty else { return }
+            if quickAttachContext != nil { quickAttachPickerDidDeliver = true }
             guard let member = realMemberForImport() else { return }
+            let quickID = quickAttachContext?.id
             Task { @MainActor in
                 let (loaded, stitchedCount, stitchedOutputCount, readFailures): ([LoadedImportFile], Int, Int, [ImportFailureInfo]) = await Task.detached(priority: .userInitiated) {
                     var pdfs: [LoadedImportFile] = []
@@ -564,7 +701,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                     let isStitchedOutput = file.name.hasPrefix("拼接长报告")
                     DocumentIngestService.importAndRecognize(
                         data: file.data, name: file.name, mime: file.mime,
-                        member: member, context: context,
+                        member: member, memberID: member.id, context: context,
                         onIngested: { doc in
                             batch.append(doc)
                             outcome.savedDocumentIDs.append(doc.id)
@@ -580,7 +717,250 @@ struct CaptureAndReviewModifier: ViewModifier {
                 if stitchedOutputCount > 0, stitchedOutputsSaved == stitchedOutputCount {
                     outcome.savedStitchedSourceCount = stitchedCount
                 }
-                presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
+                if let ctx = quickAttachContext, ctx.id == quickID {
+                    finishQuickAttachIngest(context: ctx, outcome: outcome, memberName: member.displayName)
+                } else if quickID != nil {
+                    isFinishingQuickAttach = false
+                    if !batch.isEmpty { state.toastMessage = "本次添加已取消，已落库的 \(batch.count) 份原件保留在待整理" }
+                    scheduleNextConfirmation()
+                } else {
+                    presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
+                }
+            }
+        }
+    }
+
+    // MARK: - 快捷添加到一次就诊（目标绑定到单次请求，完成/取消/切成员即清除）
+
+    private func clearQuickAttachContext() {
+        quickAttachContext = nil
+        quickAttachPickerDidDeliver = false
+        isFinishingQuickAttach = false
+        state.quickAttachTarget = nil
+    }
+
+    private func consumeQuickAttachRequestIfNeeded() {
+        guard let req = state.quickAttachRequest else { return }
+        state.quickAttachRequest = nil
+        guard state.guardWritableArchive(), !lockService.isLocked, !showOnboarding, !state.showAddMember else {
+            state.toastMessage = "请先解锁并完成当前引导后再添加文件"
+            return
+        }
+        guard quickAttachContext == nil, !showScanner, !showPhotoPicker, activeFileImporter == nil, !showUnfiledPicker else {
+            state.toastMessage = "请先完成或关闭当前文件选择"
+            return
+        }
+        let memberID = req.memberID
+        guard let member = members.first(where: { $0.id == memberID }), !ArchiveRepository.isDemoMember(member) else {
+            state.toastMessage = "目标家庭成员已失效，请重新选择后再添加"
+            return
+        }
+        let encounterID = req.encounterID
+        guard let enc = try? context.fetch(FetchDescriptor<Encounter>(predicate: #Predicate { $0.id == encounterID })).first,
+              !enc.isDeleted, enc.member?.id == memberID else {
+            clearQuickAttachContext()
+            state.toastMessage = "目标就诊已删除或不存在，请刷新后重试"
+            return
+        }
+        if state.selectedMemberID != memberID {
+            state.selectedMemberID = memberID
+        }
+        state.undoAttachmentPrompt = nil
+        let ctx = QuickAttachContext(
+            id: req.id, memberID: memberID, encounterID: encounterID,
+            label: EncounterFormatting.targetLabel(memberName: member.displayName, encounter: enc),
+            entry: req.entry
+        )
+        quickAttachPickerDidDeliver = false
+        quickAttachContext = ctx
+        state.quickAttachTarget = QuickAttachTarget(memberID: memberID, encounterID: encounterID, label: ctx.label)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard quickAttachContext?.id == ctx.id else { return }
+            switch ctx.entry {
+            case .scan:
+                if VNDocumentCameraViewController.isSupported { showScanner = true } else { openFileImporter(.documents) }
+            case .photos:
+                showPhotoPicker = true
+            case .files:
+                openFileImporter(.documents)
+            case .savedDocuments:
+                showUnfiledPicker = true
+            }
+        }
+    }
+
+    private func performQuickAttachExisting(_ ids: [UUID], context ctx: QuickAttachContext) {
+        clearQuickAttachContext()
+        showUnfiledPicker = false
+        guard !ids.isEmpty else { return }
+        let receipt: AttachmentReceipt
+        do {
+            receipt = try ArchiveRepository(context: context).attachDocuments(
+                documentIDs: ids, memberID: ctx.memberID, toEncounterID: ctx.encounterID
+            )
+        } catch {
+            state.toastMessage = error.localizedDescription
+            return
+        }
+        guard !receipt.addedDocumentIDs.isEmpty else {
+            state.toastMessage = "所选文件已在本次就诊中"
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard state.selectedMemberID == ctx.memberID else { return }
+            if state.activeEncounterDetailID == ctx.encounterID {
+                state.documentHighlightRequest = DocumentHighlightRequest(encounterID: ctx.encounterID, documentIDs: receipt.addedDocumentIDs)
+            }
+            AttachmentActions.presentUndoBanner(
+                message: "已添加 \(receipt.addedDocumentIDs.count) 份文件", receipt: receipt, state: state
+            )
+        }
+    }
+
+    private func finishQuickAttachIngest(context ctx: QuickAttachContext, outcome: ImportOutcomeSummary, memberName: String) {
+        // 请求结束立即清除目标，首页、分享与下一次扫描绝不继承
+        clearQuickAttachContext()
+
+        let targetID = ctx.encounterID
+        let memberID = ctx.memberID
+        let liveTarget = try? context.fetch(FetchDescriptor<Encounter>(predicate: #Predicate { $0.id == targetID })).first
+        let targetValid = liveTarget != nil && liveTarget?.isDeleted == false
+            && liveTarget?.member?.id == memberID
+            && (liveTarget?.member.map { !ArchiveRepository.isDemoMember($0) } ?? false)
+
+        var receipt: AttachmentReceipt?
+        var notices: [String] = []
+        if targetValid {
+            if !outcome.savedDocumentIDs.isEmpty {
+                do {
+                    receipt = try ArchiveRepository(context: context).attachDocuments(
+                        documentIDs: outcome.savedDocumentIDs, memberID: memberID, toEncounterID: targetID
+                    )
+                } catch {
+                    notices.append("新文件已保存在待整理，但关联就诊未完成：\(error.localizedDescription)")
+                }
+            }
+        } else if !outcome.savedDocumentIDs.isEmpty {
+            notices.append("目标就诊已删除，新文件已保存到「\(memberName)」的待整理")
+        } else {
+            notices.append("目标就诊已删除")
+        }
+
+        var dupDocs: [MedicalDocument] = []
+        var seenDupIDs = Set<UUID>()
+        for dup in outcome.duplicates {
+            let docID = dup.documentID
+            guard seenDupIDs.insert(docID).inserted,
+                  let existing = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == docID })).first,
+                  !existing.isDeleted else { continue }
+            dupDocs.append(existing)
+        }
+        let buckets = DocumentIngestService.bucketQuickAttachDuplicates(dupDocs, memberID: memberID, encounterID: targetID)
+        let unfiledDupIDs = buckets.unfiledIDs
+        let alreadyInTargetIDs = buckets.alreadyInTargetIDs
+        let otherEncItems = buckets.otherEncounterItems
+        let otherMemberCount = buckets.otherMemberCount
+
+        let addedIDs = receipt?.addedDocumentIDs ?? []
+        let disposition = quickAttachFeedbackDisposition(QuickAttachDispositionInput(
+            addedCount: addedIDs.count,
+            unfiledDuplicateCount: unfiledDupIDs.count,
+            alreadyInTargetCount: alreadyInTargetIDs.count,
+            otherEncounterCount: otherEncItems.count,
+            otherMemberCount: otherMemberCount,
+            failureCount: outcome.failures.count,
+            noticeCount: notices.count
+        ))
+
+        switch disposition {
+        case .bannerAndHighlight:
+            if let receipt {
+                AttachmentActions.presentUndoBanner(
+                    message: "已添加 \(addedIDs.count) 份文件", receipt: receipt, state: state
+                )
+            }
+            if state.activeEncounterDetailID == targetID {
+                state.documentHighlightRequest = DocumentHighlightRequest(encounterID: targetID, documentIDs: addedIDs)
+            }
+            scheduleNextConfirmation(delay: 0.5)
+            return
+
+        case .toastAndHighlightExisting:
+            state.toastMessage = alreadyInTargetIDs.count == 1 ? "这份文件已在本次就诊" : "这些文件已在本次就诊，未重复添加"
+            if state.activeEncounterDetailID == targetID {
+                state.documentHighlightRequest = DocumentHighlightRequest(encounterID: targetID, documentIDs: alreadyInTargetIDs)
+            }
+            scheduleNextConfirmation(delay: 0.5)
+            return
+
+        case .summarySheet:
+            break
+        }
+
+        state.undoAttachmentPrompt = nil
+        isFinishingQuickAttach = true
+        let payload = QuickAttachResultPayload(
+            memberID: memberID,
+            targetEncounterID: targetID,
+            targetLabel: ctx.label,
+            receipt: receipt,
+            addedDocIDs: addedIDs,
+            unfiledDuplicateIDs: unfiledDupIDs,
+            alreadyInTargetIDs: alreadyInTargetIDs,
+            otherEncounterItems: otherEncItems,
+            otherMemberCount: otherMemberCount,
+            failures: outcome.failures,
+            retrySource: outcome.retrySource,
+            notices: notices
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            presentQuickAttachResultWhenReady(payload, attempt: 0)
+        }
+    }
+
+    private func presentQuickAttachResultWhenReady(_ payload: QuickAttachResultPayload, attempt: Int) {
+        let busyModal = showScanner || showPhotoPicker || activeFileImporter != nil || showUnfiledPicker
+            || savedConfirmation != nil || reviewSession != nil || savedViewerRequest != nil
+        if busyModal, attempt < 8 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                presentQuickAttachResultWhenReady(payload, attempt: attempt + 1)
+            }
+            return
+        }
+        isFinishingQuickAttach = false
+        if lockService.isLocked || showOnboarding {
+            if let count = payload.receipt?.addedDocumentIDs.count, count > 0 {
+                state.toastMessage = "已添加 \(count) 份文件"
+            }
+            scheduleNextConfirmation(delay: 0.5)
+            return
+        }
+        self.quickAttachResult = payload
+    }
+
+    private func attachSingleExistingDocument(_ docID: UUID, to payload: QuickAttachResultPayload) -> AttachmentReceipt? {
+        do {
+            let receipt = try ArchiveRepository(context: context).attachDocuments(
+                documentIDs: [docID], memberID: payload.memberID, toEncounterID: payload.targetEncounterID
+            )
+            return receipt.addedDocumentIDs.isEmpty ? nil : receipt
+        } catch {
+            state.toastMessage = error.localizedDescription
+            return nil
+        }
+    }
+
+    private func navigateAfterQuickSheet(encounterID: UUID, memberID: UUID, highlightIDs: [UUID]) {
+        quickAttachResult = nil
+        state.selectedMemberID = memberID
+        state.selectedTab = .records
+        state.recordsSubTab = .encounters
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            if state.recordsPath.last != .encounter(encounterID) {
+                state.recordsPath.append(.encounter(encounterID))
+            }
+            if !highlightIDs.isEmpty {
+                state.documentHighlightRequest = DocumentHighlightRequest(encounterID: encounterID, documentIDs: highlightIDs)
             }
         }
     }
@@ -621,6 +1001,9 @@ struct CaptureAndReviewModifier: ViewModifier {
         guard !lockService.isLocked, !showOnboarding, !state.showAddMember,
               !state.showCaptureSheet, !showManualEncounter,
               !showScanner, !showPhotoPicker, activeFileImporter == nil,
+              !showUnfiledPicker, quickAttachResult == nil, !isFinishingQuickAttach,
+              quickAttachContext == nil,
+              attachDocumentsRequest == nil,
               reviewSession == nil, savedViewerRequest == nil, savedConfirmation == nil,
               !confirmationQueue.isEmpty else { return }
         let next = confirmationQueue.removeFirst()

@@ -190,22 +190,77 @@ struct MemberDocumentsView: View {
     }
 }
 
-/// 保存即刻确认弹窗：原件落库后立即给出确定反馈，可随时完成退出；拼接、重复归属与读取/落盘失败逐项如实交代
+/// 保存即刻确认弹窗：纯成功只给「已保存到档案 + 可点缩略图 + 添加到就诊 + 稍后整理」；
+/// 多份可勾选（日期/医院冲突默认不勾），混合/失败结果逐项如实交代并保留重试与归属纠正。
 struct SavedFilesConfirmationSheet: View {
     let memberName: String
+    let memberID: UUID?
     let savedDocs: [MedicalDocument]
     let outcome: ImportOutcomeSummary
     let onDone: () -> Void
-    let onViewOriginals: () -> Void
-    let onReview: () -> Void
+    let onPreviewDoc: (Int) -> Void
+    let onAttachToEncounter: ([UUID]) -> Void
+    let onReview: (() -> Void)?
     let onOpenDuplicate: (DuplicateDocumentInfo) -> Void
     let onPrepareTransfer: (DuplicateDocumentInfo) -> DuplicateTransferImpact?
     let onConfirmTransfer: (DuplicateDocumentInfo) -> Void
     let onRetry: (ImportRetrySource) -> Void
 
     @State private var pendingTransfer: (dup: DuplicateDocumentInfo, impact: DuplicateTransferImpact)?
+    @State private var selectedDocIDs: Set<UUID>
 
-    private var hasSaved: Bool { !savedDocs.isEmpty }
+    init(
+        memberName: String, memberID: UUID?, savedDocs: [MedicalDocument], outcome: ImportOutcomeSummary,
+        onDone: @escaping () -> Void,
+        onPreviewDoc: @escaping (Int) -> Void,
+        onAttachToEncounter: @escaping ([UUID]) -> Void,
+        onReview: (() -> Void)? = nil,
+        onOpenDuplicate: @escaping (DuplicateDocumentInfo) -> Void,
+        onPrepareTransfer: @escaping (DuplicateDocumentInfo) -> DuplicateTransferImpact?,
+        onConfirmTransfer: @escaping (DuplicateDocumentInfo) -> Void,
+        onRetry: @escaping (ImportRetrySource) -> Void
+    ) {
+        self.memberName = memberName
+        self.memberID = memberID
+        self.savedDocs = savedDocs
+        self.outcome = outcome
+        self.onDone = onDone
+        self.onPreviewDoc = onPreviewDoc
+        self.onAttachToEncounter = onAttachToEncounter
+        self.onReview = onReview
+        self.onOpenDuplicate = onOpenDuplicate
+        self.onPrepareTransfer = onPrepareTransfer
+        self.onConfirmTransfer = onConfirmTransfer
+        self.onRetry = onRetry
+        let eligible = Self.eligibleUnfiledDocs(savedDocs: savedDocs, memberID: memberID)
+        _selectedDocIDs = State(initialValue: Self.hasKnownConflict(eligible) ? [] : Set(eligible.map(\.id)))
+    }
+
+    static func eligibleUnfiledDocs(savedDocs: [MedicalDocument], memberID: UUID?) -> [MedicalDocument] {
+        var seen = Set<UUID>()
+        return savedDocs.filter { doc in
+            guard !doc.isDeleted, doc.encounter == nil, seen.insert(doc.id).inserted else { return false }
+            guard let memberID else { return doc.member != nil }
+            return doc.member?.id == memberID
+        }
+    }
+
+    static func hasKnownConflict(_ docs: [MedicalDocument]) -> Bool {
+        let dates = Set(docs.compactMap { $0.documentDate?.medicalDateString })
+        let hospitals = Set(docs.compactMap { $0.hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty })
+        return dates.count > 1 || hospitals.count > 1
+    }
+
+    private var eligibleDocs: [MedicalDocument] {
+        Self.eligibleUnfiledDocs(savedDocs: savedDocs, memberID: memberID)
+    }
+
+    private var effectiveSelectedIDs: [UUID] {
+        if eligibleDocs.count == 1 { return eligibleDocs.map(\.id) }
+        let order = Dictionary(uniqueKeysWithValues: eligibleDocs.enumerated().map { ($0.element.id, $0.offset) })
+        return selectedDocIDs.filter { order[$0] != nil }.sorted { (order[$0] ?? 0) < (order[$1] ?? 0) }
+    }
+
     private var headerIcon: String {
         if outcome.needsAttention { return "exclamationmark.circle.fill" }
         if outcome.isPureSuccess { return "checkmark.circle.fill" }
@@ -213,221 +268,370 @@ struct SavedFilesConfirmationSheet: View {
     }
     private var headerTint: Color {
         if outcome.needsAttention { return .orange }
-        if outcome.isPureSuccess { return AppTheme.primary }
         return AppTheme.primary
+    }
+    private var headlineText: String {
+        outcome.isPureSuccess ? "已保存到\(memberName)的档案" : outcome.headline(memberName: memberName)
     }
     private var subtitle: String {
         if outcome.isPureSuccess {
-            return "原件已存好，可随时退出；稍后在首页「最近保存」查看。"
+            if outcome.savedStitchedSourceCount > 1 {
+                return "\(outcome.savedStitchedSourceCount) 张截图已自动拼接为长报告，原件已存好"
+            }
+            return savedDocs.count > 1 ? "\(savedDocs.count) 份原件已存好，可点缩略图查看" : "原件已存好，可随时退出或添加到就诊"
         }
         if outcome.needsAttention {
-            return hasSaved ? "已存好的文件已在档案中；请先处理下方未保存或归属冲突的项目。" : "请核对下方需要处理的项目。"
+            return savedDocs.isEmpty ? "请核对下方需要处理的项目。" : "已存好的文件已在档案中；请先处理下方未保存或归属冲突的项目。"
         }
         return "相同内容的原件全库只存一份，可直接打开已有原件。"
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
+            VStack(spacing: 0) {
                 ScrollView {
-                    VStack(spacing: 16) {
-                        ZStack {
-                            Circle()
-                                .fill(headerTint.opacity(0.12))
-                                .frame(width: 68, height: 68)
-                            Image(systemName: headerIcon)
-                                .font(.system(size: 38))
-                                .foregroundStyle(headerTint)
-                        }
-                        .padding(.top, 8)
+                    VStack(spacing: 14) {
+                        if outcome.isPureSuccess {
+                            HStack(spacing: 12) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 32))
+                                    .foregroundStyle(AppTheme.primary)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(headlineText)
+                                        .font(.headline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.ink)
+                                    Text(subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.top, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            ZStack {
+                                Circle()
+                                    .fill(headerTint.opacity(0.12))
+                                    .frame(width: 64, height: 64)
+                                Image(systemName: headerIcon)
+                                    .font(.system(size: 34))
+                                    .foregroundStyle(headerTint)
+                            }
+                            .padding(.top, 10)
 
-                        VStack(spacing: 8) {
-                            Text(outcome.headline(memberName: memberName))
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(AppTheme.ink)
-                                .multilineTextAlignment(.center)
-                            Text(subtitle)
-                                .font(.subheadline)
-                                .foregroundStyle(AppTheme.secondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 8)
+                            VStack(spacing: 6) {
+                                Text(headlineText)
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(AppTheme.ink)
+                                    .multilineTextAlignment(.center)
+                                Text(subtitle)
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 8)
+                            }
+                        }
+
+                        if outcome.isPureSuccess, !savedDocs.isEmpty {
+                            pureSuccessThumbnails
                         }
 
                         if !outcome.failures.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(Array(outcome.failures.enumerated()), id: \.offset) { _, failure in
-                                    Label("\(failure.itemLabel)：\(failure.reason)", systemImage: "exclamationmark.triangle.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                if let hint = outcome.retryHint {
-                                    Text(hint)
-                                        .font(.caption2)
-                                        .foregroundStyle(AppTheme.secondary)
-                                }
-                                if let source = outcome.retrySource {
-                                    Button {
-                                        onRetry(source)
-                                    } label: {
-                                        Text(source == .photos ? "重新选择照片" : (source == .scanner ? "重新扫描" : "重新选择文件"))
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(AppTheme.primary)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 6)
-                                            .background(AppTheme.primarySoft, in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .accessibilityIdentifier("saved_retry_failed")
-                                    .padding(.top, 2)
-                                }
-                            }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            failuresCard
                         }
 
                         if !outcome.crossMemberDuplicates.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                ForEach(Array(outcome.crossMemberDuplicates.enumerated()), id: \.offset) { idx, dup in
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Label("这份文件已存在于「\(dup.ownerName)」的档案，本次未存到\(memberName)", systemImage: "person.crop.circle.badge.exclamationmark")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(AppTheme.ink)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        HStack(spacing: 10) {
-                                            Button {
-                                                onOpenDuplicate(dup)
-                                            } label: {
-                                                Text("查看已有原件")
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundStyle(AppTheme.primary)
-                                                    .padding(.horizontal, 12)
-                                                    .padding(.vertical, 6)
-                                                    .background(AppTheme.primarySoft, in: Capsule())
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityIdentifier("saved_dup_open_owner_\(idx)")
-
-                                            Menu {
-                                                Button {
-                                                    if let impact = onPrepareTransfer(dup) {
-                                                        pendingTransfer = (dup, impact)
-                                                    }
-                                                } label: {
-                                                    Label("从「\(dup.ownerName)」移到「\(memberName)」…", systemImage: "arrow.left.arrow.right")
-                                                }
-                                                .accessibilityIdentifier("saved_dup_move_\(idx)")
-                                            } label: {
-                                                Text("纠正归属…")
-                                                    .font(.caption.weight(.medium))
-                                                    .foregroundStyle(AppTheme.secondary)
-                                                    .padding(.horizontal, 10)
-                                                    .padding(.vertical, 6)
-                                                    .background(AppTheme.bg, in: Capsule())
-                                            }
-                                            .accessibilityIdentifier("saved_dup_correct_menu_\(idx)")
-                                        }
-                                    }
-                                    if idx < outcome.crossMemberDuplicates.count - 1 {
-                                        Divider()
-                                    }
-                                }
-                            }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            crossMemberCard
                         }
 
                         if !outcome.sameMemberDuplicates.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                ForEach(Array(outcome.sameMemberDuplicates.enumerated()), id: \.offset) { idx, dup in
-                                    HStack {
-                                        Label("\(dup.fileName) 已在「\(dup.ownerName)」的档案中", systemImage: "checkmark.circle")
-                                            .font(.caption)
-                                            .foregroundStyle(AppTheme.ink)
-                                        Spacer()
-                                        Button("打开已有原件") {
-                                            onOpenDuplicate(dup)
-                                        }
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(AppTheme.primary)
-                                        .accessibilityIdentifier("saved_dup_open_same_\(idx)")
-                                    }
-                                }
-                            }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            sameMemberCard
+                        }
+
+                        if eligibleDocs.count > 1 || (!outcome.isPureSuccess && !eligibleDocs.isEmpty) {
+                            selectionCard
                         }
                     }
                     .padding(.horizontal, 24)
-                }
-                .confirmationDialog(
-                    "确认调整归属？",
-                    isPresented: Binding(
-                        get: { pendingTransfer != nil },
-                        set: { if !$0 { pendingTransfer = nil } }
-                    ),
-                    titleVisibility: .visible
-                ) {
-                    if let pendingTransfer {
-                        Button("确认移到\(pendingTransfer.impact.toMemberName)") {
-                            let dup = pendingTransfer.dup
-                            self.pendingTransfer = nil
-                            onConfirmTransfer(dup)
-                        }
-                        .accessibilityIdentifier("saved_dup_move_confirm")
-                    }
-                    Button("取消", role: .cancel) { pendingTransfer = nil }
-                } message: {
-                    if let pendingTransfer {
-                        Text(pendingTransfer.impact.confirmationMessage)
-                    }
+                    .padding(.bottom, 12)
                 }
 
-                VStack(spacing: 12) {
-                    Button(action: onDone) {
-                        Text("完成")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .foregroundStyle(AppTheme.onPrimary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("saved_confirm_done")
-
-                    if hasSaved {
-                        HStack(spacing: 12) {
-                            Button(action: onViewOriginals) {
-                                Label("查看原件", systemImage: "doc.text.magnifyingglass")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("saved_confirm_view")
-
-                            Button(action: onReview) {
-                                Label("核对指标", systemImage: "checklist")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("saved_confirm_review")
-                        }
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 16)
+                bottomBar
             }
             .background(AppTheme.bg)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { onDone() } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(AppTheme.secondary)
+                    }
+                    .accessibilityLabel("关闭")
+                    .accessibilityIdentifier("saved_confirm_close")
+                }
+            }
+            .confirmationDialog(
+                "确认调整归属？",
+                isPresented: Binding(
+                    get: { pendingTransfer != nil },
+                    set: { if !$0 { pendingTransfer = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let pendingTransfer {
+                    Button("确认移到\(pendingTransfer.impact.toMemberName)") {
+                        let dup = pendingTransfer.dup
+                        self.pendingTransfer = nil
+                        onConfirmTransfer(dup)
+                    }
+                    .accessibilityIdentifier("saved_dup_move_confirm")
+                }
+                Button("取消", role: .cancel) { pendingTransfer = nil }
+            } message: {
+                if let pendingTransfer {
+                    Text(pendingTransfer.impact.confirmationMessage)
+                }
+            }
+            .onAppear {
+                let valid = Set(eligibleDocs.map(\.id))
+                selectedDocIDs = selectedDocIDs.intersection(valid)
+                if eligibleDocs.count == 1, let only = eligibleDocs.first {
+                    selectedDocIDs.insert(only.id)
+                }
+            }
         }
+    }
+
+    private var pureSuccessThumbnails: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(Array(savedDocs.enumerated()), id: \.element.id) { idx, doc in
+                    Button {
+                        onPreviewDoc(idx)
+                    } label: {
+                        DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                            .frame(width: 92, height: 108)
+                            .overlay(alignment: .bottom) {
+                                Text(DocumentDisplayNaming.title(for: doc))
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(AppTheme.ink)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 4)
+                                    .frame(maxWidth: .infinity)
+                                    .background(AppTheme.surface)
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.line.opacity(0.5)))
+                            .frame(width: 96, height: 112)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看原件：\(DocumentDisplayNaming.title(for: doc))")
+                    .accessibilityIdentifier("saved_confirm_thumb_\(idx)")
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var selectionCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("勾选要一起添加到就诊的文件")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.secondary)
+            ForEach(Array(eligibleDocs.enumerated()), id: \.element.id) { idx, doc in
+                let docID = doc.id
+                let selected = selectedDocIDs.contains(docID)
+                HStack(spacing: 8) {
+                    Button {
+                        if selected { selectedDocIDs.remove(docID) } else { selectedDocIDs.insert(docID) }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(DocumentDisplayNaming.title(for: doc))
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink).lineLimit(1)
+                                Text("\(doc.documentDate?.medicalDateString ?? "日期待补") · \(doc.hospital?.nilIfEmpty ?? "医院未填")")
+                                    .font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("saved_attach_select_\(docID.uuidString)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+
+                    if let origIdx = savedDocs.firstIndex(where: { $0.id == docID }) {
+                        Button("预览") { onPreviewDoc(origIdx) }
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityIdentifier("saved_attach_preview_\(idx)")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            if !eligibleDocs.isEmpty {
+                let ids = effectiveSelectedIDs
+                if ids.isEmpty {
+                    Text(Self.hasKnownConflict(eligibleDocs) ? "可能来自不同就诊，请勾选要一起添加的文件" : "请先勾选要添加的文件")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Self.hasKnownConflict(eligibleDocs) ? Color.orange : AppTheme.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier(Self.hasKnownConflict(eligibleDocs) ? "saved_attach_conflict_hint" : "saved_attach_selection_hint")
+                }
+                Button {
+                    guard !ids.isEmpty else { return }
+                    onAttachToEncounter(ids)
+                } label: {
+                    Text(ids.count > 1 ? "添加到就诊（\(ids.count) 份）" : "添加到就诊")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(ids.isEmpty ? AppTheme.line.opacity(0.45) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .foregroundStyle(ids.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
+                }
+                .buttonStyle(.plain)
+                .disabled(ids.isEmpty)
+                .accessibilityIdentifier("saved_attach_encounter")
+            }
+
+            HStack(spacing: 16) {
+                if !outcome.isPureSuccess, let onReview, !eligibleDocs.isEmpty {
+                    Button("核对已保存指标", action: onReview)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .accessibilityIdentifier("saved_confirm_review")
+                }
+                Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.secondary)
+                    .frame(minHeight: 36)
+                    .accessibilityIdentifier("saved_confirm_done")
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 10)
+        .padding(.bottom, 12)
+        .background(.ultraThinMaterial)
+    }
+
+    private var failuresCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(outcome.failures.enumerated()), id: \.offset) { _, failure in
+                Label("\(failure.itemLabel)：\(failure.reason)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let hint = outcome.retryHint {
+                Text(hint)
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+            if let source = outcome.retrySource {
+                Button {
+                    onRetry(source)
+                } label: {
+                    Text(source == .photos ? "重新选择照片" : (source == .scanner ? "重新扫描" : "重新选择文件"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.primary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.primarySoft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("saved_retry_failed")
+                .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var crossMemberCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(outcome.crossMemberDuplicates.enumerated()), id: \.offset) { idx, dup in
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("这份文件已存在于「\(dup.ownerName)」的档案，本次未存到\(memberName)", systemImage: "person.crop.circle.badge.exclamationmark")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Button {
+                            onOpenDuplicate(dup)
+                        } label: {
+                            Text("查看已有原件")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.primary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.primarySoft, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("saved_dup_open_owner_\(idx)")
+
+                        Menu {
+                            Button {
+                                if let impact = onPrepareTransfer(dup) {
+                                    pendingTransfer = (dup, impact)
+                                }
+                            } label: {
+                                Label("从「\(dup.ownerName)」移到「\(memberName)」…", systemImage: "arrow.left.arrow.right")
+                            }
+                            .accessibilityIdentifier("saved_dup_move_\(idx)")
+                        } label: {
+                            Text("纠正归属…")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.bg, in: Capsule())
+                        }
+                        .accessibilityIdentifier("saved_dup_correct_menu_\(idx)")
+                    }
+                }
+                if idx < outcome.crossMemberDuplicates.count - 1 {
+                    Divider()
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var sameMemberCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(outcome.sameMemberDuplicates.enumerated()), id: \.offset) { idx, dup in
+                HStack {
+                    Label("\(dup.fileName) 已在「\(dup.ownerName)」的档案中", systemImage: "checkmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.ink)
+                    Spacer()
+                    Button("打开已有原件") {
+                        onOpenDuplicate(dup)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityIdentifier("saved_dup_open_same_\(idx)")
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

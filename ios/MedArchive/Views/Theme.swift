@@ -131,7 +131,7 @@ struct ToastModifier: ViewModifier {
                     .padding(.top, 8)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .task(id: message) {
-                        try? await Task.sleep(for: .seconds(2.5))
+                        try? await Task.sleep(for: .seconds(message.count > 16 ? 4.0 : 2.5))
                         if self.message == message {
                             withAnimation { self.message = nil }
                         }

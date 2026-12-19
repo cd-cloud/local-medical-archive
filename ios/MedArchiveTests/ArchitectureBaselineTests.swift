@@ -148,12 +148,19 @@ struct ArchitectureBaselineTests {
         #expect(vm.candidates.count == 2, "同指纹候选合并去重")
 
         var dismissed = false
-        vm.handleCurrentDocCompleted(context: ctx, onToast: { _ in }, onDismiss: { dismissed = true }, onSingleFinished: nil)
-        #expect(dismissed)
+        var lastToast = ""
+        vm.handleCurrentDocCompleted(context: ctx, onToast: { lastToast = $0 }, onDismiss: { dismissed = true }, onSingleFinished: nil)
+        #expect(dismissed, "核对完最后一张应结束核对，不卡在弹窗")
+        #expect(!lastToast.isEmpty)
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 0, "核对完成不得自动创建就诊")
+        #expect(d1.encounter == nil, "核对完成不得自动归档未归档单据")
+        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).count == 1, "指标仅在确认后生效")
+
+        // 用户主动选择归档时才写入就诊关系
+        vm.finishBatchArchive(unfiled: vm.unfiledSessionDocs, deletedLastDoc: false, context: ctx, onToast: { _ in }, onDismiss: {})
         let encounters = try ctx.fetch(FetchDescriptor<Encounter>())
         #expect(encounters.count == 1)
         #expect(encounters[0].documents.count == 1 && encounters[0].documents[0].id == d1.id)
-        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).count == 1)
     }
 
     @Test func reviewViewModelSkipsRetiredCandidateKindsWithoutShiftingConfirmedIndices() throws {

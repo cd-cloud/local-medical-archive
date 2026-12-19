@@ -4,10 +4,17 @@ import XCTest
 /// 使用 DEBUG 启动参数注入确定性数据场景，验证跨成员归属确认、混合导入摘要、连续分享队列与 4 张批量核对。
 @MainActor
 final class TestPlanFunctionalUITests: XCTestCase {
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     private func launch(seedArgument: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", seedArgument,
+            "-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-UITestDisableAnimations", seedArgument,
         ]
         app.launch()
         return app
@@ -91,13 +98,23 @@ final class TestPlanFunctionalUITests: XCTestCase {
         let app = launch(seedArgument: "-UITestSeedStitchedOutcome")
         let done = app.buttons["saved_confirm_done"]
         XCTAssertTrue(done.waitForExistence(timeout: 6))
-        XCTAssertTrue(app.staticTexts["3 张截图已合成 1 份，已保存到妈妈"].exists)
-        XCTAssertTrue(app.staticTexts["原件已存好，可随时退出；稍后在首页「最近保存」查看。"].exists)
-        XCTAssertTrue(app.buttons["saved_confirm_view"].exists)
-        XCTAssertTrue(app.buttons["saved_confirm_review"].exists)
+        XCTAssertEqual(done.label, "稍后整理")
+        XCTAssertTrue(app.staticTexts["已保存到妈妈的档案"].exists)
+        XCTAssertTrue(app.staticTexts["3 张截图已自动拼接为长报告，原件已存好"].exists)
+        XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].exists, "纯成功页应提供可点原件缩略图")
+        XCTAssertTrue(app.buttons["saved_attach_encounter"].exists)
+        XCTAssertEqual(app.buttons["saved_attach_encounter"].label, "添加到就诊")
+        XCTAssertFalse(app.buttons["saved_confirm_review"].exists, "纯成功页不再显示核对指标主按钮")
         XCTAssertFalse(app.buttons["saved_retry_failed"].exists, "纯成功批次不应显示失败重试入口")
-        done.tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '拼接长报告'")).firstMatch.waitForExistence(timeout: 5))
+        shot(app, "40-纯成功保存确认页")
+
+        // 无就诊记录时，添加到就诊应突出「新建就诊」入口；取消则不建记录
+        app.buttons["saved_attach_encounter"].tap()
+        let newEncBtn = app.buttons["picker_new_encounter"]
+        XCTAssertTrue(newEncBtn.waitForExistence(timeout: 4))
+        shot(app, "41-无就诊时选就诊突出新建")
+        app.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 4))
     }
 
     func testConsecutiveShareBatchesQueueUntilPreviousSheetAndViewerClose() {
@@ -106,10 +123,10 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 6))
 
         // 1. 第一批结果正常展示
-        XCTAssertTrue(app.staticTexts["已保存到妈妈的档案 · 1 份"].exists)
+        XCTAssertTrue(app.staticTexts["已保存到妈妈的档案"].exists)
 
-        // 2. 点「查看原件」打开阅读器期间，第二批结果不得丢失也不得叠在阅读器上
-        app.buttons["saved_confirm_view"].tap()
+        // 2. 点原件缩略图打开阅读器期间，第二批结果不得丢失也不得叠在阅读器上
+        app.buttons["saved_confirm_thumb_0"].tap()
         let closeViewer = app.buttons["close_document_viewer"]
         XCTAssertTrue(closeViewer.waitForExistence(timeout: 5))
         XCTAssertFalse(done.exists, "阅读器打开期间不应同时弹出下一批确认页")
@@ -125,14 +142,14 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 4))
     }
 
-    func testBatchReviewFourDocumentsConfirmsSequentiallyWithoutCrash() {
+    func testBatchReviewFourDocumentsConfirmsSequentiallyWithoutAutoArchiveOrCrash() {
         let app = launch(seedArgument: "-UITestSeedBatchReview4")
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["第 1 / 4 张"].waitForExistence(timeout: 4))
 
         let confirm = app.buttons["confirm_review_button"]
         XCTAssertTrue(confirm.exists)
-        XCTAssertTrue(confirm.label.contains("确认本张（还剩 3 张）"), "实际：\(confirm.label)")
+        XCTAssertEqual(confirm.label, "确认并核对下一张")
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 4 张"].waitForExistence(timeout: 5))
 
@@ -141,12 +158,353 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 4 / 4 张"].waitForExistence(timeout: 5))
-        XCTAssertTrue(confirm.label.contains("确认并记为一次看病"), "最后一张应提示整批记为一次看病，实际：\(confirm.label)")
+        XCTAssertEqual(confirm.label, "确认指标", "最后一张应提示确认指标而非自动记为一次看病，实际：\(confirm.label)")
+        shot(app, "48-批量核对解耦最后一张确认指标")
         confirm.tap()
 
-        // 4 张连续确认完成：不闪退，回到首页并生成一条含 4 份单据的就诊
+        // 核对与归档解耦：4 张连续确认不闪退，不自动建就诊，4 份原件回到待整理
         XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 6))
-        let archivedCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '4 份单据'")).firstMatch
-        XCTAssertTrue(archivedCard.waitForExistence(timeout: 5), "4 张批量核对后应归档为同一次看病的 4 份单据")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '4 份单据'")).firstMatch.exists)
+        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '4 份文件待整理'")).firstMatch
+        XCTAssertTrue(inboxBanner.waitForExistence(timeout: 5), "核对后未归档文件应保留在待整理中，而不是自动新建就诊")
+
+        // 从待整理直接把其中 1 份未归档文件添加到就诊（无需先核对）
+        inboxBanner.tap()
+        XCTAssertTrue(app.navigationBars["待整理文件"].waitForExistence(timeout: 4))
+        let firstAttach = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox_attach_'")).firstMatch
+        XCTAssertTrue(firstAttach.waitForExistence(timeout: 3))
+        firstAttach.tap()
+        XCTAssertTrue(app.buttons["picker_new_encounter"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.navigationBars["添加到哪次就诊？"].exists)
+    }
+
+    // MARK: - 文件添加到一次就诊 I1–I8 界面验收
+
+    private func launchWithArgs(_ extra: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-UITestDisableAnimations"] + extra
+        app.launch()
+        return app
+    }
+
+    private func openMomEndoEncounter(_ app: XCUIApplication) {
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS '市第一医院 · 内分泌科'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 6))
+        for _ in 0..<5 {
+            let barTop = app.buttons["tab_add"].exists ? app.buttons["tab_add"].frame.minY : app.frame.maxY - 60
+            if card.exists && card.isHittable && card.frame.minY > 110 && card.frame.maxY < barTop - 8 { break }
+            app.swipeUp()
+        }
+        card.tap()
+        XCTAssertTrue(app.buttons["encounter_add_files"].waitForExistence(timeout: 6))
+    }
+
+    private func backToHome(_ app: XCUIApplication) {
+        for _ in 0..<4 {
+            if app.buttons["home_search_capsule"].waitForExistence(timeout: 1) { return }
+            let back = app.buttons["BackButton"].firstMatch
+            if back.exists, back.isHittable { back.tap() } else { break }
+        }
+        XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 4), "应能逐层返回到首页时间线")
+    }
+
+    private func pickExistingEndoInPicker(_ app: XCUIApplication) {
+        let endoRow = app.buttons["encounter_picker_row_B0000000-0000-0000-0000-000000000001"]
+        XCTAssertTrue(endoRow.waitForExistence(timeout: 4), "选就诊页应列出内分泌科就诊")
+        endoRow.tap()
+    }
+
+    func testI2ViewerAttachPicksCorrectDepartmentAmongSameDaySameHospital() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        let recentRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '已存血糖报告A'")).firstMatch
+        XCTAssertTrue(recentRow.waitForExistence(timeout: 6))
+        recentRow.tap()
+
+        let attachBtn = app.buttons["viewer_attach_encounter"]
+        XCTAssertTrue(attachBtn.waitForExistence(timeout: 5), "未归档文件原件页应显示「添加到就诊」")
+        attachBtn.tap()
+
+        XCTAssertTrue(app.navigationBars["添加到哪次就诊？"].waitForExistence(timeout: 4))
+        let endoRow = app.buttons["encounter_picker_row_B0000000-0000-0000-0000-000000000001"]
+        let eyeRow = app.buttons["encounter_picker_row_B0000000-0000-0000-0000-000000000002"]
+        XCTAssertTrue(endoRow.waitForExistence(timeout: 3) && eyeRow.exists, "同院同日不同科室两行都应可见")
+        shot(app, "42-选就诊按科室区分")
+
+        // 支持按科室搜索缩小目标
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.exists)
+        search.tap()
+        search.typeText("眼科")
+        XCTAssertTrue(eyeRow.waitForExistence(timeout: 3))
+        XCTAssertFalse(endoRow.exists, "搜索眼科时内分泌科行应被过滤")
+
+        search.tap()
+        let clearBtn = app.buttons["清除文本"]
+        if clearBtn.waitForExistence(timeout: 2) { clearBtn.tap() } else {
+            search.typeText(XCUIKeyboardKey.delete.rawValue)
+            search.typeText(XCUIKeyboardKey.delete.rawValue)
+        }
+        XCTAssertTrue(endoRow.waitForExistence(timeout: 3))
+
+        // 改选内分泌科行
+        endoRow.tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（1）"].waitForExistence(timeout: 5), "添加后应打开目标内分泌科就诊并看到文件")
+        XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-000000000021"].exists)
+        XCTAssertTrue(app.buttons["undo_attachment"].waitForExistence(timeout: 3), "添加后应提供撤销入口")
+        shot(app, "43-添加后目标就诊与高亮撤销")
+
+        // 撤销后眼科与内分泌科都恢复原状，不新增就诊记录
+        app.buttons["undo_attachment"].tap()
+        XCTAssertTrue(app.buttons["encounter_add_files"].waitForExistence(timeout: 4), "撤销后文件移出，内分泌科回到 0 份文件")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let eyeCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '市第一医院 · 眼科' AND label CONTAINS '1 份单据'")).firstMatch
+        XCTAssertTrue(eyeCard.waitForExistence(timeout: 4), "眼科原有 1 份单据不受影响，就诊总数不变")
+    }
+
+    func testI3InboxRecentAndSearchAllAttachUnreviewedAndFailedDocsByCurrentViewerID() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+
+        // 路径 1：待整理直接添加「识别失败原件B」（未核对 + 识别失败）
+        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '份文件待整理'")).firstMatch
+        XCTAssertTrue(inboxBanner.waitForExistence(timeout: 6))
+        inboxBanner.tap()
+        let failedAttach = app.buttons["inbox_attach_B0000000-0000-0000-0000-000000000022"]
+        XCTAssertTrue(failedAttach.waitForExistence(timeout: 4), "识别失败原件也必须有直接「添加到就诊」按钮")
+        failedAttach.tap()
+        pickExistingEndoInPicker(app)
+        XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-000000000022"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["核对单据"].exists, "添加到就诊不得自动弹核对页")
+        app.buttons["undo_banner_dismiss"].tap()
+
+        // 路径 2：最近保存打开阅读器，左右翻页后按「当前显示文件 ID」添加
+        backToHome(app)
+        let titleToID: [String: String] = [
+            "已存血糖报告A": "B0000000-0000-0000-0000-000000000021",
+            "中医院处方单C": "B0000000-0000-0000-0000-000000000023",
+        ]
+        let recentAny = app.buttons.matching(NSPredicate(format: "label CONTAINS '已存血糖报告A' OR label CONTAINS '中医院处方单C'")).firstMatch
+        XCTAssertTrue(recentAny.waitForExistence(timeout: 4))
+        recentAny.tap()
+        XCTAssertTrue(app.buttons["close_document_viewer"].waitForExistence(timeout: 4))
+        let pageIndicator = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 ' AND label CONTAINS ' 份 · 左右滑动切换'")).firstMatch
+        XCTAssertTrue(pageIndicator.waitForExistence(timeout: 3))
+        let beforePage = pageIndicator.label
+        app.windows.firstMatch.swipeLeft()
+        _ = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 ' AND label != %@", beforePage)).firstMatch.waitForExistence(timeout: 3)
+
+        var matchedID: String?
+        for _ in 0..<5 {
+            let navTitle = app.navigationBars.firstMatch.identifier
+            if let hit = titleToID.first(where: { navTitle.contains($0.key) })?.value {
+                matchedID = hit
+                break
+            }
+            app.windows.firstMatch.swipeLeft()
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        XCTAssertNotNil(matchedID, "翻页后应能找到未归档文件页，实际标题：\(app.navigationBars.firstMatch.identifier)")
+        app.buttons["viewer_attach_encounter"].tap()
+        pickExistingEndoInPicker(app)
+        XCTAssertTrue(app.buttons["encounter_doc_row_\(matchedID!)"].waitForExistence(timeout: 5), "翻页后必须添加当前显示的那一份原件")
+
+        // 路径 3：搜索找到另一份未归档文件并添加
+        backToHome(app)
+        app.buttons["home_search_capsule"].tap()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.tap()
+        let searchWord = matchedID == "B0000000-0000-0000-0000-000000000021" ? "中医院" : "血糖"
+        let expectSuffix = matchedID == "B0000000-0000-0000-0000-000000000021" ? "0023" : "0021"
+        field.typeText(searchWord)
+        let resultRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", searchWord == "中医院" ? "中医院处方单C" : "已存血糖报告A")).firstMatch
+        XCTAssertTrue(resultRow.waitForExistence(timeout: 5))
+        resultRow.tap()
+        XCTAssertTrue(app.buttons["viewer_attach_encounter"].waitForExistence(timeout: 4))
+        app.buttons["viewer_attach_encounter"].tap()
+        pickExistingEndoInPicker(app)
+        XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-00000000\(expectSuffix)"].waitForExistence(timeout: 5))
+    }
+
+    func testI4UnfiledPickerMultiSelectUndoAndReAddKeepsOriginalIDs() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        openMomEndoEncounter(app)
+
+        app.buttons["encounter_add_files"].tap()
+        XCTAssertTrue(app.staticTexts["encounter_add_target_label"].waitForExistence(timeout: 4))
+        let targetText = app.staticTexts["encounter_add_target_label"].label
+        XCTAssertTrue(targetText.contains("妈妈") && targetText.contains("内分泌科"), "菜单顶部应显示目标成员与科室，实际：\(targetText)")
+        XCTAssertTrue(app.buttons["encounter_add_scan"].exists)
+        XCTAssertTrue(app.buttons["pick_saved_documents"].exists)
+        app.buttons["encounter_add_library"].tap()
+        XCTAssertTrue(app.buttons["encounter_add_photos"].waitForExistence(timeout: 2) && app.buttons["encounter_add_file"].exists)
+        shot(app, "44-就诊添加文件菜单展开相册文件")
+
+        app.buttons["pick_saved_documents"].tap()
+        XCTAssertTrue(app.navigationBars["选择已存文件"].waitForExistence(timeout: 4))
+        for suffix in ["0021", "0022", "0023"] {
+            XCTAssertTrue(app.buttons["unfiled_row_B0000000-0000-0000-0000-00000000\(suffix)"].exists)
+        }
+        XCTAssertFalse(app.buttons["unfiled_row_B0000000-0000-0000-0000-000000000011"].exists, "已属眼科的文件不应出现在已存选择器")
+        XCTAssertFalse(app.buttons["unfiled_row_B0000000-0000-0000-0000-000000000024"].exists, "爸爸的文件绝不能出现在妈妈的选择器")
+
+        // 预览原件后返回选择器：选择器内的纯预览不叠出「添加到就诊/所属就诊」操作栏，避免三层弹窗
+        app.buttons["unfiled_preview_B0000000-0000-0000-0000-000000000022"].tap()
+        XCTAssertTrue(app.buttons["close_document_viewer"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["viewer_attach_encounter"].exists, "选择器内预览不应再叠出添加到就诊按钮")
+        XCTAssertFalse(app.buttons["viewer_open_encounter"].exists)
+        app.buttons["close_document_viewer"].tap()
+
+        for suffix in ["0021", "0022", "0023"] {
+            app.buttons["unfiled_row_B0000000-0000-0000-0000-00000000\(suffix)"].tap()
+        }
+        let confirm = app.buttons["unfiled_picker_confirm"]
+        XCTAssertEqual(confirm.label, "添加 3 份到本次就诊")
+        shot(app, "45-从已存文件选择多选")
+        confirm.tap()
+
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（3）"].waitForExistence(timeout: 5))
+        for suffix in ["0021", "0022", "0023"] {
+            XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-00000000\(suffix)"].exists)
+        }
+
+        // 撤销：3 份全部回到待整理，就诊本身保留
+        XCTAssertTrue(app.buttons["undo_attachment"].waitForExistence(timeout: 3))
+        app.buttons["undo_attachment"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["本次就诊的文件（3）"].exists)
+        XCTAssertTrue(app.buttons["encounter_add_files"].exists, "移出后回到空就诊宽按钮")
+
+        // 重新添加：原件 ID 与数量完全不变
+        app.buttons["encounter_add_files"].tap()
+        app.buttons["pick_saved_documents"].tap()
+        XCTAssertTrue(app.navigationBars["选择已存文件"].waitForExistence(timeout: 4))
+        for suffix in ["0021", "0022", "0023"] {
+            app.buttons["unfiled_row_B0000000-0000-0000-0000-00000000\(suffix)"].tap()
+        }
+        app.buttons["unfiled_picker_confirm"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（3）"].waitForExistence(timeout: 5))
+        for suffix in ["0021", "0022", "0023"] {
+            XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-00000000\(suffix)"].exists)
+        }
+        app.buttons["undo_banner_dismiss"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '份文件待整理'")).firstMatch.waitForExistence(timeout: 2), "3 份全部归入后妈妈待整理清零")
+    }
+
+    func testI6CancelEncounterFilePickerDoesNotLeakTargetToHomeCapture() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        openMomEndoEncounter(app)
+
+        app.buttons["encounter_add_files"].tap()
+        XCTAssertTrue(app.buttons["encounter_add_scan"].waitForExistence(timeout: 3))
+        app.buttons["encounter_add_scan"].tap()
+
+        // 模拟器不支持相机时会回退到系统文件选择器；取消选择器后目标必须被清除
+        let cancelBtn = app.buttons.matching(NSPredicate(format: "label IN {'取消', 'Cancel'}")).firstMatch
+        if cancelBtn.waitForExistence(timeout: 6) {
+            cancelBtn.tap()
+        }
+        XCTAssertTrue(app.buttons["encounter_add_files"].waitForExistence(timeout: 5), "取消选择后应回到原就诊详情")
+        XCTAssertFalse(app.navigationBars["核对单据"].exists)
+
+        // 回到首页点底部「+」：必须是普通全局录入面板，绝不继承上次就诊目标
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 4))
+        app.buttons["tab_add"].tap()
+        XCTAssertTrue(app.staticTexts["添加就诊或单据"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.staticTexts["encounter_add_target_label"].exists)
+        app.buttons["close_capture_sheet"].tap()
+    }
+
+    func testConflictBatchReviewHidesArchiveToVisitButtonAndKeepsFilesUnfiled() {
+        let app = launch(seedArgument: "-UITestSeedConflictReview2")
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 6))
+        let target = app.buttons["inline_archive_target"]
+        XCTAssertTrue(target.waitForExistence(timeout: 4))
+        XCTAssertTrue(target.label.contains("先分开保存"), "跨日跨院冲突批次默认去向应为分开保存，实际：\(target.label)")
+        XCTAssertFalse(app.buttons["explicit_archive_button"].exists, "去向为留在待整理时不得显示承诺归档到就诊的按钮")
+
+        let confirm = app.buttons["confirm_review_button"]
+        XCTAssertEqual(confirm.label, "确认并核对下一张")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["第 2 / 2 张"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["explicit_archive_button"].exists)
+        confirm.tap()
+
+        // 核对完成只确认指标，两份文件均留在待整理、不新建就诊
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 5))
+        let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '2 份文件待整理'")).firstMatch
+        XCTAssertTrue(inboxBanner.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '份单据' AND label CONTAINS '门诊'")).firstMatch.exists)
+    }
+
+    func testI7SavedConfirmationConflictDefaultsUnselectedAndNewEncounterCancelOrSave() {
+        let app = launchWithArgs(["-UITestSeedSavedMultiConflict"])
+        XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["saved_confirm_thumb_1"].exists)
+        XCTAssertTrue(app.staticTexts["已保存到妈妈的档案"].exists)
+        XCTAssertTrue(app.staticTexts["saved_attach_conflict_hint"].exists)
+        let attachBtn = app.buttons["saved_attach_encounter"]
+        XCTAssertTrue(attachBtn.exists)
+        XCTAssertFalse(attachBtn.isEnabled, "日期/医院冲突时默认不勾选，主按钮应禁用直到用户明确勾选")
+        shot(app, "46-跨日多份默认不勾选冲突提示")
+
+        let rowA = app.buttons["saved_attach_select_A0000001-0000-0000-0000-000000000031"]
+        let rowB = app.buttons["saved_attach_select_A0000001-0000-0000-0000-000000000032"]
+        XCTAssertTrue(rowA.exists && rowB.exists)
+        rowA.tap()
+        XCTAssertEqual(attachBtn.label, "添加到就诊")
+        XCTAssertTrue(attachBtn.isEnabled)
+        rowB.tap()
+        XCTAssertEqual(attachBtn.label, "添加到就诊（2 份）")
+
+        attachBtn.tap()
+        XCTAssertTrue(app.buttons["picker_new_encounter"].waitForExistence(timeout: 4))
+
+        // 先点新建 -> 取消：不创建任何新就诊
+        app.buttons["picker_new_encounter"].tap()
+        XCTAssertTrue(app.buttons["新建并添加"].waitForExistence(timeout: 4))
+        app.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["picker_new_encounter"].waitForExistence(timeout: 4), "取消新建后应回到选就诊页且未建记录")
+
+        // 再点新建 -> 新建并添加：只建 1 次并加入 2 份
+        app.buttons["picker_new_encounter"].tap()
+        let submit = app.buttons["新建并添加"]
+        XCTAssertTrue(submit.waitForExistence(timeout: 4))
+        submit.tap()
+
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6), "新建并添加后应直接看到 2 份文件")
+        XCTAssertTrue(app.buttons["undo_attachment"].waitForExistence(timeout: 4))
+
+        // 撤销本次新建就诊关联：文件回待整理，新建就诊保留并提示
+        app.buttons["undo_attachment"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["encounter_add_files"].exists, "新建就诊本身保留，仅移出文件")
+    }
+
+    func testI8LargeDynamicTypeAndBackgroundReopenKeepAddFlowUsable() {
+        let app = launchWithArgs([
+            "-UITestSeedVisitAttachBase",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
+        ])
+        openMomEndoEncounter(app)
+        app.buttons["encounter_add_files"].tap()
+        let savedEntry = app.buttons["pick_saved_documents"]
+        XCTAssertTrue(savedEntry.waitForExistence(timeout: 4))
+        if !savedEntry.isHittable { app.swipeUp() }
+        XCTAssertTrue(savedEntry.isHittable, "大字体下「从已存文件选择」必须可读可点")
+        savedEntry.tap()
+        XCTAssertTrue(app.navigationBars["选择已存文件"].waitForExistence(timeout: 4))
+
+        // 退后台再回来：选择器状态与归属目标保持
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1.0)
+        app.activate()
+        XCTAssertTrue(app.navigationBars["选择已存文件"].waitForExistence(timeout: 5))
+
+        app.buttons["unfiled_row_B0000000-0000-0000-0000-000000000021"].tap()
+        app.buttons["unfiled_picker_confirm"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（1）"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-000000000021"].exists)
     }
 }
