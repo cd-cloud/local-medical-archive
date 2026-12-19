@@ -56,6 +56,7 @@ struct EncounterPickerSheet: View {
                     Section {
                         ForEach(filtered, id: \.id) { enc in
                             Button {
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                                 onPick(enc)
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -85,7 +86,10 @@ struct EncounterPickerSheet: View {
 
                 if onNewEncounter != nil, !sortedEncounters.isEmpty {
                     Section {
-                        Button(action: { onNewEncounter?() }) {
+                        Button(action: {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            onNewEncounter?()
+                        }) {
                             Label("新建就诊", systemImage: "plus.circle")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(AppTheme.primary)
@@ -95,6 +99,7 @@ struct EncounterPickerSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.never)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索日期、医院、科室或诊断")
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

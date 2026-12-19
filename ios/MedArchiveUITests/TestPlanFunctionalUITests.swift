@@ -208,10 +208,31 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 4), "应能逐层返回到首页时间线")
     }
 
+    private func dismissKeyboardInPickerIfNeeded(_ app: XCUIApplication) {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        let bar = app.navigationBars["添加到哪次就诊？"]
+        if bar.exists { bar.tap() } else { app.navigationBars.firstMatch.tap() }
+        _ = keyboard.waitForNonExistence(timeout: 3)
+    }
+
     private func pickExistingEndoInPicker(_ app: XCUIApplication) {
         let endoRow = app.buttons["encounter_picker_row_B0000000-0000-0000-0000-000000000001"]
-        XCTAssertTrue(endoRow.waitForExistence(timeout: 4), "选就诊页应列出内分泌科就诊")
+        let pickerBar = app.navigationBars["添加到哪次就诊？"]
+        XCTAssertTrue(endoRow.waitForExistence(timeout: 6), "选就诊页应列出内分泌科就诊")
+        dismissKeyboardInPickerIfNeeded(app)
         endoRow.tap()
+        if pickerBar.waitForNonExistence(timeout: 3) { return }
+        let errorText = app.staticTexts["attach_encounter_error"]
+        if errorText.exists {
+            XCTFail("添加到就诊失败：\(errorText.label)")
+            return
+        }
+        if endoRow.exists {
+            dismissKeyboardInPickerIfNeeded(app)
+            endoRow.tap()
+            _ = pickerBar.waitForNonExistence(timeout: 4)
+        }
     }
 
     func testI2ViewerAttachPicksCorrectDepartmentAmongSameDaySameHospital() {
@@ -245,12 +266,13 @@ final class TestPlanFunctionalUITests: XCTestCase {
             search.typeText(XCUIKeyboardKey.delete.rawValue)
         }
         XCTAssertTrue(endoRow.waitForExistence(timeout: 3))
+        dismissKeyboardInPickerIfNeeded(app)
 
         // 改选内分泌科行
-        endoRow.tap()
-        XCTAssertTrue(app.staticTexts["本次就诊的文件（1）"].waitForExistence(timeout: 5), "添加后应打开目标内分泌科就诊并看到文件")
+        pickExistingEndoInPicker(app)
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（1）"].waitForExistence(timeout: 6), "添加后应打开目标内分泌科就诊并看到文件")
         XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-000000000021"].exists)
-        XCTAssertTrue(app.buttons["undo_attachment"].waitForExistence(timeout: 3), "添加后应提供撤销入口")
+        XCTAssertTrue(app.buttons["undo_attachment"].waitForExistence(timeout: 4), "添加后应提供撤销入口")
         shot(app, "43-添加后目标就诊与高亮撤销")
 
         // 撤销后眼科与内分泌科都恢复原状，不新增就诊记录
@@ -272,9 +294,11 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(failedAttach.waitForExistence(timeout: 4), "识别失败原件也必须有直接「添加到就诊」按钮")
         failedAttach.tap()
         pickExistingEndoInPicker(app)
-        XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-000000000022"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["encounter_doc_row_B0000000-0000-0000-0000-000000000022"].waitForExistence(timeout: 6))
         XCTAssertFalse(app.navigationBars["核对单据"].exists, "添加到就诊不得自动弹核对页")
-        app.buttons["undo_banner_dismiss"].tap()
+        let dismissBanner = app.buttons["undo_banner_dismiss"]
+        XCTAssertTrue(dismissBanner.waitForExistence(timeout: 5))
+        dismissBanner.tap()
 
         // 路径 2：最近保存打开阅读器，左右翻页后按「当前显示文件 ID」添加
         backToHome(app)

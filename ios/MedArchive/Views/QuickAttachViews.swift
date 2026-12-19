@@ -88,6 +88,9 @@ enum AttachmentActions {
         if let memberID { state.selectedMemberID = memberID }
         state.selectedTab = .records
         state.recordsSubTab = .encounters
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        let generation = state.attachmentGeneration
+        let expectedMemberID = state.selectedMemberID
         let pushAction = {
             if state.recordsPath.last != .encounter(encounterID) {
                 state.recordsPath.append(.encounter(encounterID))
@@ -96,19 +99,30 @@ enum AttachmentActions {
                 state.documentHighlightRequest = DocumentHighlightRequest(encounterID: encounterID, documentIDs: highlightDocIDs)
             }
         }
+        let verifyLanding: () -> Void = {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(0.6))
+                guard state.attachmentGeneration == generation, state.selectedMemberID == expectedMemberID else { return }
+                guard state.activeEncounterDetailID != encounterID, state.recordsPath.last != .encounter(encounterID) else { return }
+                pushAction()
+            }
+        }
         if let dismissSheet {
             dismissSheet()
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(delay))
                 pushAction()
+                verifyLanding()
             }
         } else if delay > 0 {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(delay))
                 pushAction()
+                verifyLanding()
             }
         } else {
             pushAction()
+            verifyLanding()
         }
     }
 }
