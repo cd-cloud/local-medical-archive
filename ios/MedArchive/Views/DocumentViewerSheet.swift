@@ -118,7 +118,7 @@ struct DocumentViewerSheet: View {
                             Button {
                                 showMetaEdit = true
                             } label: {
-                                Label("修改单据日期 / 医院 / 类型", systemImage: "calendar.badge.clock")
+                                Label("修改名称 / 日期 / 医院 / 类型", systemImage: "pencil")
                             }
                             if let onEdit {
                                 Button {
@@ -281,6 +281,7 @@ struct DocumentMetaEditSheet: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
+    @State private var name: String
     @State private var hasDate: Bool
     @State private var date: Date
     @State private var hospital: String
@@ -288,9 +289,14 @@ struct DocumentMetaEditSheet: View {
     @State private var ownerID: UUID?
     @State private var saved = false
 
+    private let initialName: String
+
     init(doc: MedicalDocument, onDone: @escaping () -> Void) {
         self.doc = doc
         self.onDone = onDone
+        let display = DocumentDisplayNaming.title(for: doc)
+        self.initialName = display
+        _name = State(initialValue: display)
         _hasDate = State(initialValue: doc.documentDate != nil)
         _date = State(initialValue: doc.documentDate ?? Date())
         _hospital = State(initialValue: doc.hospital ?? "")
@@ -303,6 +309,10 @@ struct DocumentMetaEditSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    TextField("单据名称（如：查血传染四项）", text: $name)
+                        .submitLabel(.done)
+                        .onSubmit { dismissKeyboard() }
+                        .accessibilityIdentifier("doc_meta_title_field")
                     if members.count > 1 {
                         Picker("归属家庭成员", selection: $ownerID) {
                             ForEach(members.filter { !ArchiveRepository.isDemoMember($0) || $0.id == doc.member?.id }, id: \.id) { m in
@@ -316,16 +326,19 @@ struct DocumentMetaEditSheet: View {
                         DatePicker("单据日期", selection: $date, displayedComponents: .date)
                     }
                     TextField("医院或机构名称", text: $hospital)
+                        .submitLabel(.done)
+                        .onSubmit { dismissKeyboard() }
                     Picker("单据类型", selection: $kind) {
                         ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
                     }
                 } footer: {
                     Text(ownerID != doc.member?.id
-                         ? "转到其他成员后，这张单据及其识别出的指标、费用会一并转移，并放入该成员的「待整理」。"
-                         : "仅修改这一张单据；从这张单据提取且未单独改过日期的指标和费用会一并同步。")
+                         ? "转到其他成员后，这张单据及其识别出的指标、费用会一并转移，并放入该成员的「待整理」。名称留空则恢复默认名称。"
+                         : "名称只改显示与搜索用标题，不改原件文件名；日期与医院仅同步仍继承原值的指标和费用。名称留空则恢复默认名称。")
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("修改单据信息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -335,15 +348,20 @@ struct DocumentMetaEditSheet: View {
                         guard !saved else { return }
                         let newOwner = members.first { $0.id == ownerID }
                         let ownerChanged = newOwner != nil && newOwner?.id != doc.member?.id
+                        let nameChanged = name.trimmingCharacters(in: .whitespacesAndNewlines) != initialName
+                        let customName = name
                         let ok = Persistence.update(context) {
                             let repo = ArchiveRepository(context: context)
                             if let newOwner, ownerChanged {
                                 try repo.reassignDocument(doc, to: newOwner)
                             }
-                            let changedKind: DocumentKind? = kind.rawValue != doc.kindRaw ? kind : nil
+                            let changedKind: DocumentKind? = kind != (doc.kind ?? .other) ? kind : nil
                             try repo.updateDocumentMetadata(
                                 doc, date: hasDate ? date : nil, hospital: hospital, kind: changedKind
                             )
+                            if nameChanged {
+                                try repo.renameDocument(doc, customTitle: customName)
+                            }
                         }
                         if ok {
                             saved = true
@@ -359,9 +377,20 @@ struct DocumentMetaEditSheet: View {
                     .disabled(saved)
                     .accessibilityIdentifier("save_doc_meta_button")
                 }
+                ToolbarItem(placement: .keyboard) {
+                    HStack {
+                        Spacer()
+                        Button("收起键盘", action: dismissKeyboard)
+                            .accessibilityIdentifier("keyboard_dismiss_done")
+                    }
+                }
             }
             .toast($state.toastMessage)
         }
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 

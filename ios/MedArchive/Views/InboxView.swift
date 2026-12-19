@@ -10,8 +10,9 @@ enum InboxDisplayLogic {
     }
 
     static func dayGroupTitle(forDayStart dayStart: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        if calendar.isDateInToday(dayStart) { return "今天添加" }
-        if calendar.isDateInYesterday(dayStart) { return "昨天添加" }
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
+        if calendar.isDate(dayStart, inSameDayAs: now) { return "今天添加" }
+        if calendar.isDate(dayStart, inSameDayAs: yesterday) { return "昨天添加" }
         let y = calendar.component(.year, from: dayStart)
         let m = calendar.component(.month, from: dayStart)
         let d = calendar.component(.day, from: dayStart)
@@ -25,8 +26,9 @@ enum InboxDisplayLogic {
         f.timeZone = calendar.timeZone
         f.dateFormat = "HH:mm"
         let hm = f.string(from: date)
-        if calendar.isDateInToday(date) { return "今天 \(hm) 添加" }
-        if calendar.isDateInYesterday(date) { return "昨天 \(hm) 添加" }
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
+        if calendar.isDate(date, inSameDayAs: now) { return "今天 \(hm) 添加" }
+        if calendar.isDate(date, inSameDayAs: yesterday) { return "昨天 \(hm) 添加" }
         let y = calendar.component(.year, from: date)
         let m = calendar.component(.month, from: date)
         let d = calendar.component(.day, from: date)

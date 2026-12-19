@@ -24,6 +24,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
 
+ENCOUNTER_TYPES = frozenset({"outpatient", "emergency", "inpatient", "exam", "checkup", "other"})
+
 
 def new_id() -> str:
     return str(uuid.uuid4())
@@ -61,7 +63,7 @@ class Encounter(Base, TimestampMixin):
     hospital: Mapped[str | None] = mapped_column(String(200), nullable=True)
     department: Mapped[str | None] = mapped_column(String(100), nullable=True)
     encounter_type: Mapped[str] = mapped_column(String(20), default="outpatient")
-    # outpatient / emergency / inpatient / checkup / other
+    # outpatient / emergency / inpatient / exam / checkup / other（取值白名单见 ENCOUNTER_TYPES）
     diagnosis_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_type: Mapped[str] = mapped_column(String(20), default="manual")

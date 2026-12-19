@@ -3360,6 +3360,97 @@ struct RegressionTests {
         #expect(!DocumentKindMenuOptions.moreKinds(encounterKind: .checkup, current: .pathologyReport).contains(.pathologyReport))
         #expect(Set(promoted).count + DocumentKindMenuOptions.moreKinds(encounterKind: .checkup, current: .pathologyReport).count == 11)
     }
+
+    @Test func openEncounterDoesNotHijackBackOrCrossMemberStack() async throws {
+        let key = "lma_selected_member_id"
+        let savedDefault = UserDefaults.standard.string(forKey: key)
+        defer {
+            if let savedDefault { UserDefaults.standard.set(savedDefault, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        // 1. 跨成员跳转：应重置为新成员下的干净栈（返回回新成员首页，而非退回旧成员页面）
+        let memberA = UUID(), memberB = UUID()
+        let encB = UUID()
+        let state = AppState()
+        state.selectedMemberID = memberA
+        state.recordsPath = [.inbox]
+        AttachmentActions.openEncounter(encB, memberID: memberB, state: state, delay: 0)
+        #expect(state.selectedMemberID == memberB)
+        #expect(state.recordsPath == [.encounter(encB)], "跨成员跳转不得把目标叠在旧成员的导航栈后面，实际：\(state.recordsPath)")
+
+        // 2. 同成员跳转：保留来源栈（如从待整理进入，返回仍回待整理）
+        let sameMemberEnc = UUID()
+        let sameState = AppState()
+        sameState.selectedMemberID = memberA
+        sameState.recordsPath = [.inbox]
+        AttachmentActions.openEncounter(sameMemberEnc, memberID: memberA, state: sameState, delay: 0)
+        #expect(sameState.recordsPath == [.inbox, .encounter(sameMemberEnc)])
+
+        // 3. 首次 push 已落地后用户立即点返回：延迟兜底重推不得把用户强行推回详情页
+        let state2 = AppState()
+        state2.selectedMemberID = memberA
+        state2.recordsPath = []
+        let enc = UUID()
+        AttachmentActions.openEncounter(enc, memberID: memberA, state: state2, delay: 0)
+        #expect(state2.recordsPath == [.encounter(enc)])
+        try? await Task.sleep(for: .seconds(0.15))
+        state2.recordsPath = [] // 模拟用户在 0.6s 兜底检查前主动返回
+        try? await Task.sleep(for: .seconds(0.7))
+        #expect(state2.recordsPath.isEmpty, "用户主动返回后不得被 openEncounter 延迟兜底重新推回详情，实际：\(state2.recordsPath)")
+
+        // 4. delay>0 延迟单次 push 到点执行一次，且用户后续导航不再被干预
+        let state3 = AppState()
+        state3.selectedMemberID = memberA
+        state3.recordsPath = [.inbox]
+        let enc3 = UUID()
+        AttachmentActions.openEncounter(enc3, memberID: memberA, state: state3, delay: 0.2)
+        #expect(state3.recordsPath == [.inbox], "delay>0 时不应立即 push")
+        try? await Task.sleep(for: .seconds(0.4))
+        #expect(state3.recordsPath == [.inbox, .encounter(enc3)])
+        state3.recordsPath = [.inbox]
+        try? await Task.sleep(for: .seconds(0.4))
+        #expect(state3.recordsPath == [.inbox], "延迟 push 只执行一次，用户后续返回不被再次改动")
+    }
+
+    @Test func documentRenameCustomTitleSurvivesMetadataEditsAndRestoresDefault() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let doc = MedicalDocument(member: member, title: "2026-12-12 · 检验报告", storedFileName: "stored-xyz.png", originalFileName: "IMG_9988.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc.kind = .labReport
+        doc.documentDate = ArchiveRepository.parseISODate("2026-12-12")
+        doc.hospital = "市一医院"
+        doc.isReady = true
+        ctx.insert(doc)
+        try ctx.save()
+        let repo = ArchiveRepository(context: ctx)
+
+        try repo.renameDocument(doc, customTitle: "  查血传染四项  ")
+        #expect(doc.title == "查血传染四项")
+        #expect(DocumentDisplayNaming.title(for: doc) == "查血传染四项")
+        var snap = GlobalSearchSnapshot()
+        snap.documents = [GlobalSearchSnapshot.DocumentItem(id: doc.id, title: doc.title, hospital: doc.hospital, ocrText: nil)]
+        #expect(GlobalSearchEngine.search(snap, query: "传染四项").documentIDs.contains(doc.id), "自定义重命名后的名称应能被全局搜索搜到")
+        #expect(doc.originalFileName == "IMG_9988.png" && doc.storedFileName == "stored-xyz.png", "重命名绝不能改动原件文件名")
+
+        try repo.updateDocumentMetadata(doc, date: ArchiveRepository.parseISODate("2026-12-15"), hospital: "中医院", kind: .imagingReport)
+        #expect(doc.title == "查血传染四项", "自定义命名后修改日期/医院/类型不得被自动标题覆盖")
+
+        try repo.renameDocument(doc, customTitle: "传染四项 · 空腹")
+        try repo.updateDocumentMetadata(doc, date: doc.documentDate, hospital: "协和医院", kind: .imagingReport)
+        #expect(doc.title == "传染四项 · 空腹", "含间隔号的自定义名不应被误判为自动标题")
+
+        #expect(throws: RepositoryError.self) {
+            try repo.renameDocument(doc, customTitle: String(repeating: "甲", count: 61))
+        }
+        #expect(doc.title == "传染四项 · 空腹")
+
+        try repo.renameDocument(doc, customTitle: "   ")
+        #expect(doc.title.contains("检查/影像报告"))
+        #expect(DocumentDisplayNaming.title(for: doc).hasPrefix("检查/影像报告"))
+    }
 }
 
 private final class RegressionBundleToken {}

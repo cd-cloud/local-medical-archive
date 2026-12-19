@@ -187,6 +187,10 @@ final class TestPlanFunctionalUITests: XCTestCase {
         return app
     }
 
+    private func summaryMenuEntry(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons["encounter_add_summary"]
+    }
+
     private func openMomEndoEncounter(_ app: XCUIApplication) {
         let card = app.buttons.matching(NSPredicate(format: "label CONTAINS '市第一医院 · 内分泌科'")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 6))
@@ -196,7 +200,20 @@ final class TestPlanFunctionalUITests: XCTestCase {
             app.swipeUp()
         }
         card.tap()
-        XCTAssertTrue(app.buttons["encounter_add_files"].waitForExistence(timeout: 6))
+        XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 6), "详情页应有常驻统一操作菜单入口")
+    }
+
+    private func openEncounterAddFilesMenu(_ app: XCUIApplication) {
+        let entry = summaryMenuEntry(app)
+        XCTAssertTrue(entry.waitForExistence(timeout: 6))
+        for _ in 0..<3 where !(entry.exists && entry.isHittable) {
+            app.swipeDown()
+        }
+        openSummaryMenuForTest(app)
+        let addFiles = popoverItem(app, label: "加文件")
+        XCTAssertTrue(addFiles.waitForExistence(timeout: 4), "统一菜单内应有「加文件」")
+        addFiles.tap()
+        XCTAssertTrue(app.staticTexts["encounter_add_target_label"].waitForExistence(timeout: 4))
     }
 
     private func backToHome(_ app: XCUIApplication) {
@@ -292,7 +309,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         // 撤销后眼科与内分泌科都恢复原状，不新增就诊记录
         app.buttons["undo_attachment"].tap()
-        XCTAssertTrue(app.buttons["encounter_add_files"].waitForExistence(timeout: 4), "撤销后文件移出，内分泌科回到 0 份文件")
+        XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 4), "撤销后文件移出，内分泌科回到 0 份文件，统一入口仍在")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let eyeCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '市第一医院 · 眼科' AND label CONTAINS '1 份单据'")).firstMatch
         XCTAssertTrue(eyeCard.waitForExistence(timeout: 4), "眼科原有 1 份单据不受影响，就诊总数不变")
@@ -367,9 +384,9 @@ final class TestPlanFunctionalUITests: XCTestCase {
     func testI4UnfiledPickerMultiSelectUndoAndReAddKeepsOriginalIDs() {
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
         openMomEndoEncounter(app)
-        shot(app, "51-空就诊详情新按钮排布")
+        shot(app, "51-单入口空就诊详情新排布")
 
-        app.buttons["encounter_add_files"].tap()
+        openEncounterAddFilesMenu(app)
         XCTAssertTrue(app.staticTexts["encounter_add_target_label"].waitForExistence(timeout: 4))
         let targetText = app.staticTexts["encounter_add_target_label"].label
         XCTAssertTrue(targetText.contains("妈妈") && targetText.contains("内分泌科"), "菜单顶部应显示目标成员与科室，实际：\(targetText)")
@@ -412,10 +429,11 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.buttons["undo_attachment"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts["本次就诊的文件（3）"].exists)
-        XCTAssertTrue(app.buttons["encounter_add_files"].exists, "移出后回到空就诊宽按钮")
+        XCTAssertTrue(summaryMenuEntry(app).exists, "移出后常驻统一入口仍在")
+        XCTAssertTrue(app.staticTexts["encounter_empty_docs_hint"].exists)
 
         // 重新添加：原件 ID 与数量完全不变
-        app.buttons["encounter_add_files"].tap()
+        openEncounterAddFilesMenu(app)
         app.buttons["pick_saved_documents"].tap()
         XCTAssertTrue(app.navigationBars["选择已存文件"].waitForExistence(timeout: 4))
         for suffix in ["0021", "0022", "0023"] {
@@ -435,20 +453,36 @@ final class TestPlanFunctionalUITests: XCTestCase {
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
         openMomEndoEncounter(app)
 
-        app.buttons["encounter_add_files"].tap()
+        openEncounterAddFilesMenu(app)
         XCTAssertTrue(app.buttons["encounter_add_scan"].waitForExistence(timeout: 3))
         app.buttons["encounter_add_scan"].tap()
 
-        // 模拟器不支持相机时会回退到系统文件选择器；取消选择器后目标必须被清除
-        let cancelBtn = app.buttons.matching(NSPredicate(format: "label IN {'取消', 'Cancel'}")).firstMatch
-        if cancelBtn.waitForExistence(timeout: 6) {
-            cancelBtn.tap()
+        // 模拟器不支持相机时会回退到系统文件选择器（菜单收起+延迟拉起约 1s，必须显式等它出现再关）
+        let pickerBrowseTab = app.buttons["浏览"]
+        let pickerAppeared = pickerBrowseTab.waitForExistence(timeout: 10)
+        XCTAssertTrue(pickerAppeared, "模拟器不支持扫描时应回退弹出系统文件选择器")
+        if pickerAppeared {
+            sleep(1)
+            for _ in 0..<4 {
+                if !pickerBrowseTab.exists { break }
+                let cancels = app.buttons.matching(NSPredicate(format: "label == '取消' OR label == 'Cancel'")).allElementsBoundByIndex.filter { $0.exists }
+                if let c = cancels.last {
+                    c.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                }
+                sleep(1)
+            }
+            XCTAssertTrue(pickerBrowseTab.waitForNonExistence(timeout: 4), "系统文件选择器取消后必须真正关闭")
         }
-        XCTAssertTrue(app.buttons["encounter_add_files"].waitForExistence(timeout: 5), "取消选择后应回到原就诊详情")
+        XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 5), "取消选择后应回到原就诊详情")
         XCTAssertFalse(app.navigationBars["核对单据"].exists)
 
         // 回到首页点底部「+」：必须是普通全局录入面板，绝不继承上次就诊目标
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        for _ in 0..<5 {
+            if app.buttons["tab_add"].exists { break }
+            let back = app.buttons["BackButton"].firstMatch
+            if back.exists && back.isHittable { back.tap() }
+            sleep(1)
+        }
         XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 4))
         app.buttons["tab_add"].tap()
         XCTAssertTrue(app.staticTexts["添加就诊或单据"].waitForExistence(timeout: 4))
@@ -519,7 +553,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         // 撤销本次新建就诊关联：文件回待整理，新建就诊保留并提示
         app.buttons["undo_attachment"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["encounter_add_files"].exists, "新建就诊本身保留，仅移出文件")
+        XCTAssertTrue(summaryMenuEntry(app).exists, "新建就诊本身保留，仅移出文件，统一入口仍在")
     }
 
     func testI8LargeDynamicTypeAndBackgroundReopenKeepAddFlowUsable() {
@@ -528,7 +562,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
         ])
         openMomEndoEncounter(app)
-        app.buttons["encounter_add_files"].tap()
+        openEncounterAddFilesMenu(app)
         let savedEntry = app.buttons["pick_saved_documents"]
         XCTAssertTrue(savedEntry.waitForExistence(timeout: 4))
         if !savedEntry.isHittable { app.swipeUp() }
@@ -590,16 +624,16 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(badge.waitForExistence(timeout: 5))
         badge.tap()
         for label in ["检验报告", "检查/影像报告", "病理报告", "发票/费用清单", "其他"] {
-            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 3), "检查检验常用类型应包含：\(label)")
+            XCTAssertTrue(popoverItem(app, label: label).waitForExistence(timeout: 3), "检查检验常用类型应包含：\(label)")
         }
-        XCTAssertTrue(app.buttons["doc_kind_more_menu"].exists)
-        XCTAssertFalse(app.buttons["门诊病历"].exists, "门诊病历应收进「更多单据类型」而非平铺")
-        XCTAssertFalse(app.buttons["医嘱/处方"].exists, "医嘱/处方应收进「更多单据类型」而非平铺")
+        XCTAssertTrue(popoverItem(app, id: "doc_kind_more_menu").exists)
+        XCTAssertFalse(popoverItem(app, label: "门诊病历").exists, "门诊病历应收进「更多单据类型」而非平铺")
+        XCTAssertFalse(popoverItem(app, label: "医嘱/处方").exists, "医嘱/处方应收进「更多单据类型」而非平铺")
         shot(app, "54-检查检验就诊类型菜单精简")
 
-        app.buttons["doc_kind_more_menu"].tap()
-        XCTAssertTrue(app.buttons["门诊病历"].waitForExistence(timeout: 3), "更多子菜单展开后低频类型仍可选")
-        app.buttons["医嘱/处方"].tap()
+        popoverItem(app, id: "doc_kind_more_menu").tap()
+        XCTAssertTrue(popoverItem(app, label: "门诊病历").waitForExistence(timeout: 3), "更多子菜单展开后低频类型仍可选")
+        popoverItem(app, label: "医嘱/处方").tap()
         XCTAssertTrue(app.buttons["单据类型：医嘱/处方，点按修改"].waitForExistence(timeout: 4), "从更多子菜单选类型后徽标应立即更新")
     }
 
@@ -730,5 +764,131 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.buttons["inbox_attach_\(id4)"].exists)
         XCTAssertTrue(app.buttons["inbox_attach_\(id2)"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.buttons["inbox_attach_\(id3)"].waitForNonExistence(timeout: 3))
+    }
+
+    func testUnifiedMenuRecordResultEditInfoAndDocumentRename() {
+        let app = launch(seedArgument: "-UITestSeedPrefillAttach")
+        XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].waitForExistence(timeout: 6))
+        app.buttons["saved_attach_encounter"].tap()
+        XCTAssertTrue(app.buttons["picker_new_encounter"].waitForExistence(timeout: 4))
+        app.buttons["picker_new_encounter"].tap()
+        XCTAssertTrue(app.navigationBars["新建就诊"].waitForExistence(timeout: 4))
+        app.buttons["新建并添加"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
+
+        // 1. 右上角圆钮已取消，页面只保留「补充检查结果」一个常驻操作入口
+        XCTAssertFalse(app.buttons["就诊管理"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "encounter_manage_menu").firstMatch.exists)
+        XCTAssertFalse(app.buttons["encounter_add_files"].exists, "文件区重复添加按钮已收进统一菜单")
+
+        openSummaryMenuForTest(app)
+        XCTAssertTrue(popoverItem(app, label: "编辑信息").waitForExistence(timeout: 3), "一级菜单应有编辑信息")
+        XCTAssertTrue(popoverItem(app, label: "加文件").exists, "一级菜单应有加文件")
+        XCTAssertTrue(popoverItem(app, label: "新增记录").exists, "一级菜单应有新增记录")
+        XCTAssertTrue(popoverItem(app, label: "删除这次就诊").exists)
+        shot(app, "56-补充检查结果统一入口菜单")
+
+        openAddRecordSubmenuForTest(app)
+        let recordResult = popoverItem(app, label: "记录检查结果")
+        XCTAssertTrue(recordResult.waitForExistence(timeout: 3))
+        XCTAssertTrue(popoverItem(app, label: "记录费用").exists)
+        XCTAssertTrue(popoverItem(app, label: "记录用药").exists)
+        shot(app, "57-新增记录子菜单")
+        recordResult.tap()
+
+        // 2. 记录检查结果打开轻量速记页，而不是完整编辑看病记录表单
+        XCTAssertTrue(app.navigationBars["记录检查结果"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["encounter_group_exam"].exists, "速记检查结果不应打开完整编辑表单")
+        XCTAssertFalse(app.textFields["医院或检查机构"].exists)
+        let resultField = app.textFields["quick_summary_result_field"]
+        XCTAssertTrue(resultField.waitForExistence(timeout: 2))
+        resultField.tap()
+        resultField.typeText("传染四项未见异常")
+        let kbDone = app.buttons["keyboard_dismiss_done"]
+        XCTAssertTrue(kbDone.waitForExistence(timeout: 2))
+        kbDone.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
+        app.buttons["save_quick_summary"].tap()
+        XCTAssertTrue(app.navigationBars["记录检查结果"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["传染四项未见异常"].waitForExistence(timeout: 4))
+        XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 3), "填入结果后常驻统一入口仍在")
+
+        // 3. 编辑信息进完整表单；记录费用/记录用药子菜单分别打开对应弹窗
+        openSummaryMenuForTest(app)
+        popoverItem(app, label: "编辑信息").tap()
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.staticTexts["传染四项未见异常"].waitForExistence(timeout: 3))
+
+        openSummaryMenuForTest(app)
+        openAddRecordSubmenuForTest(app)
+        popoverItem(app, label: "记录费用").tap()
+        XCTAssertTrue(app.navigationBars["录入费用"].waitForExistence(timeout: 3))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.navigationBars["录入费用"].waitForNonExistence(timeout: 3))
+
+        openSummaryMenuForTest(app)
+        openAddRecordSubmenuForTest(app)
+        popoverItem(app, label: "记录用药").tap()
+        XCTAssertTrue(app.navigationBars["记一种用药"].waitForExistence(timeout: 3))
+        app.buttons["取消"].tap()
+        XCTAssertTrue(app.navigationBars["记一种用药"].waitForNonExistence(timeout: 3))
+
+        // 4. 单据行内「重命名」：自定义名称保存后在列表与阅读器同步显示，且类型徽标保留
+        let renameBtn = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'doc_rename_'")).firstMatch
+        XCTAssertTrue(renameBtn.waitForExistence(timeout: 4))
+        renameBtn.tap()
+        XCTAssertTrue(app.navigationBars["重命名单据"].waitForExistence(timeout: 3))
+        let nameField = app.textFields["document_rename_input"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 2))
+        nameField.tap()
+        nameField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 30))
+        nameField.typeText("查血传染四项")
+        app.buttons["save_document_rename"].tap()
+        XCTAssertTrue(app.navigationBars["重命名单据"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["查血传染四项"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'doc_kind_badge_'")).firstMatch.exists)
+        shot(app, "58-单据重命名与检查结果展示")
+
+        let rowBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS '查血传染四项'")).firstMatch
+        if rowBtn.waitForExistence(timeout: 3) { rowBtn.tap() } else { app.staticTexts["查血传染四项"].firstMatch.tap() }
+        XCTAssertTrue(app.buttons["share_original_doc"].waitForExistence(timeout: 4))
+        app.buttons["edit_from_viewer"].tap()
+        let metaMenu = popoverItem(app, label: "修改名称 / 日期 / 医院 / 类型")
+        XCTAssertTrue(metaMenu.waitForExistence(timeout: 3))
+        metaMenu.tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 3))
+        let metaName = app.textFields["doc_meta_title_field"]
+        XCTAssertTrue(metaName.waitForExistence(timeout: 2))
+        XCTAssertEqual(metaName.value as? String, "查血传染四项")
+        app.buttons["save_doc_meta_button"].tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForNonExistence(timeout: 3))
+        app.buttons["close_document_viewer"].tap()
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["查血传染四项"].exists, "保存单据信息后自定义名称仍在")
+        XCTAssertTrue(app.buttons["单据类型：未分类，点按修改"].firstMatch.exists, "只改名保存不得把未分类单据静默改成「其他」类型")
+    }
+
+    func testOutpatientUnifiedMenuRecordsDiagnosisAndSummary() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        openMomEndoEncounter(app)
+        openSummaryMenuForTest(app)
+        openAddRecordSubmenuForTest(app)
+        let item = popoverItem(app, label: "记录诊断与摘要")
+        XCTAssertTrue(item.waitForExistence(timeout: 3))
+        item.tap()
+        XCTAssertTrue(app.navigationBars["记录诊断与摘要"].waitForExistence(timeout: 3))
+        let diagField = app.textFields["quick_summary_diag_field"]
+        XCTAssertTrue(diagField.waitForExistence(timeout: 2))
+        XCTAssertEqual(diagField.value as? String, "2型糖尿病")
+        let sumField = app.textFields["quick_summary_text_field"]
+        sumField.tap()
+        sumField.typeText("复诊开药")
+        let kbDone = app.buttons["keyboard_dismiss_done"]
+        if kbDone.waitForExistence(timeout: 2) { kbDone.tap() }
+        app.buttons["save_quick_summary"].tap()
+        XCTAssertTrue(app.staticTexts["复诊开药"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["2型糖尿病"].exists)
+        XCTAssertTrue(summaryMenuEntry(app).exists)
     }
 }

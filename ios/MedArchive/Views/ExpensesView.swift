@@ -308,6 +308,7 @@ struct NewExpenseSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("录入费用")
             .navigationBarTitleDisplayMode(.inline)
             .toast($state.toastMessage)
@@ -316,6 +317,15 @@ struct NewExpenseSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                ToolbarItem(placement: .keyboard) {
+                    HStack {
+                        Spacer()
+                        Button("收起键盘") {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                        .accessibilityIdentifier("keyboard_dismiss_done")
+                    }
+                }
             }
         }
     }

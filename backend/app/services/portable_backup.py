@@ -31,6 +31,7 @@ from ..models import (
     Condition,
     DocumentCondition,
     DocumentRef,
+    ENCOUNTER_TYPES,
     Encounter,
     EncounterCondition,
     Expense,
@@ -794,11 +795,13 @@ def import_portable(db: Session, adapter: DocumentArchiveAdapter,
                     existing_enc.summary_text = dto["summaryText"]
                 enc_map[eid] = existing_enc
             else:
+                raw_type = dto.get("encounterType") or "outpatient"
+                safe_type = raw_type if isinstance(raw_type, str) and raw_type in ENCOUNTER_TYPES else "other"
                 e = Encounter(
                     id=eid, member_id=mapped_mid,
                     encounter_date=_parse_dt(dto.get("encounterDate")),
                     hospital=dto.get("hospital"), department=dto.get("department"),
-                    encounter_type=dto.get("encounterType") or "outpatient",
+                    encounter_type=safe_type,
                     diagnosis_text=dto.get("diagnosisText"), summary_text=dto.get("summaryText"),
                     source_type=dto.get("sourceType") or "manual",
                 )

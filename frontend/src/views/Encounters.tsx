@@ -5,7 +5,7 @@ import { navigate } from "../router";
 import { Badge, Button, Card, EmptyState, Field, inputCls, ListSkeleton, Modal, PageHeader, toast } from "../ui";
 
 export const ENCOUNTER_TYPE_LABELS: Record<string, string> = {
-  outpatient: "门诊", emergency: "急诊", inpatient: "住院", checkup: "体检", other: "其他",
+  outpatient: "门诊", emergency: "急诊", inpatient: "住院", exam: "检查检验", checkup: "体检", other: "其他",
 };
 
 /** 就诊时间线:按年份分组的卡片流。 */

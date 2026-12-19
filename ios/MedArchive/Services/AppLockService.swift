@@ -139,7 +139,7 @@ final class AppLockService {
                 self.isLocked = false
                 self.errorMessage = nil
             } else {
-                self.errorMessage = "验证服务暂时不可用（\(Self.describe(error))），请点下方按钮重试"
+                self.errorMessage = "验证服务暂时不可用（\(Self.describe(error))），请点上方按钮重试"
             }
             return
         }
@@ -165,7 +165,7 @@ final class AppLockService {
                 case .biometryLockout:
                     self.errorMessage = "面容 ID 已暂时锁定，请输入锁屏密码解锁"
                 default:
-                    self.errorMessage = "验证未完成，请点下方按钮重试"
+                    self.errorMessage = "验证未完成，请点上方按钮重试"
                 }
             }
         }

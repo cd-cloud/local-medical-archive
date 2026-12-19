@@ -33,6 +33,7 @@ struct EncounterEditSheet: View {
     @State private var kind: EncounterKind = .outpatient
     @State private var diagnosis = ""
     @State private var summary = ""
+    @State private var keyboardBar = KeyboardSuggestionBarModel()
     @State private var extras = ManualEncounterExtras()
     @State private var extrasIssues = ManualEncounterExtras.ValidationIssues()
     @State private var mergingSource: Encounter?
@@ -91,10 +92,9 @@ struct EncounterEditSheet: View {
     var body: some View {
         @Bindable var state = state
         NavigationStack {
-            ScrollViewReader { proxy in
             Form {
                 kindSelectionSection
-                basicInfoSection(proxy: proxy)
+                basicInfoSection
 
                 if showsQuickExtras {
                     quickExtrasSection
@@ -177,11 +177,8 @@ struct EncounterEditSheet: View {
                         .disabled(saved)
                         .accessibilityIdentifier("save_encounter_nav")
                 }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("收起键盘", action: hideKeyboard)
-                        .font(.subheadline.weight(.semibold))
-                        .accessibilityIdentifier("keyboard_dismiss_done")
+                ToolbarItem(placement: .keyboard) {
+                    keyboardToolbarContent
                 }
             }
             .toast($state.toastMessage)
@@ -265,7 +262,6 @@ struct EncounterEditSheet: View {
                 if let owner = pendingNewOwner {
                     Text("这次看病及其包含的单据、指标、费用和用药将一并转到「\(owner.displayName)」的档案中。")
                 }
-            }
             }
         }
     }
@@ -391,7 +387,7 @@ struct EncounterEditSheet: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func basicInfoSection(proxy: ScrollViewProxy) -> some View {
+    private var basicInfoSection: some View {
         Section {
             if existing != nil || defaultHasDate != nil {
                 Toggle("已知就诊日期", isOn: $hasDate)
@@ -399,12 +395,12 @@ struct EncounterEditSheet: View {
             if hasDate {
                 DatePicker("就诊日期", selection: $date, displayedComponents: .date)
             }
-            SmartSuggestField(placeholder: hospitalPlaceholder, text: $hospital, kind: .hospital, history: hospitalHist, scrollProxy: proxy)
+            SmartSuggestField(placeholder: hospitalPlaceholder, text: $hospital, kind: .hospital, history: hospitalHist, barModel: keyboardBar)
             if isExamGroup {
-                SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist, scrollProxy: proxy)
+                SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar)
             } else {
-                SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist, scrollProxy: proxy)
-                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, scrollProxy: proxy)
+                SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist, barModel: keyboardBar)
+                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
             }
         } header: {
@@ -418,6 +414,47 @@ struct EncounterEditSheet: View {
                 Text("诊断填病名，摘要记症状或医嘱；均可留空")
             }
         }
+    }
+
+    private var keyboardToolbarContent: some View {
+        HStack(spacing: 10) {
+            if !keyboardBar.items.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(keyboardBar.items) { item in
+                            keyboardSuggestionChip(item)
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            Button("收起键盘", action: hideKeyboard)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityIdentifier("keyboard_dismiss_done")
+        }
+    }
+
+    private func keyboardSuggestionChip(_ item: SmartSuggestion) -> some View {
+        Button {
+            keyboardBar.onSelect?(item)
+        } label: {
+            HStack(spacing: 4) {
+                if item.isFromHistory {
+                    Image(systemName: "clock")
+                        .font(.caption2)
+                }
+                Text(item.title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(AppTheme.surface, in: Capsule())
+            .overlay(Capsule().stroke(AppTheme.line.opacity(0.4)))
+            .foregroundStyle(AppTheme.primary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("suggest_\(keyboardBar.kindRaw)_\(item.title)")
     }
 
     @ViewBuilder

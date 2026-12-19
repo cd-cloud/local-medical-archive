@@ -154,14 +154,15 @@ struct AppLockScreen: View {
                 } label: {
                     Label("使用面容 / 密码解锁", systemImage: "faceid")
                         .font(.headline)
+                        .foregroundStyle(AppTheme.onPrimary)
                         .padding(.horizontal, 24)
                         .padding(.vertical, 12)
+                        .background(AppTheme.primary, in: Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(AppTheme.primary)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("unlock_app_button")
                 if let msg = lockService.errorMessage {
-                    Text(msg).font(.caption).foregroundStyle(.red)
+                    Text(msg).font(.caption).foregroundStyle(AppTheme.abnormal)
                 }
             }
             .padding()

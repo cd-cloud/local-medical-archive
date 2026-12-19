@@ -857,3 +857,81 @@ def test_same_package_distinct_observation_ids_with_different_hospitals_and_rang
         assert db.query(pb.Observation).count() == 2
     finally:
         db.close()
+
+
+def test_exam_encounter_type_crud_and_ios_backup_restore_edit(ctx):
+    # 桌面端直接创建与编辑 exam 类型
+    m = ctx.post("/api/members", json={"display_name": "桌面成员"}).json()
+    created = ctx.post("/api/encounters", json={
+        "member_id": m["id"], "encounter_date": "2026-12-12", "hospital": "市一医院",
+        "encounter_type": "exam"})
+    assert created.status_code == 201, created.text
+    assert created.json()["encounter_type"] == "exam"
+    assert ctx.post("/api/encounters", json={
+        "member_id": m["id"], "encounter_type": "not_a_type"}).status_code == 400
+
+    # iOS 含 exam 就诊的纯文本备份恢复后，可正常编辑保存（不被类型白名单 400 拒绝）且导出仍保留 exam
+    payload = _plain_payload()
+    payload["members"] = [{
+        "id": "33333333-3333-3333-3333-333333333333", "displayName": "iPhone妈妈",
+        "birthYear": None, "notes": None, "createdAt": "2026-12-10T08:00:00Z",
+    }]
+    payload["encounters"] = [{
+        "id": "44444444-4444-4444-4444-444444444444", "memberId": "33333333-3333-3333-3333-333333333333",
+        "encounterDate": "2026-12-12", "hospital": "北京大学人民医院", "department": None,
+        "encounterType": "exam", "diagnosisText": "血常规提示轻度贫血", "summaryText": None,
+        "sourceType": "manual", "createdAt": "2026-12-12T09:00:00Z",
+    }]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("data.json", json.dumps(payload))
+    r = ctx.post("/api/system/backup/import-portable",
+                 files={"file": ("ios-exam.lma-backup", buf.getvalue(), "application/zip")},
+                 data={"password": ""})
+    assert r.status_code == 200, r.text
+
+    encs = [e for e in ctx.get("/api/encounters").json() if e["hospital"] == "北京大学人民医院"]
+    assert len(encs) == 1 and encs[0]["encounter_type"] == "exam"
+    eid = encs[0]["id"]
+    patched = ctx.patch(f"/api/encounters/{eid}", json={
+        "member_id": encs[0]["member_id"], "encounter_date": "2026-12-12",
+        "hospital": "北京大学人民医院", "department": None, "encounter_type": "exam",
+        "diagnosis_text": "复查后血红蛋白回升", "summary_text": None,
+    })
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["encounter_type"] == "exam"
+    assert patched.json()["diagnosis_text"] == "复查后血红蛋白回升"
+
+    # 未来版本的未知 encounterType 导入时回退为 other，避免落库成后续无法通过白名单编辑的值
+    payload["encounters"] = [{
+        "id": "55555555-5555-5555-5555-555555555555", "memberId": "33333333-3333-3333-3333-333333333333",
+        "encounterDate": "2026-12-13", "hospital": "未来类型机构", "department": None,
+        "encounterType": "future_unknown_type", "diagnosisText": None, "summaryText": None,
+        "sourceType": "manual", "createdAt": "2026-12-13T09:00:00Z",
+    }]
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("data.json", json.dumps(payload))
+    r2 = ctx.post("/api/system/backup/import-portable",
+                  files={"file": ("ios-future.lma-backup", buf2.getvalue(), "application/zip")},
+                  data={"password": ""})
+    assert r2.status_code == 200, r2.text
+    future_enc = [e for e in ctx.get("/api/encounters").json() if e["hospital"] == "未来类型机构"]
+    assert len(future_enc) == 1 and future_enc[0]["encounter_type"] == "other"
+
+    # 畸形非字符串 encounterType（如数组）不应触发不可哈希 500，回退为 other
+    payload["encounters"] = [{
+        "id": "66666666-6666-6666-6666-666666666666", "memberId": "33333333-3333-3333-3333-333333333333",
+        "encounterDate": "2026-12-14", "hospital": "畸形类型机构", "department": None,
+        "encounterType": ["exam"], "diagnosisText": None, "summaryText": None,
+        "sourceType": "manual", "createdAt": "2026-12-14T09:00:00Z",
+    }]
+    buf3 = io.BytesIO()
+    with zipfile.ZipFile(buf3, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("data.json", json.dumps(payload))
+    r3 = ctx.post("/api/system/backup/import-portable",
+                  files={"file": ("ios-badtype.lma-backup", buf3.getvalue(), "application/zip")},
+                  data={"password": ""})
+    assert r3.status_code == 200, r3.text
+    bad_enc = [e for e in ctx.get("/api/encounters").json() if e["hospital"] == "畸形类型机构"]
+    assert len(bad_enc) == 1 and bad_enc[0]["encounter_type"] == "other"

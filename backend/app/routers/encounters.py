@@ -7,12 +7,10 @@ from sqlalchemy.orm import Session
 
 from ..auth import audit, require_auth
 from ..db import get_db
-from ..models import ActionItem, DocumentRef, Encounter, Expense, Medication, Observation
+from ..models import ActionItem, DocumentRef, ENCOUNTER_TYPES, Encounter, Expense, Medication, Observation
 from .documents import to_dict as doc_to_dict
 
 router = APIRouter(prefix="/api", tags=["encounters"])
-
-ENCOUNTER_TYPES = {"outpatient", "emergency", "inpatient", "checkup", "other"}
 
 
 class EncounterBody(BaseModel):

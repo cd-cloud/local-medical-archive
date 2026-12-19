@@ -59,12 +59,22 @@ struct MedicationEditSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(existing == nil ? "记一种用药" : "编辑用药")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save)
                         .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                ToolbarItem(placement: .keyboard) {
+                    HStack {
+                        Spacer()
+                        Button("收起键盘") {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                        .accessibilityIdentifier("keyboard_dismiss_done")
+                    }
                 }
             }
             .toast($state.toastMessage)

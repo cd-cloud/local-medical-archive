@@ -389,6 +389,26 @@ extension ArchiveRepository {
         }
     }
 
+    /// 用户自定义单据显示名称：只改 `title`（随跨端备份互通），不动 `originalFileName` / `storedFileName` 与物理原件。
+    /// 传入空白字符串表示恢复按「日期 · 类型 · 医院」自动命名。
+    func renameDocument(_ doc: MedicalDocument, customTitle: String) throws {
+        let cleaned = customTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count <= 60 else {
+            throw RepositoryError.invalidInput("单据名称请控制在 60 字以内")
+        }
+        try Persistence.transaction(context) {
+            if cleaned.isEmpty {
+                doc.title = doc.kind?.label ?? doc.hospital ?? "医院单据"
+                Self.refreshAutoTitleIfGeneric(doc)
+                if doc.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    doc.title = doc.kind?.label ?? "医院单据"
+                }
+            } else {
+                doc.title = cleaned
+            }
+        }
+    }
+
     /// 候选确认时指标/费用/用药的日期与医院继承自单据；归档或改期时只同步仍与单据原值一致的记录
     func syncDocumentRecordsMetadata(
         docID: UUID,

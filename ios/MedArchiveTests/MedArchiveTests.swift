@@ -1072,7 +1072,7 @@ struct SmartSuggestionAndAppLockTests {
     }
 
     @MainActor
-    @Test func appLockTransientCapabilityErrorKeepsLockAndEnabledSetting() throws {
+    @Test func appLockTransientCapabilityErrorKeepsLockAndEnabledSetting() async throws {
         let suite = "test.applock.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -1090,10 +1090,20 @@ struct SmartSuggestionAndAppLockTests {
             #expect(lock.isLocked)
             #expect(lock.isEnabled)
             #expect(defaults.bool(forKey: "medarchive.applock.enabled"))
-            #expect(lock.errorMessage != nil)
+            #expect(lock.errorMessage?.contains("请点上方按钮重试") == true, "解锁按钮在提示文字上方，提示方向必须一致：\(lock.errorMessage ?? "nil")")
         }
 
+        // 回调 default 分支的提示方向同样指向「上方按钮」
+        fake.canEvaluate = true
+        fake.canEvaluateError = nil
+        lock.unlock()
+        fake.deliver(success: false, error: LAError(.biometryNotAvailable))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(lock.isLocked)
+        #expect(lock.errorMessage == "验证未完成，请点上方按钮重试")
+
         // 仅确实未设置锁屏密码才关闭开关并放行
+        fake.canEvaluate = false
         fake.canEvaluateError = .passcodeNotSet
         lock.unlock()
         #expect(!lock.isLocked)
