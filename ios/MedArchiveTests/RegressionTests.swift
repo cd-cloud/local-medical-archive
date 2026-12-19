@@ -3334,6 +3334,32 @@ struct RegressionTests {
         #expect(groups[0].docs.map(\.id) == [dTodayLate.id, dTodayEarly.id], "同一天内按添加时间倒序")
         #expect(groups.map { InboxDisplayLogic.dayGroupTitle(forDayStart: $0.dayStart, now: now, calendar: cal) } == ["今天添加", "昨天添加", "2025年12月15日添加"])
     }
+
+    @Test func documentKindMenuOptionsPrioritizesContextAndNeverLosesKinds() {
+        let all = Set(DocumentKind.allCases)
+        let contexts: [EncounterKind?] = [nil, .outpatient, .emergency, .inpatient, .exam, .checkup, .other]
+        for ctx in contexts {
+            let primary = DocumentKindMenuOptions.primaryKinds(encounterKind: ctx)
+            let more = DocumentKindMenuOptions.moreKinds(encounterKind: ctx)
+            #expect(Set(primary).isDisjoint(with: Set(more)))
+            #expect(Set(primary).union(more) == all, "精简菜单不得丢任何单据类型：\(String(describing: ctx))")
+            #expect(primary.last == .other && primary.contains(.invoice), "「其他」与「发票/费用清单」常驻顶层常用项")
+            #expect(primary.count <= 6, "所有场景顶层常用项最多 6 项，实际：\(primary.count)")
+        }
+
+        // 检查检验与体检比医院就医更精简
+        #expect(DocumentKindMenuOptions.primaryKinds(encounterKind: .exam) == [.labReport, .imagingReport, .pathologyReport, .invoice, .other])
+        #expect(DocumentKindMenuOptions.moreKinds(encounterKind: .exam).count == 6)
+        #expect(DocumentKindMenuOptions.primaryKinds(encounterKind: .checkup) == [.labReport, .imagingReport, .invoice, .other])
+        #expect(DocumentKindMenuOptions.moreKinds(encounterKind: .checkup).count == 7)
+        #expect(!DocumentKindMenuOptions.primaryKinds(encounterKind: .exam).contains(.outpatientRecord))
+
+        // 当前已选类型若原本在「更多」中，自动提升到顶层且带勾可见，同时「其他」仍排最后
+        let promoted = DocumentKindMenuOptions.primaryKinds(encounterKind: .checkup, current: .pathologyReport)
+        #expect(promoted.contains(.pathologyReport) && promoted.last == .other)
+        #expect(!DocumentKindMenuOptions.moreKinds(encounterKind: .checkup, current: .pathologyReport).contains(.pathologyReport))
+        #expect(Set(promoted).count + DocumentKindMenuOptions.moreKinds(encounterKind: .checkup, current: .pathologyReport).count == 11)
+    }
 }
 
 private final class RegressionBundleToken {}

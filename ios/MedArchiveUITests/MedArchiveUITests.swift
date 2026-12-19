@@ -761,14 +761,17 @@ final class MedArchiveUITests: XCTestCase {
         if !feeField2.exists { app.swipeUp() }
         XCTAssertTrue(feeField2.waitForExistence(timeout: 3))
         typeTextReliably("86.5", into: feeField2)
-        app.navigationBars["添加就诊"].tap()
+        let kbDone = app.buttons["keyboard_dismiss_done"]
+        XCTAssertTrue(kbDone.waitForExistence(timeout: 3), "数字键盘上方应提供「收起键盘」工具栏按钮")
+        kbDone.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "点「收起键盘」后数字键盘必须收起")
         let addMed = app.buttons["encounter_quick_add_med"]
         if !addMed.isHittable { app.swipeUp() }
         addMed.tap()
         let medName = app.textFields["encounter_quick_med_name_0"]
         XCTAssertTrue(medName.waitForExistence(timeout: 2))
         typeTextReliably("阿莫西林", into: medName)
-        app.navigationBars["添加就诊"].tap()
+        if app.keyboards.firstMatch.exists, kbDone.waitForExistence(timeout: 2) { kbDone.tap() }
         app.buttons["save_encounter_nav"].tap()
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
 

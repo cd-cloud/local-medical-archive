@@ -1,6 +1,40 @@
 import SwiftData
 import SwiftUI
 
+/// 单据类型菜单内容：按当前就诊类型精简顶层常用项，低频类型收进「更多单据类型」子菜单，当前选中项始终可见。
+struct DocumentKindMenuContent: View {
+    let encounterKind: EncounterKind?
+    let current: DocumentKind?
+    let showCheckmark: Bool
+    let onSelect: (DocumentKind) -> Void
+
+    var body: some View {
+        ForEach(DocumentKindMenuOptions.primaryKinds(encounterKind: encounterKind, current: current)) { kind in
+            optionButton(kind)
+        }
+        let more = DocumentKindMenuOptions.moreKinds(encounterKind: encounterKind, current: current)
+        if !more.isEmpty {
+            Menu {
+                ForEach(more) { kind in
+                    optionButton(kind)
+                }
+            } label: {
+                Label("更多单据类型", systemImage: "ellipsis.circle")
+            }
+            .accessibilityIdentifier("doc_kind_more_menu")
+        }
+    }
+
+    private func optionButton(_ kind: DocumentKind) -> some View {
+        Button {
+            onSelect(kind)
+        } label: {
+            Label(kind.label, systemImage: (showCheckmark && current == kind) ? "checkmark" : kind.iconName)
+        }
+        .accessibilityIdentifier("doc_kind_option_\(kind.rawValue)")
+    }
+}
+
 /// 单据类型小标签：点按直接弹出类型菜单修改，无需层层进入编辑页
 struct DocumentKindPickerBadge: View {
     let doc: MedicalDocument
@@ -14,17 +48,12 @@ struct DocumentKindPickerBadge: View {
 
     var body: some View {
         Menu {
-            ForEach(DocumentKind.allCases) { kind in
-                Button {
-                    apply(kind)
-                } label: {
-                    if doc.kind == kind {
-                        Label(kind.label, systemImage: "checkmark")
-                    } else {
-                        Label(kind.label, systemImage: kind.iconName)
-                    }
-                }
-            }
+            DocumentKindMenuContent(
+                encounterKind: doc.encounter?.kind,
+                current: doc.kind,
+                showCheckmark: true,
+                onSelect: apply
+            )
         } label: {
             HStack(spacing: 3) {
                 Text(doc.kind?.label ?? "未分类")
@@ -65,6 +94,7 @@ struct DocumentKindBatchSheet: View {
     let title: String
     let docs: [MedicalDocument]
     var tintFor: (DocumentKind?) -> Color
+    var encounterKind: EncounterKind? = nil
     let onClose: () -> Void
 
     @Environment(\.modelContext) private var context
@@ -76,13 +106,12 @@ struct DocumentKindBatchSheet: View {
                 if docs.count > 1 {
                     Section {
                         Menu {
-                            ForEach(DocumentKind.allCases) { kind in
-                                Button {
-                                    applyToAll(kind)
-                                } label: {
-                                    Label(kind.label, systemImage: kind.iconName)
-                                }
-                            }
+                            DocumentKindMenuContent(
+                                encounterKind: encounterKind,
+                                current: nil,
+                                showCheckmark: false,
+                                onSelect: applyToAll
+                            )
                         } label: {
                             HStack {
                                 Text("全部设为…")

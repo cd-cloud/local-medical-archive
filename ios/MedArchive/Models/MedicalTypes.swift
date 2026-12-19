@@ -96,6 +96,37 @@ enum DocumentKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 单据类型菜单的场景化精简规则：顶层只放当前就诊类型最常用的 4–6 项（含「发票/费用清单」「其他」），
+/// 其余收进「更多单据类型」子菜单；当前已选类型若不在常用列表则自动提升到顶层，保证选中态始终可见。
+/// 仅收敛菜单展示，不修改 DocumentKind 原始枚举值与跨端备份格式。
+enum DocumentKindMenuOptions {
+    static func primaryKinds(encounterKind: EncounterKind?, current: DocumentKind? = nil) -> [DocumentKind] {
+        var base: [DocumentKind]
+        switch encounterKind {
+        case .exam:
+            base = [.labReport, .imagingReport, .pathologyReport, .invoice]
+        case .checkup:
+            base = [.labReport, .imagingReport, .invoice]
+        case .emergency:
+            base = [.emergencyRecord, .prescription, .labReport, .imagingReport, .invoice]
+        case .inpatient:
+            base = [.dischargeSummary, .prescription, .labReport, .imagingReport, .invoice]
+        case .outpatient, .other, nil:
+            base = [.outpatientRecord, .prescription, .labReport, .imagingReport, .invoice]
+        }
+        if let current, current != .other, !base.contains(current) {
+            base.append(current)
+        }
+        base.append(.other)
+        return base
+    }
+
+    static func moreKinds(encounterKind: EncounterKind?, current: DocumentKind? = nil) -> [DocumentKind] {
+        let primary = Set(primaryKinds(encounterKind: encounterKind, current: current))
+        return DocumentKind.allCases.filter { !primary.contains($0) }
+    }
+}
+
 enum ReimbursementStatus: String, Codable, CaseIterable, Identifiable {
     case notSubmitted = "not_submitted"
     case processing

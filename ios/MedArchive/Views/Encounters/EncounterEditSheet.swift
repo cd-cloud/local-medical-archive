@@ -164,6 +164,7 @@ struct EncounterEditSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle(existing == nil ? (submitTitle == "新建并添加" ? "新建就诊" : "添加就诊") : "编辑看病记录")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -174,6 +175,12 @@ struct EncounterEditSheet: View {
                         .fontWeight(.semibold)
                         .disabled(saved)
                         .accessibilityIdentifier("save_encounter_nav")
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("收起键盘", action: hideKeyboard)
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityIdentifier("keyboard_dismiss_done")
                 }
             }
             .toast($state.toastMessage)
@@ -391,14 +398,20 @@ struct EncounterEditSheet: View {
                 DatePicker("就诊日期", selection: $date, displayedComponents: .date)
             }
             SmartSuggestField(placeholder: hospitalPlaceholder, text: $hospital, kind: .hospital, history: hospitalHist)
-            SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
-            SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
-            TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
+            if isExamGroup {
+                SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist)
+            } else {
+                SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist)
+                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist)
+                TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
+            }
         } header: {
             Text("基础信息")
         } footer: {
             if submitTitle == "新建并添加" && (defaultDate != nil || defaultHospital != nil) {
                 Text("已按有把握的识别结果预填，可直接修改；其余可留空")
+            } else if isExamGroup {
+                Text("填写检查结果或结论，均可留空")
             } else {
                 Text("诊断填病名，摘要记症状或医嘱；均可留空")
             }
@@ -442,6 +455,8 @@ struct EncounterEditSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         TextField("药品名称（如 阿莫西林胶囊）", text: $med.name)
+                            .submitLabel(.done)
+                            .onSubmit { hideKeyboard() }
                             .accessibilityIdentifier("encounter_quick_med_name_\(idx)")
                         Button {
                             extras.medications.removeAll { $0.id == med.id }
@@ -455,6 +470,8 @@ struct EncounterEditSheet: View {
                     }
                     TextField("用法用量（可选，如 每日2次 每次1粒）", text: $med.usage)
                         .font(.caption)
+                        .submitLabel(.done)
+                        .onSubmit { hideKeyboard() }
                     if let error = extrasIssues.medicationErrors[idx] {
                         fieldError(error, identifier: "encounter_quick_med_error_\(idx)")
                     }
@@ -502,6 +519,10 @@ struct EncounterEditSheet: View {
         return true
     }
 
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     @discardableResult
     private func saveFormFields(into enc: Encounter, insertIfNew: Bool = false) -> Bool {
         guard validateExtras() else { return false }
@@ -514,7 +535,7 @@ struct EncounterEditSheet: View {
             if insertIfNew { context.insert(enc) }
             enc.encounterDate = hasDate ? date : nil
             enc.hospital = hospital.isEmpty ? nil : hospital
-            enc.department = department.isEmpty ? nil : department
+            enc.department = isExamGroup ? nil : (department.isEmpty ? nil : department)
             enc.kind = kind
             enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
             enc.summaryText = summary.isEmpty ? nil : summary

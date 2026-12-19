@@ -568,11 +568,39 @@ final class TestPlanFunctionalUITests: XCTestCase {
         let hospField = app.textFields["医院或检查机构"]
         XCTAssertTrue(hospField.waitForExistence(timeout: 3))
         XCTAssertEqual(hospField.value as? String, "市第一医院")
+        XCTAssertFalse(app.textFields["科室"].exists, "检查检验不适用科室，不应显示科室输入框")
+        XCTAssertFalse(app.textFields["就诊摘要"].exists)
+        XCTAssertTrue(app.textFields["检查结果"].exists, "检查检验的「诊断」应改为「检查结果」")
         shot(app, "49-OCR高把握预填新建就诊")
+
+        // 键盘上方常驻「收起键盘」按钮：点一下即可收起中文/文本键盘
+        hospField.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
+        let kbDone = app.buttons["keyboard_dismiss_done"]
+        XCTAssertTrue(kbDone.waitForExistence(timeout: 3), "键盘上方应显示「收起键盘」按钮")
+        kbDone.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "点「收起键盘」后键盘应立即收起")
 
         app.buttons["新建并添加"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.navigationBars["检查检验"].waitForExistence(timeout: 5))
+
+        // 检查检验就诊下的单据类型菜单只显示 5 个常用类型 + 更多子菜单，不再平铺 11 项
+        let badge = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'doc_kind_badge_'")).firstMatch
+        XCTAssertTrue(badge.waitForExistence(timeout: 5))
+        badge.tap()
+        for label in ["检验报告", "检查/影像报告", "病理报告", "发票/费用清单", "其他"] {
+            XCTAssertTrue(app.buttons[label].waitForExistence(timeout: 3), "检查检验常用类型应包含：\(label)")
+        }
+        XCTAssertTrue(app.buttons["doc_kind_more_menu"].exists)
+        XCTAssertFalse(app.buttons["门诊病历"].exists, "门诊病历应收进「更多单据类型」而非平铺")
+        XCTAssertFalse(app.buttons["医嘱/处方"].exists, "医嘱/处方应收进「更多单据类型」而非平铺")
+        shot(app, "54-检查检验就诊类型菜单精简")
+
+        app.buttons["doc_kind_more_menu"].tap()
+        XCTAssertTrue(app.buttons["门诊病历"].waitForExistence(timeout: 3), "更多子菜单展开后低频类型仍可选")
+        app.buttons["医嘱/处方"].tap()
+        XCTAssertTrue(app.buttons["单据类型：医嘱/处方，点按修改"].waitForExistence(timeout: 4), "从更多子菜单选类型后徽标应立即更新")
     }
 
     func testNewEncounterLowConfidenceLeavesBlankAndAllowsExamCenterChoice() {
@@ -593,19 +621,33 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(hospValue.isEmpty || hospValue == "医院", "垃圾医院候选不得预填，实际值：\(hospValue)")
         XCTAssertTrue(app.buttons["encounter_group_hospital"].isSelected)
         XCTAssertTrue(app.buttons["encounter_kind_option_outpatient"].isSelected)
+        XCTAssertTrue(app.textFields["科室"].exists, "医院就医仍保留科室字段")
+        XCTAssertTrue(app.textFields["诊断"].exists)
 
         app.buttons["encounter_group_exam"].tap()
         XCTAssertTrue(app.buttons["encounter_kind_option_exam"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.buttons["encounter_kind_option_exam"].isSelected, "切到检查检验组默认选中医院检查检验")
+        XCTAssertFalse(app.textFields["科室"].exists)
         app.buttons["encounter_kind_option_checkup"].tap()
         XCTAssertTrue(app.buttons["encounter_kind_option_checkup"].isSelected)
         XCTAssertFalse(app.buttons["encounter_kind_option_exam"].isSelected)
         XCTAssertTrue(app.textFields["体检中心"].waitForExistence(timeout: 2))
+        XCTAssertFalse(app.textFields["就诊摘要"].exists, "体检不显示就诊摘要")
+        let resultField = app.textFields["检查结果"]
+        XCTAssertTrue(resultField.waitForExistence(timeout: 2), "体检的「诊断」改为「检查结果」")
         shot(app, "50-检查检验二级选项卡与低把握不预填")
 
+        resultField.tap()
+        resultField.typeText("未见明显异常")
+        if app.keyboards.firstMatch.exists {
+            let kbDone = app.buttons["keyboard_dismiss_done"]
+            if kbDone.waitForExistence(timeout: 2) { kbDone.tap() }
+            _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 2)
+        }
         app.buttons["新建并添加"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.navigationBars["体检"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["未见明显异常"].waitForExistence(timeout: 4), "填入的检查结果应保存并展示在体检详情页")
     }
 
     func testInboxBatchSelectReviewAllAndAddedTimeLayout() {

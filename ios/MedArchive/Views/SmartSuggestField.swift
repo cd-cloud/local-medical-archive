@@ -25,6 +25,11 @@ struct SmartSuggestField: View {
                 .focused($isFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .submitLabel(.done)
+                .onSubmit {
+                    isFocused = false
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
                 .onChange(of: text) { _, _ in dismissed = false }
                 .onChange(of: isFocused) { _, focused in
                     if !focused { dismissed = false }

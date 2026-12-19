@@ -246,6 +246,7 @@ struct EncounterDetailView: View {
                     title: filter.kind?.label ?? "未分类单据",
                     docs: matched,
                     tintFor: { documentTint(for: $0) },
+                    encounterKind: encounter.kind,
                     onClose: { kindBatchFilter = nil }
                 )
             }
@@ -290,7 +291,7 @@ struct EncounterDetailView: View {
                 Button { showEdit = true } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus.circle")
-                        Text("补充诊断或摘要")
+                        Text(encounter.kind == .exam || encounter.kind == .checkup ? "补充检查结果" : "补充诊断或摘要")
                     }
                     .font(.subheadline.weight(.medium))
                 }
