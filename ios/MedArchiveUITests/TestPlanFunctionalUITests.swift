@@ -187,8 +187,8 @@ final class TestPlanFunctionalUITests: XCTestCase {
         return app
     }
 
-    private func summaryMenuEntry(_ app: XCUIApplication) -> XCUIElement {
-        app.buttons["encounter_add_summary"]
+    private func encounterDetailAnchor(_ app: XCUIApplication) -> XCUIElement {
+        app.buttons["encounter_add_files_button"]
     }
 
     private func openMomEndoEncounter(_ app: XCUIApplication) {
@@ -200,19 +200,17 @@ final class TestPlanFunctionalUITests: XCTestCase {
             app.swipeUp()
         }
         card.tap()
-        XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 6), "详情页应有常驻统一操作菜单入口")
+        XCTAssertTrue(encounterDetailAnchor(app).waitForExistence(timeout: 6), "详情页应有常驻「加文件」直出按钮")
     }
 
     private func openEncounterAddFilesMenu(_ app: XCUIApplication) {
-        let entry = summaryMenuEntry(app)
-        XCTAssertTrue(entry.waitForExistence(timeout: 6))
-        for _ in 0..<3 where !(entry.exists && entry.isHittable) {
+        let addFilesBtn = encounterDetailAnchor(app)
+        XCTAssertTrue(addFilesBtn.waitForExistence(timeout: 6), "详情页应有直出「加文件」按钮")
+        for _ in 0..<3 where !(addFilesBtn.exists && addFilesBtn.isHittable) {
             app.swipeDown()
         }
-        openSummaryMenuForTest(app)
-        let addFiles = popoverItem(app, label: "加文件")
-        XCTAssertTrue(addFiles.waitForExistence(timeout: 4), "统一菜单内应有「加文件」")
-        addFiles.tap()
+        XCTAssertTrue(addFilesBtn.isHittable, "「加文件」按钮滑入屏幕后应可直接点击")
+        addFilesBtn.tap()
         XCTAssertTrue(app.staticTexts["encounter_add_target_label"].waitForExistence(timeout: 4))
     }
 
@@ -309,7 +307,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         // 撤销后眼科与内分泌科都恢复原状，不新增就诊记录
         app.buttons["undo_attachment"].tap()
-        XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 4), "撤销后文件移出，内分泌科回到 0 份文件，统一入口仍在")
+        XCTAssertTrue(encounterDetailAnchor(app).waitForExistence(timeout: 4), "撤销后文件移出，内分泌科回到 0 份文件，直出按钮仍在")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let eyeCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '市第一医院 · 眼科' AND label CONTAINS '1 份单据'")).firstMatch
         XCTAssertTrue(eyeCard.waitForExistence(timeout: 4), "眼科原有 1 份单据不受影响，就诊总数不变")
@@ -429,7 +427,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.buttons["undo_attachment"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.staticTexts["本次就诊的文件（3）"].exists)
-        XCTAssertTrue(summaryMenuEntry(app).exists, "移出后常驻统一入口仍在")
+        XCTAssertTrue(encounterDetailAnchor(app).exists, "移出后常驻直出按钮仍在")
         XCTAssertTrue(app.staticTexts["encounter_empty_docs_hint"].exists)
 
         // 重新添加：原件 ID 与数量完全不变
@@ -480,7 +478,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
             }
             XCTAssertTrue(pickerMarker.waitForNonExistence(timeout: 5), "系统文件选择器取消后必须真正关闭")
         }
-        XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 5), "取消选择后应回到原就诊详情")
+        XCTAssertTrue(encounterDetailAnchor(app).waitForExistence(timeout: 5), "取消选择后应回到原就诊详情")
         XCTAssertFalse(app.navigationBars["核对单据"].exists)
 
         // 回到首页点底部「+」：必须是普通全局录入面板，绝不继承上次就诊目标
@@ -561,7 +559,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         // 撤销本次新建就诊关联：文件回待整理，新建就诊保留并提示
         app.buttons["undo_attachment"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件"].waitForExistence(timeout: 4))
-        XCTAssertTrue(summaryMenuEntry(app).exists, "新建就诊本身保留，仅移出文件，统一入口仍在")
+        XCTAssertTrue(encounterDetailAnchor(app).exists, "新建就诊本身保留，仅移出文件，直出按钮仍在")
     }
 
     func testI8LargeDynamicTypeAndBackgroundReopenKeepAddFlowUsable() {
@@ -690,6 +688,9 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.navigationBars["体检"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["未见明显异常"].waitForExistence(timeout: 4), "填入的检查结果应保存并展示在体检详情页")
+        XCTAssertTrue(app.buttons["encounter_add_result_button"].exists)
+        XCTAssertEqual(app.buttons["encounter_add_result_button"].label, "补充结果")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "encounter_checkup_compare_link").firstMatch.exists, "体检详情应保留「与既往体检对比」入口")
     }
 
     func testInboxBatchSelectReviewAllAndAddedTimeLayout() {
@@ -774,7 +775,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.buttons["inbox_attach_\(id3)"].waitForNonExistence(timeout: 3))
     }
 
-    func testUnifiedMenuRecordResultEditInfoAndDocumentRename() {
+    func testDirectButtonsRecordResultEditInfoAndDocumentRename() {
         let app = launch(seedArgument: "-UITestSeedPrefillAttach")
         XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].waitForExistence(timeout: 6))
         app.buttons["saved_attach_encounter"].tap()
@@ -784,27 +785,33 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.buttons["新建并添加"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
 
-        // 1. 右上角圆钮已取消，页面只保留「补充检查结果」一个常驻操作入口
+        // 1. 无下拉菜单与右上角圆钮：常用操作全部是摘要卡片内一眼可见、直接可点的按钮
         XCTAssertFalse(app.buttons["就诊管理"].exists)
-        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "encounter_manage_menu").firstMatch.exists)
-        XCTAssertFalse(app.buttons["encounter_add_files"].exists, "文件区重复添加按钮已收进统一菜单")
+        XCTAssertFalse(app.buttons["encounter_add_summary"].exists, "补充结果区已改为直出按钮，不再是点击弹出的菜单")
+        XCTAssertFalse(app.buttons["encounter_add_files"].exists)
+        let rowIDs = ["encounter_add_result_button", "encounter_add_files_button", "encounter_add_expense_button", "encounter_add_medication_button"]
+        for id in rowIDs {
+            let btn = app.buttons[id]
+            XCTAssertTrue(btn.waitForExistence(timeout: 4), "直出按钮应直接可见：\(id)")
+            XCTAssertTrue(btn.isHittable, "直出按钮无需展开菜单即可点击：\(id)")
+        }
+        let resultBtn = app.buttons["encounter_add_result_button"]
+        XCTAssertEqual(resultBtn.label, "补充结果")
+        XCTAssertEqual(app.buttons["encounter_add_files_button"].label, "加文件")
+        let minYs = rowIDs.map { app.buttons[$0].frame.minY }
+        let minXs = rowIDs.map { app.buttons[$0].frame.minX }
+        for y in minYs {
+            XCTAssertEqual(y, minYs[0], accuracy: 1.0, "四个直出按钮必须在同一行，不要分两行")
+        }
+        for idx in 1..<minXs.count {
+            XCTAssertGreaterThan(minXs[idx], minXs[idx - 1], "四个按钮应从左到右依次排开")
+        }
+        let editInfoBtn = app.buttons["encounter_edit_info_button"]
+        XCTAssertTrue(editInfoBtn.exists && editInfoBtn.isHittable, "标题行右侧应有可直接点击的「编辑信息」")
+        shot(app, "56-就诊详情四个直出按钮")
 
-        openSummaryMenuForTest(app)
-        XCTAssertTrue(popoverItem(app, label: "编辑信息").waitForExistence(timeout: 3), "一级菜单应有编辑信息")
-        XCTAssertTrue(popoverItem(app, label: "加文件").exists, "一级菜单应有加文件")
-        XCTAssertTrue(popoverItem(app, label: "新增记录").exists, "一级菜单应有新增记录")
-        XCTAssertTrue(popoverItem(app, label: "删除这次就诊").exists)
-        shot(app, "56-补充检查结果统一入口菜单")
-
-        openAddRecordSubmenuForTest(app)
-        let recordResult = popoverItem(app, label: "记录检查结果")
-        XCTAssertTrue(recordResult.waitForExistence(timeout: 3))
-        XCTAssertTrue(popoverItem(app, label: "记录费用").exists)
-        XCTAssertTrue(popoverItem(app, label: "记录用药").exists)
-        shot(app, "57-新增记录子菜单")
-        recordResult.tap()
-
-        // 2. 记录检查结果打开轻量速记页，而不是完整编辑看病记录表单
+        // 2. 点「补充检查结果」直达轻量速记页（不经过菜单，也不是完整编辑表单）
+        resultBtn.tap()
         XCTAssertTrue(app.navigationBars["记录检查结果"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["encounter_group_exam"].exists, "速记检查结果不应打开完整编辑表单")
         XCTAssertFalse(app.textFields["医院或检查机构"].exists)
@@ -819,25 +826,20 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.buttons["save_quick_summary"].tap()
         XCTAssertTrue(app.navigationBars["记录检查结果"].waitForNonExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["传染四项未见异常"].waitForExistence(timeout: 4))
-        XCTAssertTrue(summaryMenuEntry(app).waitForExistence(timeout: 3), "填入结果后常驻统一入口仍在")
+        XCTAssertTrue(encounterDetailAnchor(app).waitForExistence(timeout: 3), "填入结果后直出操作按钮仍在")
 
-        // 3. 编辑信息进完整表单；记录费用/记录用药子菜单分别打开对应弹窗
-        openSummaryMenuForTest(app)
-        popoverItem(app, label: "编辑信息").tap()
+        // 3. 编辑信息、记费用、记用药、记指标各自一键直达对应弹窗，取消后回到详情
+        app.buttons["encounter_edit_info_button"].tap()
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
         app.buttons["取消"].tap()
         XCTAssertTrue(app.staticTexts["传染四项未见异常"].waitForExistence(timeout: 3))
 
-        openSummaryMenuForTest(app)
-        openAddRecordSubmenuForTest(app)
-        popoverItem(app, label: "记录费用").tap()
+        app.buttons["encounter_add_expense_button"].tap()
         XCTAssertTrue(app.navigationBars["录入费用"].waitForExistence(timeout: 3))
         app.buttons["取消"].tap()
         XCTAssertTrue(app.navigationBars["录入费用"].waitForNonExistence(timeout: 3))
 
-        openSummaryMenuForTest(app)
-        openAddRecordSubmenuForTest(app)
-        popoverItem(app, label: "记录用药").tap()
+        app.buttons["encounter_add_medication_button"].tap()
         XCTAssertTrue(app.navigationBars["记一种用药"].waitForExistence(timeout: 3))
         app.buttons["取消"].tap()
         XCTAssertTrue(app.navigationBars["记一种用药"].waitForNonExistence(timeout: 3))
@@ -875,15 +877,29 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["查血传染四项"].exists, "保存单据信息后自定义名称仍在")
         XCTAssertTrue(app.buttons["单据类型：未分类，点按修改"].firstMatch.exists, "只改名保存不得把未分类单据静默改成「其他」类型")
+
+        // 5. 删除入口在页面底部独立行，点击仍弹二次确认，取消不删除
+        let deleteBtn = app.buttons["encounter_delete_button"]
+        for _ in 0..<6 where !deleteBtn.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(deleteBtn.waitForExistence(timeout: 3), "页面底部应提供删除这次就诊入口")
+        deleteBtn.tap()
+        XCTAssertTrue(app.buttons["删除就诊"].waitForExistence(timeout: 3), "点删除后应弹出二次确认对话框")
+        let cancelDelete = app.buttons["取消"]
+        XCTAssertTrue(cancelDelete.waitForExistence(timeout: 3), "删除确认框必须同时提供可点的「取消」按钮")
+        cancelDelete.tap()
+        XCTAssertTrue(app.buttons["删除就诊"].waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 3), "取消删除后文件保留")
     }
 
-    func testOutpatientUnifiedMenuRecordsDiagnosisAndSummary() {
+    func testOutpatientDirectButtonRecordsDiagnosisAndSummary() {
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
         openMomEndoEncounter(app)
-        openSummaryMenuForTest(app)
-        openAddRecordSubmenuForTest(app)
-        let item = popoverItem(app, label: "记录诊断与摘要")
-        XCTAssertTrue(item.waitForExistence(timeout: 3))
+        let item = app.buttons["encounter_add_result_button"]
+        XCTAssertTrue(item.waitForExistence(timeout: 4))
+        XCTAssertEqual(item.label, "补充诊断")
+        XCTAssertFalse(app.buttons["encounter_add_summary"].exists)
         item.tap()
         XCTAssertTrue(app.navigationBars["记录诊断与摘要"].waitForExistence(timeout: 3))
         let diagField = app.textFields["quick_summary_diag_field"]
@@ -897,6 +913,6 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.buttons["save_quick_summary"].tap()
         XCTAssertTrue(app.staticTexts["复诊开药"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["2型糖尿病"].exists)
-        XCTAssertTrue(summaryMenuEntry(app).exists)
+        XCTAssertTrue(encounterDetailAnchor(app).exists)
     }
 }

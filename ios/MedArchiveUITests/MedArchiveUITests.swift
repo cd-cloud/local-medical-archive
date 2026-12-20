@@ -402,22 +402,14 @@ final class MedArchiveUITests: XCTestCase {
         archivedCard.tap()
         XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
 
-        XCTAssertFalse(app.buttons["就诊管理"].exists, "右上角圆钮菜单已取消，入口统一收进页面内")
-        XCTAssertTrue(app.buttons["encounter_add_summary"].waitForExistence(timeout: 3))
-        openSummaryMenuForTest(app)
-        XCTAssertTrue(popoverItem(app, label: "加文件").waitForExistence(timeout: 2), "菜单内应有「加文件」")
-        XCTAssertTrue(popoverItem(app, label: "编辑信息").exists, "菜单内应有「编辑信息」")
-        XCTAssertTrue(popoverItem(app, label: "新增记录").exists, "菜单内应有「新增记录」")
-        openAddRecordSubmenuForTest(app)
-        XCTAssertTrue(popoverItem(app, label: "记一项指标").waitForExistence(timeout: 2))
-        XCTAssertTrue(popoverItem(app, label: "记录费用").exists)
-        XCTAssertTrue(popoverItem(app, label: "记录用药").exists)
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)).tap()
-        _ = popoverItem(app, label: "加文件").waitForNonExistence(timeout: 3)
-        sleep(1)
-        openSummaryMenuForTest(app)
-        let editInfo = popoverItem(app, label: "编辑信息")
-        XCTAssertTrue(editInfo.waitForExistence(timeout: 2))
+        XCTAssertFalse(app.buttons["就诊管理"].exists, "右上角圆钮菜单已取消，常用操作在摘要卡片内直出")
+        XCTAssertFalse(app.buttons["encounter_add_summary"].exists, "补充结果区已改为直出按钮，不再是弹出菜单")
+        XCTAssertTrue(app.buttons["encounter_add_result_button"].waitForExistence(timeout: 3))
+        for id in ["encounter_add_files_button", "encounter_edit_info_button", "encounter_add_expense_button", "encounter_add_medication_button"] {
+            XCTAssertTrue(app.buttons[id].exists, "摘要卡片应有直出按钮：\(id)")
+        }
+        let editInfo = app.buttons["encounter_edit_info_button"]
+        XCTAssertTrue(editInfo.isHittable, "编辑信息按钮无需展开菜单即可直接点击")
         editInfo.tap()
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
         let dateSwitch = app.switches["已知就诊日期"]
@@ -865,29 +857,4 @@ func popoverItem(_ app: XCUIApplication, id: String? = nil, label: String? = nil
         pred = NSPredicate(format: "label == %@ AND elementType IN %@", label ?? "", typeNums)
     }
     return app.descendants(matching: .any).matching(pred).firstMatch
-}
-
-/// 幂等展开详情页统一主菜单：只在主菜单未展开时点入口，绝不把已展开的菜单再点关
-@MainActor
-func openSummaryMenuForTest(_ app: XCUIApplication) {
-    let entry = app.buttons["encounter_add_summary"]
-    if !entry.exists { _ = entry.waitForExistence(timeout: 5) }
-    for _ in 0..<4 {
-        if popoverItem(app, label: "加文件").exists { return }
-        if entry.exists { entry.tap() }
-        _ = popoverItem(app, label: "加文件").waitForExistence(timeout: 2)
-    }
-    XCTAssertTrue(popoverItem(app, label: "加文件").exists, "点补充检查结果入口后应展开主菜单")
-}
-
-/// 幂等展开「新增记录」子菜单（假定主菜单已展开）
-@MainActor
-func openAddRecordSubmenuForTest(_ app: XCUIApplication) {
-    for _ in 0..<4 {
-        if popoverItem(app, label: "记录费用").exists { return }
-        let item = popoverItem(app, label: "新增记录")
-        if item.exists { item.tap() }
-        _ = popoverItem(app, label: "记录费用").waitForExistence(timeout: 2)
-    }
-    XCTAssertTrue(popoverItem(app, label: "记录费用").exists, "新增记录子菜单应展开")
 }

@@ -29,6 +29,7 @@ struct EncounterDetailView: View {
     @State private var kindBatchFilter: KindBatchFilter?
     @State private var highlightedDocIDs = Set<UUID>()
     @State private var highlightTask: Task<Void, Never>?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var scrollProxy: ScrollViewProxy?
     /// 页面停留期间冻结单据展示顺序：点类型标签改类型后徽标与顶部计数即时更新，但当前行不跳位，退出重进再按新分类归位
     @State private var frozenOrderedDocIDs: [UUID] = []
@@ -121,6 +122,7 @@ struct EncounterDetailView: View {
                 observationsSection()
                 medicationsSection()
                 expensesSection()
+                deleteSection
             }
             .appListBackground()
             .onAppear { scrollProxy = proxy }
@@ -129,18 +131,6 @@ struct EncounterDetailView: View {
             .navigationTitle(navigationTitleText)
             .navigationBarHidden(false)
             .navigationBarTitleDisplayMode(.inline)
-            .confirmationDialog(
-                "确定删除这次就诊记录吗？关联的 \(encounter.documents.count) 份单据会回到待整理单据，原件不会删除。",
-                isPresented: $showDeleteConfirm, titleVisibility: .visible
-            ) {
-                Button("删除就诊", role: .destructive) {
-                    guard Persistence.update(context, { try ArchiveRepository(context: context).deleteEncounter(encounter) }) else { return }
-                    AttachmentActions.registerNonReceiptChange(state: state)
-                    state.toastMessage = "就诊已删除，单据已回到待整理"
-                    dismiss()
-                }
-                Button("取消", role: .cancel) {}
-            }
         let s2 = s1
             .sheet(isPresented: $showAddFilesMenu, onDismiss: {
                 guard let entry = pendingQuickAttachEntry else { return }
@@ -243,12 +233,27 @@ struct EncounterDetailView: View {
             .sheet(item: $renameDoc) { doc in
                 DocumentRenameSheet(doc: doc) { renameDoc = nil }
             }
+            .alert("删除这次就诊？", isPresented: $showDeleteConfirm) {
+                Button("删除就诊", role: .destructive) {
+                    guard Persistence.update(context, { try ArchiveRepository(context: context).deleteEncounter(encounter) }) else { return }
+                    AttachmentActions.registerNonReceiptChange(state: state)
+                    state.toastMessage = "就诊已删除，单据已回到待整理"
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("关联的 \(encounter.documents.count) 份单据会回到待整理单据，原件不会删除。")
+            }
         return s3
+    }
+
+    private var isExamGroup: Bool {
+        encounter.kind == .exam || encounter.kind == .checkup
     }
 
     @ViewBuilder
     private func summarySection(placeLine: String) -> some View {
-        Section(placeLine.isEmpty ? "就诊信息" : placeLine) {
+        Section {
             if let diag = encounter.diagnosisText, !diag.isEmpty {
                 Text(diag.medicalDiagnosisDisplay)
                     .font(.subheadline.weight(.medium))
@@ -259,27 +264,6 @@ struct EncounterDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.ink)
             }
-            HStack(spacing: 0) {
-                Menu {
-                    summaryActionMenuItems
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus.circle")
-                        Text(encounter.kind == .exam || encounter.kind == .checkup ? "补充检查结果" : "补充诊断或摘要")
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .accessibilityHidden(true)
-                    }
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
-                }
-                .foregroundStyle(AppTheme.primary)
-                .accessibilityIdentifier("encounter_add_summary")
-                .accessibilityHint("展开菜单：编辑信息、加文件、新增记录")
-            }
-            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             if !encConditions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -303,47 +287,127 @@ struct EncounterDetailView: View {
                     }
                 }
             }
+            summaryActionButtons
+                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))
+            if encounter.kind == .checkup {
+                NavigationLink {
+                    CheckupComparisonView(member: encounter.member, initialCurrentID: encounter.id)
+                } label: {
+                    Label("与既往体检对比", systemImage: "arrow.left.arrow.right")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.ink)
+                }
+                .accessibilityIdentifier("encounter_checkup_compare_link")
+            }
+        } header: {
+            HStack(spacing: 8) {
+                Text(placeLine.isEmpty ? "就诊信息" : placeLine)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Button {
+                    showEdit = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "pencil").font(.system(size: 11, weight: .medium))
+                        Text("编辑信息").font(.caption.weight(.medium))
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.leading, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.primary)
+                .accessibilityIdentifier("encounter_edit_info_button")
+            }
+            .textCase(nil)
         }
     }
 
-    @ViewBuilder
-    private var summaryActionMenuItems: some View {
-        Button { showEdit = true } label: {
-            Label("编辑信息", systemImage: "pencil")
+    private var summaryActionButtons: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        quickResultButton
+                        addFilesDirectButton
+                    }
+                    HStack(spacing: 6) {
+                        expenseSummaryButton
+                        medicationSummaryButton
+                    }
+                }
+            } else {
+                HStack(spacing: 6) {
+                    quickResultButton
+                    addFilesDirectButton
+                    expenseSummaryButton
+                    medicationSummaryButton
+                }
+            }
         }
-        .accessibilityIdentifier("encounter_menu_edit_info")
-        Button { openAddFilesMenu() } label: {
-            Label("加文件", systemImage: "doc.badge.plus")
-        }
-        .accessibilityIdentifier("encounter_menu_add_files")
-        Menu {
-            Button { guard state.guardWritableArchive() else { return }; showQuickSummary = true } label: {
-                Label(encounter.kind == .exam || encounter.kind == .checkup ? "记录检查结果" : "记录诊断与摘要", systemImage: "text.badge.plus")
-            }
-            Button { guard state.guardWritableArchive() else { return }; showAddExp = true } label: {
-                Label("记录费用", systemImage: "yensign.circle")
-            }
-            Button { guard state.guardWritableArchive() else { return }; showAddMed = true } label: {
-                Label("记录用药", systemImage: "pills")
-            }
-            Button { guard state.guardWritableArchive() else { return }; showAddObs = true } label: {
-                Label("记一项指标", systemImage: "waveform.path.ecg")
-            }
-        } label: {
-            Label("新增记录", systemImage: "square.and.pencil")
-        }
-        .accessibilityIdentifier("encounter_submenu_add_record")
+    }
 
-        if encounter.kind == .checkup {
-            NavigationLink {
-                CheckupComparisonView(member: encounter.member, initialCurrentID: encounter.id)
-            } label: {
-                Label("与既往体检对比", systemImage: "arrow.left.arrow.right")
-            }
+    private var quickResultButton: some View {
+        summaryTileButton(
+            title: isExamGroup ? "补充结果" : "补充诊断",
+            icon: "text.badge.plus",
+            identifier: "encounter_add_result_button",
+            prominent: true
+        ) {
+            guard state.guardWritableArchive() else { return }
+            showQuickSummary = true
         }
-        Divider()
-        Button(role: .destructive) { showDeleteConfirm = true } label: {
-            Label("删除这次就诊", systemImage: "trash")
+    }
+
+    private var addFilesDirectButton: some View {
+        summaryTileButton(title: "加文件", icon: "doc.badge.plus", identifier: "encounter_add_files_button", prominent: false) {
+            openAddFilesMenu()
+        }
+    }
+
+    private var expenseSummaryButton: some View {
+        summaryTileButton(title: "记费用", icon: "yensign.circle", identifier: "encounter_add_expense_button", prominent: false) {
+            guard state.guardWritableArchive() else { return }
+            showAddExp = true
+        }
+    }
+
+    private var medicationSummaryButton: some View {
+        summaryTileButton(title: "记用药", icon: "pills", identifier: "encounter_add_medication_button", prominent: false) {
+            guard state.guardWritableArchive() else { return }
+            showAddMed = true
+        }
+    }
+
+    private func summaryTileButton(title: String, icon: String, identifier: String, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity, minHeight: 38)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(prominent ? AppTheme.onPrimary : AppTheme.primary)
+        .background(prominent ? AppTheme.primary : AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityIdentifier(identifier)
+    }
+
+    private var deleteSection: some View {
+        Section {
+            Button(role: .destructive) {
+                showDeleteConfirm = true
+            } label: {
+                Text("删除这次就诊")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.abnormal)
+                    .frame(maxWidth: .infinity)
+            }
+            .accessibilityIdentifier("encounter_delete_button")
         }
     }
 
@@ -353,7 +417,7 @@ struct EncounterDetailView: View {
         let sortedDocs = docGroups.sortedDocuments
         Section {
             if sortedDocs.isEmpty {
-                Text("暂无文件，点上方菜单可添加")
+                Text("暂无文件，点上方「加文件」添加")
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondary)
                     .accessibilityIdentifier("encounter_empty_docs_hint")
@@ -389,7 +453,7 @@ struct EncounterDetailView: View {
     @ViewBuilder
     private func observationsSection() -> some View {
         if !encObs.isEmpty {
-            Section("检验指标(\(encObs.count))") {
+            Section {
                 ForEach(encObs, id: \.id) { obs in
                     let flag = Self.abnormalFlag(for: obs)
                     NavigationLink {
@@ -408,6 +472,26 @@ struct EncounterDetailView: View {
                         }
                     }
                 }
+            } header: {
+                HStack {
+                    Text("检验指标(\(encObs.count))")
+                    Spacer()
+                    Button {
+                        guard state.guardWritableArchive() else { return }
+                        showAddObs = true
+                    } label: {
+                        HStack(spacing: 2) {
+                            Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                            Text("记指标").font(.caption.weight(.medium))
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityIdentifier("encounter_add_indicator_button")
+                }
+                .textCase(nil)
             }
         }
     }

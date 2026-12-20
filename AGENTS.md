@@ -46,7 +46,7 @@ python3 scripts/assert_xcode_tests_executed.py /tmp/result.xcresult --min 1
 ```
 
 - iOS UI 测试启动参数统一带 `-InMemoryStore -DisableAppLock -DisableCoachMark -UITestDisableAnimations`；全量 UI 前卸载模拟器上的 App 与 `*.xctrunner`。
-- iOS 26/27 的 SwiftUI `Menu` 项自动化类型可能是 `Button` 或 `PopUpButton`/`MenuButton`（automationType 14），`app.buttons[...]` 会报 `Automation type mismatch`；测试中用 `ios/MedArchiveUITests/MedArchiveUITests.swift` 末尾的 `popoverItem` / `openSummaryMenuForTest` / `openAddRecordSubmenuForTest` 幂等查询与展开。
+- iOS 26/27 的 SwiftUI `Menu` 项自动化类型可能是 `Button` 或 `PopUpButton`/`MenuButton`（automationType 14），`app.buttons[...]` 会报 `Automation type mismatch`；保留菜单处（如单据类型徽标、查看器菜单）测试用 `ios/MedArchiveUITests/MedArchiveUITests.swift` 末尾的 `popoverItem`。就诊详情常用操作已按产品要求改为摘要卡片内直出按钮（不做弹出菜单），测试直接按 `encounter_*_button` 标识断言与点击。
 - 系统级选择器（如 `.fileImporter` 拉起的文件选择器）文案跟随**模拟器系统语言**而非 App 语言（英文系统标签为 `Browse`/`Recents`，但取消按钮可能是 `取消`），禁止只硬编码中文 `浏览`；出现/消失判定优先用稳定标识 `DOC.browsingModeTabBar`（或 `label IN {'浏览', 'Browse'}` 兜底）。提交前注意检查本地未提交测试改动是否夹带语言/环境假设。
 - Release 发布前检查：`xcodebuild build -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES` 必须零 Swift 警告。
 

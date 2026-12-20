@@ -1,7 +1,7 @@
 import SwiftData
 import SwiftUI
 
-/// 就诊结果/诊断摘要的轻量速记弹窗：与统一菜单「编辑信息」（完整编辑日期、医院、类型等）职责分开，
+/// 就诊结果/诊断摘要的轻量速记弹窗：与详情页「编辑信息」按钮的完整表单（改日期、医院、类型等）职责分开，
 /// 只改 `diagnosisText`（检查检验/体检时展示为「检查结果」）与就诊场景下的 `summaryText`。
 struct EncounterSummaryQuickEditSheet: View {
     let encounter: Encounter
@@ -54,7 +54,7 @@ struct EncounterSummaryQuickEditSheet: View {
                 } header: {
                     Text(isExamGroup ? "检查结果" : "诊断与摘要")
                 } footer: {
-                    Text(isExamGroup ? "只记录检查结论，不改动日期、机构或类型；改日期或机构请回上一页点「补充检查结果 → 编辑信息」。" : "只补充诊断与摘要，不改动日期、医院或类型；改日期或医院请回上一页点「补充诊断或摘要 → 编辑信息」。")
+                    Text(isExamGroup ? "只记录检查结论，不改动日期、机构或类型；改日期或机构请回上一页点「编辑信息」。" : "只补充诊断与摘要，不改动日期、医院或类型；改日期或医院请回上一页点「编辑信息」。")
                 }
             }
             .appListBackground()
