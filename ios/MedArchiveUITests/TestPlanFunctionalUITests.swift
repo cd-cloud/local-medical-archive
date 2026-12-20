@@ -509,26 +509,56 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.buttons["close_capture_sheet"].tap()
     }
 
-    func testConflictBatchReviewHidesArchiveToVisitButtonAndKeepsFilesUnfiled() {
+    func testConflictBatchReviewSplitsDatesIntoSeparateVisitsWithOverallUndo() {
         let app = launch(seedArgument: "-UITestSeedConflictReview2")
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 6))
         let target = app.buttons["inline_archive_target"]
         XCTAssertTrue(target.waitForExistence(timeout: 4))
-        XCTAssertTrue(target.label.contains("先分开保存"), "跨日跨院冲突批次默认去向应为分开保存，实际：\(target.label)")
-        XCTAssertFalse(app.buttons["explicit_archive_button"].exists, "去向为留在待整理时不得显示承诺归档到就诊的按钮")
+        XCTAssertTrue(target.label.contains("2026-12-12") && target.label.contains("市第一医院"),
+                      "跨日跨院批次第 1 张默认按自身日期医院新建就诊，实际：\(target.label)")
+        XCTAssertFalse(app.buttons["explicit_archive_button"].exists)
+
+        // 分组总览可直接打开查看分组方案，再返回核对
+        let openPlan = app.buttons["open_archive_plan_button"]
+        XCTAssertTrue(openPlan.waitForExistence(timeout: 3))
+        openPlan.tap()
+        XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 4))
+        let summaryText = app.staticTexts["archive_plan_summary_text"]
+        XCTAssertTrue(summaryText.waitForExistence(timeout: 3))
+        XCTAssertTrue(summaryText.label.contains("将归入 2 次就诊"), "两个不同日期医院应分为两组新建，实际：\(summaryText.label)")
+        app.buttons["close_archive_plan_button"].tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 4))
 
         let confirm = app.buttons["confirm_review_button"]
         XCTAssertEqual(confirm.label, "保存并继续")
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 2 张"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["explicit_archive_button"].exists)
+        let target2 = app.buttons["inline_archive_target"]
+        XCTAssertTrue(target2.label.contains("2026-11-05") && target2.label.contains("中医院"),
+                      "第 2 张去向应按自身线索而非粘滞第 1 张，实际：\(target2.label)")
+        XCTAssertEqual(confirm.label, "保存并完成")
         confirm.tap()
 
-        // 核对完成只确认指标，两份文件均留在待整理、不新建就诊
+        // 两份分别进入各自的新建就诊：打开主目标就诊只看到 1 份文件，绝不混成一次看病
         XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（1）"].waitForExistence(timeout: 8))
+        let undo = app.buttons["undo_attachment"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 4))
+
+        // 一键跨就诊整体撤销：2 份文件都退回待整理，已确认指标保留
+        undo.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '已移出 2 份文件'")).firstMatch.waitForExistence(timeout: 5))
+
+        let backBtn = app.navigationBars.buttons.allElementsBoundByIndex.min { $0.frame.minX < $1.frame.minX }
+        backBtn?.tap()
+        usleep(400_000)
         let inboxBanner = app.buttons.matching(NSPredicate(format: "label CONTAINS '2 份文件待整理'")).firstMatch
         XCTAssertTrue(inboxBanner.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '份单据' AND label CONTAINS '门诊'")).firstMatch.exists)
+        inboxBanner.tap()
+        XCTAssertTrue(app.navigationBars["待整理文件"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'inbox_doc_row_'")).count, 2)
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == '已核对 · 待归档'")).count, 2)
     }
 
     func testI7SavedConfirmationConflictDefaultsUnselectedAndNewEncounterCancelOrSave() {

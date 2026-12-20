@@ -58,12 +58,15 @@ struct UndoAttachmentPrompt: Identifiable, Equatable {
     let id: UUID
     let message: String
     let receipt: AttachmentReceipt
+    /// 跨多个就诊分簇归档时附带的其余撤销回执：点一次「撤销」逆序撤回全部关联，退回原件到待整理
+    let extraReceipts: [AttachmentReceipt]
     let generation: UInt
 
-    init(message: String, receipt: AttachmentReceipt, generation: UInt, id: UUID = UUID()) {
+    init(message: String, receipt: AttachmentReceipt, extraReceipts: [AttachmentReceipt] = [], generation: UInt, id: UUID = UUID()) {
         self.id = id
         self.message = message
         self.receipt = receipt
+        self.extraReceipts = extraReceipts
         self.generation = generation
     }
 }

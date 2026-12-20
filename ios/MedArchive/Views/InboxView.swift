@@ -36,9 +36,15 @@ enum InboxDisplayLogic {
     }
 }
 
-/// 待整理单据列表（从病历页顶部提醒条进入）：按添加日期分组并显示每份添加时间，去掉未核对前无意义的「未分类」标签。
-/// 支持「全部核对」一次进入连续核对，以及「批量添加」勾选多份后统一添加到既有或新建就诊；单份仍可直接「添加到就诊」「去核对」。
+/// 待整理单据列表：卡片展示报告日期·医院与添加时间（不展示无意义的「未分类」标签），支持关键词搜索、按报告日期/添加时间分组、
+/// 「全部核对」连续整理、「批量添加」勾选添加就诊、「同组一起选」与「核对所选」。
 struct InboxView: View {
+    private struct InboxSection: Identifiable {
+        let id: String
+        let title: String
+        let docs: [MedicalDocument]
+    }
+
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
@@ -49,6 +55,8 @@ struct InboxView: View {
     @State private var attachRequest: AttachDocumentsRequest?
     @State private var isSelecting = false
     @State private var selectedIDs = Set<UUID>()
+    @State private var searchText = ""
+    @State private var groupByReportDate = false
 
     init(member: FamilyMember?) {
         self.member = member
@@ -58,12 +66,8 @@ struct InboxView: View {
         allDocs.filter { $0.member?.id == member?.id }
     }
 
-    private var addedDayGroups: [(dayStart: Date, docs: [MedicalDocument])] {
-        InboxDisplayLogic.groupByAddedDay(inboxDocs)
-    }
-
     private var orderedInboxDocs: [MedicalDocument] {
-        addedDayGroups.flatMap(\.docs)
+        InboxDisplayLogic.groupByAddedDay(inboxDocs).flatMap(\.docs)
     }
 
     private var liveSelectedIDs: Set<UUID> {
@@ -71,14 +75,83 @@ struct InboxView: View {
     }
 
     private var allSelected: Bool {
-        !inboxDocs.isEmpty && liveSelectedIDs.count == inboxDocs.count
+        !visibleInboxDocs.isEmpty && visibleInboxDocs.allSatisfy { liveSelectedIDs.contains($0.id) }
+    }
+
+    private func matchesSearch(_ doc: MedicalDocument, dateISO: String?, hospital: String?, tokens: [String]) -> Bool {
+        guard !tokens.isEmpty else { return true }
+        let hay = "\(DocumentDisplayNaming.title(for: doc)) \(doc.originalFileName) \(doc.hospital ?? "") \(hospital ?? "") \(dateISO ?? "") \(doc.documentDate?.medicalDateString ?? "")".lowercased()
+        var candHay: String?
+        for token in tokens {
+            let needles = tokenNeedles(token)
+            if needles.contains(where: { hay.contains($0) }) { continue }
+            if candHay == nil {
+                candHay = ArchiveRepository.decodeSnapshot(of: doc).items
+                    .map { "\($0.displaySummary) \($0.name ?? "")" }
+                    .joined(separator: " ")
+                    .lowercased()
+            }
+            if let candHay, !needles.contains(where: { candHay.contains($0) }) { return false }
+        }
+        return true
+    }
+
+    private func tokenNeedles(_ token: String) -> [String] {
+        var needles = [token]
+        if token.hasSuffix("月"), let m = Int(token.dropLast()), (1...12).contains(m) {
+            needles.append(String(format: "-%02d-", m))
+        }
+        return needles
+    }
+
+    private var searchTokens: [String] {
+        searchText.lowercased()
+            .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+    }
+
+    private var visibleInboxDocs: [MedicalDocument] {
+        let tokens = searchTokens
+        guard !tokens.isEmpty else { return inboxDocs }
+        return inboxDocs.filter { doc in
+            matchesSearch(doc, dateISO: ReviewArchivePlanner.dateISO(for: doc), hospital: ReviewArchivePlanner.hospitalName(for: doc), tokens: tokens)
+        }
+    }
+
+    private var visibleSections: [InboxSection] {
+        let visible = visibleInboxDocs
+        if groupByReportDate {
+            let grouped = Dictionary(grouping: visible) { ReviewArchivePlanner.dateISO(for: $0) ?? "no-date" }
+            let dateKeys = grouped.keys.filter { $0 != "no-date" }.sorted(by: >)
+            var sections = dateKeys.map { key in
+                InboxSection(
+                    id: "date-\(key)", title: "\(key) 报告",
+                    docs: (grouped[key] ?? []).sorted { $0.createdAt > $1.createdAt }
+                )
+            }
+            if let noDate = grouped["no-date"], !noDate.isEmpty {
+                sections.append(InboxSection(
+                    id: "date-none", title: "报告日期待补",
+                    docs: noDate.sorted { $0.createdAt > $1.createdAt }
+                ))
+            }
+            return sections
+        }
+        return InboxDisplayLogic.groupByAddedDay(visible).map {
+            InboxSection(
+                id: "day-\(Int($0.dayStart.timeIntervalSince1970))",
+                title: InboxDisplayLogic.dayGroupTitle(forDayStart: $0.dayStart),
+                docs: $0.docs
+            )
+        }
     }
 
     var body: some View {
         let repo = ArchiveRepository(context: context)
         let reviewedIDs = Set(inboxDocs.filter { repo.isReviewComplete($0) }.map(\.id))
         return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 if inboxDocs.isEmpty {
                     EmptyStateView(
                         icon: "checkmark.circle",
@@ -89,14 +162,31 @@ struct InboxView: View {
                     )
                 } else {
                     topActionBar
-                    ForEach(addedDayGroups, id: \.dayStart) { group in
-                        addedDaySection(group, reviewedIDs: reviewedIDs)
+                    searchAndGroupBar
+                    if visibleInboxDocs.isEmpty {
+                        VStack(spacing: 10) {
+                            Text("没有找到匹配的待整理文件")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.secondary)
+                            Button("清除搜索") { searchText = "" }
+                                .font(.subheadline.weight(.medium))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(AppTheme.primary)
+                                .accessibilityIdentifier("inbox_clear_search_button")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                    } else {
+                        ForEach(visibleSections) { section in
+                            inboxSectionView(section, reviewedIDs: reviewedIDs)
+                        }
                     }
                 }
             }
             .padding(16)
         }
         .background(AppTheme.bg)
+        .scrollDismissesKeyboard(.immediately)
         .navigationTitle("待整理文件")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -118,6 +208,7 @@ struct InboxView: View {
             attachRequest = nil
             isSelecting = false
             selectedIDs = []
+            searchText = ""
         }
         .onChange(of: inboxDocs.map(\.id)) { _, ids in
             selectedIDs.formIntersection(Set(ids))
@@ -136,12 +227,13 @@ struct InboxView: View {
     @ViewBuilder
     private var topActionBar: some View {
         if isSelecting {
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 Button(allSelected ? "取消全选" : "全选") {
+                    let visibleIDs = Set(visibleInboxDocs.map(\.id))
                     if allSelected {
-                        selectedIDs = []
+                        selectedIDs.subtract(visibleIDs)
                     } else {
-                        selectedIDs = Set(inboxDocs.map(\.id))
+                        selectedIDs.formUnion(visibleIDs)
                     }
                 }
                 .font(.subheadline.weight(.semibold))
@@ -149,7 +241,16 @@ struct InboxView: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("inbox_select_all_toggle")
 
-                Spacer(minLength: 8)
+                Button("同组一起选") {
+                    selectedIDs = ReviewArchivePlanner.similarSelectionIDs(selectedIDs: liveSelectedIDs, in: inboxDocs)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(liveSelectedIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
+                .buttonStyle(.plain)
+                .disabled(liveSelectedIDs.isEmpty)
+                .accessibilityIdentifier("inbox_select_similar")
+
+                Spacer(minLength: 4)
                 Text("已选 \(liveSelectedIDs.count) 份")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
@@ -191,23 +292,94 @@ struct InboxView: View {
         }
     }
 
+    private var searchAndGroupBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                TextField("搜名称、医院、项目或月份（如 3月）", text: $searchText)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.ink)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .accessibilityIdentifier("inbox_search_field")
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .padding(4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空搜索")
+                    .accessibilityIdentifier("inbox_search_clear")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.line.opacity(0.4)))
+
+            HStack {
+                Text("分组")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                Spacer(minLength: 8)
+                Picker("分组方式", selection: $groupByReportDate) {
+                    Text("按添加时间").tag(false)
+                    Text("按报告日期").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 196)
+                .accessibilityIdentifier("inbox_group_mode_picker")
+            }
+        }
+    }
+
     private var selectionBottomBar: some View {
         let count = liveSelectedIDs.count
         return VStack(spacing: 0) {
             Divider().opacity(0.5)
-            Button {
-                startBatchAttach()
-            } label: {
-                Text("添加到就诊（\(count)）")
-                    .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(count == 0 ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.onPrimary)
+            HStack(spacing: 10) {
+                Button {
+                    startReviewSelected()
+                } label: {
+                    Text("核对所选（\(count)）")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(count == 0 ? AppTheme.line.opacity(0.3) : AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.primary)
+                }
+                .buttonStyle(.plain)
+                .disabled(count == 0)
+                .accessibilityIdentifier("inbox_review_selected")
+
+                Button {
+                    startBatchAttach()
+                } label: {
+                    Text("添加到就诊（\(count)）")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(count == 0 ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.onPrimary)
+                }
+                .buttonStyle(.plain)
+                .disabled(count == 0)
+                .accessibilityIdentifier("inbox_batch_attach_confirm")
             }
-            .buttonStyle(.plain)
-            .disabled(count == 0)
-            .accessibilityIdentifier("inbox_batch_attach_confirm")
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(.bar)
@@ -215,9 +387,9 @@ struct InboxView: View {
     }
 
     @ViewBuilder
-    private func addedDaySection(_ group: (dayStart: Date, docs: [MedicalDocument]), reviewedIDs: Set<UUID>) -> some View {
+    private func inboxSectionView(_ group: InboxSection, reviewedIDs: Set<UUID>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(InboxDisplayLogic.dayGroupTitle(forDayStart: group.dayStart))
+            Text(group.title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AppTheme.secondary)
                 .padding(.horizontal, 2)
@@ -235,6 +407,9 @@ struct InboxView: View {
 
     @ViewBuilder
     private func cardInfoContent(_ doc: MedicalDocument, reviewed: Bool) -> some View {
+        let dateISO = ReviewArchivePlanner.dateISO(for: doc)
+        let hospital = ReviewArchivePlanner.hospitalName(for: doc)
+        let clueLine = "\(dateISO ?? "日期待补") · \(hospital ?? "医院待补")"
         HStack(alignment: .center, spacing: 12) {
             DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
                 .frame(width: 44, height: 52)
@@ -245,13 +420,19 @@ struct InboxView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.ink)
                     .lineLimit(1)
-                Text(statusText(for: doc, reviewed: reviewed))
+                Text(clueLine)
                     .font(.caption)
-                    .foregroundStyle(reviewed ? AppTheme.primary : .orange)
-                Text(InboxDisplayLogic.addedTimeText(for: doc.createdAt))
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
-                    .accessibilityIdentifier("inbox_added_time_\(doc.id.uuidString)")
+                    .foregroundStyle(dateISO != nil || hospital != nil ? AppTheme.ink.opacity(0.78) : AppTheme.secondary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(statusText(for: doc, reviewed: reviewed))
+                        .font(.caption2)
+                        .foregroundStyle(reviewed ? AppTheme.primary : .orange)
+                    Text(InboxDisplayLogic.addedTimeText(for: doc.createdAt))
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.secondary)
+                        .accessibilityIdentifier("inbox_added_time_\(doc.id.uuidString)")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -264,7 +445,7 @@ struct InboxView: View {
             Button {
                 toggleSelection(for: doc.id)
             } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
                         .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
@@ -296,7 +477,7 @@ struct InboxView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("\(DocumentDisplayNaming.title(for: doc))，\(statusText(for: doc, reviewed: reviewed))，去核对")
+                .accessibilityLabel("\(DocumentDisplayNaming.title(for: doc))，\(clueLabel(for: doc))，\(statusText(for: doc, reviewed: reviewed))，去核对")
                 .accessibilityIdentifier("inbox_doc_row_\(doc.id.uuidString)")
 
                 Button {
@@ -319,8 +500,14 @@ struct InboxView: View {
         }
     }
 
+    private func clueLabel(for doc: MedicalDocument) -> String {
+        let dateISO = ReviewArchivePlanner.dateISO(for: doc)
+        let hospital = ReviewArchivePlanner.hospitalName(for: doc)
+        return "\(dateISO ?? "日期待补") · \(hospital ?? "医院待补")"
+    }
+
     private func enterSelectionMode() {
-        selectedIDs = Set(inboxDocs.map(\.id))
+        selectedIDs = Set(visibleInboxDocs.map(\.id))
         isSelecting = true
     }
 
@@ -348,6 +535,15 @@ struct InboxView: View {
         let actionable = unreviewed.filter { $0.isReady || $0.recognitionError != nil }
         let targets = actionable.isEmpty ? (unreviewed.isEmpty ? orderedInboxDocs : unreviewed) : actionable
         reviewSession = ReviewSession(docs: targets, isBatchImport: true)
+    }
+
+    private func startReviewSelected() {
+        let live = liveSelectedIDs
+        let docs = orderedInboxDocs.filter { live.contains($0.id) }
+        guard !docs.isEmpty else { return }
+        selectedIDs = []
+        isSelecting = false
+        reviewSession = ReviewSession(docs: docs, isBatchImport: true)
     }
 
     private func startBatchAttach() {

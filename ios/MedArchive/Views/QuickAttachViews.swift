@@ -39,11 +39,52 @@ enum AttachmentActions {
         return true
     }
 
-    static func presentUndoBanner(message: String, receipt: AttachmentReceipt, state: AppState) {
+    static func presentUndoBanner(
+        message: String, receipt: AttachmentReceipt, extraReceipts: [AttachmentReceipt] = [], state: AppState
+    ) {
         state.attachmentGeneration &+= 1
         state.undoAttachmentPrompt = UndoAttachmentPrompt(
-            message: message, receipt: receipt, generation: state.attachmentGeneration
+            message: message, receipt: receipt, extraReceipts: extraReceipts, generation: state.attachmentGeneration
         )
+    }
+
+    /// 撤销一次提示（支持跨多就诊的多回执整体撤销）：单事务逆序撤回，任一失败全部回滚；不删除原件、已确认指标与新建的空就诊
+    @discardableResult
+    static func undo(_ prompt: UndoAttachmentPrompt, context: ModelContext, state: AppState) -> Int {
+        let receipts = [prompt.receipt] + prompt.extraReceipts
+        if let selected = state.selectedMemberID, receipts.contains(where: { $0.memberID != selected }) {
+            state.toastMessage = "当前查看的成员已切换，未执行撤销；可在对应文件上手动移出"
+            return 0
+        }
+        let outcome: AttachmentUndoResult
+        do {
+            outcome = try Persistence.transaction(context) {
+                var detached: [UUID] = []
+                var keptCreatedEncounter = false
+                var retainedTagNote = false
+                let repo = ArchiveRepository(context: context)
+                for r in receipts.reversed() {
+                    let result = try repo.undoQuickAttachInCurrentContext(r)
+                    for id in result.detachedDocumentIDs where !detached.contains(id) { detached.append(id) }
+                    if result.keptCreatedEncounter { keptCreatedEncounter = true }
+                    if result.retainedTagNote { retainedTagNote = true }
+                }
+                return AttachmentUndoResult(
+                    detachedDocumentIDs: detached, skippedDocumentIDs: [],
+                    keptCreatedEncounter: keptCreatedEncounter, retainedTagNote: retainedTagNote
+                )
+            }
+        } catch {
+            state.toastMessage = error.localizedDescription
+            return 0
+        }
+        var msg = outcome.detachedDocumentIDs.isEmpty
+            ? "这些文件已不在原就诊，未改动现有归属"
+            : "已移出 \(outcome.detachedDocumentIDs.count) 份文件，原件保留在待整理"
+        if outcome.keptCreatedEncounter, !outcome.detachedDocumentIDs.isEmpty { msg += "；新建的就诊已保留" }
+        if outcome.retainedTagNote, !outcome.detachedDocumentIDs.isEmpty { msg += "，疾病标签已保留" }
+        state.toastMessage = msg
+        return outcome.detachedDocumentIDs.count
     }
 
     static func registerNonReceiptChange(state: AppState) {

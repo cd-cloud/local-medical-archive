@@ -25,9 +25,10 @@ struct WeChatImportGuideSheet: View {
                         stepRow(2, "文件选「用其他应用打开」；图片点分享箭头或「分享」")
                         stepRow(3, "在列表里选「存入就诊档案」（部分位置显示为「就诊档案」）")
 
-                        Text("列表里没看到就往右滑点「更多」。一次可多选分享（最多 10 个）。")
+                        Text("列表里没看到就往右滑点「更多」。微信一次最多分享 10 个文件，超过 10 个分两批分享即可；分享后会先存进待整理，可一次分组核对归档。")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
 
                         Button {
                             openWeChat()

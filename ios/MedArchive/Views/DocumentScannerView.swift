@@ -156,9 +156,10 @@ extension UIImage {
     }
 }
 
-/// 支持双指捏合缩放与双击放大/复原的原件图片查看器
+/// 支持双指捏合缩放与双击放大/复原的原件图片查看器；fitWidth 用于长图按宽铺满后上下滑动阅读
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
+    var fitWidth: Bool = false
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
@@ -169,6 +170,7 @@ struct ZoomableImageView: UIViewRepresentable {
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
         scroll.backgroundColor = .clear
+        scroll.contentInsetAdjustmentBehavior = .never
 
         let imageView = UIImageView(image: image)
         imageView.contentMode = .scaleAspectFit
@@ -181,9 +183,9 @@ struct ZoomableImageView: UIViewRepresentable {
             imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
         context.coordinator.imageView = imageView
+        context.coordinator.applyHeightConstraint(on: scroll, fitWidth: fitWidth, image: image)
 
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -192,16 +194,43 @@ struct ZoomableImageView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIScrollView, context: Context) {
-        if context.coordinator.imageView?.image !== image {
+        let imageChanged = context.coordinator.imageView?.image !== image
+        let modeChanged = context.coordinator.fitWidth != fitWidth
+        if imageChanged {
             context.coordinator.imageView?.image = image
+        }
+        if imageChanged || modeChanged {
+            context.coordinator.applyHeightConstraint(on: uiView, fitWidth: fitWidth, image: image)
             uiView.setZoomScale(1.0, animated: false)
+            uiView.contentOffset = .zero
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(fitWidth: fitWidth) }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var imageView: UIImageView?
+        var fitWidth: Bool
+        private var heightConstraint: NSLayoutConstraint?
+
+        init(fitWidth: Bool) {
+            self.fitWidth = fitWidth
+        }
+
+        func applyHeightConstraint(on scroll: UIScrollView, fitWidth: Bool, image: UIImage) {
+            self.fitWidth = fitWidth
+            guard let imageView else { return }
+            heightConstraint?.isActive = false
+            let next: NSLayoutConstraint
+            if fitWidth, image.size.width > 0 {
+                let ratio = image.size.height / image.size.width
+                next = imageView.heightAnchor.constraint(equalTo: imageView.widthAnchor, multiplier: max(ratio, 0.1))
+            } else {
+                next = imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)
+            }
+            next.isActive = true
+            heightConstraint = next
+        }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 
@@ -228,6 +257,8 @@ struct DocumentPreview: View {
     var overrideImage: UIImage? = nil
     var cacheKey: String = ""
     var maxPreviewPixelSize: Int = 2200
+    var longImageFitWidth: Bool = false
+    var onLongImageDetected: ((Bool) -> Void)? = nil
 
     @State private var loadedKey: String?
     @State private var decodedImage: UIImage?
@@ -297,7 +328,8 @@ struct DocumentPreview: View {
                         PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount)
                     }
                 } else if let image = overrideImage ?? (loadedKey == key ? decodedImage : nil) {
-                    ZoomableImageView(image: image)
+                    let isLong = image.size.width > 0 && (image.size.height / image.size.width) > 1.9
+                    ZoomableImageView(image: image, fitWidth: longImageFitWidth && isLong)
                 } else if loadedKey == key && decodeFailed {
                     ContentUnavailableView("暂不支持预览此格式", systemImage: "doc.questionmark")
                 } else {
@@ -315,14 +347,17 @@ struct DocumentPreview: View {
                 loadedKey = key
                 decodedImage = nil
                 decodeFailed = true
+                onLongImageDetected?(false)
                 return
             }
-            if overrideImage != nil {
+            if let overrideImage {
                 loadedKey = key
                 decodeFailed = false
+                onLongImageDetected?(overrideImage.size.width > 0 && (overrideImage.size.height / overrideImage.size.width) > 1.9)
                 return
             }
             if mimeType == "application/pdf" {
+                onLongImageDetected?(false)
                 let locked = await Task.detached(priority: .utility) {
                     OCRService.isLockedPDF(data: data)
                 }.value
@@ -339,6 +374,8 @@ struct DocumentPreview: View {
             decodedImage = img
             decodeFailed = (img == nil)
             loadedKey = key
+            let isLong = img.map { $0.size.width > 0 && ($0.size.height / $0.size.width) > 1.9 } ?? false
+            onLongImageDetected?(isLong)
         }
     }
 }

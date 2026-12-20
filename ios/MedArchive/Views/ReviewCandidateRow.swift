@@ -12,13 +12,15 @@ struct CandidateRow: View {
     var onTapConfirmed: ((CandidateKind) -> Void)? = nil
     var suggestionHistory: [String: SuggestionHistoryStat] = [:]
     var suggestionBarModel: KeyboardSuggestionBarModel? = nil
+    var encounterKind: EncounterKind? = nil
 
     init(candidate: Binding<ParsedCandidate>, isConfirmed: Bool, isRejected: Bool,
          isEditing: Bool, onToggleEdit: @escaping () -> Void, onCollapseEdit: @escaping () -> Void,
          onReject: @escaping () -> Void,
          onTapConfirmed: ((CandidateKind) -> Void)? = nil,
          suggestionHistory: [String: SuggestionHistoryStat] = [:],
-         suggestionBarModel: KeyboardSuggestionBarModel? = nil) {
+         suggestionBarModel: KeyboardSuggestionBarModel? = nil,
+         encounterKind: EncounterKind? = nil) {
         self._candidate = candidate
         self.isConfirmed = isConfirmed
         self.isRejected = isRejected
@@ -29,6 +31,7 @@ struct CandidateRow: View {
         self.suggestionHistory = suggestionHistory
         self.onTapConfirmed = onTapConfirmed
         self.suggestionBarModel = suggestionBarModel
+        self.encounterKind = encounterKind
     }
 
     private var kindLabel: String {
@@ -129,6 +132,7 @@ struct CandidateRow: View {
     private var editFields: some View {
         switch candidate.kind {
         case .documentType:
+            let currentKind = DocumentKind(rawValue: candidate.documentType ?? "")
             Picker("单据类型", selection: Binding(
                 get: { DocumentKind(rawValue: candidate.documentType ?? "") ?? .other },
                 set: {
@@ -138,7 +142,19 @@ struct CandidateRow: View {
                     }
                 }
             )) {
-                ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
+                Section("常用类型") {
+                    ForEach(DocumentKindMenuOptions.primaryKinds(encounterKind: encounterKind, current: currentKind)) { kind in
+                        Text(kind.label).tag(kind)
+                    }
+                }
+                let more = DocumentKindMenuOptions.moreKinds(encounterKind: encounterKind, current: currentKind)
+                if !more.isEmpty {
+                    Section("更多类型") {
+                        ForEach(more) { kind in
+                            Text(kind.label).tag(kind)
+                        }
+                    }
+                }
             }
         case .date:
             DatePicker(

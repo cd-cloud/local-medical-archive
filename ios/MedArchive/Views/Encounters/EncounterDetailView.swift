@@ -24,6 +24,7 @@ struct EncounterDetailView: View {
     @State private var viewerRequest: DocumentViewerRequest?
     @State private var pendingViewerEditDoc: MedicalDocument?
     @State private var docToEdit: MedicalDocument?
+    @State private var reviewUnreviewedSession: ReviewSession?
     @State private var renameDoc: MedicalDocument?
     @State private var showQuickSummary = false
     @State private var kindBatchFilter: KindBatchFilter?
@@ -192,6 +193,9 @@ struct EncounterDetailView: View {
             }
             .sheet(item: $docToEdit) { doc in
                 DocumentReviewSheet(doc: doc)
+            }
+            .sheet(item: $reviewUnreviewedSession) { session in
+                DocumentReviewSheet(session: session)
             }
             .sheet(item: $kindBatchFilter) { filter in
                 let matched = encounter.documents
@@ -415,6 +419,8 @@ struct EncounterDetailView: View {
     private func documentsSection() -> some View {
         let docGroups = stableDocumentGroups(for: encounter.documents)
         let sortedDocs = docGroups.sortedDocuments
+        let repo = ArchiveRepository(context: context)
+        let unreviewedDocs = sortedDocs.filter { !repo.isReviewComplete($0) }
         Section {
             if sortedDocs.isEmpty {
                 Text("暂无文件，点上方「加文件」添加")
@@ -445,8 +451,27 @@ struct EncounterDetailView: View {
                 }
             }
         } header: {
-            Text(sortedDocs.isEmpty ? "本次就诊的文件" : "本次就诊的文件（\(sortedDocs.count)）")
-                .textCase(nil)
+            HStack {
+                Text(sortedDocs.isEmpty ? "本次就诊的文件" : "本次就诊的文件（\(sortedDocs.count)）")
+                    .textCase(nil)
+                Spacer(minLength: 8)
+                if !unreviewedDocs.isEmpty {
+                    Button {
+                        reviewUnreviewedSession = ReviewSession(docs: unreviewedDocs, isBatchImport: true)
+                    } label: {
+                        Text("核对未核对（\(unreviewedDocs.count)）")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(AppTheme.primarySoft, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("encounter_review_unreviewed")
+                }
+            }
+            .textCase(nil)
         }
     }
 
@@ -735,6 +760,15 @@ struct EncounterDetailView: View {
 
             HStack(spacing: 6) {
                 DocumentKindPickerBadge(doc: doc, tint: documentTint(for: doc.kind))
+                if !ArchiveRepository(context: context).isReviewComplete(doc) {
+                    Text(doc.isReady ? "待核对" : (doc.recognitionError != nil ? "待补录" : "识别中"))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                        .accessibilityIdentifier("encounter_doc_pending_\(doc.id.uuidString)")
+                }
                 Spacer(minLength: 8)
             }
             .padding(.leading, 56)

@@ -143,7 +143,7 @@ struct RootTabView: View {
                     state.toastMessage = "文件归属已再次变更，未执行撤销；如需移出请左滑文件"
                     return
                 }
-                AttachmentActions.undo(prompt.receipt, context: modelContext, state: state)
+                AttachmentActions.undo(prompt, context: modelContext, state: state)
             }
             .font(.subheadline.weight(.bold))
             .foregroundStyle(AppTheme.primary)

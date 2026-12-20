@@ -22,6 +22,9 @@ struct DocumentReviewSheet: View {
     @State private var pdfPage = 1
     @State private var pdfPageCount = 0
     @State private var didLoadInlineOriginal = false
+    @State private var showArchivePlanSheet = false
+    @State private var showBatchMergeSheet = false
+    @State private var longImageDetected = false
 
     init(session: ReviewSession, onSingleFinished: (() -> Void)? = nil) {
         self.onSingleFinished = onSingleFinished
@@ -106,11 +109,13 @@ struct DocumentReviewSheet: View {
                 .accessibilityLabel("上一张")
                 .accessibilityIdentifier("previous_review_doc")
 
-                Text("第 \(vm.currentIndex + 1) / \(vm.session.docs.count) 张")
+                let live = vm.liveDocIndices
+                let position = (live.firstIndex(of: vm.currentIndex) ?? 0) + 1
+                Text("第 \(position) / \(live.count) 张")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(AppTheme.primary)
                     .fixedSize()
-                ProgressView(value: Double(vm.currentIndex + 1), total: Double(vm.session.docs.count))
+                ProgressView(value: Double(position), total: Double(max(live.count, 1)))
                     .tint(AppTheme.primary)
 
                 if vm.canMergeWithPrevious {
@@ -321,12 +326,23 @@ struct DocumentReviewSheet: View {
                     title: "并入哪次看病？",
                     encounters: memberEncounters,
                     onPick: { enc in
-                        vm.archiveChoice = .existingEncounter(enc.id)
-                        vm.userExplicitlyChoseArchiveTarget = true
+                        vm.setChoice(.existingEncounter(enc.id))
                         vm.showEncounterPicker = false
                     },
                     onCancel: { vm.showEncounterPicker = false }
                 )
+            }
+            .sheet(isPresented: $showArchivePlanSheet) {
+                ReviewArchivePlanSheet(
+                    vm: vm, memberEncounters: memberEncounters,
+                    onFinish: { result in
+                        showArchivePlanSheet = false
+                        handleReviewFlowFinished(result)
+                    }
+                )
+            }
+            .sheet(isPresented: $showBatchMergeSheet) {
+                BatchMergePagesSheet(vm: vm)
             }
             .sheet(isPresented: $vm.showCustomOrganize) {
                 if let member = vm.unfiledSessionDocs.first?.member ?? currentDoc.member {
@@ -348,6 +364,7 @@ struct DocumentReviewSheet: View {
                 pdfPage = 1
                 pdfPageCount = 0
                 didLoadInlineOriginal = false
+                longImageDetected = false
                 await vm.loadOriginalAndCheckEncryption()
                 didLoadInlineOriginal = true
             }
@@ -406,6 +423,22 @@ struct DocumentReviewSheet: View {
                     Label("全屏 / 原文对照", systemImage: "arrow.up.left.and.arrow.down.right")
                 }
                 .accessibilityIdentifier("open_compare_preview")
+                if vm.unfiledBatchDocs.count > 1 {
+                    Button {
+                        showArchivePlanSheet = true
+                    } label: {
+                        Label("分组归档总览（一次归档整批）", systemImage: "square.stack.3d.up")
+                    }
+                    .accessibilityIdentifier("open_archive_plan_from_toolbar")
+                }
+                if vm.batchDocs.filter({ $0.isReady && !vm.deletedIDs.contains($0.id) }).count >= 2 {
+                    Button {
+                        showBatchMergeSheet = true
+                    } label: {
+                        Label("多选合并几页…", systemImage: "rectangle.stack.badge.plus")
+                    }
+                    .accessibilityIdentifier("open_batch_merge_pages")
+                }
                 Button {
                     vm.runAnalysis(context: context, onToast: showToast)
                 } label: {
@@ -420,25 +453,37 @@ struct DocumentReviewSheet: View {
                 Image(systemName: "ellipsis.circle")
             }
             .accessibilityLabel("更多操作")
+            .accessibilityIdentifier("review_more_menu")
         }
     }
 
     private func handleReviewFlowFinished(_ completion: ReviewBatchCompletion) {
-        let memberID = currentDoc.member?.id
+        let memberID = vm.session.docs.first(where: { $0.member != nil })?.member?.id ?? currentDoc.member?.id
         let finishCallback = onSingleFinished
+        let leftover = completion.keptInInboxCount + completion.blockedInInboxCount
+        let archivedCount = completion.archivedCount
         dismiss()
         finishCallback?()
 
         if let receipt = completion.undoReceipt {
+            var message = completion.extraUndoReceipts.isEmpty
+                ? "已核对并归档 \(receipt.addedDocumentIDs.count) 份文件"
+                : "已核对并归档到 \(completion.allUndoReceipts.count) 次就诊（共 \(archivedCount) 份）"
+            if leftover > 0 { message += "，\(leftover) 份留待整理" }
             AttachmentActions.presentUndoBanner(
-                message: "已核对并归档 \(receipt.addedDocumentIDs.count) 份文件", receipt: receipt, state: state
+                message: message, receipt: receipt, extraReceipts: completion.extraUndoReceipts, state: state
             )
         } else {
             AttachmentActions.registerNonReceiptChange(state: state)
             state.toastMessage = completion.toastText
         }
 
-        if let encID = completion.primaryEncounterID {
+        if leftover > 0, archivedCount > 0 {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(0.35))
+                state.navigateToInbox()
+            }
+        } else if let encID = completion.primaryEncounterID {
             AttachmentActions.openEncounter(
                 encID, highlightDocIDs: completion.primaryEncounterDocIDs,
                 memberID: memberID, state: state, dismissSheet: nil, delay: 0.35
@@ -499,6 +544,24 @@ struct DocumentReviewSheet: View {
                                 .foregroundStyle(AppTheme.secondary)
                         }
                         Spacer(minLength: 8)
+                        if longImageDetected {
+                            Button(vm.longImageAutoFit ? "铺满" : "整页") {
+                                vm.longImageAutoFit.toggle()
+                            }
+                            .font(.caption)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityLabel("长图显示方式：\(vm.longImageAutoFit ? "按宽铺满上下滑" : "整页缩放")")
+                            .accessibilityIdentifier("toggle_long_image_fit")
+                        }
+                        Button(vm.largePreview ? "标准" : "大图") {
+                            withAnimation(.easeInOut(duration: 0.18)) { vm.largePreview.toggle() }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AppTheme.primary)
+                        .accessibilityLabel(vm.largePreview ? "切换为标准原图高度" : "切换为大图原图高度")
+                        .accessibilityIdentifier("toggle_preview_height")
                         Button("收起原图") {
                             withAnimation(.easeInOut(duration: 0.18)) { vm.showInlineOriginal = false }
                         }
@@ -528,7 +591,11 @@ struct DocumentReviewSheet: View {
                                 currentPDFPage: $pdfPage,
                                 onPDFPageCount: { count in pdfPageCount = count },
                                 cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-review-top",
-                                maxPreviewPixelSize: 1600
+                                maxPreviewPixelSize: 1600,
+                                longImageFitWidth: vm.longImageAutoFit,
+                                onLongImageDetected: { isLong in
+                                    if longImageDetected != isLong { longImageDetected = isLong }
+                                }
                             )
                         } else if didLoadInlineOriginal {
                             ZStack {
@@ -544,7 +611,7 @@ struct DocumentReviewSheet: View {
                             }
                         }
                     }
-                    .frame(height: 200)
+                    .frame(height: vm.largePreview ? 320 : 200)
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .accessibilityIdentifier("review_inline_original_container")
                 }
@@ -863,7 +930,8 @@ struct DocumentReviewSheet: View {
                     }
                 },
                 suggestionHistory: suggestionHistory(for: itemKind),
-                suggestionBarModel: keyboardBar
+                suggestionBarModel: keyboardBar,
+                encounterKind: doc.encounter?.kind
             )
             .id(candidateID)
             .swipeActions(edge: .trailing) {
@@ -878,9 +946,9 @@ struct DocumentReviewSheet: View {
     }
 
     private var inlineArchiveBar: some View {
-        @Bindable var vm = vm
         let summary = currentBatchSummary
-        let choice = vm.unifiedArchiveChoice(summary: summary)
+        let choice = vm.choice(for: currentDoc, encounters: memberEncounters)
+        let unfiledCount = vm.unfiledBatchDocs.count
         return VStack(spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "tray.and.arrow.down.fill")
@@ -891,18 +959,16 @@ struct DocumentReviewSheet: View {
                     .foregroundStyle(AppTheme.secondary)
                 Menu {
                     Button {
-                        vm.archiveChoice = .newEncounter
-                        vm.userExplicitlyChoseArchiveTarget = true
+                        vm.setChoice(.newEncounter)
                     } label: {
-                        Label((summary.hasConflict || vm.unifiedLacksVisitClues(summary: summary)) ? "确认是同一次看病，合并归档" : "新建一次看病",
+                        Label("新建一次看病（按本张日期医院）",
                               systemImage: choice == .newEncounter ? "checkmark" : "plus.circle")
                     }
                     if !memberEncounters.isEmpty {
                         Divider()
                         ForEach(memberEncounters.prefix(5), id: \.id) { enc in
                             Button {
-                                vm.archiveChoice = .existingEncounter(enc.id)
-                                vm.userExplicitlyChoseArchiveTarget = true
+                                vm.setChoice(.existingEncounter(enc.id))
                             } label: {
                                 Label(
                                     "\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")",
@@ -922,11 +988,27 @@ struct DocumentReviewSheet: View {
                         Label("修改名称 / 日期 / 医院…", systemImage: "pencil")
                     }
                     Button {
-                        vm.archiveChoice = .leaveInInbox
-                        vm.userExplicitlyChoseArchiveTarget = true
+                        vm.setChoice(.leaveInInbox)
                     } label: {
                         Label("先分开保存，稍后再整理",
                               systemImage: choice == .leaveInInbox ? "checkmark" : "tray")
+                    }
+                    if unfiledCount > 1 {
+                        Divider()
+                        Button {
+                            let applyCount = unfiledCount - 1
+                            vm.applyCurrentChoiceToRemaining(encounters: memberEncounters)
+                            showToast("已将当前去向应用到剩余 \(applyCount) 份")
+                        } label: {
+                            Label("将此去向应用到剩余全部", systemImage: "arrow.down.to.line.compact")
+                        }
+                        .accessibilityIdentifier("apply_choice_to_remaining")
+                        Button {
+                            showArchivePlanSheet = true
+                        } label: {
+                            Label("按分组总览一次归档…", systemImage: "square.stack.3d.up")
+                        }
+                        .accessibilityIdentifier("open_archive_plan_from_menu")
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -941,26 +1023,35 @@ struct DocumentReviewSheet: View {
                     .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("inline_archive_target")
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
+                if unfiledCount > 1 {
+                    Button {
+                        showArchivePlanSheet = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "square.stack.3d.up")
+                                .font(.caption2.weight(.semibold))
+                            Text("分组归档")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(AppTheme.primary)
+                        .fixedSize()
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.primarySoft, in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("open_archive_plan_button")
+                }
             }
-            if summary.hasConflict || vm.unifiedLacksVisitClues(summary: summary) {
-                Text(archiveConflictHint(summary: summary))
+            if let hint = vm.archiveHintText(summary: summary, encounters: memberEncounters) {
+                Text(hint)
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(choice == .leaveInInbox ? Color.orange : AppTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-
-    private func archiveConflictHint(summary: ArchiveRepository.BatchSummary) -> String {
-        let merged = vm.unifiedArchiveChoice(summary: summary) == .newEncounter
-        if summary.hasConflict {
-            return merged
-                ? "已选择合并为同一次看病；若非同日同院就诊请改为分开保存"
-                : "本批日期或医院不同，已默认分开保存，不会混入同一次看病"
-        }
-        return merged
-            ? "已选择合并为同一次看病"
-            : "本批全部或部分单据缺少日期/医院，已默认分开保存；若确为同一次看病可手动合并"
     }
 }

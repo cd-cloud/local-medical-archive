@@ -129,7 +129,7 @@ struct DocumentViewerSheet: View {
                                 }
                             }
                         } label: {
-                            Image(systemName: "pencil")
+                            Image(systemName: "ellipsis.circle")
                         }
                         .accessibilityLabel("核对或编辑")
                         .accessibilityIdentifier("edit_from_viewer")

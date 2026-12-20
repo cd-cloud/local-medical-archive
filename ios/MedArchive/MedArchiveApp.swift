@@ -283,7 +283,140 @@ struct MedArchiveApp: App {
             )
         } else if args.contains("-UITestSeedInboxManage") {
             seedInboxManage(ctx: ctx, repo: repo, appState: appState, tinyImageData: tinyImageData)
+        } else if args.contains("-UITestSeedMixedBatch20") {
+            seedMixedBatch20(ctx: ctx, repo: repo, appState: appState)
+        } else if args.contains("-UITestSeedEncounterWithUnreviewed") {
+            seedEncounterWithUnreviewed(ctx: ctx, repo: repo, appState: appState)
         }
+    }
+
+    @MainActor
+    private static func seedMixedBatch20(ctx: ModelContext, repo: ArchiveRepository, appState: AppState) {
+        let mom = FamilyMember(displayName: "妈妈")
+        ctx.insert(mom)
+        _ = try? repo.ensureSeedIndicators()
+
+        let baseDay = ArchiveRepository.parseISODate("2026-12-05")
+        let e0 = Encounter(member: mom, encounterDate: baseDay, hospital: "北京大学人民医院", department: "内科", kind: .outpatient)
+        e0.id = UUID(uuidString: "A1000000-0000-0000-0000-000000000001")!
+        ctx.insert(e0)
+        if let origData = smallSeedImage(tag: "E0原有单据", w: 400, h: 500),
+           let orig = try? repo.ingest(data: origData, originalFileName: "E0原有单据.png", mimeType: "image/png", member: mom) {
+            orig.id = UUID(uuidString: "A1000000-0000-0000-0000-000000000002")!
+            orig.documentDate = baseDay
+            orig.hospital = "北京大学人民医院"
+            orig.kindRaw = "lab_report"
+            orig.title = "E0原有单据"
+            orig.isReady = true
+            orig.encounter = e0
+            orig.candidatesData = try? JSONEncoder().encode([
+                ParsedCandidate(kind: .date, provider: "rules", dateString: "2026-12-05"),
+                ParsedCandidate(kind: .hospital, provider: "rules", hospital: "北京大学人民医院"),
+                ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.2, unit: "mmol/L"),
+            ])
+            orig.confirmedIndices = [0, 1, 2]
+            orig.rejectedIndices = []
+        }
+
+        var specs: [(title: String, dateISO: String?, hospital: String?, kindRaw: String)] = []
+        let kindsA = ["lab_report", "imaging_report", "lab_report", "invoice", "lab_report", "imaging_report"]
+        for (i, k) in kindsA.enumerated() {
+            specs.append(("市一单据\(i + 1)", "2026-12-10", "市第一医院", k))
+        }
+        let kindsB = ["prescription", "outpatient_record", "invoice", "lab_report"]
+        for (i, k) in kindsB.enumerated() {
+            specs.append(("中医院单据\(i + 1)", "2026-11-05", "中医院", k))
+        }
+        let kindsC = ["lab_report", "imaging_report", "lab_report"]
+        for (i, k) in kindsC.enumerated() {
+            specs.append(("北大人民复查\(i + 1)", "2026-12-05", "北京大学人民医院", k))
+        }
+        let kindsD = ["lab_report", "invoice", "other", "prescription", "lab_report"]
+        for (i, k) in kindsD.enumerated() {
+            specs.append(("无线索单据\(i + 1)", nil, nil, k))
+        }
+        specs.append(("体检长图一", "2026-12-12", "慈铭体检中心", "lab_report"))
+        specs.append(("体检长图二", "2026-12-12", "慈铭体检中心", "imaging_report"))
+
+        let base = Calendar.current.startOfDay(for: Date()).addingTimeInterval(8 * 3600)
+        var ids: [UUID] = []
+        for (idx0, spec) in specs.enumerated() {
+            let idx = idx0 + 1
+            let size: CGSize = idx >= 19 ? CGSize(width: 700, height: 2000) : (idx % 3 == 0 ? CGSize(width: 400, height: 500) : CGSize(width: 900, height: 1200))
+            guard let data = smallSeedImage(tag: spec.title, w: size.width, h: size.height),
+                  let doc = try? repo.ingest(data: data, originalFileName: "\(spec.title).png", mimeType: "image/png", member: mom) else { continue }
+            doc.id = UUID(uuidString: String(format: "D1000000-0000-0000-0000-%012d", idx))!
+            doc.title = spec.title
+            doc.documentDate = spec.dateISO.flatMap(ArchiveRepository.parseISODate)
+            doc.hospital = spec.hospital
+            doc.kindRaw = spec.kindRaw
+            doc.createdAt = base.addingTimeInterval(Double(idx) * 60)
+            doc.isReady = true
+            doc.candidatesData = try? JSONEncoder().encode([
+                ParsedCandidate(kind: .documentType, provider: "rules", documentType: spec.kindRaw),
+                ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.5 + Double(idx) * 0.01, unit: "mmol/L", referenceLow: 3.9, referenceHigh: 6.1),
+            ])
+            doc.confirmedIndices = []
+            doc.rejectedIndices = []
+            ctx.insert(doc)
+            ids.append(doc.id)
+        }
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
+        appState.pendingReviewBatchIDs = ids
+        appState.autoReviewDocID = ids.first
+    }
+
+    @MainActor
+    private static func seedEncounterWithUnreviewed(ctx: ModelContext, repo: ArchiveRepository, appState: AppState) {
+        let mom = FamilyMember(displayName: "妈妈")
+        ctx.insert(mom)
+        _ = try? repo.ensureSeedIndicators()
+        let day = ArchiveRepository.parseISODate("2026-12-10")
+        let enc = Encounter(member: mom, encounterDate: day, hospital: "市第一医院", department: "内科", kind: .outpatient)
+        enc.id = UUID(uuidString: "C2000000-0000-0000-0000-000000000099")!
+        ctx.insert(enc)
+
+        for idx in 1...3 {
+            guard let data = smallSeedImage(tag: "就诊单据\(idx)", w: 800, h: 1000),
+                  let doc = try? repo.ingest(data: data, originalFileName: "就诊单据\(idx).png", mimeType: "image/png", member: mom) else { continue }
+            doc.id = UUID(uuidString: String(format: "C2000000-0000-0000-0000-%012d", idx))!
+            doc.title = idx < 3 ? "未核对单据\(idx)" : "已核对单据3"
+            doc.documentDate = day
+            doc.hospital = "市第一医院"
+            doc.kindRaw = "lab_report"
+            doc.isReady = true
+            doc.encounter = enc
+            doc.candidatesData = try? JSONEncoder().encode([
+                ParsedCandidate(kind: .documentType, provider: "rules", documentType: "lab_report"),
+                ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.4 + Double(idx) * 0.1, unit: "mmol/L", referenceLow: 3.9, referenceHigh: 6.1),
+            ])
+            doc.confirmedIndices = idx < 3 ? [] : [0, 1]
+            doc.rejectedIndices = []
+            ctx.insert(doc)
+        }
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
+        appState.selectedTab = .records
+        appState.recordsPath = [.encounter(enc.id)]
+    }
+
+    private static func smallSeedImage(tag: String, w: CGFloat, h: CGFloat? = nil) -> Data? {
+        let height = h ?? 500
+        let size = CGSize(width: w, height: height)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            UIColor.black.setFill()
+            for line in 0..<Int(max(3, height / 90)) {
+                let y = 40 + CGFloat(line) * 70
+                guard y < height - 40 else { break }
+                ctx.fill(CGRect(x: 30, y: y, width: min(w - 60, CGFloat(200 + (line % 5) * 70)), height: 10))
+            }
+            (tag as NSString).draw(at: CGPoint(x: 30, y: 14), withAttributes: [
+                .font: UIFont.boldSystemFont(ofSize: 22), .foregroundColor: UIColor.black,
+            ])
+        }.pngData()
     }
 
     @MainActor
