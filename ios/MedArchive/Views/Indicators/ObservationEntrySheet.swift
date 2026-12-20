@@ -99,14 +99,6 @@ struct ObservationEntrySheet: View {
                         .foregroundStyle(.red)
                         .accessibilityIdentifier("obs_entry_validation_error")
                 }
-
-                Section {
-                    Button("保存", action: save)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .font(.headline)
-                        .disabled(!canSave)
-                        .accessibilityIdentifier("save_manual_observation")
-                }
             }
             .appListBackground()
             .scrollDismissesKeyboard(.interactively)
@@ -116,6 +108,16 @@ struct ObservationEntrySheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { onSavedCancel() }
                         .accessibilityIdentifier("cancel_manual_observation")
+                }
+                // 主「保存」放导航栏，键盘弹出时不被底部悬浮键盘工具栏胶囊遮挡，一键即可保存关闭
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        save()
+                    }
+                    .font(.headline)
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("save_manual_observation")
                 }
                 KeyboardBarToolbar.dismissItem()
             }

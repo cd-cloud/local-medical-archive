@@ -576,8 +576,10 @@ final class MedArchiveUITests: XCTestCase {
         let valueField = app.textFields["数值或文本结果（如 7.2 / <0.01 / 阴性）"]
         XCTAssertTrue(valueField.waitForExistence(timeout: 2))
         typeTextReliably("5.2", into: valueField)
-        app.navigationBars["录入指标"].tap()
-        app.buttons["save_manual_observation"].tap()
+        // 主保存按钮在导航栏，键盘仍弹出时也直接可点，无需先点导航栏收键盘（点导航栏本身不收键盘，底部行按钮会被悬浮工具栏遮挡）
+        let navSave = app.buttons["save_manual_observation"]
+        XCTAssertTrue(navSave.waitForExistence(timeout: 2) && navSave.isHittable, "键盘弹出时导航栏「保存」应始终可见可点")
+        navSave.tap()
         XCTAssertTrue(app.navigationBars["录入指标"].waitForNonExistence(timeout: 3))
         // 保存后必须直接跳转到刚录入的 C肽 详情并可见 5.2，而不是无声回到旧页面
         XCTAssertTrue(app.staticTexts["C肽 趋势"].waitForExistence(timeout: 3), "保存手动指标后应立即跳转到该指标详情")
