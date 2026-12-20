@@ -67,15 +67,7 @@ struct MedicationEditSheet: View {
                     Button("保存", action: save)
                         .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                ToolbarItem(placement: .keyboard) {
-                    HStack {
-                        Spacer()
-                        Button("收起键盘") {
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        }
-                        .accessibilityIdentifier("keyboard_dismiss_done")
-                    }
-                }
+                KeyboardBarToolbar.dismissItem()
             }
             .toast($state.toastMessage)
         }

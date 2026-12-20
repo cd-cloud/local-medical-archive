@@ -160,6 +160,16 @@ final class AppState {
         if let id = selectedMemberID, members.contains(where: { $0.id == id }) { return }
         selectedMemberID = members.first(where: { !ArchiveRepository.isDemoMember($0) })?.id ?? members.first?.id
     }
+
+    /// 全局成员切换器切换就诊人：清空跨成员页面栈与指标选中态，避免停留在旧成员页面。
+    /// 页面内局部筛选（如全局搜索的成员筛选）直接改 `selectedMemberID`，不走此方法以免误弹当前页。
+    func switchSelectedMember(to id: UUID) {
+        guard selectedMemberID != id else { return }
+        selectedMemberID = id
+        recordsPath = []
+        morePath = []
+        selectedIndicatorID = nil
+    }
 }
 
 extension Array {

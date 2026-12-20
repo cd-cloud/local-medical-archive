@@ -330,7 +330,9 @@ extension ArchiveRepository {
     }
 
     /// 单独修改某一张单据的日期、医院或类型：同步更新候选快照，并联动仍沿用该单据原日期/医院的指标、费用与用药
-    func updateDocumentMetadata(_ doc: MedicalDocument, date: Date?, hospital: String?, kind: DocumentKind?) throws {
+    /// - clearDate / clearHospital: 明确表示「清空」时同步清掉主字段与候选值并标 `user_cleared`（移入 rejectedIndices、界面隐藏且 AI 重读不回填）；
+    ///   默认 false 时对应 nil 参数视为「未改动该项」，主字段与候选都保持不变。候选数组只原地改值或尾部追加，绝不平移已有候选下标。
+    func updateDocumentMetadata(_ doc: MedicalDocument, date: Date?, hospital: String?, kind: DocumentKind?, clearDate: Bool = false, clearHospital: Bool = false) throws {
         let snapshot = Self.decodeSnapshot(of: doc)
         try Persistence.transaction(context) {
             try snapshot.applyRepairIfNeeded(to: doc)
@@ -338,24 +340,48 @@ extension ArchiveRepository {
             let previousHospital = doc.hospital
             let previousEffectiveDate = previousDate ?? doc.createdAt
             let cleanedHospital = hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let nextDate: Date? = date ?? (clearDate ? nil : previousDate)
+            let nextHospital: String? = cleanedHospital ?? (clearHospital ? nil : previousHospital)
 
-            doc.documentDate = date
-            doc.hospital = cleanedHospital
+            doc.documentDate = nextDate
+            doc.hospital = nextHospital
             if let kind { doc.kind = kind }
             Self.refreshAutoTitleIfGeneric(doc)
 
-            // 同步候选中的日期/医院/类型，避免下次打开核对页仍显示旧的误读内容；
-            // 仅在类型值确实被用户改变时标记 user_picked，避免只改医院/日期时误锁死后续 AI 分类
             var list = snapshot.items
-            var hasTypeCandidate = false
+            var confirmed = doc.confirmedIndices
+            var rejected = doc.rejectedIndices
             for idx in list.indices {
                 switch list[idx].kind {
                 case .date:
-                    if let date { list[idx].dateString = date.medicalDateString }
+                    if let date {
+                        let newString = date.medicalDateString
+                        let wasClearedMarker = list[idx].provider == "user_cleared"
+                        let changed = list[idx].dateString != newString
+                        list[idx].dateString = newString
+                        if changed { list[idx].provider = "user_picked" }
+                        if wasClearedMarker { rejected.removeAll { $0 == idx } }
+                    } else if clearDate {
+                        list[idx].dateString = nil
+                        list[idx].provider = "user_cleared"
+                        if !rejected.contains(idx) { rejected.append(idx) }
+                        confirmed.removeAll { $0 == idx }
+                    }
                 case .hospital:
-                    if let cleanedHospital { list[idx].hospital = cleanedHospital }
+                    if let cleanedHospital {
+                        let wasClearedMarker = list[idx].provider == "user_cleared"
+                        let oldHospital = list[idx].hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                        let changed = oldHospital != cleanedHospital
+                        list[idx].hospital = cleanedHospital
+                        if changed { list[idx].provider = "user_picked" }
+                        if wasClearedMarker { rejected.removeAll { $0 == idx } }
+                    } else if clearHospital {
+                        list[idx].hospital = nil
+                        list[idx].provider = "user_cleared"
+                        if !rejected.contains(idx) { rejected.append(idx) }
+                        confirmed.removeAll { $0 == idx }
+                    }
                 case .documentType:
-                    hasTypeCandidate = true
                     if let kind, list[idx].documentType != kind.rawValue {
                         list[idx].documentType = kind.rawValue
                         list[idx].provider = "user_picked"
@@ -364,11 +390,15 @@ extension ArchiveRepository {
                     break
                 }
             }
-            if let kind, kind != .other, !hasTypeCandidate {
-                list.insert(ParsedCandidate(
+            // 日期/医院只原地更新已有候选、不新增候选行：避免内联基础信息表单（emptyDocumentMetadataForm）在拨动日期开关时
+            // 因 visibleCandidateIndices 突变为非空而跳变成候选行列表、导致 DatePicker 无法使用
+            if let kind, kind != .other, !list.contains(where: { $0.kind == .documentType }) {
+                list.append(ParsedCandidate(
                     kind: .documentType, provider: "user_picked", documentType: kind.rawValue
-                ), at: 0)
+                ))
             }
+            doc.confirmedIndices = confirmed.sorted()
+            doc.rejectedIndices = rejected.sorted()
             if !list.isEmpty {
                 doc.candidatesData = try JSONEncoder().encode(list)
             }
@@ -378,8 +408,8 @@ extension ArchiveRepository {
                 previousDate: previousDate,
                 previousEffectiveDate: previousEffectiveDate,
                 previousHospital: previousHospital,
-                newDate: date,
-                newHospital: cleanedHospital,
+                newDate: nextDate,
+                newHospital: nextHospital,
                 member: nil,
                 encounter: nil,
                 observations: try observations(forDocumentID: doc.id),

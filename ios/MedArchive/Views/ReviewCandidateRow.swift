@@ -11,12 +11,14 @@ struct CandidateRow: View {
     let onReject: () -> Void
     var onTapConfirmed: ((CandidateKind) -> Void)? = nil
     var suggestionHistory: [String: SuggestionHistoryStat] = [:]
+    var suggestionBarModel: KeyboardSuggestionBarModel? = nil
 
     init(candidate: Binding<ParsedCandidate>, isConfirmed: Bool, isRejected: Bool,
          isEditing: Bool, onToggleEdit: @escaping () -> Void, onCollapseEdit: @escaping () -> Void,
          onReject: @escaping () -> Void,
          onTapConfirmed: ((CandidateKind) -> Void)? = nil,
-         suggestionHistory: [String: SuggestionHistoryStat] = [:]) {
+         suggestionHistory: [String: SuggestionHistoryStat] = [:],
+         suggestionBarModel: KeyboardSuggestionBarModel? = nil) {
         self._candidate = candidate
         self.isConfirmed = isConfirmed
         self.isRejected = isRejected
@@ -26,6 +28,7 @@ struct CandidateRow: View {
         self.onReject = onReject
         self.suggestionHistory = suggestionHistory
         self.onTapConfirmed = onTapConfirmed
+        self.suggestionBarModel = suggestionBarModel
     }
 
     private var kindLabel: String {
@@ -92,18 +95,28 @@ struct CandidateRow: View {
                 VStack(alignment: .leading, spacing: 8) {
                     editFields
                     HStack {
-                        Button(candidate.provider == "manual_add" ? "取消添加" : "忽略此项") {
+                        Button {
                             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                             onReject()
+                        } label: {
+                            Text(candidate.provider == "manual_add" ? "取消添加" : "忽略此项")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
                         }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 6)
+                        .buttonStyle(.plain)
                         Spacer()
-                        Button("收起", action: onCollapseEdit)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(AppTheme.primary)
-                            .padding(.vertical, 6)
+                        Button(action: onCollapseEdit) {
+                            Text("收起")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.primary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.top, 4)
@@ -121,7 +134,7 @@ struct CandidateRow: View {
                 set: {
                     if candidate.documentType != $0.rawValue {
                         candidate.documentType = $0.rawValue
-                        candidate.provider = "user_picked"
+                        if candidate.provider != "manual_add" { candidate.provider = "user_picked" }
                     }
                 }
             )) {
@@ -132,13 +145,19 @@ struct CandidateRow: View {
                 "单据日期",
                 selection: Binding(
                     get: { candidate.dateString.flatMap(ArchiveRepository.parseISODate) ?? Date() },
-                    set: { candidate.dateString = $0.medicalDateString }
+                    set: { newDate in
+                        let s = newDate.medicalDateString
+                        if candidate.dateString != s {
+                            candidate.dateString = s
+                            if candidate.provider != "manual_add" { candidate.provider = "user_picked" }
+                        }
+                    }
                 ),
                 displayedComponents: .date
             )
         case .observation:
             labeledField("指标名称") {
-                SmartSuggestField(placeholder: "如 空腹血糖 / HbA1c", text: binding(\.name), kind: .indicator, history: suggestionHistory)
+                SmartSuggestField(placeholder: "如 空腹血糖 / HbA1c", text: binding(\.name), kind: .indicator, history: suggestionHistory, barModel: suggestionBarModel)
                     .appInputField()
             }
             HStack(alignment: .top, spacing: 8) {
@@ -178,12 +197,12 @@ struct CandidateRow: View {
             }
         case .hospital:
             labeledField("医院") {
-                SmartSuggestField(placeholder: "如 北京大学第三医院", text: binding(\.hospital), kind: .hospital, history: suggestionHistory)
+                SmartSuggestField(placeholder: "如 北京大学第三医院", text: binding(\.hospital), kind: .hospital, history: suggestionHistory, barModel: suggestionBarModel)
                     .appInputField()
             }
         case .conditionLink:
             labeledField("疾病名称") {
-                SmartSuggestField(placeholder: "如 2型糖尿病", text: binding(\.name), kind: .condition, history: suggestionHistory)
+                SmartSuggestField(placeholder: "如 2型糖尿病", text: binding(\.name), kind: .condition, history: suggestionHistory, barModel: suggestionBarModel)
                     .appInputField()
             }
         case .medication:
@@ -220,12 +239,23 @@ struct CandidateRow: View {
 
     private func binding(_ keyPath: WritableKeyPath<ParsedCandidate, String?>) -> Binding<String> {
         Binding(get: { candidate[keyPath: keyPath] ?? "" },
-                set: { candidate[keyPath: keyPath] = $0.isEmpty ? nil : $0 })
+                set: {
+                    let newVal = $0.isEmpty ? nil : $0
+                    if candidate[keyPath: keyPath] != newVal {
+                        candidate[keyPath: keyPath] = newVal
+                        if candidate.provider != "manual_add" { candidate.provider = "user_picked" }
+                    }
+                })
     }
 
-    private func binding<T>(_ keyPath: WritableKeyPath<ParsedCandidate, T?>) -> Binding<T?> {
+    private func binding<T: Equatable>(_ keyPath: WritableKeyPath<ParsedCandidate, T?>) -> Binding<T?> {
         Binding(get: { candidate[keyPath: keyPath] },
-                set: { candidate[keyPath: keyPath] = $0 })
+                set: {
+                    if candidate[keyPath: keyPath] != $0 {
+                        candidate[keyPath: keyPath] = $0
+                        if candidate.provider != "manual_add" { candidate.provider = "user_picked" }
+                    }
+                })
     }
 }
 
@@ -268,6 +298,7 @@ private struct ObservationValueTextField: View {
                     if !isFocused { draft = upstream }
                 }
                 .onChange(of: draft) { _, raw in
+                    guard focused else { return }
                     if keyboard == .decimalPad {
                         let trimmed = raw.trimmingCharacters(in: .whitespaces)
                         if trimmed.isEmpty {

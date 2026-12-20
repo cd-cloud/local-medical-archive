@@ -70,8 +70,8 @@ enum ArchiveSummary {
         var counts: [UUID: Int] = [:]
         for obs in observations {
             guard let encID = obs.encounter?.id,
-                  ObservationValueParser.isPlausibleLabResult(
-                      numeric: obs.valueNumeric, text: obs.valueText, indicatorName: obs.indicator?.canonicalName
+                  ObservationValueParser.isVisibleInIndicatorList(
+                      sourceType: obs.sourceType, numeric: obs.valueNumeric, text: obs.valueText, indicatorName: obs.indicator?.canonicalName
                   ),
                   ObservationAbnormality.isAbnormal(obs) else { continue }
             counts[encID, default: 0] += 1

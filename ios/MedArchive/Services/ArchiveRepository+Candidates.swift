@@ -247,7 +247,7 @@ extension ArchiveRepository {
             try ObservationValueParser.validate(numeric: cand.valueNumeric, text: cand.valueText,
                                                 low: cand.referenceLow, high: cand.referenceHigh)
             let indicator = try findOrCreateIndicator(name: cand.name ?? "未命名指标")
-            guard ObservationValueParser.isPlausibleLabResult(
+            guard ObservationValueParser.isUserAssertedProvider(cand.provider) || ObservationValueParser.isPlausibleLabResult(
                 numeric: cand.valueNumeric, text: cand.valueText, indicatorName: indicator.canonicalName
             ) else {
                 throw RepositoryError.invalidInput("未识别到有效结果，请对照原图修改或点 × 忽略")
@@ -258,6 +258,9 @@ extension ArchiveRepository {
                     && ($0.unit ?? "") == (cand.unit ?? "") && $0.isConfirmed
             }
             if let existing {
+                if ObservationValueParser.isUserAssertedProvider(cand.provider) {
+                    existing.sourceType = cand.provider
+                }
                 existing.referenceLow = cand.referenceLow
                 existing.referenceHigh = cand.referenceHigh
                 existing.referenceText = cand.referenceText

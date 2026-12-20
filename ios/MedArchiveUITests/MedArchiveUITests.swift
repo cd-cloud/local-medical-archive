@@ -471,7 +471,11 @@ final class MedArchiveUITests: XCTestCase {
         let yearField = app.textFields["出生年份(可选)"]
         XCTAssertTrue(yearField.waitForExistence(timeout: 3))
         replaceText("1899", in: yearField, app: app)
-        app.navigationBars["编辑家庭成员"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 2), "出生年份应弹出数字键盘")
+        let memberKbDone = app.buttons["keyboard_dismiss_done"]
+        XCTAssertTrue(memberKbDone.waitForExistence(timeout: 2), "编辑成员数字键盘上方应有「收起键盘」按钮")
+        memberKbDone.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "编辑成员数字键盘点收起后应关闭")
         app.buttons["保存修改"].tap()
         XCTAssertTrue(app.staticTexts["member_validation_error"].waitForExistence(timeout: 3), "出生年份非法应在弹窗内直接提示")
         XCTAssertTrue(app.navigationBars["编辑家庭成员"].exists, "校验失败时弹窗不应关闭")
@@ -490,7 +494,10 @@ final class MedArchiveUITests: XCTestCase {
         let totalField = app.textFields["总费用"]
         XCTAssertTrue(totalField.waitForExistence(timeout: 3))
         replaceText("99999999999", in: totalField, app: app)
-        app.navigationBars["编辑费用记录"].tap()
+        let expenseKbDone = app.buttons["keyboard_dismiss_done"]
+        XCTAssertTrue(expenseKbDone.waitForExistence(timeout: 2), "编辑费用数字键盘上方应有「收起键盘」按钮")
+        expenseKbDone.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "编辑费用数字键盘点收起后应关闭")
         app.buttons["保存修改"].tap()
         XCTAssertTrue(app.staticTexts["expense_validation_error"].waitForExistence(timeout: 3), "金额非法应在弹窗内直接提示")
         XCTAssertTrue(app.navigationBars["编辑费用记录"].exists, "金额校验失败时弹窗不应关闭")

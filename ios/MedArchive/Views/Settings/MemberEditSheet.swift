@@ -73,8 +73,12 @@ struct MemberEditSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("编辑家庭成员")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                KeyboardBarToolbar.dismissItem()
+            }
             .toast($state.toastMessage)
             .confirmationDialog(
                 recordCount > 0

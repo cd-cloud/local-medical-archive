@@ -55,7 +55,7 @@ struct DocumentRenameSheet: View {
                             .accessibilityIdentifier("document_rename_error")
                     }
                 } footer: {
-                    Text("名称显示在就诊文件列表、阅读器和搜索结果中，并随备份保留；不会改动原件文件名。留空保存可恢复默认名称（最长 60 字）。")
+                    Text("只改显示名称，不改原件文件，可随备份保留和搜索；留空恢复默认（最长 60 字）。")
                 }
             }
             .appListBackground()
@@ -72,15 +72,7 @@ struct DocumentRenameSheet: View {
                         .disabled(saved || isUnchanged || exceedsLimit)
                         .accessibilityIdentifier("save_document_rename")
                 }
-                ToolbarItem(placement: .keyboard) {
-                    HStack {
-                        Spacer()
-                        Button("收起键盘") {
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        }
-                        .accessibilityIdentifier("keyboard_dismiss_done")
-                    }
-                }
+                KeyboardBarToolbar.dismissItem()
             }
         }
     }

@@ -4,6 +4,8 @@ import SwiftUI
 /// 全局成员切换胶囊:任意页面一键切换就诊人或新增家人
 struct MemberSwitcher: View {
     let current: FamilyMember?
+    /// 仅首页/「我的」根页的全局切换传 true 清空跨成员页面栈；子页面工具栏内的就地切换保持当前页不清栈
+    var resetsNavigationStack: Bool = false
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
@@ -13,7 +15,11 @@ struct MemberSwitcher: View {
         Menu {
             ForEach(members, id: \.id) { m in
                 Button {
-                    state.selectedMemberID = m.id
+                    if resetsNavigationStack {
+                        state.switchSelectedMember(to: m.id)
+                    } else {
+                        state.selectedMemberID = m.id
+                    }
                 } label: {
                     if m.id == current?.id {
                         Label(m.displayName, systemImage: "checkmark")

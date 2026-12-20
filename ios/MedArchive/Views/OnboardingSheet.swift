@@ -190,10 +190,14 @@ struct OnboardingSheet: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 28)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(AppTheme.bg)
         .navigationTitle("欢迎使用就诊档案")
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(true)
+        .toolbar {
+            KeyboardBarToolbar.dismissItem()
+        }
     }
 
     private var addMemberFormBody: some View {
@@ -217,11 +221,13 @@ struct OnboardingSheet: View {
             }
         }
         .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("添加家庭成员")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("取消", action: onDone)
             }
+            KeyboardBarToolbar.dismissItem()
         }
     }
 

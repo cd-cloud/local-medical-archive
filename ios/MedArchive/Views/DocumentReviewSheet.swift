@@ -17,6 +17,8 @@ struct DocumentReviewSheet: View {
     @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
     @State private var indicatorHist: [String: SuggestionHistoryStat] = [:]
+    @State private var keyboardBar = KeyboardSuggestionBarModel()
+    @State private var isKeyboardVisible = false
 
     init(session: ReviewSession, onSingleFinished: (() -> Void)? = nil) {
         self.onSingleFinished = onSingleFinished
@@ -78,6 +80,22 @@ struct DocumentReviewSheet: View {
     }
 
     var body: some View {
+        if vm.session.docs.isEmpty {
+            NavigationStack {
+                ContentUnavailableView("单据已移除", systemImage: "doc.text.magnifyingglass", description: Text("这张单据已被删除或不在当前批次中"))
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { dismiss() }
+                        }
+                    }
+            }
+        } else {
+            reviewContent
+        }
+    }
+
+    @ViewBuilder
+    private var reviewContent: some View {
         @Bindable var vm = vm
         @Bindable var state = state
         let doc = currentDoc
@@ -162,6 +180,7 @@ struct DocumentReviewSheet: View {
                         }
                     }
                     .appListBackground()
+                    .scrollDismissesKeyboard(.interactively)
                     .onChange(of: vm.editingCandidateID) { _, targetID in
                         guard let targetID else { return }
                         // 慢机型展开「正常指标折叠区」时排版可能超过 0.12s，做两次幂等滚动兜底
@@ -181,7 +200,9 @@ struct DocumentReviewSheet: View {
                     VStack(spacing: 0) {
                         Divider().opacity(0.6)
                         VStack(spacing: 8) {
-                            if !vm.unfiledSessionDocs.isEmpty {
+                            // 键盘弹起时只保留紧凑主按钮与校验报错，收起去向选择与次要归档按钮，把可视高度还给候选编辑区；
+                            // 键盘收起后立即恢复完整归档栏
+                            if !isKeyboardVisible, !vm.unfiledSessionDocs.isEmpty {
                                 inlineArchiveBar
                             }
                             if let confirmError = vm.confirmError {
@@ -216,7 +237,7 @@ struct DocumentReviewSheet: View {
                             .disabled(vm.analyzing || vm.aiExtracting)
                             .accessibilityIdentifier("confirm_review_button")
 
-                            if let archiveTitle = vm.explicitArchiveButtonTitle(context: context) {
+                            if !isKeyboardVisible, let archiveTitle = vm.explicitArchiveButtonTitle(context: context) {
                                 Button {
                                     vm.archiveUnfiledExplicitly(context: context, onToast: showToast, onDismiss: {
                                         AttachmentActions.registerNonReceiptChange(state: state)
@@ -242,6 +263,12 @@ struct DocumentReviewSheet: View {
                         .padding(.vertical, 10)
                         .background(.ultraThinMaterial)
                     }
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                        isKeyboardVisible = true
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                        isKeyboardVisible = false
+                    }
                 }
             }
             .navigationTitle("核对单据")
@@ -253,6 +280,7 @@ struct DocumentReviewSheet: View {
                         dismiss()
                     }
                 }
+                KeyboardBarToolbar.suggestionItem(model: keyboardBar)
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button { vm.previewTab = .image } label: {
@@ -429,8 +457,8 @@ struct DocumentReviewSheet: View {
             if vm.visibleCandidateIndices.isEmpty {
                 emptyDocumentMetadataForm(doc: doc)
             } else {
-                ForEach(vm.prioritizedIndices, id: \.self) { idx in
-                    candidateRow(for: idx, doc: doc)
+                ForEach(vm.prioritizedIndices.compactMap { vm.candidates[safe: $0]?.id }, id: \.self) { candidateID in
+                    candidateRow(forCandidateID: candidateID, doc: doc)
                 }
                 if !vm.normalObservationIndices.isEmpty {
                     Button {
@@ -457,8 +485,8 @@ struct DocumentReviewSheet: View {
                     .accessibilityIdentifier("toggle_normal_observations")
 
                     if vm.showNormalObs {
-                        ForEach(vm.normalObservationIndices, id: \.self) { idx in
-                            candidateRow(for: idx, doc: doc)
+                        ForEach(vm.normalObservationIndices.compactMap { vm.candidates[safe: $0]?.id }, id: \.self) { candidateID in
+                            candidateRow(forCandidateID: candidateID, doc: doc)
                         }
                     }
                 }
@@ -527,47 +555,69 @@ struct DocumentReviewSheet: View {
     @ViewBuilder
     private func emptyDocumentMetadataForm(doc: MedicalDocument) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("未读出文字，填下日期和医院即可保存")
+            Text("未读出文字，可按需补充类型、日期和医院（均可留空）")
                 .font(.caption)
                 .foregroundStyle(AppTheme.secondary)
 
             HStack {
                 Text("单据类型").font(.subheadline)
                 Spacer()
-                Picker("单据类型", selection: Binding(
-                    get: { doc.kind ?? .outpatientRecord },
+                Picker("单据类型", selection: Binding<DocumentKind?>(
+                    get: { doc.kind },
                     set: { newKind in
-                        vm.updateInlineMetadata(date: doc.documentDate, hospital: doc.hospital, kind: newKind, context: context)
+                        if let newKind {
+                            vm.updateInlineMetadata(date: doc.documentDate, hospital: doc.hospital, kind: newKind, context: context)
+                        }
                     }
                 )) {
-                    ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
+                    if doc.kind == nil {
+                        Text("未分类").tag(DocumentKind?.none)
+                    }
+                    ForEach(DocumentKind.allCases) { Text($0.label).tag(DocumentKind?.some($0)) }
                 }
                 .labelsHidden()
                 .accessibilityIdentifier("empty_doc_kind_picker")
             }
             Divider()
-            DatePicker(
-                "单据日期",
-                selection: Binding(
-                    get: { doc.documentDate ?? Date() },
-                    set: { newDate in
-                        vm.updateInlineMetadata(date: newDate, hospital: doc.hospital, kind: doc.kind, context: context)
+            Toggle("已知单据日期", isOn: Binding(
+                get: { doc.documentDate != nil },
+                set: { known in
+                    if known {
+                        vm.updateInlineMetadata(date: doc.documentDate ?? Date(), hospital: doc.hospital, kind: nil, context: context)
+                    } else {
+                        vm.updateInlineMetadata(date: nil, hospital: doc.hospital, kind: nil, context: context, clearDate: true)
                     }
-                ),
-                displayedComponents: .date
-            )
+                }
+            ))
             .font(.subheadline)
+            if doc.documentDate != nil {
+                DatePicker(
+                    "单据日期",
+                    selection: Binding(
+                        get: { doc.documentDate ?? Date() },
+                        set: { newDate in
+                            vm.updateInlineMetadata(date: newDate, hospital: doc.hospital, kind: nil, context: context)
+                        }
+                    ),
+                    displayedComponents: .date
+                )
+                .font(.subheadline)
+            }
             Divider()
             SmartSuggestField(
                 placeholder: "医院或机构（可选）",
                 text: Binding(
                     get: { doc.hospital ?? "" },
                     set: { newHospital in
-                        vm.updateInlineMetadata(date: doc.documentDate, hospital: newHospital, kind: doc.kind, context: context)
+                        vm.updateInlineMetadata(
+                            date: doc.documentDate, hospital: newHospital, kind: nil, context: context,
+                            clearHospital: newHospital.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        )
                     }
                 ),
                 kind: .hospital,
-                history: hospitalHist
+                history: hospitalHist,
+                barModel: keyboardBar
             )
             .accessibilityIdentifier("empty_doc_hospital_field")
         }
@@ -595,16 +645,21 @@ struct DocumentReviewSheet: View {
                 .buttonStyle(.plain)
 
                 if vm.showIgnored {
-                    ForEach(visibleRejected, id: \.self) { idx in
-                        HStack {
-                            Text(vm.candidates[idx].displaySummary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .strikethrough()
-                            Spacer()
-                            Button("恢复") { vm.setIgnored(idx, false, context: context) }
+                    ForEach(visibleRejected.compactMap { vm.candidates[safe: $0]?.id }, id: \.self) { candidateID in
+                        if let curIdx = vm.candidates.firstIndex(where: { $0.id == candidateID }) {
+                            HStack {
+                                Text(vm.candidates[curIdx].displaySummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .strikethrough()
+                                Spacer()
+                                Button("恢复") {
+                                    guard let i = vm.candidates.firstIndex(where: { $0.id == candidateID }) else { return }
+                                    vm.setIgnored(i, false, context: context)
+                                }
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
+                            }
                         }
                     }
                 }
@@ -613,42 +668,59 @@ struct DocumentReviewSheet: View {
     }
 
     @ViewBuilder
-    private func candidateRow(for idx: Int, doc: MedicalDocument) -> some View {
-        @Bindable var vm = vm
-        CandidateRow(
-            candidate: $vm.candidates[idx],
-            isConfirmed: doc.confirmedIndices.contains(idx),
-            isRejected: false,
-            isEditing: vm.editingCandidateID == vm.candidates[idx].id,
-            onToggleEdit: { vm.toggleEditing(vm.candidates[idx].id, context: context) },
-            onCollapseEdit: { vm.collapseEditing(context: context) },
-            onReject: {
-                let wasManual = vm.candidates[idx].provider == "manual_add"
-                if vm.setIgnored(idx, true, context: context) {
-                    showToast(wasManual ? "已取消补录（可在下方「已忽略」中恢复）" : "已忽略该项（可在下方「已忽略」中恢复）")
+    private func candidateRow(forCandidateID candidateID: UUID, doc: MedicalDocument) -> some View {
+        if let renderIdx = vm.candidates.firstIndex(where: { $0.id == candidateID }) {
+            let itemKind = vm.candidates[renderIdx].kind
+            let safeBinding = Binding<ParsedCandidate>(
+                get: {
+                    if let i = vm.candidates.firstIndex(where: { $0.id == candidateID }) {
+                        return vm.candidates[i]
+                    }
+                    return vm.candidates[safe: renderIdx] ?? ParsedCandidate(kind: itemKind, provider: "manual_add")
+                },
+                set: { newValue in
+                    guard let i = vm.candidates.firstIndex(where: { $0.id == candidateID }) else { return }
+                    vm.candidates[i] = newValue
                 }
-            },
-            onTapConfirmed: { kind in
-                switch kind {
-                case .observation:
-                    showToast("已记入档案，可在「病历 → 指标」中点按修改")
-                case .expense:
-                    showToast("已记入档案，可在「我的 → 费用与报销」中修改")
-                case .medication:
-                    showToast("已记入用药记录，可在对应看病记录中查看")
-                case .date, .hospital, .documentType:
-                    vm.showDocMetaEdit = true
-                default:
-                    showToast("已确认保存")
-                }
-            },
-            suggestionHistory: suggestionHistory(for: vm.candidates[idx].kind)
-        )
-        .id(vm.candidates[idx].id)
-        .swipeActions(edge: .trailing) {
-            if !doc.confirmedIndices.contains(idx) {
-                Button("忽略", role: .destructive) {
-                    vm.setIgnored(idx, true, context: context)
+            )
+            CandidateRow(
+                candidate: safeBinding,
+                isConfirmed: doc.confirmedIndices.contains(renderIdx),
+                isRejected: false,
+                isEditing: vm.editingCandidateID == candidateID,
+                onToggleEdit: { vm.toggleEditing(candidateID, context: context) },
+                onCollapseEdit: { vm.collapseEditing(context: context) },
+                onReject: {
+                    guard let curIdx = vm.candidates.firstIndex(where: { $0.id == candidateID }) else { return }
+                    let wasManual = vm.candidates[curIdx].provider == "manual_add"
+                    if vm.setIgnored(curIdx, true, context: context) {
+                        showToast(wasManual ? "已取消补录（可在下方「已忽略」中恢复）" : "已忽略该项（可在下方「已忽略」中恢复）")
+                    }
+                },
+                onTapConfirmed: { kind in
+                    switch kind {
+                    case .observation:
+                        showToast("已记入档案，可在「病历 → 指标」中点按修改")
+                    case .expense:
+                        showToast("已记入档案，可在「我的 → 费用与报销」中修改")
+                    case .medication:
+                        showToast("已记入用药记录，可在对应看病记录中查看")
+                    case .date, .hospital, .documentType:
+                        vm.showDocMetaEdit = true
+                    default:
+                        showToast("已确认保存")
+                    }
+                },
+                suggestionHistory: suggestionHistory(for: itemKind),
+                suggestionBarModel: keyboardBar
+            )
+            .id(candidateID)
+            .swipeActions(edge: .trailing) {
+                if !doc.confirmedIndices.contains(renderIdx) {
+                    Button("忽略", role: .destructive) {
+                        guard let curIdx = vm.candidates.firstIndex(where: { $0.id == candidateID }) else { return }
+                        vm.setIgnored(curIdx, true, context: context)
+                    }
                 }
             }
         }

@@ -66,25 +66,27 @@ final class DocumentReviewViewModel {
             }) ?? 0
     }
 
-    var currentDoc: MedicalDocument { session.docs[currentIndex] }
+    var currentDoc: MedicalDocument { session.docs[min(max(currentIndex, 0), max(session.docs.count - 1, 0))] }
 
     var pendingIndices: [Int] {
         candidates.indices.filter {
-            !currentDoc.confirmedIndices.contains($0) && !currentDoc.rejectedIndices.contains($0)
+            candidates[$0].provider != "user_cleared"
+                && !currentDoc.confirmedIndices.contains($0)
+                && !currentDoc.rejectedIndices.contains($0)
         }
     }
 
     var visibleCandidateIndices: [Int] {
-        candidates.indices.filter { !currentDoc.rejectedIndices.contains($0) }
+        candidates.indices.filter { !currentDoc.rejectedIndices.contains($0) && candidates[$0].provider != "user_cleared" }
     }
 
     var visibleRejectedIndices: [Int] {
-        currentDoc.rejectedIndices.filter { candidates.indices.contains($0) }
+        currentDoc.rejectedIndices.filter { candidates.indices.contains($0) && candidates[$0].provider != "user_cleared" }
     }
 
     /// 手动补录或刚新增的条目必须固定在显眼位置展开，绝不吞进「正常指标」折叠区
     func shouldPin(_ idx: Int) -> Bool {
-        idx == newlyAddedIndex || candidates[idx].provider == "manual_add"
+        idx == newlyAddedIndex || (candidates.indices.contains(idx) && candidates[idx].provider == "manual_add")
     }
 
     /// 关键信息（类型/日期/医院/费用）、手动新增、异常指标、用药与诊断优先展示；各段严格互斥，避免 ForEach ID 冲突
@@ -204,6 +206,9 @@ final class DocumentReviewViewModel {
 
     // MARK: - 候选读写
 
+    /// 本次核对加载时的候选原始指纹（按候选稳定 UUID 记录）：用于 AI 重读时精准拦截「被用户改掉的旧值复活」，不误伤手补新项
+    private var baselineFingerprintsByID: [UUID: String] = [:]
+
     func loadCandidates(context: ModelContext) {
         let snapshot = ArchiveRepository.decodeSnapshot(of: currentDoc)
         // 仅在核对页显式加载时通过事务持久化修复旧数据，绝不在列表渲染或 init 期间修改模型
@@ -211,6 +216,7 @@ final class DocumentReviewViewModel {
             guard Persistence.update(context, { try snapshot.applyRepairIfNeeded(to: currentDoc) }) else { return }
         }
         candidates = snapshot.items
+        baselineFingerprintsByID = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.id, $0.fingerprint) })
         confirmError = nil
         confirmErrorIndex = nil
         newlyAddedIndex = nil
@@ -228,7 +234,9 @@ final class DocumentReviewViewModel {
     }
 
     func saveDraftsOnDisappear(context: ModelContext) {
-        guard !closingAfterDeletingCurrent, session.docs.indices.contains(currentIndex) else { return }
+        // 所有显式操作（收起、忽略、确认、AI 重读前）均已即时 saveDrafts；仅在有行正处于展开编辑态时才需在消失时兜底回写，
+        // 避免拿着未刷新的内存旧 candidates 覆盖内联元数据/后台识别刚写入数据库的新快照
+        guard editingCandidateID != nil, !closingAfterDeletingCurrent, session.docs.indices.contains(currentIndex) else { return }
         let doc = session.docs[currentIndex]
         guard !deletedIDs.contains(doc.id), doc.modelContext != nil else { return }
         _ = saveDrafts(context: context)
@@ -252,6 +260,21 @@ final class DocumentReviewViewModel {
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", amountYuan: "")
         case .conditionLink:
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", name: "")
+        }
+        // 若该类型此前被用户清空留有 user_cleared 隐藏标记，直接原位替换该标记槽位（不新增第二行同 kind 候选、不平移其它下标），
+        // 并同步移出 rejectedIndices 使其立即可见；避免后续 AI 重读时隐藏标记把刚补的行挤掉
+        if let existingIdx = candidates.firstIndex(where: { $0.kind == kind && $0.provider == "user_cleared" }) {
+            var updated = candidates
+            updated[existingIdx] = fresh
+            let targetDoc = currentDoc
+            guard Persistence.update(context, {
+                targetDoc.rejectedIndices.removeAll { $0 == existingIdx }
+                targetDoc.candidatesData = try JSONEncoder().encode(updated)
+            }) else { return }
+            candidates = updated
+            newlyAddedIndex = existingIdx
+            editingCandidateID = fresh.id
+            return
         }
         candidates.append(fresh)
         guard saveDrafts(context: context) else { return }
@@ -299,11 +322,15 @@ final class DocumentReviewViewModel {
         loadCandidates(context: context)
     }
 
-    func updateInlineMetadata(date: Date?, hospital: String?, kind: DocumentKind?, context: ModelContext) {
-        _ = Persistence.update(context) {
+    func updateInlineMetadata(date: Date?, hospital: String?, kind: DocumentKind?, context: ModelContext, clearDate: Bool = false, clearHospital: Bool = false) {
+        let ok = Persistence.update(context) {
             try ArchiveRepository(context: context).updateDocumentMetadata(
-                currentDoc, date: date, hospital: hospital, kind: kind
+                currentDoc, date: date, hospital: hospital, kind: kind, clearDate: clearDate, clearHospital: clearHospital
             )
+        }
+        if ok {
+            // 原地更新数组内容、不重置编辑展开态，保证内存草稿与库内快照一致（数组下标未变，confirmed/rejected 仍对齐）
+            candidates = ArchiveRepository(context: context).candidates(of: currentDoc)
         }
     }
 
@@ -390,7 +417,14 @@ final class DocumentReviewViewModel {
                 let ruleForMerge = self.candidates.enumerated().compactMap { idx, cand in
                     (cand.kind == .documentType && rejected.contains(idx)) ? nil : cand
                 }
-                let merged = AIService.mergeCandidates(rule: ruleForMerge, ai: aiCands)
+                // 只拦截「本次加载后用户改过的已有候选」的原指纹，防止 AI 把旧值复活；manual_add 新补行不参与旧值替换，绝不误吞 AI 新发现项
+                let superseded = Set(self.candidates.compactMap { cand -> String? in
+                    guard ObservationValueParser.isUserAssertedProvider(cand.provider),
+                          let baseFP = self.baselineFingerprintsByID[cand.id],
+                          baseFP != cand.fingerprint else { return nil }
+                    return baseFP
+                })
+                let merged = AIService.mergeCandidates(rule: ruleForMerge, ai: aiCands, supersededFingerprints: superseded)
                 try ArchiveRepository(context: context).saveCandidates(merged, on: self.currentDoc)
                 self.candidates = merged
                 self.newlyAddedIndex = nil

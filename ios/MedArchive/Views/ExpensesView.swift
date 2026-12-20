@@ -317,15 +317,7 @@ struct NewExpenseSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
-                ToolbarItem(placement: .keyboard) {
-                    HStack {
-                        Spacer()
-                        Button("收起键盘") {
-                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                        }
-                        .accessibilityIdentifier("keyboard_dismiss_done")
-                    }
-                }
+                KeyboardBarToolbar.dismissItem()
             }
         }
     }
@@ -409,8 +401,12 @@ struct ExpenseEditSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("编辑费用记录")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                KeyboardBarToolbar.dismissItem()
+            }
             .toast($state.toastMessage)
             .confirmationDialog("确定删除这条费用记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {

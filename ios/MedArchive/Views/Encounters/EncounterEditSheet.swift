@@ -177,9 +177,7 @@ struct EncounterEditSheet: View {
                         .disabled(saved)
                         .accessibilityIdentifier("save_encounter_nav")
                 }
-                ToolbarItem(placement: .keyboard) {
-                    keyboardToolbarContent
-                }
+                KeyboardBarToolbar.suggestionItem(model: keyboardBar)
             }
             .toast($state.toastMessage)
             .onAppear {
@@ -414,47 +412,6 @@ struct EncounterEditSheet: View {
                 Text("诊断填病名，摘要记症状或医嘱；均可留空")
             }
         }
-    }
-
-    private var keyboardToolbarContent: some View {
-        HStack(spacing: 10) {
-            if !keyboardBar.items.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(keyboardBar.items) { item in
-                            keyboardSuggestionChip(item)
-                        }
-                    }
-                }
-            }
-            Spacer(minLength: 4)
-            Button("收起键盘", action: hideKeyboard)
-                .font(.subheadline.weight(.semibold))
-                .accessibilityIdentifier("keyboard_dismiss_done")
-        }
-    }
-
-    private func keyboardSuggestionChip(_ item: SmartSuggestion) -> some View {
-        Button {
-            keyboardBar.onSelect?(item)
-        } label: {
-            HStack(spacing: 4) {
-                if item.isFromHistory {
-                    Image(systemName: "clock")
-                        .font(.caption2)
-                }
-                Text(item.title)
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(AppTheme.surface, in: Capsule())
-            .overlay(Capsule().stroke(AppTheme.line.opacity(0.4)))
-            .foregroundStyle(AppTheme.primary)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("suggest_\(keyboardBar.kindRaw)_\(item.title)")
     }
 
     @ViewBuilder

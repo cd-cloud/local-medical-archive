@@ -109,6 +109,7 @@ struct ObservationEntrySheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("录入指标")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -116,6 +117,7 @@ struct ObservationEntrySheet: View {
                     Button("取消") { onSavedCancel() }
                         .accessibilityIdentifier("cancel_manual_observation")
                 }
+                KeyboardBarToolbar.dismissItem()
             }
             .sheet(isPresented: $showPicker) {
                 IndicatorPickerSheet(

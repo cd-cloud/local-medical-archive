@@ -285,11 +285,14 @@ struct DocumentMetaEditSheet: View {
     @State private var hasDate: Bool
     @State private var date: Date
     @State private var hospital: String
-    @State private var kind: DocumentKind
+    @State private var kind: DocumentKind?
     @State private var ownerID: UUID?
     @State private var saved = false
 
     private let initialName: String
+    private let initialHasDate: Bool
+    private let initialDate: Date?
+    private let initialHospital: String
 
     init(doc: MedicalDocument, onDone: @escaping () -> Void) {
         self.doc = doc
@@ -297,10 +300,25 @@ struct DocumentMetaEditSheet: View {
         let display = DocumentDisplayNaming.title(for: doc)
         self.initialName = display
         _name = State(initialValue: display)
-        _hasDate = State(initialValue: doc.documentDate != nil)
-        _date = State(initialValue: doc.documentDate ?? Date())
-        _hospital = State(initialValue: doc.hospital ?? "")
-        _kind = State(initialValue: doc.kind ?? .other)
+
+        // 主字段尚未回填时回退读取未拒绝候选里的日期/医院，避免打开表单看不到 OCR 已识别值、改名保存反把候选清空
+        let items = doc.candidatesData.flatMap { try? JSONDecoder().decode([ParsedCandidate].self, from: $0) } ?? []
+        let activeItems = items.indices.filter { !doc.rejectedIndices.contains($0) }.map { items[$0] }
+        let candidateDate = activeItems.first(where: { $0.kind == .date })?.dateString.flatMap(ArchiveRepository.parseISODate)
+        let resolvedDate = doc.documentDate ?? candidateDate
+        let candidateHospital = activeItems.first(where: { $0.kind == .hospital })?.hospital
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let trimmedDocHospital = doc.hospital?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedHospital = (trimmedDocHospital.flatMap { $0.isEmpty ? nil : $0 }) ?? candidateHospital
+
+        self.initialHasDate = resolvedDate != nil
+        self.initialDate = resolvedDate
+        self.initialHospital = resolvedHospital ?? ""
+        _hasDate = State(initialValue: resolvedDate != nil)
+        _date = State(initialValue: resolvedDate ?? Date())
+        _hospital = State(initialValue: resolvedHospital ?? "")
+        _kind = State(initialValue: doc.kind)
         _ownerID = State(initialValue: doc.member?.id)
     }
 
@@ -329,7 +347,10 @@ struct DocumentMetaEditSheet: View {
                         .submitLabel(.done)
                         .onSubmit { dismissKeyboard() }
                     Picker("单据类型", selection: $kind) {
-                        ForEach(DocumentKind.allCases) { Text($0.label).tag($0) }
+                        if kind == nil {
+                            Text("未分类").tag(DocumentKind?.none)
+                        }
+                        ForEach(DocumentKind.allCases) { Text($0.label).tag(DocumentKind?.some($0)) }
                     }
                 } footer: {
                     Text(ownerID != doc.member?.id
@@ -350,14 +371,18 @@ struct DocumentMetaEditSheet: View {
                         let ownerChanged = newOwner != nil && newOwner?.id != doc.member?.id
                         let nameChanged = name.trimmingCharacters(in: .whitespacesAndNewlines) != initialName
                         let customName = name
+                        let trimmedHospital = hospital.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let clearDate = !hasDate && initialHasDate
+                        let clearHospital = trimmedHospital.isEmpty && trimmedHospital != initialHospital
+                        let changedKind: DocumentKind? = kind != doc.kind ? kind : nil
                         let ok = Persistence.update(context) {
                             let repo = ArchiveRepository(context: context)
                             if let newOwner, ownerChanged {
                                 try repo.reassignDocument(doc, to: newOwner)
                             }
-                            let changedKind: DocumentKind? = kind != (doc.kind ?? .other) ? kind : nil
                             try repo.updateDocumentMetadata(
-                                doc, date: hasDate ? date : nil, hospital: hospital, kind: changedKind
+                                doc, date: hasDate ? date : nil, hospital: hospital, kind: changedKind,
+                                clearDate: clearDate, clearHospital: clearHospital
                             )
                             if nameChanged {
                                 try repo.renameDocument(doc, customTitle: customName)
@@ -377,13 +402,7 @@ struct DocumentMetaEditSheet: View {
                     .disabled(saved)
                     .accessibilityIdentifier("save_doc_meta_button")
                 }
-                ToolbarItem(placement: .keyboard) {
-                    HStack {
-                        Spacer()
-                        Button("收起键盘", action: dismissKeyboard)
-                            .accessibilityIdentifier("keyboard_dismiss_done")
-                    }
-                }
+                KeyboardBarToolbar.dismissItem()
             }
             .toast($state.toastMessage)
         }

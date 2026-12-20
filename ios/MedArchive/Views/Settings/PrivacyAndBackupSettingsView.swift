@@ -50,7 +50,7 @@ struct PrivacyAndAlertsSettingsView: View {
                 }
                 Link("打开系统权限设置", destination: URL(string: UIApplication.openSettingsURLString)!)
             } footer: {
-                Text("原件与结构化数据默认保存在本机，锁屏时由 iOS 完整数据保护加密；无统计或广告 SDK，不申请通知或完整相册权限；主动使用外部 AI 时，仅发送你确认的脱敏文本。")
+                Text("资料默认仅存本机并随锁屏加密，无广告或统计 SDK，不申请通知或完整相册权限；用外部 AI 时只发你确认的脱敏文字。")
             }
         }
         .appListBackground()
@@ -162,7 +162,7 @@ struct BackupSettingsView: View {
             } header: {
                 Text("导出与恢复")
             } footer: {
-                Text("导出后选「存储到文件」可保存到 iCloud 云盘；换新手机后安装本 App，直接点开备份包即可自动去重恢复，不会覆盖现有记录。请牢记密码，遗失将无法解密。")
+                Text("导出后选「存储到文件」可存 iCloud；请牢记密码（遗失无法解密）。换新机点开备份包即可自动去重恢复，不覆盖现有记录。")
             }
         }
         .appListBackground()

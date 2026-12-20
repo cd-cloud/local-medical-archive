@@ -16,6 +16,123 @@ final class KeyboardSuggestionBarModel {
     }
 }
 
+/// 键盘栏内可点项：用普通 View + onTapGesture 渲染（避免 SwiftUI Button 在 iOS 26 .keyboard 工具栏中被自动套内层玻璃胶囊），
+/// 同时完整暴露 Button 无障碍 trait、默认激活动作（VoiceOver/辅助技术双击可用）与标识，XCUITest `app.buttons` 照常识别与点击。
+private struct KeyboardBarTapItem<Content: View>: View {
+    let accessibilityID: String
+    let accessibilityText: String
+    let onTap: () -> Void
+    let content: Content
+
+    init(accessibilityID: String, accessibilityText: String, onTap: @escaping () -> Void, @ViewBuilder content: () -> Content) {
+        self.accessibilityID = accessibilityID
+        self.accessibilityText = accessibilityText
+        self.onTap = onTap
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onTap()
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityIdentifier(accessibilityID)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityAction(.default) {
+                onTap()
+            }
+    }
+}
+
+@MainActor private func resignKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+/// 键盘上方统一的「收起键盘」项：键盘下箭头图标 + 文字，融入外层单层工具栏玻璃容器，标识 keyboard_dismiss_done；可点高度 ≥40pt
+struct KeyboardDismissButton: View {
+    var body: some View {
+        KeyboardBarTapItem(accessibilityID: "keyboard_dismiss_done", accessibilityText: "收起键盘", onTap: resignKeyboard) {
+            HStack(spacing: 5) {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("收起键盘")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(AppTheme.primary)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 40)
+        }
+        .fixedSize()
+    }
+}
+
+/// 键盘上方工具栏内容：左侧建议文字项（可横滑、右缘渐隐）+ 竖向分隔线 + 右侧「收起键盘」
+struct KeyboardSuggestionToolbarContent: View {
+    let model: KeyboardSuggestionBarModel
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if !model.items.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        ForEach(model.items) { item in
+                            KeyboardBarTapItem(
+                                accessibilityID: "suggest_\(model.kindRaw)_\(item.title)",
+                                accessibilityText: item.title,
+                                onTap: { model.onSelect?(item) }
+                            ) {
+                                HStack(spacing: 4) {
+                                    if item.isFromHistory {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(AppTheme.secondary)
+                                    }
+                                    Text(item.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(AppTheme.ink)
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: 40)
+                            }
+                        }
+                    }
+                }
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 0.85),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                Divider()
+                    .frame(height: 18)
+                    .padding(.horizontal, 2)
+            }
+            KeyboardDismissButton()
+        }
+    }
+}
+
+enum KeyboardBarToolbar {
+    @MainActor
+    static func dismissItem() -> some ToolbarContent {
+        ToolbarItem(placement: .keyboard) { KeyboardDismissButton() }
+    }
+
+    @MainActor
+    static func suggestionItem(model: KeyboardSuggestionBarModel) -> some ToolbarContent {
+        ToolbarItem(placement: .keyboard) { KeyboardSuggestionToolbarContent(model: model) }
+    }
+}
+
 /// 带本地智能联想的输入框:聚焦且为空时展示最近/高频选项,输入时实时匹配个人历史与内置医疗词库(支持拼音首字母)。
 /// 默认在 Form/List 行内展开下拉列表；传入 `barModel` 时改为把建议发布到所属表单统一的键盘工具栏，避免行内列表被键盘遮挡。
 struct SmartSuggestField: View {

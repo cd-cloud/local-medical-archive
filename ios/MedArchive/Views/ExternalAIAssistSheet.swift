@@ -57,7 +57,7 @@ struct ExternalAIAssistSheet: View {
                         desc: "使用你自己已订阅的 AI App（消耗会员额度，无需 API Key）。"
                     ) {
                         if installed.isEmpty {
-                            Text("未检测到常见 AI App 的直达协议，可点下方「系统分享」或手动切到任意 AI App 粘贴。")
+                            Text("未检测到常见 AI App 的直达协议，可点下方「通过系统分享发送」或手动切到 AI App 粘贴。")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondary)
                         } else {
@@ -90,7 +90,7 @@ struct ExternalAIAssistSheet: View {
                     stepCard(
                         number: "3",
                         title: "复制 AI 的回复，回到这里粘贴",
-                        desc: "在 AI App 里长按它的完整回复点「复制」，切回本窗口后点击下方按钮（跳出去期间此窗口会为你保留）。"
+                        desc: "在 AI App 里复制它的完整回复，切回本窗口点下方「粘贴」（跳出去期间此窗口为你保留）。"
                     ) {
                         VStack(alignment: .leading, spacing: 8) {
                             if let pasteError {

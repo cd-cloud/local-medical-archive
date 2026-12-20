@@ -125,7 +125,7 @@ struct AIBatchOrganizeView: View {
                     .accessibilityIdentifier("configure_ai_from_batch")
                 }
             } footer: {
-                Text("AI 仅读取已保存单据里的文字，生成诊断、摘要、指标、用药与费用草稿；由你逐条点「采用并写入」后才进入正式档案。")
+                Text("AI 只读已存单据文字，生成结果需你逐条点「采用并写入」后才保存。")
             }
 
             if let errorMessage {
@@ -199,7 +199,7 @@ struct AIBatchOrganizeView: View {
         .appListBackground()
         .navigationTitle("AI 批量整理")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member, resetsNavigationStack: true) }
         }
         .onChange(of: member?.id) { _, _ in
             selectedIDs = []

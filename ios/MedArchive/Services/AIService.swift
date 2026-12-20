@@ -459,7 +459,9 @@ struct AIService: Sendable {
     }
 
     /// 将 AI 提取结果与本地规则候选按指纹合并去重,AI 补充规则漏掉的项目
-    static func mergeCandidates(rule: [ParsedCandidate], ai: [ParsedCandidate]) -> [ParsedCandidate] {
+    /// - supersededFingerprints: 用户在本次核对中改掉的旧候选指纹（改前 fingerprint），仅用于精准拦截「被用户改掉的旧值复活」，
+    ///   绝不按类别一刀切屏蔽 AI 新发现的其它费用/项目。
+    static func mergeCandidates(rule: [ParsedCandidate], ai: [ParsedCandidate], supersededFingerprints: Set<String> = []) -> [ParsedCandidate] {
         var merged: [ParsedCandidate] = []
         var seenTypes = Set<String>()
         var seenFingerprints = Set<String>()
@@ -467,7 +469,7 @@ struct AIService: Sendable {
         // 单据类型:若规则已命中明确印刷标题(swift_rules 且非 other)或用户手动指定(user_picked/manual_add 且非占位 other),
         // 以印刷标题/用户选择为准,避免 AI 把「导引单」「收费票据」按正文项目猜成检验/影像报告;
         // 例外:规则判为 invoice 而 AI 识别为更具体的 reimbursement(医保结算/报销单)时允许细分;
-        // 若规则未识别或仅为正文弱兜底(swift_rules_body),则优先采用 AI 语义判断。
+        // 若规则未识别或仅为正文弱兜底(swift_rules_body),则优先采用 AI 语义判断;AI 未返回类型时保留规则兜底类型候选不丢项。
         let strongRuleDocType = rule.first {
             $0.kind == .documentType
                 && ($0.provider == "user_picked"
@@ -487,28 +489,76 @@ struct AIService: Sendable {
             merged.append(aiType)
             seenTypes.insert(CandidateKind.documentType.rawValue)
             seenFingerprints.insert(aiType.fingerprint)
+        } else if let fallbackType = rule.first(where: { $0.kind == .documentType }) {
+            merged.append(fallbackType)
+            seenTypes.insert(CandidateKind.documentType.rawValue)
+            seenFingerprints.insert(fallbackType.fingerprint)
         }
 
-        // 日期/医院优先采用 AI(语义理解更准),若无则回退规则
+        // 日期/医院：用户手动改过/补写的锁定值最优先，其次是明确清空(user_cleared)隐藏标记（防 AI 回填）；都未锁定时优先 AI 再回退规则
         for kind in [CandidateKind.date, .hospital] {
-            if let a = ai.first(where: { $0.kind == kind }) {
-                merged.append(a)
+            let locked = rule.first { $0.kind == kind && isUserLockedCandidate($0) }
+            let cleared = rule.first(where: { $0.kind == kind && $0.provider == "user_cleared" })
+            if let chosen = locked ?? cleared ?? ai.first(where: { $0.kind == kind }) ?? rule.first(where: { $0.kind == kind }) {
+                merged.append(chosen)
                 seenTypes.insert(kind.rawValue)
-                seenFingerprints.insert(a.fingerprint)
+                seenFingerprints.insert(chosen.fingerprint)
             }
         }
-        for r in rule {
-            if seenTypes.contains(r.kind.rawValue) { continue }
+
+        // 用户锁定项按语义键去重 AI 同项（fingerprint 含数值，手改值后与 AI 旧值指纹不同，否则会并存成两条）；
+        // 费用一单可有多笔，不参与名称/单值键抑制，只通过 supersededFingerprints 定向屏蔽被用户改掉的旧费用。
+        let otherRule = rule.filter { $0.kind != .documentType && !seenTypes.contains($0.kind.rawValue) }
+        let lockedOthers = otherRule.filter { isUserLockedCandidate($0) }
+        let lockedKeys = Set(lockedOthers.filter { $0.kind != .expense }.map(semanticMergeKey))
+        var addedLockedFingerprints = Set<String>()
+        for c in lockedOthers where addedLockedFingerprints.insert(c.fingerprint).inserted {
+            merged.append(c)
+            seenFingerprints.insert(c.fingerprint)
+        }
+
+        for r in otherRule where !isUserLockedCandidate(r) {
             if seenFingerprints.insert(r.fingerprint).inserted {
                 merged.append(r)
             }
         }
         for a in ai where !seenTypes.contains(a.kind.rawValue) {
+            if supersededFingerprints.contains(a.fingerprint) { continue }
+            if lockedKeys.contains(semanticMergeKey(a)) { continue }
             if seenFingerprints.insert(a.fingerprint).inserted {
                 merged.append(a)
             }
         }
         return merged
+    }
+
+    private static func isUserLockedCandidate(_ c: ParsedCandidate) -> Bool {
+        guard ObservationValueParser.isUserAssertedProvider(c.provider) else { return false }
+        switch c.kind {
+        case .date:
+            return !(c.dateString ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .hospital:
+            return !(c.hospital ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .observation, .medication, .conditionLink:
+            return !(c.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .expense:
+            return !(c.amountYuan ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .documentType:
+            return true
+        }
+    }
+
+    private static func semanticMergeKey(_ c: ParsedCandidate) -> String {
+        func norm(_ s: String?) -> String { (s ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
+        switch c.kind {
+        case .observation: return "obs:\(norm(c.name))"
+        case .medication: return "med:\(norm(c.name))"
+        case .expense: return "exp:\(norm(c.amountYuan))"
+        case .conditionLink: return "cond:\(norm(c.name))"
+        case .date: return "date"
+        case .hospital: return "hospital"
+        case .documentType: return "type"
+        }
     }
 
     /// 远程 API 与免 Key 接力一致先做本机脱敏；本机/局域网私有端点（如 Ollama）保留完整上下文

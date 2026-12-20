@@ -74,12 +74,14 @@ struct ObservationEditSheet: View {
                         }
                         validationError = nil
                         guard Persistence.update(context, {
+                            let resultChanged = parsed.numeric != obs.valueNumeric || parsed.text != obs.valueText
                             obs.valueNumeric = parsed.numeric
                             obs.valueText = parsed.text
                             obs.observedAt = date
                             obs.unit = unit.trimmingCharacters(in: .whitespaces).isEmpty ? nil : unit.trimmingCharacters(in: .whitespaces)
                             obs.referenceLow = parsed.low
                             obs.referenceHigh = parsed.high
+                            if resultChanged { obs.sourceType = "user_picked" }
                         }) else { return }
                         state.toastMessage = "指标记录已更新"
                         onDone()
@@ -89,8 +91,12 @@ struct ObservationEditSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("指标记录与来源")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                KeyboardBarToolbar.dismissItem()
+            }
             .toast($state.toastMessage)
             .confirmationDialog("确定删除这条指标记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {

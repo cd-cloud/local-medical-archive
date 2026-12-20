@@ -915,4 +915,408 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["2型糖尿病"].exists)
         XCTAssertTrue(encounterDetailAnchor(app).exists)
     }
+
+    func testHomeAndIndicatorsBottomRowsScrollFullyAboveBottomBar() {
+        let excludedIDs: Set<String> = ["tab_records", "tab_add", "tab_more", "undo_attachment", "undo_banner_dismiss"]
+
+        func contentButtons(in app: XCUIApplication) -> [XCUIElement] {
+            let searchBottom = app.buttons["home_search_capsule"].exists ? app.buttons["home_search_capsule"].frame.maxY : 0
+            let searchIconBottom = app.buttons["搜索病历"].exists ? app.buttons["搜索病历"].frame.maxY : 0
+            let headerBottom = max(max(searchBottom, searchIconBottom), 110)
+            return app.buttons.allElementsBoundByIndex.filter {
+                $0.exists && !excludedIDs.contains($0.identifier) && $0.frame.minY >= headerBottom - 2
+            }
+        }
+
+        func scrollToBottomAndAssertClearance(in app: XCUIApplication, contextLabel: String) {
+            let barTop = app.buttons["tab_records"].frame.minY
+            for _ in 0..<14 {
+                let before = contentButtons(in: app).map { $0.frame.minY }.max() ?? 0
+                app.swipeUp()
+                usleep(200_000)
+                let after = contentButtons(in: app).map { $0.frame.minY }.max() ?? 0
+                if abs(after - before) < 1.0, after > 0 { break }
+            }
+            let candidates = contentButtons(in: app)
+            guard let lowest = candidates.max(by: { $0.frame.minY < $1.frame.minY }) else {
+                XCTFail("\(contextLabel)：未找到内容区按钮")
+                return
+            }
+            XCTAssertLessThanOrEqual(lowest.frame.maxY, barTop + 1, "\(contextLabel)：滑到底后最底部内容必须完整停在底栏上方，实际 bottom=\(lowest.frame.maxY) barTop=\(barTop) label=\(lowest.label)")
+            XCTAssertTrue(lowest.isHittable, "\(contextLabel)：最底部内容滑到底后必须可点击，实际 label=\(lowest.label)")
+        }
+
+        // 1. 首页「看病」时间线（最近保存 + 按次就诊多卡片）：最底部就诊卡滑到底完整可见且可点开
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 6))
+        scrollToBottomAndAssertClearance(in: app, contextLabel: "看病首页")
+        let oldestCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '人民医院' AND label CONTAINS '心内科'")).firstMatch
+        XCTAssertTrue(oldestCard.exists && oldestCard.isHittable, "最底部的人民医院心内科卡片应完整可见可点，实际 frame=\(oldestCard.frame)")
+        oldestCard.tap()
+        XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 5), "点击最底部就诊卡应进入对应详情页")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 4))
+        app.terminate()
+
+        // 2. 演示档案「指标」总览（多指标行）：滑到底最底部指标行同样不被底栏截断
+        let demoApp = launchWithArgs(["-DemoMode"])
+        XCTAssertTrue(demoApp.buttons["home_search_capsule"].waitForExistence(timeout: 6))
+        demoApp.buttons["指标"].tap()
+        XCTAssertTrue(demoApp.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '全部指标'")).firstMatch.waitForExistence(timeout: 5))
+        scrollToBottomAndAssertClearance(in: demoApp, contextLabel: "指标总览")
+    }
+
+    func testManualNonStandardTextResultAppearsInIndicatorList() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 6))
+        app.buttons["指标"].firstMatch.tap()
+        let manualBtn = app.buttons["手动记一项"]
+        XCTAssertTrue(manualBtn.waitForExistence(timeout: 4))
+        manualBtn.tap()
+
+        XCTAssertTrue(app.navigationBars["录入指标"].waitForExistence(timeout: 4))
+        app.buttons["obs_indicator_selector"].tap()
+        XCTAssertTrue(app.navigationBars["选择指标"].waitForExistence(timeout: 3))
+        let searchField = app.textFields["搜索指标名称或别名"].firstMatch.exists
+            ? app.textFields["搜索指标名称或别名"].firstMatch
+            : app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 3))
+        searchField.tap()
+        searchField.typeText("白细胞计数")
+        let row = app.buttons["白细胞计数"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 3))
+        row.tap()
+
+        let refLowField = app.textFields["obs_ref_low_field"]
+        XCTAssertTrue(refLowField.waitForExistence(timeout: 3))
+        refLowField.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3), "点击参考下限应弹出数字键盘")
+        let kbDone = app.buttons["keyboard_dismiss_done"]
+        XCTAssertTrue(kbDone.waitForExistence(timeout: 2), "数字键盘上方应显示「收起键盘」按钮")
+        shot(app, "60-数字键盘收起胶囊按钮样式")
+        kbDone.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "点收起键盘后数字键盘应关闭")
+
+        let valueField = app.textFields.element(boundBy: 0)
+        XCTAssertTrue(valueField.waitForExistence(timeout: 3))
+        valueField.tap()
+        valueField.typeText("偏高")
+        XCTAssertTrue(kbDone.waitForExistence(timeout: 2))
+        kbDone.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "键盘应收起以便点击保存")
+        app.buttons["save_manual_observation"].tap()
+        XCTAssertTrue(app.navigationBars["录入指标"].waitForNonExistence(timeout: 4), "合法手动结果应正常保存并关闭弹窗")
+
+        // 保存后进入该指标趋势详情：必须展示「文字结果（1 条）」而非「暂无已确认的检测记录 / 还没有指标趋势」
+        XCTAssertTrue(app.staticTexts["文字结果（1 条）"].waitForExistence(timeout: 5), "手动录入的定性结果保存后必须在指标详情可见，不能被当成 OCR 噪音藏掉")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '偏高'")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["暂无已确认的检测记录"].exists)
+    }
+
+    func testReviewManualEditSafeBindingAndKeyboardDismiss() {
+        let app = launchWithArgs(["-DemoMode"])
+        XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '份文件待整理'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["inline_archive_target"].waitForExistence(timeout: 3))
+
+        let manualAdd = app.buttons["manual_add_candidate"]
+        let confirmBar = app.buttons["confirm_review_button"]
+        for _ in 0..<6 {
+            if manualAdd.exists && manualAdd.isHittable && manualAdd.frame.maxY < confirmBar.frame.minY - 8 && manualAdd.frame.minY > 140 {
+                break
+            }
+            app.collectionViews.firstMatch.swipeUp()
+            usleep(250_000)
+        }
+        XCTAssertTrue(manualAdd.exists && manualAdd.isHittable && manualAdd.frame.maxY < confirmBar.frame.minY - 8, "手动补一条按钮应滚到底栏上方可见可点")
+        manualAdd.tap()
+        let addExpenseBtn = app.buttons["补一条费用金额"]
+        let addExpense = addExpenseBtn.exists ? addExpenseBtn : popoverItem(app, label: "补一条费用金额")
+        XCTAssertTrue(addExpense.waitForExistence(timeout: 3), "点手动补一条后菜单应弹出「补一条费用金额」")
+        addExpense.tap()
+
+        let amountField = app.textFields.matching(NSPredicate(format: "placeholderValue == '0.00'")).firstMatch
+        XCTAssertTrue(amountField.waitForExistence(timeout: 4), "补一条费用后金额输入框应立即展开可见")
+        amountField.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3), "费用金额应弹出数字键盘")
+        let kbDone = app.buttons["keyboard_dismiss_done"]
+        XCTAssertTrue(kbDone.waitForExistence(timeout: 2), "核对页数字键盘上方应显示「收起键盘」")
+        amountField.typeText("86.5")
+        kbDone.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "核对页点收起键盘后键盘应关闭")
+
+        // 收起编辑（触发 saveDrafts 落库）再重新展开：安全 Binding 写入的值必须仍在摘要与输入框中，且 manual_add 身份保留显示「取消添加」
+        let collapseBtn = app.buttons["收起"].firstMatch
+        XCTAssertTrue(collapseBtn.waitForExistence(timeout: 2))
+        collapseBtn.tap()
+        XCTAssertTrue(amountField.waitForNonExistence(timeout: 2))
+        let summaryRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '费用' AND label CONTAINS '86.5'")).firstMatch
+        XCTAssertTrue(summaryRow.waitForExistence(timeout: 3), "收起后费用摘要应显示刚输入的金额，证明安全 Binding 写入生效，实际页面未找到 86.5")
+        summaryRow.tap()
+
+        // manual_add 行取消添加按 UUID 移除自身：输入框与该摘要行消失，其它候选行不受影响
+        let cancelAddBtn = app.buttons["取消添加"].firstMatch
+        XCTAssertTrue(cancelAddBtn.waitForExistence(timeout: 3), "重新展开手动补录行后应仍显示「取消添加」（未被误改为 user_picked）")
+        cancelAddBtn.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '费用' AND label CONTAINS '86.5'")).firstMatch.waitForNonExistence(timeout: 3), "取消添加后该补录行应从主列表移除")
+        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "placeholderValue == '0.00'")).firstMatch.waitForNonExistence(timeout: 3), "取消添加后费用输入框应消失")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '糖化血红蛋白'")).firstMatch.exists, "不得误伤其它指标候选行")
+    }
+
+    func testEmptyCandidateFormShowsHonestUnclassifiedAndOptionalDate() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        let recentFailed = app.buttons.matching(NSPredicate(format: "label CONTAINS '识别失败原件B'")).firstMatch
+        XCTAssertTrue(recentFailed.waitForExistence(timeout: 6))
+        recentFailed.tap()
+        let reviewBtn = app.buttons["review_from_viewer"]
+        XCTAssertTrue(reviewBtn.waitForExistence(timeout: 4), "原件查看器应提供核对入口")
+        reviewBtn.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
+        let manualEntryBtn = app.buttons["查看原件后手动补录"]
+        XCTAssertTrue(manualEntryBtn.waitForExistence(timeout: 4))
+        manualEntryBtn.tap()
+
+        let kindPicker = app.descendants(matching: .any).matching(identifier: "empty_doc_kind_picker").firstMatch
+        XCTAssertTrue(kindPicker.waitForExistence(timeout: 4))
+        let pickerText = "\(kindPicker.label) \(kindPicker.value as? String ?? "")"
+        XCTAssertTrue(pickerText.contains("未分类"), "未分类单据类型选择器应如实显示未分类，实际：\(pickerText)")
+        XCTAssertFalse(pickerText.contains("门诊病历"), "未分类单据不得伪装显示成门诊病历")
+
+        let dateSwitch = app.switches["已知单据日期"]
+        XCTAssertTrue(dateSwitch.waitForExistence(timeout: 3), "未知日期应提供「已知单据日期」开关而非默认填今天")
+        XCTAssertEqual(dateSwitch.value as? String, "0")
+        XCTAssertFalse(app.buttons["日期选择器"].exists, "开关关闭时不显示日期选择器、不默认展示今天")
+
+        let knob = dateSwitch.switches.firstMatch.exists ? dateSwitch.switches.firstMatch : dateSwitch
+        knob.tap()
+        XCTAssertTrue(app.buttons["日期选择器"].waitForExistence(timeout: 3), "用户明确打开开关后才显示日期选择器")
+        knob.tap()
+        XCTAssertTrue(app.buttons["日期选择器"].waitForNonExistence(timeout: 3), "再次关闭开关后日期清空且不显示选择器")
+        shot(app, "59-空候选未分类与可选日期诚实显示")
+    }
+
+    private func typeIntoField(_ field: XCUIElement, _ text: String) {
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.tap()
+        field.typeText(text)
+    }
+
+    private func assertKeyboardDismissWorks(_ app: XCUIApplication, focusedField: XCUIElement, shotName: String) {
+        let dismiss = app.buttons["keyboard_dismiss_done"].firstMatch
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 4), "键盘上方应展示 App 的「收起键盘」工具栏项")
+        XCTAssertTrue(dismiss.isHittable, "「收起键盘」应可点击")
+        XCTAssertGreaterThanOrEqual(dismiss.frame.height, 36, "收起键盘可点高度不应小于 36pt，实际 \(dismiss.frame.height)")
+        usleep(400_000)
+        shot(app, shotName)
+        dismiss.tap()
+        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 3), "点击收起键盘后工具栏项应消失")
+        XCTAssertTrue((focusedField.value(forKey: "hasKeyboardFocus") as? Bool) != true, "点击收起后输入框应失去键盘焦点")
+    }
+
+    func testOnboardingKeyboardDismissWorksForWelcomeTextAndBirthYearNumberPad() {
+        let app = launchWithArgs([])
+        XCTAssertTrue(app.buttons["创建并开始使用"].waitForExistence(timeout: 6))
+        let nameField = app.textFields["姓名或称呼（如：本人 / 妈妈）"]
+        typeIntoField(nameField, "妈妈")
+        assertKeyboardDismissWorks(app, focusedField: nameField, shotName: "fix-onboarding-initial-keyboard")
+
+        app.buttons["创建并开始使用"].tap()
+        XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 6))
+        app.buttons["member_switcher"].firstMatch.tap()
+        let addItem = popoverItem(app, label: "添加家庭成员")
+        XCTAssertTrue(addItem.waitForExistence(timeout: 3))
+        addItem.tap()
+        XCTAssertTrue(app.navigationBars["添加家庭成员"].waitForExistence(timeout: 4))
+
+        let yearField = app.textFields["出生年份（可选，如：1958）"]
+        typeIntoField(yearField, "1960")
+        assertKeyboardDismissWorks(app, focusedField: yearField, shotName: "fix-onboarding-year-numberpad-keyboard")
+    }
+
+    func testReviewKeyboardOpenKeepsValueFieldReachableAndRestoresArchiveBarOnDismiss() {
+        let app = launchWithArgs(["-DemoMode"])
+        XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 6))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '份文件待整理'")).firstMatch.tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
+
+        let manualAdd = app.buttons["manual_add_candidate"]
+        let confirmBar = app.buttons["confirm_review_button"]
+        for _ in 0..<6 {
+            if manualAdd.exists && manualAdd.isHittable && manualAdd.frame.maxY < confirmBar.frame.minY - 8 && manualAdd.frame.minY > 140 { break }
+            app.collectionViews.firstMatch.swipeUp()
+            usleep(250_000)
+        }
+        manualAdd.tap()
+        let item = app.buttons["补一条检验指标"]
+        XCTAssertTrue(item.waitForExistence(timeout: 3))
+        item.tap()
+        let nameField = app.textFields["如 空腹血糖 / HbA1c"]
+        typeIntoField(nameField, "空腹血糖")
+        let dismiss = app.buttons["keyboard_dismiss_done"].firstMatch
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 4))
+        usleep(500_000)
+
+        XCTAssertFalse(app.buttons["inline_archive_target"].exists, "键盘弹起时应暂时收起「保存到」行，释放候选编辑可视高度")
+        XCTAssertTrue(confirmBar.isHittable, "键盘弹起时主确认按钮仍应可见可点")
+        shot(app, "fix-review-keyboard-open-compact-bar")
+
+        let valueField = app.textFields["数值或 <0.01 / 阴性"].firstMatch
+        XCTAssertTrue(valueField.waitForExistence(timeout: 3))
+        let scrollView = app.collectionViews.firstMatch
+        for _ in 0..<4 {
+            if valueField.isHittable { break }
+            let start = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
+            let end = scrollView.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+            start.press(forDuration: 0.1, thenDragTo: end)
+            usleep(250_000)
+        }
+        XCTAssertTrue(valueField.isHittable, "键盘弹起时「检测结果」输入框应能稳定停在可视区内并可点击")
+        valueField.tap()
+        valueField.typeText("7.8")
+        XCTAssertTrue((valueField.value as? String)?.contains("7.8") == true, "输入数值应真实写入检测结果框")
+
+        let dismissNow = app.buttons["keyboard_dismiss_done"].firstMatch
+        XCTAssertTrue(dismissNow.isHittable)
+        dismissNow.tap()
+        XCTAssertTrue(dismissNow.waitForNonExistence(timeout: 3), "点收起键盘后键盘应收起")
+        XCTAssertTrue(app.buttons["inline_archive_target"].waitForExistence(timeout: 3), "键盘收起后底部「保存到」归档栏应恢复显示")
+    }
+
+    func testObservationEntryKeyboardBarDismissesAndSavesCleanly() {
+        let app = launchWithArgs(["-DemoMode"])
+        XCTAssertTrue(app.buttons["指标"].firstMatch.waitForExistence(timeout: 6))
+        app.buttons["指标"].firstMatch.tap()
+        let manual = app.buttons.matching(NSPredicate(format: "label CONTAINS '手动记一项'")).firstMatch
+        XCTAssertTrue(manual.waitForExistence(timeout: 5))
+        manual.tap()
+        XCTAssertTrue(app.navigationBars["录入指标"].waitForExistence(timeout: 4))
+        app.buttons["obs_indicator_selector"].tap()
+        XCTAssertTrue(app.navigationBars["选择指标"].waitForExistence(timeout: 4))
+        let search = app.searchFields.firstMatch.exists ? app.searchFields.firstMatch : app.textFields.firstMatch
+        typeIntoField(search, "FixCheckGLU")
+        let createBtn = app.buttons["create_custom_indicator"]
+        XCTAssertTrue(createBtn.waitForExistence(timeout: 3))
+        createBtn.tap()
+
+        typeIntoField(app.textFields["数值或文本结果（如 7.2 / <0.01 / 阴性）"], "7.2")
+        let lowField = app.textFields["obs_ref_low_field"]
+        lowField.tap()
+        let dismiss = app.buttons["keyboard_dismiss_done"].firstMatch
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 4))
+        usleep(700_000)
+
+        XCTAssertTrue(lowField.isHittable, "聚焦的参考下限输入框在键盘弹起时应可见可点")
+        XCTAssertLessThanOrEqual(lowField.frame.maxY, dismiss.frame.minY, "聚焦输入框底边应在键盘工具栏上方而非被工具栏盖住")
+        print("REVIEW_FIXED_ENTRY lowMaxY=\(lowField.frame.maxY) dismissMinY=\(dismiss.frame.minY) dismissHeight=\(dismiss.frame.height)")
+        shot(app, "fix-entry-keyboard-layout")
+
+        assertKeyboardDismissWorks(app, focusedField: lowField, shotName: "fix-entry-keyboard-before-dismiss")
+        let saveBtn = app.buttons["save_manual_observation"]
+        XCTAssertTrue(saveBtn.waitForExistence(timeout: 2) && saveBtn.isHittable)
+        saveBtn.tap()
+        XCTAssertTrue(app.navigationBars["录入指标"].waitForNonExistence(timeout: 4), "收起键盘后保存指标应正常入库并关闭弹窗")
+    }
+
+    func testMemberSwitcherInsideExpensesAndConditionsStaysOnPageAndRefreshesData() {
+        let app = launchWithArgs(["-DemoMode"])
+        XCTAssertTrue(app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 6))
+        app.buttons["member_switcher"].firstMatch.tap()
+        let addItem = popoverItem(app, label: "添加家庭成员")
+        XCTAssertTrue(addItem.waitForExistence(timeout: 3))
+        addItem.tap()
+        XCTAssertTrue(app.navigationBars["添加家庭成员"].waitForExistence(timeout: 4))
+        typeIntoField(app.textFields["姓名或称呼（如：本人 / 妈妈）"], "爸爸")
+        let kbDismiss = app.buttons["keyboard_dismiss_done"].firstMatch
+        if kbDismiss.waitForExistence(timeout: 2) && kbDismiss.isHittable {
+            kbDismiss.tap()
+            usleep(300_000)
+        }
+        app.buttons["保存成员"].tap()
+        XCTAssertTrue(app.buttons["拍第一张单据或传报告"].waitForExistence(timeout: 5))
+
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.staticTexts["费用与报销"].waitForExistence(timeout: 4))
+        app.staticTexts["费用与报销"].tap()
+        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["暂无费用明细"].waitForExistence(timeout: 4), "爸爸名下无费用时应显示空态")
+
+        // 页内右上角切换成员到「妈妈(演示)」：必须停留在费用页且列表刷新出演示妈妈的费用
+        app.buttons["member_switcher"].firstMatch.tap()
+        let momItem = popoverItem(app, label: "妈妈(演示)")
+        XCTAssertTrue(momItem.waitForExistence(timeout: 3))
+        momItem.tap()
+        usleep(600_000)
+        XCTAssertTrue(app.navigationBars["费用与报销"].exists, "费用页内切换成员不得把当前页弹回「我的」根页")
+        XCTAssertTrue(app.buttons["member_switcher"].firstMatch.label.contains("妈妈(演示)"))
+        XCTAssertTrue(app.staticTexts["暂无费用明细"].waitForNonExistence(timeout: 4), "切换成员后费用数据应刷新，不能停留在旧成员空态")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '自付'")).firstMatch.waitForExistence(timeout: 4), "演示妈妈的费用明细行应展示出来")
+
+        // 切回爸爸仍停留在费用页且回到空态
+        app.buttons["member_switcher"].firstMatch.tap()
+        let dadItem = popoverItem(app, label: "爸爸")
+        XCTAssertTrue(dadItem.waitForExistence(timeout: 3))
+        dadItem.tap()
+        usleep(500_000)
+        XCTAssertTrue(app.navigationBars["费用与报销"].exists)
+        XCTAssertTrue(app.staticTexts["暂无费用明细"].waitForExistence(timeout: 4))
+        shot(app, "fix-expenses-member-switch-in-place")
+
+        // 疾病档案页同样就地切换不弹栈（子页面无底部 Tab 栏，用左上角返回键回「我的」根页）
+        let expNavButtons = app.navigationBars["费用与报销"].buttons.allElementsBoundByIndex
+        let backBtn = expNavButtons.min { $0.frame.minX < $1.frame.minX }
+        XCTAssertNotNil(backBtn)
+        backBtn?.tap()
+        XCTAssertTrue(app.staticTexts["疾病档案"].waitForExistence(timeout: 4))
+        app.staticTexts["疾病档案"].tap()
+        XCTAssertTrue(app.navigationBars["疾病档案"].waitForExistence(timeout: 4))
+        app.buttons["member_switcher"].firstMatch.tap()
+        let momItem2 = popoverItem(app, label: "妈妈(演示)")
+        XCTAssertTrue(momItem2.waitForExistence(timeout: 3))
+        momItem2.tap()
+        usleep(500_000)
+        XCTAssertTrue(app.navigationBars["疾病档案"].exists, "疾病档案页内切换成员不得把当前页弹回「我的」根页")
+        XCTAssertTrue(app.buttons["member_switcher"].firstMatch.label.contains("妈妈(演示)"))
+    }
+
+    func testMetaEditSheetShowsUnclassifiedHonestlyAndRenameKeepsKindUnclassified() {
+        let app = launchWithArgs(["-UITestSeedInboxManage"])
+        let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS '医院单据'")).firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 6))
+        recent.tap()
+        let editBtn = app.buttons["edit_from_viewer"]
+        XCTAssertTrue(editBtn.waitForExistence(timeout: 4))
+        editBtn.tap()
+        let menuItem = popoverItem(app, label: "修改名称 / 日期 / 医院 / 类型")
+        XCTAssertTrue(menuItem.waitForExistence(timeout: 3))
+        menuItem.tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
+
+        XCTAssertTrue(app.staticTexts["未分类"].waitForExistence(timeout: 3), "修改单据信息里未分类类型应如实显示「未分类」而非「其他」或「门诊病历」")
+
+        let titleField = app.textFields["doc_meta_title_field"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 3))
+        titleField.tap()
+        titleField.typeText(String(repeating: "\u{8}", count: 16))
+        titleField.typeText("查血传染四项")
+        let dismiss = app.buttons["keyboard_dismiss_done"].firstMatch
+        if dismiss.waitForExistence(timeout: 2) && dismiss.isHittable {
+            dismiss.tap()
+        }
+        app.buttons["save_doc_meta_button"].tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForNonExistence(timeout: 4))
+
+        // 重新打开编辑表单：自定义名称保留且单据类型仍是「未分类」（未被静默写成 .other）
+        XCTAssertTrue(editBtn.waitForExistence(timeout: 3))
+        editBtn.tap()
+        let menuItem2 = popoverItem(app, label: "修改名称 / 日期 / 医院 / 类型")
+        XCTAssertTrue(menuItem2.waitForExistence(timeout: 3))
+        menuItem2.tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
+        XCTAssertTrue((app.textFields["doc_meta_title_field"].value as? String) == "查血传染四项")
+        XCTAssertTrue(app.staticTexts["未分类"].exists, "仅改名保存后单据类型不得被改成「其他」，应仍为未分类")
+        shot(app, "fix-meta-edit-unclassified-and-rename")
+    }
 }

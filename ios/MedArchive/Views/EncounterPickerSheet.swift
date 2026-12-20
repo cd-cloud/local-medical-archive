@@ -101,7 +101,7 @@ struct EncounterPickerSheet: View {
                 }
             }
             .appListBackground()
-            .scrollDismissesKeyboard(.never)
+            .scrollDismissesKeyboard(.interactively)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索日期、医院、科室或诊断")
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

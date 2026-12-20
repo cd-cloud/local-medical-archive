@@ -26,8 +26,8 @@ struct IndicatorsView: View {
     private var memberObservations: [ObservationRecord] { allObservations }
 
     private func isPlausible(_ obs: ObservationRecord) -> Bool {
-        ObservationValueParser.isPlausibleLabResult(
-            numeric: obs.valueNumeric, text: obs.valueText, indicatorName: obs.indicator?.canonicalName
+        ObservationValueParser.isVisibleInIndicatorList(
+            sourceType: obs.sourceType, numeric: obs.valueNumeric, text: obs.valueText, indicatorName: obs.indicator?.canonicalName
         )
     }
 

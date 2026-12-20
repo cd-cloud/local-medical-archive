@@ -524,7 +524,7 @@ struct QuickAttachResultSheet: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AppTheme.primary)
-                .accessibilityIdentifier("undo_attachment")
+                .accessibilityIdentifier("quick_attach_result_undo")
     }
 }
     }

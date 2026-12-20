@@ -3451,6 +3451,345 @@ struct RegressionTests {
         #expect(doc.title.contains("检查/影像报告"))
         #expect(DocumentDisplayNaming.title(for: doc).hasPrefix("检查/影像报告"))
     }
+
+    @Test func manualObservationCandidateBypassesOCRNoiseGuardButKeepsValidation() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "本人")
+        ctx.insert(member)
+        let doc = MedicalDocument(member: member, title: "手动补录单", storedFileName: "m1.png", originalFileName: "m1.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc.isReady = true
+        ctx.insert(doc)
+        let repo = ArchiveRepository(context: ctx)
+
+        // 用户手动补录/改写的定性描述不应被 OCR 防噪音规则拦截；OCR 原始噪音仍须拦截
+        let manualCand = ParsedCandidate(kind: .observation, provider: "manual_add", name: "白细胞计数", valueText: "偏高")
+        try repo.saveCandidates([manualCand], on: doc)
+        let manualErrors = repo.confirmAll(on: doc)
+        #expect(manualErrors.isEmpty, "手动补录的用户确认结果不应被 OCR 噪音规则拦截：\(manualErrors)")
+        let obs = try ctx.fetch(FetchDescriptor<ObservationRecord>()).filter { $0.document?.id == doc.id }
+        #expect(obs.count == 1 && obs.first?.valueText == "偏高")
+
+        let doc2 = MedicalDocument(member: member, title: "OCR噪音单", storedFileName: "m2.png", originalFileName: "m2.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc2.isReady = true
+        ctx.insert(doc2)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "B型钠尿肽", valueText: "额外 可以的"),
+        ], on: doc2)
+        let ocrErrors = repo.confirmAll(on: doc2)
+        #expect(!ocrErrors.isEmpty, "未改动的 OCR 噪音文本仍应被拦截")
+        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).filter { $0.document?.id == doc2.id }.isEmpty)
+    }
+
+    @Test func aiMergePreservesUserLockedFieldsAndAvoidsDuplicateEditedItems() throws {
+        let rule = [
+            ParsedCandidate(kind: .date, provider: "user_picked", dateString: "2026-11-01"),
+            ParsedCandidate(kind: .hospital, provider: "manual_add", hospital: "用户指定医院"),
+            ParsedCandidate(kind: .observation, provider: "user_picked", name: "白细胞计数", valueNumeric: 6.8, unit: "10^9/L"),
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "血红蛋白", valueNumeric: 120, unit: "g/L"),
+        ]
+        let ai = [
+            ParsedCandidate(kind: .date, provider: "ai:stub", dateString: "2026-12-19"),
+            ParsedCandidate(kind: .hospital, provider: "ai:stub", hospital: "AI猜测医院"),
+            ParsedCandidate(kind: .observation, provider: "ai:stub", name: "白细胞计数", valueNumeric: 5.1, unit: "10^9/L"),
+            ParsedCandidate(kind: .observation, provider: "ai:stub", name: "血小板计数", valueNumeric: 200, unit: "10^9/L"),
+        ]
+        let merged = AIService.mergeCandidates(rule: rule, ai: ai)
+        let dates = merged.filter { $0.kind == .date }
+        let hospitals = merged.filter { $0.kind == .hospital }
+        #expect(dates.count == 1 && dates.first?.dateString == "2026-11-01", "用户改过的日期不得被 AI 覆盖")
+        #expect(hospitals.count == 1 && hospitals.first?.hospital == "用户指定医院", "用户补写的医院不得被 AI 覆盖")
+        let wbc = merged.filter { $0.kind == .observation && $0.name == "白细胞计数" }
+        #expect(wbc.count == 1 && wbc.first?.valueNumeric == 6.8, "同一指标手改值与 AI 旧值不得重复并存")
+        #expect(merged.contains { $0.kind == .observation && $0.name == "血红蛋白" })
+        #expect(merged.contains { $0.kind == .observation && $0.name == "血小板计数" })
+
+        // 未锁定的规则日期/医院仍按原契约优先采用 AI
+        let weakRule = [
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-11-01"),
+            ParsedCandidate(kind: .hospital, provider: "swift_rules", hospital: "规则医院"),
+        ]
+        let weakMerged = AIService.mergeCandidates(rule: weakRule, ai: ai)
+        #expect(weakMerged.first { $0.kind == .date }?.dateString == "2026-12-19")
+        #expect(weakMerged.first { $0.kind == .hospital }?.hospital == "AI猜测医院")
+        #expect(ObservationValueParser.isVisibleInIndicatorList(sourceType: "manual", numeric: nil, text: "偏高", indicatorName: "白细胞计数"))
+        #expect(ObservationValueParser.isVisibleInIndicatorList(sourceType: "user_picked", numeric: nil, text: "偏高", indicatorName: "白细胞计数"))
+        #expect(!ObservationValueParser.isVisibleInIndicatorList(sourceType: "swift_rules", numeric: nil, text: "偏高", indicatorName: "白细胞计数"))
+        #expect(!ObservationValueParser.isVisibleInIndicatorList(sourceType: "swift_rules", numeric: nil, text: "额外 可以的", indicatorName: "B型钠尿肽"))
+    }
+
+    @Test func metadataClearFlagsSyncCandidatesWithoutBreakingKindOnlyUpdates() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let doc = MedicalDocument(member: member, title: "2026-12-01 · 检验报告", storedFileName: "c1.png", originalFileName: "c1.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc.isReady = true
+        ctx.insert(doc)
+        let repo = ArchiveRepository(context: ctx)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-12-01"),
+            ParsedCandidate(kind: .hospital, provider: "swift_rules", hospital: "市一医院"),
+        ], on: doc)
+
+        // 只改类型（clear 默认 false）：即使主字段 date/hospital 尚未回填为 nil，也不误清未确认候选的日期/医院
+        try repo.updateDocumentMetadata(doc, date: doc.documentDate, hospital: doc.hospital, kind: .imagingReport)
+        var cands = repo.candidates(of: doc)
+        #expect(cands.first { $0.kind == .date }?.dateString == "2026-12-01")
+        #expect(cands.first { $0.kind == .hospital }?.hospital == "市一医院")
+        #expect(doc.kind == .imagingReport)
+
+        // 明确清空日期与医院：主字段与候选快照一起清空，旧值不会残留
+        try repo.updateDocumentMetadata(doc, date: nil, hospital: "", kind: nil, clearDate: true, clearHospital: true)
+        cands = repo.candidates(of: doc)
+        #expect(doc.documentDate == nil && doc.hospital == nil)
+        #expect(cands.first { $0.kind == .date }?.dateString == nil)
+        #expect(cands.first { $0.kind == .hospital }?.hospital == nil)
+
+        // 只改类型且主字段日期与候选一致时：透传原值不标 user_picked，不锁死后续 AI 分类/识别
+        let doc2 = MedicalDocument(member: member, title: "t2", storedFileName: "c2.png", originalFileName: "c2.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc2.isReady = true
+        doc2.documentDate = ArchiveRepository.parseISODate("2026-12-01")
+        doc2.hospital = "市一医院"
+        ctx.insert(doc2)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-12-01"),
+            ParsedCandidate(kind: .hospital, provider: "swift_rules", hospital: "市一医院"),
+        ], on: doc2)
+        try repo.updateDocumentMetadata(doc2, date: doc2.documentDate, hospital: doc2.hospital, kind: .imagingReport)
+        let passThroughCands = repo.candidates(of: doc2)
+        #expect(passThroughCands.first { $0.kind == .date }?.provider == "swift_rules")
+        #expect(passThroughCands.first { $0.kind == .hospital }?.provider == "swift_rules")
+
+        // 用户真正修改日期/医院时：同步值并标 user_picked，防止后续 AI 重读覆盖用户修正
+        try repo.updateDocumentMetadata(doc2, date: ArchiveRepository.parseISODate("2026-12-05"), hospital: "中医院", kind: nil)
+        cands = repo.candidates(of: doc2)
+        #expect(cands.first { $0.kind == .date }?.dateString == "2026-12-05")
+        #expect(cands.first { $0.kind == .date }?.provider == "user_picked")
+        #expect(cands.first { $0.kind == .hospital }?.hospital == "中医院")
+        #expect(cands.first { $0.kind == .hospital }?.provider == "user_picked")
+    }
+
+    @Test func switchSelectedMemberClearsStacksButLocalFilterDoesNot() {
+        let key = "lma_selected_member_id"
+        let savedDefault = UserDefaults.standard.string(forKey: key)
+        defer {
+            if let savedDefault { UserDefaults.standard.set(savedDefault, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        let state = AppState()
+        let mA = UUID(), mB = UUID(), encA = UUID()
+        state.selectedMemberID = mA
+        state.recordsPath = [.inbox, .encounter(encA)]
+        state.morePath = [.conditions]
+        state.selectedIndicatorID = UUID()
+
+        // 全局搜索等页内局部筛选直接改 selectedMemberID：不清当前导航栈
+        state.selectedMemberID = mB
+        #expect(state.recordsPath.count == 2)
+
+        // 全局成员切换器调用 switchSelectedMember：清空跨成员栈与选中指标
+        state.switchSelectedMember(to: mA)
+        #expect(state.selectedMemberID == mA)
+        #expect(state.recordsPath.isEmpty && state.morePath.isEmpty && state.selectedIndicatorID == nil)
+    }
+
+    @Test func metadataEditUnchangedFieldsNeverClearOrLockCandidatesAndNeverShiftIndices() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let doc = MedicalDocument(member: member, title: "t", storedFileName: "m1.png", originalFileName: "m1.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc.isReady = true
+        ctx.insert(doc)
+        let repo = ArchiveRepository(context: ctx)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-12-01"),
+            ParsedCandidate(kind: .hospital, provider: "swift_rules", hospital: "市一医院"),
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "空腹血糖", valueNumeric: 5.6),
+        ], on: doc)
+        doc.confirmedIndices = [2]
+        try ctx.save()
+
+        // 模拟修改单据信息只改名称保存（初值回退候选日期/医院，用户未改日期/医院）：值保留、不误标 user_picked
+        try repo.updateDocumentMetadata(doc, date: ArchiveRepository.parseISODate("2026-12-01"), hospital: "市一医院", kind: nil)
+        var cands = repo.candidates(of: doc)
+        #expect(cands.count == 3)
+        #expect(cands.first { $0.kind == .date }?.dateString == "2026-12-01")
+        #expect(cands.first { $0.kind == .date }?.provider == "swift_rules")
+        #expect(cands.first { $0.kind == .hospital }?.hospital == "市一医院")
+        #expect(cands.first { $0.kind == .hospital }?.provider == "swift_rules")
+        #expect(doc.confirmedIndices == [2] && cands[2].kind == .observation)
+
+        // nil 且 clear=false 视为未改动该项（主字段有值时也不被清掉）；补入类型候选只在尾部追加，绝不平移已确认下标
+        doc.documentDate = ArchiveRepository.parseISODate("2026-12-01")
+        try repo.updateDocumentMetadata(doc, date: nil, hospital: nil, kind: .imagingReport)
+        cands = repo.candidates(of: doc)
+        #expect(doc.documentDate?.medicalDateString == "2026-12-01")
+        #expect(cands.first { $0.kind == .date }?.dateString == "2026-12-01")
+        #expect(cands.last?.kind == .documentType && cands.count == 4)
+        #expect(doc.confirmedIndices == [2] && cands[2].kind == .observation)
+    }
+
+    @Test func clearedMetadataHiddenBlocksAIRereadAndRestoresOnRefill() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let doc = MedicalDocument(member: member, title: "t", storedFileName: "m2.png", originalFileName: "m2.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc.isReady = true
+        doc.documentDate = ArchiveRepository.parseISODate("2026-12-01")
+        doc.hospital = "市一医院"
+        ctx.insert(doc)
+        let repo = ArchiveRepository(context: ctx)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-12-01"),
+            ParsedCandidate(kind: .hospital, provider: "swift_rules", hospital: "市一医院"),
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "空腹血糖", valueNumeric: 5.6),
+        ], on: doc)
+        doc.confirmedIndices = [2]
+
+        try repo.updateDocumentMetadata(doc, date: nil, hospital: nil, kind: nil, clearDate: true, clearHospital: true)
+        #expect(doc.documentDate == nil && doc.hospital == nil)
+        #expect(repo.isReviewComplete(doc), "清空后的标记候选计入已处理，不得卡住核对完成状态")
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [doc], isBatchImport: false))
+        vm.loadCandidates(context: ctx)
+        #expect(vm.pendingIndices.isEmpty, "清空后不得留下空白「点击填写内容」待确认幽灵行")
+        #expect(vm.visibleCandidateIndices == [2])
+        #expect(vm.visibleRejectedIndices.isEmpty, "清空标记不得出现在「已忽略」列表产生空白删除线行")
+
+        // AI 重读不得回填用户明确清空的日期/医院；持久化后隐藏标记状态仍稳定继承
+        let ai = [
+            ParsedCandidate(kind: .date, provider: "ai:stub", dateString: "2026-12-01"),
+            ParsedCandidate(kind: .hospital, provider: "ai:stub", hospital: "市一医院"),
+        ]
+        let merged = AIService.mergeCandidates(rule: vm.candidates, ai: ai)
+        #expect(merged.filter { $0.kind == .date }.count == 1 && merged.first { $0.kind == .date }?.provider == "user_cleared")
+        #expect(merged.filter { $0.kind == .hospital }.count == 1 && merged.first { $0.kind == .hospital }?.provider == "user_cleared")
+        try repo.saveCandidates(merged, on: doc)
+        vm.loadCandidates(context: ctx)
+        #expect(vm.pendingIndices.isEmpty && vm.visibleCandidateIndices.count == 1 && vm.visibleRejectedIndices.isEmpty)
+
+        // 用户重新填入日期/医院后：候选恢复可见待确认、provider 标 user_picked、其它候选下标不变
+        let newDay = ArchiveRepository.parseISODate("2026-12-20")!
+        vm.updateInlineMetadata(date: newDay, hospital: "中医院", kind: nil, context: ctx)
+        #expect(repo.candidates(of: doc).first { $0.kind == .date }?.dateString == "2026-12-20")
+        #expect(vm.candidates.first { $0.kind == .date }?.dateString == "2026-12-20")
+        #expect(vm.candidates.first { $0.kind == .date }?.provider == "user_picked")
+        #expect(vm.visibleCandidateIndices.count == 3)
+        #expect(vm.pendingIndices.count == 2, "重新填入的日期与医院恢复为可见待确认行（指标此前已确认）")
+        #expect(vm.candidates[2].kind == .observation)
+    }
+
+    @Test func disappearDraftSaveOnlyWhenEditingAndNeverClobbersInlineUpdates() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let doc = MedicalDocument(member: member, title: "t", storedFileName: "m3.png", originalFileName: "m3.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc.isReady = true
+        ctx.insert(doc)
+        let repo = ArchiveRepository(context: ctx)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-12-01")
+        ], on: doc)
+        doc.rejectedIndices = [0]
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [doc], isBatchImport: false))
+        vm.loadCandidates(context: ctx)
+        let newDay = ArchiveRepository.parseISODate("2026-12-20")!
+        vm.updateInlineMetadata(date: newDay, hospital: doc.hospital, kind: nil, context: ctx)
+        vm.saveDraftsOnDisappear(context: ctx)
+        #expect(repo.candidates(of: doc).first { $0.kind == .date }?.dateString == "2026-12-20",
+                "离开页面不得拿旧内存草稿覆盖刚内联写入数据库的新日期")
+
+        // 反向保证：正处于展开编辑态的行即使未手动点收起，关闭页面时草稿仍正常落库
+        vm.addCandidate(of: .medication, context: ctx)
+        #expect(vm.editingCandidateID != nil)
+        vm.candidates[vm.candidates.count - 1].name = "二甲双胍"
+        vm.saveDraftsOnDisappear(context: ctx)
+        #expect(repo.candidates(of: doc).last?.name == "二甲双胍")
+    }
+
+    @Test func aiMergeExpenseKeepsDistinctAIItemsAndSuppressesOnlySupersededOldValue() {
+        // 手补一笔 20 元（manual_add）+ AI 识别出 150 元：两笔都保留，绝不吞掉 AI 补充费用
+        let manualRule = [ParsedCandidate(kind: .expense, provider: "manual_add", amountYuan: "20")]
+        let ai150 = [ParsedCandidate(kind: .expense, provider: "ai:stub", amountYuan: "150")]
+        let mergedA = AIService.mergeCandidates(rule: manualRule, ai: ai150)
+        #expect(Set(mergedA.filter { $0.kind == .expense }.compactMap(\.amountYuan)) == Set(["20", "150"]) && mergedA.filter { $0.kind == .expense }.count == 2)
+
+        // 用户把 OCR 的 150 改成 160：通过 supersededFingerprints 定向拦截 AI 旧值 150，同时保留 AI 新发现的另一笔 30
+        let fp150 = ParsedCandidate(kind: .expense, provider: "swift_rules", amountYuan: "150").fingerprint
+        let editedRule = [ParsedCandidate(kind: .expense, provider: "user_picked", amountYuan: "160")]
+        let aiTwo = [
+            ParsedCandidate(kind: .expense, provider: "ai:stub", amountYuan: "150"),
+            ParsedCandidate(kind: .expense, provider: "ai:stub", amountYuan: "30"),
+        ]
+        let mergedB = AIService.mergeCandidates(rule: editedRule, ai: aiTwo, supersededFingerprints: [fp150])
+        #expect(mergedB.filter { $0.kind == .expense }.compactMap(\.amountYuan).sorted() == ["160", "30"])
+
+        // 多费用账单：手改 100→120，另一笔 50 未动，AI 返回 [100, 50, 新发现的 80] → 结果为 [120, 50, 80]，不复活 100 也不重复 50
+        let fp100 = ParsedCandidate(kind: .expense, provider: "swift_rules", amountYuan: "100").fingerprint
+        let multiRule = [
+            ParsedCandidate(kind: .expense, provider: "user_picked", amountYuan: "120"),
+            ParsedCandidate(kind: .expense, provider: "swift_rules", amountYuan: "50"),
+        ]
+        let multiAI = [
+            ParsedCandidate(kind: .expense, provider: "ai:stub", amountYuan: "100"),
+            ParsedCandidate(kind: .expense, provider: "ai:stub", amountYuan: "50"),
+            ParsedCandidate(kind: .expense, provider: "ai:stub", amountYuan: "80"),
+        ]
+        let mergedC = AIService.mergeCandidates(rule: multiRule, ai: multiAI, supersededFingerprints: [fp100])
+        #expect(mergedC.filter { $0.kind == .expense }.compactMap(\.amountYuan).sorted() == ["120", "50", "80"])
+    }
+
+    @Test func manualAddAfterMetadataClearReusesHiddenMarkerSlotAndSurvivesAIMerge() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let doc = MedicalDocument(member: member, title: "t", storedFileName: "m4.png", originalFileName: "m4.png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc.isReady = true
+        doc.documentDate = ArchiveRepository.parseISODate("2026-12-01")
+        ctx.insert(doc)
+        let repo = ArchiveRepository(context: ctx)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: "2026-12-01"),
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "空腹血糖", valueNumeric: 5.6),
+        ], on: doc)
+        doc.confirmedIndices = [1]
+        try repo.updateDocumentMetadata(doc, date: nil, hospital: nil, kind: nil, clearDate: true, clearHospital: false)
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [doc], isBatchImport: false))
+        vm.loadCandidates(context: ctx)
+        #expect(vm.visibleCandidateIndices == [1] && vm.pendingIndices.isEmpty)
+
+        // 清空后改走「手动补一条 → 补日期」：原位替换 user_cleared 槽位，不新增第二行日期、不误伤 index 1 已确认指标
+        vm.addCandidate(of: .date, context: ctx)
+        #expect(vm.candidates.count == 2)
+        #expect(vm.candidates[1].kind == .observation)
+        let dateIdx = try #require(vm.candidates.firstIndex { $0.kind == .date })
+        #expect(vm.candidates[dateIdx].provider == "manual_add")
+        #expect(!doc.rejectedIndices.contains(dateIdx) && doc.confirmedIndices.contains(1))
+        #expect(vm.pendingIndices == [dateIdx])
+
+        // 即使数组里残留了旧的 user_cleared 标记，mergeCandidates 也优先采用用户锁定值而非隐藏标记
+        let ai = [ParsedCandidate(kind: .date, provider: "ai:stub", dateString: "2026-01-01")]
+        let merged = AIService.mergeCandidates(rule: vm.candidates, ai: ai)
+        #expect(merged.filter { $0.kind == .date }.count == 1)
+        #expect(merged.first { $0.kind == .date }?.provider == "manual_add")
+    }
+
+    @Test func aiMergeKeepsWeakRuleDocTypeWhenAINil() {
+        let rule = [
+            ParsedCandidate(kind: .documentType, provider: "swift_rules_body", documentType: "other"),
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "血糖", valueNumeric: 5.6),
+        ]
+        let merged = AIService.mergeCandidates(rule: rule, ai: [])
+        #expect(merged.contains { $0.kind == .documentType && $0.documentType == "other" })
+        #expect(merged.contains { $0.kind == .observation })
+    }
 }
 
 private final class RegressionBundleToken {}

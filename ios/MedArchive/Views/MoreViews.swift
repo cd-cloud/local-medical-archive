@@ -97,7 +97,7 @@ struct MoreView: View {
         .appListBackground()
         .navigationTitle("我的")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member, resetsNavigationStack: true) }
         }
         .sheet(isPresented: $showGuide, onDismiss: {
             // 等指南页完全关闭后再弹出重播引导,避免同帧连续 present 被 UIKit 丢弃

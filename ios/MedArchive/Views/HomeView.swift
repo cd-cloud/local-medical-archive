@@ -127,7 +127,7 @@ struct HomeView: View {
     private var topHeader: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                MemberSwitcher(current: member)
+                MemberSwitcher(current: member, resetsNavigationStack: true)
                 Spacer(minLength: 4)
                 recordsSubTabPicker
                 if state.recordsSubTab == .indicators {
@@ -138,7 +138,7 @@ struct HomeView: View {
 
             VStack(spacing: 8) {
                 HStack {
-                    MemberSwitcher(current: member)
+                    MemberSwitcher(current: member, resetsNavigationStack: true)
                     Spacer()
                     if state.recordsSubTab == .indicators {
                         searchButton

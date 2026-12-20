@@ -73,34 +73,40 @@ struct RootTabView: View {
                     }
                 }
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                if let prompt = state.undoAttachmentPrompt {
-                    undoBanner(prompt)
-                }
-                if showBottomBar {
-                    MinimalBottomBar(
-                        selectedTab: $state.selectedTab,
-                        badgeCount: inboxBadgeCount,
-                        onTapRecordsAgain: { state.recordsPath = [] },
-                        onTapMoreAgain: { state.morePath = [] },
-                        onTapPlus: {
-                            // 系统相册/扫描/文件选择器打开期间不重入录入面板，防止 SwiftUI 丢弃选择结果
-                            guard state.guardWritableArchive(), !state.isCapturePickerActive else { return }
-                            if state.selectedTab == .records, case .encounter(let encounterID)? = state.recordsPath.last {
-                                state.encounterAddFilesMenuRequest = encounterID
-                            } else if currentMember == nil {
-                                state.showAddMember = true
-                            } else {
-                                state.showCaptureSheet = true
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // 底栏与撤销横幅作为兄弟视图停靠底部，不用跨 NavigationStack 的外层 safeAreaInset 叠加：
+            // 后者在真机上不会把自定义底栏高度传进内层 ScrollView，导致最后一张卡片被底栏挡住滑不上来。
+            if state.undoAttachmentPrompt != nil || showBottomBar {
+                VStack(spacing: 0) {
+                    if let prompt = state.undoAttachmentPrompt {
+                        undoBanner(prompt)
+                    }
+                    if showBottomBar {
+                        MinimalBottomBar(
+                            selectedTab: $state.selectedTab,
+                            badgeCount: inboxBadgeCount,
+                            onTapRecordsAgain: { state.recordsPath = [] },
+                            onTapMoreAgain: { state.morePath = [] },
+                            onTapPlus: {
+                                // 系统相册/扫描/文件选择器打开期间不重入录入面板，防止 SwiftUI 丢弃选择结果
+                                guard state.guardWritableArchive(), !state.isCapturePickerActive else { return }
+                                if state.selectedTab == .records, case .encounter(let encounterID)? = state.recordsPath.last {
+                                    state.encounterAddFilesMenuRequest = encounterID
+                                } else if currentMember == nil {
+                                    state.showAddMember = true
+                                } else {
+                                    state.showCaptureSheet = true
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
+                .background(.ultraThinMaterial)
+                .background(AppTheme.surface.ignoresSafeArea(edges: .bottom))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(state)
         .toast($state.toastMessage)
         .captureAndReviewCoordinator(currentMember: currentMember)

@@ -22,6 +22,20 @@ enum ObservationValueParser {
     /// 判断自动提取/入库的指标结果是否像真实检验结果：
     /// 定量指标（词典中带物理单位，如 25-羟维生素D ng/mL、B型钠尿肽 pg/mL）不接受「额外 可以的」「色的 额」等对话或手写备注残片；
     /// 定性指标仅接受标准定性词或简短结果，避免把表格备注列误当检验值。
+    /// 用户明确录入或改写确认的来源（非原始 OCR/AI 自动猜测），不应被防噪词表过滤或被 AI 重读覆盖
+    static func isUserAssertedProvider(_ provider: String) -> Bool {
+        provider == "manual" || provider == "user_picked" || provider == "manual_add"
+    }
+
+    /// 指标列表/趋势展示口径：用户明确录入或改写的记录始终展示（如手填「偏高」），原始自动识别记录仍防 OCR 噪音混入
+    static func isVisibleInIndicatorList(sourceType: String, numeric: Double?, text: String?, indicatorName: String?) -> Bool {
+        if isUserAssertedProvider(sourceType) {
+            if let numeric { return numeric.isFinite }
+            return !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return isPlausibleLabResult(numeric: numeric, text: text, indicatorName: indicatorName)
+    }
+
     static func isPlausibleLabResult(numeric: Double?, text rawText: String?, indicatorName: String?) -> Bool {
         if let numeric { return numeric.isFinite }
         let t = (rawText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
