@@ -54,11 +54,25 @@
 		<string>chatgpt</string>
 		<string>doubao</string>
 		<string>deepseek</string>
+		<string>weixin</string>
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
 	<key>UISupportsDocumentBrowser</key>
 	<false/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>com.cdcloud.localmedicalarchive.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>lmaarchive</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

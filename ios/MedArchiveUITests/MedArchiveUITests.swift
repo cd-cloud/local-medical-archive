@@ -547,11 +547,25 @@ final class MedArchiveUITests: XCTestCase {
         rejectButtons.allElementsBoundByIndex.last?.tap()
         XCTAssertTrue(condField.firstMatch.waitForNonExistence(timeout: 3), "点叉叉忽略后诊断编辑行必须消失")
 
-        // 3. 点「保存到 → 修改日期 / 医院后归档…」必须先确认当前候选，再弹出归档表单
+        // 3. 点「保存到 → 修改名称 / 日期 / 医院…」直接打开单据信息编辑，改完保存回到核对页且去向同步新值
         target.tap()
-        app.buttons["修改日期 / 医院后归档…"].tap()
-        XCTAssertTrue(app.navigationBars["记为一次看病"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["保存并归档（1 份单据）"].exists)
+        let editMetaItem = popoverItem(app, label: "修改名称 / 日期 / 医院…")
+        XCTAssertTrue(editMetaItem.waitForExistence(timeout: 3))
+        editMetaItem.tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
+        let hospitalField = app.textFields["医院或机构名称"].firstMatch
+        XCTAssertTrue(hospitalField.waitForExistence(timeout: 3))
+        hospitalField.tap()
+        hospitalField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 20))
+        hospitalField.typeText("元数据新医院")
+        let metaDismiss = app.buttons["keyboard_dismiss_done"].firstMatch
+        if metaDismiss.waitForExistence(timeout: 2) && metaDismiss.isHittable { metaDismiss.tap() }
+        app.buttons["save_doc_meta_button"].tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 4))
+        let updatedTarget = app.buttons["inline_archive_target"]
+        XCTAssertTrue(updatedTarget.waitForExistence(timeout: 3))
+        XCTAssertTrue(updatedTarget.label.contains("元数据新医院"), "修改医院后底部去向应同步显示新医院，实际：\(updatedTarget.label)")
     }
 
     func testIndicatorDeepLinkReturnsToOverviewAndViewerOpensEditor() {
@@ -835,8 +849,13 @@ final class MedArchiveUITests: XCTestCase {
     }
 
     private func scrollClearOfBottomBar(_ element: XCUIElement, in app: XCUIApplication, above anchor: XCUIElement) {
-        XCTAssertTrue(element.waitForExistence(timeout: 3))
-        for _ in 0..<5 {
+        // List 懒加载下屏幕下方的行初始可能不在无障碍树里：先滚动查找，再断言位置与可点性
+        for _ in 0..<6 where !element.exists {
+            app.collectionViews.firstMatch.swipeUp()
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        XCTAssertTrue(element.waitForExistence(timeout: 3), "滚动查找后目标元素应存在于列表中")
+        for _ in 0..<6 {
             let limit = anchor.frame.minY - 8
             if element.isHittable && element.frame.maxY < limit && element.frame.minY > 140 { return }
             app.collectionViews.firstMatch.swipeUp()

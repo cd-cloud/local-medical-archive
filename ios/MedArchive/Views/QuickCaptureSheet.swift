@@ -8,6 +8,8 @@ struct QuickCaptureSheet: View {
     let onPDF: () -> Void
     let onManualVisit: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var showWeChatGuide = false
+    @State private var pendingWeChatFiles = false
 
     var body: some View {
         ScrollView {
@@ -84,6 +86,35 @@ struct QuickCaptureSheet: View {
                 .buttonStyle(.plain)
             }
 
+            Button {
+                showWeChatGuide = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "message.fill")
+                        .font(.title3)
+                        .foregroundStyle(AppTheme.primary)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("从微信聊天导入")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.ink)
+                        Text("微信里直接分享过来，或选已存到文件的 PDF/图片")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.line.opacity(0.5)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("open_wechat_guide_from_capture")
+
             Button(action: onManualVisit) {
                 Label("添加就诊 / 检查检验", systemImage: "calendar.badge.plus")
                     .font(.subheadline.weight(.medium))
@@ -92,17 +123,22 @@ struct QuickCaptureSheet: View {
             .buttonStyle(.bordered)
             .accessibilityIdentifier("add_manual_visit")
 
-            Text("也可在微信里「分享 → 更多 → 存入就诊档案」，或用其他应用打开")
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.top, 2)
-
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 20)
         }
         .background(AppTheme.bg)
+        .sheet(isPresented: $showWeChatGuide, onDismiss: {
+            if pendingWeChatFiles {
+                pendingWeChatFiles = false
+                onPDF()
+            }
+        }) {
+            WeChatImportGuideSheet(onPickSavedFiles: {
+                pendingWeChatFiles = true
+                showWeChatGuide = false
+            })
+        }
     }
 }

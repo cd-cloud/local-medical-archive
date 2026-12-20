@@ -193,7 +193,7 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .fileImporter(
                 isPresented: isFileImporterPresented,
-                allowedContentTypes: (activeFileImporter ?? lastFileImporterMode) == .restoreBackup ? Self.backupContentTypes : [.pdf, .jpeg, .png, .heic],
+                allowedContentTypes: (activeFileImporter ?? lastFileImporterMode) == .restoreBackup ? Self.backupContentTypes : [.pdf, .image],
                 allowsMultipleSelection: (activeFileImporter ?? lastFileImporterMode) != .restoreBackup
             ) { result in
                 // 关闭选择器时 activeFileImporter 可能已被置空，按打开时锁定的模式路由，避免备份包误入单据导入
@@ -368,6 +368,9 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onChange(of: state.pendingOpenDocumentURL) { _, _ in handleIncomingOpenDocumentIfNeeded() }
             .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
             .onChange(of: state.pendingSharedBatches) { _, _ in drainSharedBatchesIntoQueue() }
+            .onChange(of: state.showCaptureSheet) { _, showing in
+                if showing { state.directReviewNextConfirmationBatch = false }
+            }
             .onChange(of: state.quickAttachRequest) { _, _ in consumeQuickAttachRequestIfNeeded() }
             .onChange(of: state.selectedMemberID) { _, newID in
                 if let ctx = quickAttachContext, ctx.memberID != newID {
@@ -450,17 +453,16 @@ struct CaptureAndReviewModifier: ViewModifier {
 
     private func savedConfirmationContent(for active: ActiveConfirmation) -> some View {
         let info = active.batch
-        let onReviewAction: (() -> Void)?
-        if info.outcome.isPureSuccess {
-            onReviewAction = nil
-        } else {
-            onReviewAction = {
-                let unfiled = active.docs.filter { $0.encounter == nil }
-                guard !unfiled.isEmpty else { return }
-                savedActionAfterDismiss = .review(unfiled)
-                savedConfirmation = nil
+        // 纯成功也提供「核对并整理」主入口：用户拍完想核对命名并顺手归档时不再被推到「直接添加就诊 / 稍后整理」岔路
+        let hasReviewable = !SavedFilesConfirmationSheet.eligibleUnfiledDocs(savedDocs: active.docs, memberID: info.memberID).isEmpty
+        let onReviewAction: (([UUID]) -> Void)? = hasReviewable ? { ids in
+            let ordered = ids.compactMap { id in
+                active.docs.first(where: { $0.id == id && $0.encounter == nil && !$0.isDeleted })
             }
-        }
+            guard !ordered.isEmpty else { return }
+            savedActionAfterDismiss = .review(ordered)
+            savedConfirmation = nil
+        } : nil
         return SavedFilesConfirmationSheet(
             memberName: info.memberName,
             memberID: info.memberID,
@@ -1053,6 +1055,15 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
         if let ownerID = docs.first?.member?.id ?? next.memberID, ownerID != state.selectedMemberID {
             state.selectedMemberID = ownerID
+        }
+        // 微信分享扩展「打开 App 核对整理」直达模式：本批文件直接进统一核对页，跳过中间分流确认页
+        if state.directReviewNextConfirmationBatch {
+            state.directReviewNextConfirmationBatch = false
+            let unfiled = docs.filter { $0.encounter == nil && !$0.isDeleted }
+            if !unfiled.isEmpty {
+                openBatchReview(unfiled)
+                return
+            }
         }
         savedConfirmation = ActiveConfirmation(batch: next, docs: docs)
     }

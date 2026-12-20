@@ -4,15 +4,18 @@ import UniformTypeIdentifiers
 enum OpenURLTarget: Equatable, Sendable {
     case backup
     case document
+    case inboxReview
     case unsupported
 }
 
-/// 系统「用其他应用打开」URL 路由：按扩展名/UTI 区分加密备份包、PDF/图片原件与不支持的类型，避免把 PDF 误当备份报错
+/// 系统「用其他应用打开」与 App 自定义 scheme 路由：区分直达待整理核对、加密备份包、PDF/图片原件与不支持类型
 enum OpenURLRouting {
     static let backupUTI = "com.cdcloud.localmedicalarchive.backup"
+    static let appURLScheme = "lmaarchive"
     private static let documentExtensions: Set<String> = ["pdf", "jpg", "jpeg", "png", "heic", "heif"]
 
     nonisolated static func target(for url: URL) -> OpenURLTarget {
+        if url.scheme?.lowercased() == appURLScheme { return .inboxReview }
         let ext = url.pathExtension.lowercased()
         if ext == "lma-backup" { return .backup }
         if documentExtensions.contains(ext) { return .document }

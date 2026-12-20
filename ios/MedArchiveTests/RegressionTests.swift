@@ -2771,7 +2771,7 @@ struct RegressionTests {
 
         let vm = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
         vm.loadCandidates(context: ctx)
-        #expect(vm.primaryActionTitle(context: ctx) == "确认并核对下一张")
+        #expect(vm.primaryActionTitle(context: ctx) == "保存并继续")
 
         var dismissed = false
         vm.confirmAll(context: ctx, onAdvance: {
@@ -2779,9 +2779,9 @@ struct RegressionTests {
         })
         #expect(!dismissed && vm.currentIndex == 1)
 
-        // d2 已属 alreadyVisit，因此主按钮只确认指标
+        // d2 为最后一张未处理单据
         vm.loadCandidates(context: ctx)
-        #expect(vm.primaryActionTitle(context: ctx) == "确认指标")
+        #expect(vm.primaryActionTitle(context: ctx) == "保存并完成")
         vm.confirmAll(context: ctx, onAdvance: {
             vm.handleCurrentDocCompleted(context: ctx, onToast: { _ in }, onDismiss: { dismissed = true }, onSingleFinished: nil)
         })
@@ -3789,6 +3789,133 @@ struct RegressionTests {
         let merged = AIService.mergeCandidates(rule: rule, ai: [])
         #expect(merged.contains { $0.kind == .documentType && $0.documentType == "other" })
         #expect(merged.contains { $0.kind == .observation })
+    }
+
+    private func makeReviewDoc(ctx: ModelContext, tag: String, dateStr: String = "2026-12-01", hospital: String = "市一医院") throws -> MedicalDocument {
+        let member = try #require(try ctx.fetch(FetchDescriptor<FamilyMember>()).first)
+        let doc = MedicalDocument(member: member, title: tag, storedFileName: "\(tag)-\(UUID().uuidString).png", originalFileName: "\(tag).png", mimeType: "image/png", sha256: UUID().uuidString)
+        doc.isReady = true
+        ctx.insert(doc)
+        let repo = ArchiveRepository(context: ctx)
+        try repo.saveCandidates([
+            ParsedCandidate(kind: .date, provider: "swift_rules", dateString: dateStr),
+            ParsedCandidate(kind: .hospital, provider: "swift_rules", hospital: hospital),
+            ParsedCandidate(kind: .observation, provider: "swift_rules", name: "空腹血糖", valueNumeric: 6.3, unit: "mmol/L", referenceLow: 3.9, referenceHigh: 6.1),
+        ], on: doc)
+        return doc
+    }
+
+    @Test func unifiedReviewConfirmArchivesNamedBatchIntoSingleEncounterWithUndoReceipt() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        ctx.insert(FamilyMember(displayName: "妈妈"))
+        try ctx.save()
+        let d1 = try makeReviewDoc(ctx: ctx, tag: "doc1")
+        let d2 = try makeReviewDoc(ctx: ctx, tag: "doc2")
+        try ctx.save()
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
+        vm.loadCandidates(context: ctx)
+        #expect(vm.draftTitle.isEmpty == false)
+        vm.updateDraftTitle("查血传染四项·1")
+
+        var advanced1 = false
+        var finish1 = false
+        vm.confirmAndContinue(context: ctx, onMessage: { _ in }, onAdvance: { advanced1 = true }, onFinish: { _ in finish1 = true })
+        #expect(advanced1 && !finish1 && vm.currentIndex == 1)
+        #expect(d1.title == "查血传染四项·1", "核对页改的名字应随确认落库到 title，实际 \(d1.title)")
+        #expect(d1.encounter != nil)
+
+        vm.loadCandidates(context: ctx)
+        vm.updateDraftTitle("查血传染四项·2")
+        var completion: ReviewBatchCompletion?
+        vm.confirmAndContinue(context: ctx, onMessage: { _ in }, onAdvance: { #expect(Bool(false), "最后一张不应再翻页") }, onFinish: { completion = $0 })
+
+        let result = try #require(completion)
+        #expect(d1.encounter?.id != nil && d1.encounter?.id == d2.encounter?.id, "同批选择新建看病应共享同一次新建就诊，而不是每张各建一次")
+        #expect(d2.title == "查血传染四项·2")
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1, "两张核对归档全程只应创建一次就诊")
+        #expect(try repoCountObs(ctx, docID: d1.id, encID: d1.encounter!.id) == 1, "确认的指标应挂到目标就诊下")
+        #expect(result.archivedCount == 2 && result.primaryEncounterID == d1.encounter?.id)
+        let receipt = try #require(result.undoReceipt)
+        #expect(receipt.addedDocumentIDs.count == 2)
+
+        // 一键撤销回执：两份文件精确退回待整理，不删原件与指标记录
+        _ = try ArchiveRepository(context: ctx).undoQuickAttach(receipt)
+        #expect(d1.encounter == nil && d2.encounter == nil)
+        #expect(try ctx.fetch(FetchDescriptor<ObservationRecord>()).count == 2, "撤销归档不删除已确认指标")
+    }
+
+    private func repoCountObs(_ ctx: ModelContext, docID: UUID, encID: UUID) throws -> Int {
+        try ctx.fetch(FetchDescriptor<ObservationRecord>()).filter { $0.document?.id == docID && $0.encounter?.id == encID }.count
+    }
+
+    @Test func unifiedReviewExistingEncounterAndLeaveInInboxChoices() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let existing = Encounter(member: member, encounterDate: ArchiveRepository.parseISODate("2026-12-01"), hospital: "市一医院")
+        ctx.insert(existing)
+        try ctx.save()
+        let a = try makeReviewDoc(ctx: ctx, tag: "toExisting")
+        let b = try makeReviewDoc(ctx: ctx, tag: "stayInbox")
+        try ctx.save()
+
+        let vmA = DocumentReviewViewModel(session: ReviewSession(docs: [a], isBatchImport: true))
+        vmA.loadCandidates(context: ctx)
+        vmA.archiveChoice = .existingEncounter(existing.id)
+        var doneA: ReviewBatchCompletion?
+        vmA.confirmAndContinue(context: ctx, onMessage: { _ in }, onAdvance: {}, onFinish: { doneA = $0 })
+        #expect(a.encounter?.id == existing.id)
+        #expect(doneA?.archivedCount == 1 && doneA?.undoReceipt?.targetEncounterID == existing.id)
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1, "加到已有就诊不得新建额外就诊")
+
+        let vmB = DocumentReviewViewModel(session: ReviewSession(docs: [b], isBatchImport: true))
+        vmB.loadCandidates(context: ctx)
+        vmB.archiveChoice = .leaveInInbox
+        var doneB: ReviewBatchCompletion?
+        vmB.confirmAndContinue(context: ctx, onMessage: { _ in }, onAdvance: {}, onFinish: { doneB = $0 })
+        #expect(b.encounter == nil, "选择只存文件不归档时不得新建或修改就诊")
+        #expect(vmB.pendingIndices.isEmpty && repoIsReviewComplete(ctx, b), "只存文件时指标候选仍应已确认入库")
+        #expect(doneB?.keptInInboxCount == 1 && doneB?.primaryEncounterID == nil)
+        #expect(doneB?.toastText.contains("保留在待整理") == true)
+    }
+
+    private func repoIsReviewComplete(_ ctx: ModelContext, _ doc: MedicalDocument) -> Bool {
+        ArchiveRepository(context: ctx).isReviewComplete(doc)
+    }
+
+    @Test func unifiedReviewAlreadyAttachedDocKeepsEncounterAndSavesTitle() throws {
+        let c = try container()
+        let ctx = c.mainContext
+        let member = FamilyMember(displayName: "妈妈")
+        ctx.insert(member)
+        let existing = Encounter(member: member, encounterDate: ArchiveRepository.parseISODate("2026-12-01"), hospital: "市一医院")
+        ctx.insert(existing)
+        try ctx.save()
+        let doc = try makeReviewDoc(ctx: ctx, tag: "attached")
+        doc.encounter = existing
+        try ctx.save()
+
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [doc], isBatchImport: false))
+        vm.loadCandidates(context: ctx)
+        vm.archiveChoice = .newEncounter
+        vm.updateDraftTitle("复查改名：血常规")
+        var done: ReviewBatchCompletion?
+        vm.confirmAndContinue(context: ctx, onMessage: { _ in }, onAdvance: {}, onFinish: { done = $0 })
+
+        #expect(doc.encounter?.id == existing.id, "已归档单据核对只更新内容，不应被挪去新建就诊")
+        #expect(doc.title == "复查改名：血常规")
+        #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1)
+        #expect(done?.updatedAttachedCount == 1 && done?.archivedCount == 0 && done?.primaryEncounterID == nil)
+    }
+
+    @Test func openURLRoutingHandlesCustomSchemeAndKeepsFileRouting() throws {
+        #expect(OpenURLRouting.target(for: URL(string: "lmaarchive://shared-inbox?autoReview=1")!) == .inboxReview)
+        #expect(OpenURLRouting.target(for: URL(string: "lmaarchive://open-inbox")!) == .inboxReview)
+        #expect(OpenURLRouting.target(for: URL(fileURLWithPath: "/tmp/report.pdf")) == .document)
+        #expect(OpenURLRouting.target(for: URL(fileURLWithPath: "/tmp/backup.lma-backup")) == .backup)
     }
 }
 

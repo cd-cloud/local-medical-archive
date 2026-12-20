@@ -495,6 +495,15 @@ struct MedArchiveApp: App {
                         appState.pendingBackupURL = url
                     case .document:
                         appState.pendingOpenDocumentURL = url
+                    case .inboxReview:
+                        let autoReview = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                            .queryItems?.contains(where: { $0.name == "autoReview" && $0.value == "1" }) ?? false
+                        appState.selectedTab = .records
+                        appState.recordsSubTab = .encounters
+                        appState.recordsPath = [.inbox]
+                        appState.directReviewNextConfirmationBatch = autoReview
+                        appState.reviewInboxOpenToken &+= 1
+                        if !lockService.isLocked { processSharedInboxIfUnlocked() }
                     case .unsupported:
                         appState.toastMessage = "暂不支持打开该格式，请使用 PDF 或图片文件"
                     }

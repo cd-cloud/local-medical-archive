@@ -10,7 +10,25 @@ struct ReviewSession: Identifiable {
     let isBatchImport: Bool
 }
 
-/// 单据核对页状态机：集中管理候选加载/草稿、确认入库、整批归档、多页合并、加密 PDF 解锁与 AI 重读。
+/// 统一核对流程一次会话结束时的结果汇总（供视图层关闭弹窗、跳转目标就诊与展示可撤销横幅）
+struct ReviewBatchCompletion: Sendable, Equatable {
+    var archivedCount: Int
+    var keptInInboxCount: Int
+    var updatedAttachedCount: Int
+    var primaryEncounterID: UUID?
+    var primaryEncounterDocIDs: [UUID]
+    var undoReceipt: AttachmentReceipt?
+
+    var toastText: String {
+        var parts: [String] = []
+        if archivedCount > 0 { parts.append("已核对并放入就诊 \(archivedCount) 份") }
+        if keptInInboxCount > 0 { parts.append("\(keptInInboxCount) 份保留在待整理") }
+        if parts.isEmpty { return "已保存核对结果" }
+        return parts.joined(separator: "，")
+    }
+}
+
+/// 单据核对页状态机：集中管理候选加载/草稿、确认入库、看图改名与随核对归档、多页合并、加密 PDF 解锁与 AI 重读。
 /// 与 SwiftUI 弹窗生命周期解耦，可在单元测试中直接驱动完整核对归档流程。
 @MainActor
 @Observable
@@ -36,7 +54,8 @@ final class DocumentReviewViewModel {
     var aiExtracting = false
     var autoAIAttempted = Set<UUID>()
     var previewTab: PreviewTab?
-    var showInlineOriginal = false
+    /// 原图默认展开，核对时同屏对照；键盘弹起时视图层自动收成紧凑条
+    var showInlineOriginal = true
     var inlineOriginalData: Data?
     var showNormalObs = false
     var archiveChoice: ArchiveTarget = .newEncounter
@@ -51,9 +70,31 @@ final class DocumentReviewViewModel {
     var pdfUnlockError: String?
     var showPDFUnlockAlert = false
 
+    // MARK: - 统一「看图核对 + 命名 + 随核对归档」状态
+    var draftTitle = ""
+    private(set) var titleDirty = false
+    private var draftTitleDocID: UUID?
+    var processedDocIDs = Set<UUID>()
+    private var batchCreatedEncounterID: UUID?
+    private var archiveReceiptsByEncounter: [UUID: AttachmentReceipt] = [:]
+    private var archivedDocIDsByEncounter: [UUID: [UUID]] = [:]
+    private var encounterAttachOrder: [UUID] = []
+    private var keptInInboxDocIDs = Set<UUID>()
+    private var updatedAttachedDocIDs = Set<UUID>()
+
     init(session: ReviewSession) {
         self.session = session
         self.currentIndex = Self.initialIndex(for: session.docs)
+        self.processedDocIDs = Set(session.docs.filter { Self.isSnapshotReviewComplete($0) }.map(\.id))
+    }
+
+    private static func isSnapshotReviewComplete(_ doc: MedicalDocument) -> Bool {
+        if !doc.isReady { return false }
+        let snapshot = ArchiveRepository.decodeSnapshot(of: doc)
+        guard !snapshot.items.isEmpty else { return doc.isReady }
+        return snapshot.items.indices.allSatisfy {
+            snapshot.confirmedIndices.contains($0) || snapshot.rejectedIndices.contains($0)
+        }
     }
 
     static func initialIndex(for docs: [MedicalDocument]) -> Int {
@@ -133,9 +174,17 @@ final class DocumentReviewViewModel {
             .flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// 本批次全部未删除单据（整批稳定，不随前面单据归档后移出 unfiledSessionDocs 而变化）
+    var batchDocs: [MedicalDocument] {
+        session.docs.filter { !deletedIDs.contains($0.id) }
+    }
+
     /// 多张单据中任意一份缺少日期或医院线索（含一份有线索、一份无文字的混合批次），即默认分开保存，由用户确认是否同一次就诊
     func lacksVisitClues(summary: ArchiveRepository.BatchSummary) -> Bool {
-        let docs = unfiledSessionDocs
+        lacksClues(in: unfiledSessionDocs, summary: summary)
+    }
+
+    private func lacksClues(in docs: [MedicalDocument], summary: ArchiveRepository.BatchSummary) -> Bool {
         guard docs.count > 1 else { return false }
         if summary.date == nil || summary.hospital == nil { return true }
         for doc in docs {
@@ -160,8 +209,23 @@ final class DocumentReviewViewModel {
         return archiveChoice
     }
 
+    func unifiedLacksVisitClues(summary: ArchiveRepository.BatchSummary) -> Bool {
+        lacksClues(in: batchDocs, summary: summary)
+    }
+
+    /// 统一核对流程的去向：基于整批稳定线索判断冲突回退，保证第 1 张到第 N 张去向判断标准一致、不中途漂移
+    func unifiedArchiveChoice(summary: ArchiveRepository.BatchSummary) -> ArchiveTarget {
+        if archiveChoice == .newEncounter && !userExplicitlyChoseArchiveTarget {
+            let docs = batchDocs
+            if docs.count > 1, summary.hasConflict || unifiedLacksVisitClues(summary: summary) {
+                return .leaveInInbox
+            }
+        }
+        return archiveChoice
+    }
+
     func archiveTargetTitle(summary: ArchiveRepository.BatchSummary, encounters: [Encounter]) -> String {
-        switch effectiveArchiveChoice(summary: summary) {
+        switch unifiedArchiveChoice(summary: summary) {
         case .newEncounter:
             let dateStr = (summary.date ?? currentCandidateDate)?.medicalDateString ?? "报告日期待补"
             let hospital = summary.hospital ?? currentCandidateHospital
@@ -182,17 +246,20 @@ final class DocumentReviewViewModel {
         }.count
     }
 
+    private var remainingUnprocessedIndices: [Int] {
+        session.docs.indices.filter {
+            !deletedIDs.contains(session.docs[$0].id) && !processedDocIDs.contains(session.docs[$0].id)
+        }
+    }
+
+    var hasUnprocessedOtherDoc: Bool {
+        remainingUnprocessedIndices.contains { $0 != currentIndex }
+    }
+
     func primaryActionTitle(context: ModelContext) -> String {
         if analyzing { return "正在识别…" }
         if aiExtracting { return "AI 正在重读…" }
-        let repo = ArchiveRepository(context: context)
-        let hasOtherUnreviewed = session.docs.indices.contains {
-            $0 != currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
-        }
-        if hasOtherUnreviewed {
-            return pendingIndices.isEmpty ? "核对下一张 →" : "确认并核对下一张"
-        }
-        return "确认指标"
+        return hasUnprocessedOtherDoc ? "保存并继续" : "保存并完成"
     }
 
     var canMergeWithPrevious: Bool {
@@ -204,7 +271,7 @@ final class DocumentReviewViewModel {
         return true
     }
 
-    // MARK: - 候选读写
+    // MARK: - 候选与名称草稿读写
 
     /// 本次核对加载时的候选原始指纹（按候选稳定 UUID 记录）：用于 AI 重读时精准拦截「被用户改掉的旧值复活」，不误伤手补新项
     private var baselineFingerprintsByID: [UUID: String] = [:]
@@ -217,12 +284,49 @@ final class DocumentReviewViewModel {
         }
         candidates = snapshot.items
         baselineFingerprintsByID = Dictionary(uniqueKeysWithValues: snapshot.items.map { ($0.id, $0.fingerprint) })
+        if draftTitleDocID != currentDoc.id {
+            draftTitle = DocumentDisplayNaming.title(for: currentDoc)
+            titleDirty = false
+            draftTitleDocID = currentDoc.id
+        } else if !titleDirty {
+            draftTitle = DocumentDisplayNaming.title(for: currentDoc)
+        }
         confirmError = nil
         confirmErrorIndex = nil
         newlyAddedIndex = nil
         editingCandidateID = nil
         showIgnored = false
         showNormalObs = false
+    }
+
+    func updateDraftTitle(_ text: String) {
+        guard draftTitle != text else { return }
+        draftTitle = text
+        titleDirty = true
+    }
+
+    func resetDraftTitle() {
+        draftTitle = DocumentDisplayNaming.title(for: currentDoc)
+        titleDirty = false
+    }
+
+    @discardableResult
+    func saveDraftTitleIfNeeded(context: ModelContext) -> Bool {
+        guard titleDirty else { return true }
+        let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count <= 60 else {
+            confirmError = "单据名称请控制在 60 字以内"
+            confirmErrorIndex = nil
+            return false
+        }
+        let ok = Persistence.update(context) {
+            try ArchiveRepository(context: context).renameDocument(currentDoc, customTitle: trimmed)
+        }
+        if ok {
+            titleDirty = false
+            draftTitle = DocumentDisplayNaming.title(for: currentDoc)
+        }
+        return ok
     }
 
     @discardableResult
@@ -234,12 +338,15 @@ final class DocumentReviewViewModel {
     }
 
     func saveDraftsOnDisappear(context: ModelContext) {
-        // 所有显式操作（收起、忽略、确认、AI 重读前）均已即时 saveDrafts；仅在有行正处于展开编辑态时才需在消失时兜底回写，
-        // 避免拿着未刷新的内存旧 candidates 覆盖内联元数据/后台识别刚写入数据库的新快照
-        guard editingCandidateID != nil, !closingAfterDeletingCurrent, session.docs.indices.contains(currentIndex) else { return }
+        guard !closingAfterDeletingCurrent, session.docs.indices.contains(currentIndex) else { return }
         let doc = session.docs[currentIndex]
         guard !deletedIDs.contains(doc.id), doc.modelContext != nil else { return }
-        _ = saveDrafts(context: context)
+        if editingCandidateID != nil {
+            _ = saveDrafts(context: context)
+        }
+        if titleDirty, draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
+            _ = saveDraftTitleIfNeeded(context: context)
+        }
     }
 
     func addCandidate(of kind: CandidateKind, context: ModelContext) {
@@ -548,6 +655,7 @@ final class DocumentReviewViewModel {
         onDismiss: () -> Void,
         onSingleFinished: (() -> Void)?
     ) {
+        processedDocIDs.insert(currentDoc.id)
         let repo = ArchiveRepository(context: context)
         let nextIdx = session.docs.indices.first(where: {
             $0 > currentIndex && !deletedIDs.contains(session.docs[$0].id) && !repo.isReviewComplete(session.docs[$0])
@@ -560,7 +668,6 @@ final class DocumentReviewViewModel {
             onToast("第 \(finishedNo) 张已确认，继续核对第 \(nextIdx + 1) / \(session.docs.count) 张")
             return
         }
-        // 核对与归档解耦：核对完成只保存指标，不自动调用 finishBatchArchive；未归档文件留在待整理，由用户显式归档
         onDismiss()
         onToast("指标已确认保存，可随时添加到就诊")
         onSingleFinished?()
@@ -600,6 +707,179 @@ final class DocumentReviewViewModel {
             return
         }
         finishBatchArchive(unfiled: liveUnfiled, deletedLastDoc: false, context: context, onToast: onToast, onDismiss: onDismiss)
+    }
+
+    // MARK: - 统一「看图核对 + 命名 + 随核对归档」流转
+
+    var liveDocIndices: [Int] {
+        session.docs.indices.filter { !deletedIDs.contains(session.docs[$0].id) }
+    }
+
+    var canGoPreviousDoc: Bool {
+        guard let pos = liveDocIndices.firstIndex(of: currentIndex) else { return false }
+        return pos > 0 && !analyzing
+    }
+
+    var canGoNextDoc: Bool {
+        guard let pos = liveDocIndices.firstIndex(of: currentIndex) else { return false }
+        return pos < liveDocIndices.count - 1 && !analyzing
+    }
+
+    /// 手动前后翻看同批单据原图与字段：先保存当前草稿与合法名称草稿，再切换下标（不丢失未收起输入）
+    @discardableResult
+    func goToRelativeDoc(offset: Int, context: ModelContext) -> Bool {
+        guard !analyzing, !aiExtracting, let pos = liveDocIndices.firstIndex(of: currentIndex) else { return false }
+        let targetPos = pos + offset
+        guard liveDocIndices.indices.contains(targetPos), liveDocIndices[targetPos] != currentIndex else { return false }
+        if currentDoc.isReady { _ = saveDrafts(context: context) }
+        if titleDirty, draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
+            _ = saveDraftTitleIfNeeded(context: context)
+        }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        currentIndex = liveDocIndices[targetPos]
+        return true
+    }
+
+    /// 统一主按钮动作：保存名称草稿 → 确认全部待确认候选 → 当前未归档单据按所选去向归档（同批「新建看病」共享同一新建就诊）→ 自动翻到下一张未处理单据或完成整批。
+    /// 已归档单据只更新核对结果与名称，不改变归属。
+    func confirmAndContinue(
+        context: ModelContext,
+        onMessage: (String) -> Void,
+        onAdvance: () -> Void,
+        onFinish: (ReviewBatchCompletion) -> Void
+    ) {
+        guard !analyzing, !aiExtracting, currentDoc.isReady else { return }
+        guard saveDraftTitleIfNeeded(context: context) else { return }
+
+        var confirmed = false
+        confirmAll(context: context, onAdvance: { confirmed = true })
+        guard confirmed else { return }
+
+        let repo = ArchiveRepository(context: context)
+        let doc = currentDoc
+        let wasAlreadyAttached = doc.encounter != nil
+        let member = doc.member
+
+        if wasAlreadyAttached {
+            updatedAttachedDocIDs.insert(doc.id)
+        } else if let member {
+            let summary = repo.summarizeBatch(batchDocs)
+            switch unifiedArchiveChoice(summary: summary) {
+            case .leaveInInbox:
+                keptInInboxDocIDs.insert(doc.id)
+            case .existingEncounter(let targetID):
+                let mid = member.id
+                let found = try? context.fetch(FetchDescriptor<Encounter>(predicate: #Predicate { $0.id == targetID })).first {
+                    !$0.isDeleted && $0.member?.id == mid
+                }
+                if let target = found {
+                    archiveSingle(doc: doc, to: target, member: member, isNew: false, draftDate: nil, draftHospital: nil, diagnosis: summary.diagnosis, repo: repo, onMessage: onMessage)
+                } else {
+                    keptInInboxDocIDs.insert(doc.id)
+                    onMessage("所选就诊已不存在，这份文件已核对并保留在待整理")
+                }
+            case .newEncounter:
+                let draftDate = summary.date ?? currentCandidateDate ?? doc.documentDate
+                let draftHospital = summary.hospital ?? currentCandidateHospital ?? doc.hospital
+                var target: Encounter?
+                if let existingNewID = batchCreatedEncounterID {
+                    let eid = existingNewID
+                    target = try? context.fetch(FetchDescriptor<Encounter>(predicate: #Predicate { $0.id == eid })).first {
+                        !$0.isDeleted && $0.member?.id == member.id
+                    }
+                }
+                if let target {
+                    archiveSingle(doc: doc, to: target, member: member, isNew: false, draftDate: draftDate, draftHospital: draftHospital, diagnosis: summary.diagnosis, repo: repo, onMessage: onMessage)
+                } else if ArchiveRepository.isDemoMember(member) {
+                    if let created = try? repo.organize(documents: [doc], member: member, draft: OrganizeDraft(date: draftDate, hospital: draftHospital, diagnosis: summary.diagnosis)) {
+                        batchCreatedEncounterID = created.id
+                        recordArchived(encID: created.id, docID: doc.id, receipt: nil)
+                    } else {
+                        keptInInboxDocIDs.insert(doc.id)
+                        onMessage("新建就诊未完成，这份文件已核对并保留在待整理")
+                    }
+                } else {
+                    do {
+                        let (created, receipt) = try repo.createEncounterAndAttach(
+                            documentIDs: [doc.id], memberID: member.id,
+                            date: draftDate, hospital: draftHospital, department: nil,
+                            kind: .outpatient, diagnosis: summary.diagnosis
+                        )
+                        batchCreatedEncounterID = created.id
+                        recordArchived(encID: created.id, docID: doc.id, receipt: receipt)
+                    } catch {
+                        keptInInboxDocIDs.insert(doc.id)
+                        onMessage("新建就诊未完成，文件已核对保留在待整理：\(error.localizedDescription)")
+                    }
+                }
+            }
+        } else {
+            keptInInboxDocIDs.insert(doc.id)
+        }
+
+        processedDocIDs.insert(doc.id)
+        let remaining = remainingUnprocessedIndices
+        let nextIdx = remaining.first(where: { $0 > currentIndex }) ?? remaining.first
+        if let nextIdx {
+            currentIndex = nextIdx
+            onAdvance()
+            return
+        }
+
+        var primaryID: UUID?
+        var bestCount = 0
+        for id in encounterAttachOrder {
+            let count = archivedDocIDsByEncounter[id]?.count ?? 0
+            if count > bestCount {
+                bestCount = count
+                primaryID = id
+            }
+        }
+        let completion = ReviewBatchCompletion(
+            archivedCount: Set(archivedDocIDsByEncounter.values.flatMap { $0 }).count,
+            keptInInboxCount: keptInInboxDocIDs.intersection(Set(batchDocs.map(\.id))).count,
+            updatedAttachedCount: updatedAttachedDocIDs.count,
+            primaryEncounterID: primaryID,
+            primaryEncounterDocIDs: primaryID.flatMap { archivedDocIDsByEncounter[$0] } ?? [],
+            undoReceipt: primaryID.flatMap { archiveReceiptsByEncounter[$0] }
+        )
+        onFinish(completion)
+    }
+
+    private func archiveSingle(
+        doc: MedicalDocument, to target: Encounter, member: FamilyMember, isNew: Bool,
+        draftDate: Date?, draftHospital: String?, diagnosis: String?,
+        repo: ArchiveRepository, onMessage: (String) -> Void
+    ) {
+        if ArchiveRepository.isDemoMember(member) {
+            let draft = isNew
+                ? OrganizeDraft(date: draftDate, hospital: draftHospital, diagnosis: diagnosis)
+                : OrganizeDraft(encounterID: target.id, diagnosis: diagnosis)
+            if let done = try? repo.organize(documents: [doc], member: member, draft: draft) {
+                recordArchived(encID: done.id, docID: doc.id, receipt: nil)
+            } else {
+                keptInInboxDocIDs.insert(doc.id)
+                onMessage("放入就诊未完成，文件已核对保留在待整理")
+            }
+            return
+        }
+        do {
+            let receipt = try repo.attachDocuments(documentIDs: [doc.id], memberID: member.id, toEncounterID: target.id)
+            recordArchived(encID: target.id, docID: doc.id, receipt: receipt)
+        } catch {
+            keptInInboxDocIDs.insert(doc.id)
+            onMessage("放入就诊未完成，文件已核对保留在待整理：\(error.localizedDescription)")
+        }
+    }
+
+    private func recordArchived(encID: UUID, docID: UUID, receipt: AttachmentReceipt?) {
+        if !encounterAttachOrder.contains(encID) { encounterAttachOrder.append(encID) }
+        var ids = archivedDocIDsByEncounter[encID] ?? []
+        if !ids.contains(docID) { ids.append(docID) }
+        archivedDocIDsByEncounter[encID] = ids
+        if let receipt {
+            archiveReceiptsByEncounter[encID] = archiveReceiptsByEncounter[encID].map { $0.merging(receipt) } ?? receipt
+        }
     }
 
     func finishBatchArchive(

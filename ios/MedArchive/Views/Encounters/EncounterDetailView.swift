@@ -687,59 +687,63 @@ struct EncounterDetailView: View {
 
     private func encounterDocumentRow(_ doc: MedicalDocument, in sortedDocs: [MedicalDocument]) -> some View {
         let highlighted = highlightedDocIDs.contains(doc.id)
-        return VStack(alignment: .leading, spacing: 2) {
-            Button {
-                if let idx = sortedDocs.firstIndex(where: { $0.id == doc.id }) {
-                    viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                        .frame(width: 44, height: 48)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(DocumentDisplayNaming.title(for: doc))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.ink)
-                            .lineLimit(1)
-                        Text(subtitleLine(for: doc))
-                            .font(.caption2)
-                            .foregroundStyle(doc.recognitionError != nil ? Color.orange : AppTheme.secondary)
-                            .lineLimit(1)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Button {
+                    if let idx = sortedDocs.firstIndex(where: { $0.id == doc.id }) {
+                        viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
                     }
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+                } label: {
+                    HStack(spacing: 12) {
+                        DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                            .frame(width: 44, height: 48)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(DocumentDisplayNaming.title(for: doc))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(AppTheme.ink)
+                                .lineLimit(1)
+                            Text(subtitleLine(for: doc))
+                                .font(.caption2)
+                                .foregroundStyle(doc.recognitionError != nil ? Color.orange : AppTheme.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.gray)
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(DocumentDisplayNaming.title(for: doc))，\(subtitleLine(for: doc))")
+                .accessibilityIdentifier("encounter_doc_row_\(doc.id.uuidString)")
+
+                Button { renameDoc = doc } label: {
+                    Image(systemName: "pencil")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("重命名单据")
+                .accessibilityHint("对照原图修改单据显示名称")
+                .accessibilityIdentifier("doc_rename_\(doc.id.uuidString)")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("encounter_doc_row_\(doc.id.uuidString)")
 
             HStack(spacing: 6) {
                 DocumentKindPickerBadge(doc: doc, tint: documentTint(for: doc.kind))
-                if doc.kind == nil {
-                    Text("点标签选类型")
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.secondary)
-                }
                 Spacer(minLength: 8)
-                Button { renameDoc = doc } label: {
-                    Label("重命名", systemImage: "pencil")
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(AppTheme.primarySoft, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(AppTheme.primary)
-                .accessibilityIdentifier("doc_rename_\(doc.id.uuidString)")
             }
             .padding(.leading, 56)
         }
         .padding(.vertical, 3)
         .listRowBackground(highlighted ? AppTheme.primarySoft : AppTheme.surface)
         .swipeActions(edge: .trailing) {
+            Button("重命名") { renameDoc = doc }
+                .tint(AppTheme.primary)
             Button("从这次看病移出") {
                 guard Persistence.update(context, { try ArchiveRepository(context: context).detachDocumentFromEncounter(doc) }) else { return }
                 AttachmentActions.registerNonReceiptChange(state: state)
@@ -750,15 +754,16 @@ struct EncounterDetailView: View {
     }
 
     private func subtitleLine(for doc: MedicalDocument) -> String {
+        let title = DocumentDisplayNaming.title(for: doc)
         var parts: [String] = []
-        if let d = doc.documentDate { parts.append("报告 \(d.medicalDateString)") }
+        if let kindLabel = doc.kind?.label, !kindLabel.isEmpty, kindLabel != title { parts.append(kindLabel) }
+        if let d = doc.documentDate { parts.append(d.medicalDateString) }
         if !doc.isReady && doc.recognitionError == nil {
             parts.append("识别中")
         } else if doc.recognitionError != nil {
-            parts.append("识别未完成 · 可打开原件")
-        } else {
-            parts.append("点击查看原图")
+            parts.append("识别未完成")
         }
-        return parts.joined(separator: " · ")
+        if doc.recognitionError == nil && doc.isReady { parts.append("点击查看原图") }
+        return parts.isEmpty ? "点击查看原图" : parts.joined(separator: " · ")
     }
 }

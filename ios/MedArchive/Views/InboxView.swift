@@ -100,9 +100,9 @@ struct InboxView: View {
         .navigationTitle("待整理文件")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if !inboxDocs.isEmpty {
+            if isSelecting {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(isSelecting ? "取消" : "选择", action: toggleSelectionMode)
+                    Button("取消", action: toggleSelectionMode)
                         .font(.subheadline.weight(.medium))
                         .accessibilityIdentifier("inbox_toggle_selection")
                 }
@@ -162,7 +162,7 @@ struct InboxView: View {
                 Button {
                     startReviewAll()
                 } label: {
-                    Label("全部核对", systemImage: "checklist")
+                    Label("核对并整理", systemImage: "checklist")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
@@ -283,38 +283,36 @@ struct InboxView: View {
             .accessibilityIdentifier("inbox_select_card_\(doc.id.uuidString)")
             .accessibilityAddTraits(selected ? .isSelected : [])
         } else {
-            HStack(alignment: .center, spacing: 10) {
+            HStack(alignment: .center, spacing: 6) {
                 Button {
                     reviewSession = ReviewSession(docs: [doc], isBatchImport: !reviewed)
                 } label: {
-                    cardInfoContent(doc, reviewed: reviewed)
-                        .contentShape(Rectangle())
-                        .accessibilityElement(children: .contain)
+                    HStack(alignment: .center, spacing: 10) {
+                        cardInfoContent(doc, reviewed: reviewed)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("\(DocumentDisplayNaming.title(for: doc))，\(statusText(for: doc, reviewed: reviewed))，去核对")
                 .accessibilityIdentifier("inbox_doc_row_\(doc.id.uuidString)")
 
-                VStack(spacing: 6) {
-                    Button("添加到就诊") {
-                        guard AttachmentActions.canAttach(member: member, state: state) else { return }
-                        attachRequest = AttachDocumentsRequest(memberID: member!.id, documentIDs: [doc.id])
-                    }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.primary)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("inbox_attach_\(doc.id.uuidString)")
-
-                    if !reviewed {
-                        Button("去核对") {
-                            reviewSession = ReviewSession(docs: [doc], isBatchImport: true)
-                        }
-                        .font(.caption.weight(.medium))
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("inbox_review_\(doc.id.uuidString)")
-                    }
+                Button {
+                    guard AttachmentActions.canAttach(member: member, state: state) else { return }
+                    attachRequest = AttachDocumentsRequest(memberID: member!.id, documentIDs: [doc.id])
+                } label: {
+                    Image(systemName: "tray.and.arrow.down")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .frame(width: 36, height: 40)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("添加到就诊")
+                .accessibilityHint("不核对，直接归入一次就诊")
+                .accessibilityIdentifier("inbox_attach_\(doc.id.uuidString)")
             }
             .padding(12)
             .appCardBackground(cornerRadius: 14)

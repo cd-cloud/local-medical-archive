@@ -137,6 +137,8 @@ struct EncounterAddFilesMenuSheet: View {
     let onCancel: () -> Void
 
     @State private var showLibraryOptions = false
+    @State private var showWeChatGuide = false
+    @State private var pendingWeChatFiles = false
 
     var body: some View {
         NavigationStack {
@@ -188,6 +190,10 @@ struct EncounterAddFilesMenuSheet: View {
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
 
+                        menuButton(title: "从微信聊天导入", subtitle: "微信里直接分享过来，或选已存到文件的 PDF/图片", icon: "message.fill", id: "encounter_add_wechat") {
+                            showWeChatGuide = true
+                        }
+
                         menuButton(title: "从已存文件选择", subtitle: "把还没归入就诊的原件勾选添加进来", icon: "tray.full", id: "pick_saved_documents") {
                             onPick(.savedDocuments)
                         }
@@ -204,6 +210,17 @@ struct EncounterAddFilesMenuSheet: View {
                     Button("取消", action: onCancel)
                         .accessibilityIdentifier("close_encounter_add_menu")
                 }
+            }
+            .sheet(isPresented: $showWeChatGuide, onDismiss: {
+                if pendingWeChatFiles {
+                    pendingWeChatFiles = false
+                    onPick(.files)
+                }
+            }) {
+                WeChatImportGuideSheet(onPickSavedFiles: {
+                    pendingWeChatFiles = true
+                    showWeChatGuide = false
+                })
             }
         }
     }

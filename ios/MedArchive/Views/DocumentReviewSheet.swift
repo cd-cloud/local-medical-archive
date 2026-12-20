@@ -19,6 +19,9 @@ struct DocumentReviewSheet: View {
     @State private var indicatorHist: [String: SuggestionHistoryStat] = [:]
     @State private var keyboardBar = KeyboardSuggestionBarModel()
     @State private var isKeyboardVisible = false
+    @State private var pdfPage = 1
+    @State private var pdfPageCount = 0
+    @State private var didLoadInlineOriginal = false
 
     init(session: ReviewSession, onSingleFinished: (() -> Void)? = nil) {
         self.onSingleFinished = onSingleFinished
@@ -44,7 +47,7 @@ struct DocumentReviewSheet: View {
     }
 
     private var currentBatchSummary: ArchiveRepository.BatchSummary {
-        ArchiveRepository(context: context).summarizeBatch(vm.unfiledSessionDocs)
+        ArchiveRepository(context: context).summarizeBatch(vm.batchDocs)
     }
 
     private func refreshSuggestionHistory() {
@@ -70,15 +73,6 @@ struct DocumentReviewSheet: View {
         dismiss()
     }
 
-    private func advanceAfterConfirm() {
-        vm.handleCurrentDocCompleted(
-            context: context,
-            onToast: showToast,
-            onDismiss: dismissReview,
-            onSingleFinished: onSingleFinished
-        )
-    }
-
     var body: some View {
         if vm.session.docs.isEmpty {
             NavigationStack {
@@ -95,95 +89,184 @@ struct DocumentReviewSheet: View {
     }
 
     @ViewBuilder
-    private var reviewContent: some View {
-        @Bindable var vm = vm
-        @Bindable var state = state
-        let doc = currentDoc
-        NavigationStack {
-            VStack(spacing: 0) {
-                if vm.session.docs.count > 1 {
-                    HStack(spacing: 8) {
-                        Text("第 \(vm.currentIndex + 1) / \(vm.session.docs.count) 张")
-                            .font(.caption.weight(.semibold))
+    private var batchNavigationBar: some View {
+        if vm.session.docs.count > 1 {
+            HStack(spacing: 8) {
+                Button {
+                    _ = vm.goToRelativeDoc(offset: -1, context: context)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(vm.canGoPreviousDoc ? AppTheme.primary : AppTheme.secondary.opacity(0.45))
+                .disabled(!vm.canGoPreviousDoc)
+                .accessibilityLabel("上一张")
+                .accessibilityIdentifier("previous_review_doc")
+
+                Text("第 \(vm.currentIndex + 1) / \(vm.session.docs.count) 张")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.primary)
+                    .fixedSize()
+                ProgressView(value: Double(vm.currentIndex + 1), total: Double(vm.session.docs.count))
+                    .tint(AppTheme.primary)
+
+                if vm.canMergeWithPrevious {
+                    Button {
+                        vm.mergeWithPrevious(context: context, onToast: showToast)
+                    } label: {
+                        Label("合并上一张", systemImage: "arrow.merge")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
                             .foregroundStyle(AppTheme.primary)
-                        ProgressView(value: Double(vm.currentIndex + 1), total: Double(vm.session.docs.count))
-                            .tint(AppTheme.primary)
-                        Spacer(minLength: 8)
-                        if vm.canMergeWithPrevious {
-                            Button {
-                                vm.mergeWithPrevious(context: context, onToast: showToast)
-                            } label: {
-                                Label("与上一张合并", systemImage: "arrow.merge")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(AppTheme.primary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("merge_with_previous_doc")
-                            .accessibilityHint("同一份多页报告可合并为一份单据")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("merge_with_previous_doc")
+                    .accessibilityHint("同一份多页报告可合并为一份单据")
+                }
+
+                Button {
+                    _ = vm.goToRelativeDoc(offset: 1, context: context)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(vm.canGoNextDoc ? AppTheme.primary : AppTheme.secondary.opacity(0.45))
+                .disabled(!vm.canGoNextDoc)
+                .accessibilityLabel("下一张")
+                .accessibilityIdentifier("next_review_doc")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+
+    @ViewBuilder
+    private func reviewListContent(doc: MedicalDocument) -> some View {
+        @Bindable var vm = vm
+        if let error = doc.recognitionError {
+            Section("识别未完成") {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                if vm.isDocEncryptedPDF {
+                    SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $vm.pdfPassword)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("pdf_password_field")
+                    if let pdfUnlockError = vm.pdfUnlockError {
+                        Text(pdfUnlockError).font(.caption).foregroundStyle(.red)
+                    }
+                    Button {
+                        vm.unlockCurrentPDF(context: context, onToast: showToast)
+                    } label: {
+                        HStack {
+                            if vm.pdfUnlocking { ProgressView().controlSize(.small) }
+                            Text(vm.pdfUnlocking ? "正在解锁识别…" : "解锁并识别 PDF")
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    .disabled(vm.pdfPassword.isEmpty || vm.pdfUnlocking)
+                    .accessibilityIdentifier("unlock_pdf_button")
+                } else {
+                    Button("重新识别") {
+                        vm.runAnalysis(context: context, onToast: showToast)
+                    }
+                    .disabled(vm.analyzing)
+                }
+                Button("查看原件后手动补录") {
+                    vm.enterManualEntry(context: context)
+                }
+            }
+        } else if !doc.isReady {
+            Section {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在本机识别第 \(vm.currentIndex + 1) 张单据…")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+                .padding(.vertical, 12)
+            }
+        } else {
+            documentNameSection
+            candidateSections(doc: doc)
+            rejectedSection(doc: doc)
+        }
+    }
+
+    private var bottomReviewBar: some View {
+        VStack(spacing: 0) {
+            Divider().opacity(0.6)
+            VStack(spacing: 8) {
+                if currentDoc.encounter == nil {
+                    inlineArchiveBar
+                }
+                if let confirmError = vm.confirmError {
+                    Button {
+                        vm.revealErrorCandidate()
+                    } label: {
+                        Text(confirmError)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.abnormal)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(vm.confirmErrorIndex == nil)
+                    .accessibilityIdentifier("confirm_error_locator")
+                }
+                Button {
+                    vm.confirmAndContinue(
+                        context: context,
+                        onMessage: { msg in showToast(msg) },
+                        onAdvance: {},
+                        onFinish: handleReviewFlowFinished
+                    )
+                } label: {
+                    Text(vm.primaryActionTitle(context: context))
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(AppTheme.onPrimary)
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.analyzing || vm.aiExtracting)
+                .accessibilityIdentifier("confirm_review_button")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial)
+        }
+    }
+
+    private var reviewContent: some View {
+        @Bindable var state = state
+        let doc = currentDoc
+        let base = NavigationStack {
+            VStack(spacing: 0) {
+                batchNavigationBar
+                if !isKeyboardVisible {
+                    originalPreviewPanel(doc: doc)
                 }
 
                 ScrollViewReader { proxy in
                     List {
-                        Section {
-                            originalRow(doc: doc)
-                        }
-
-                        if let error = doc.recognitionError {
-                            Section("识别未完成") {
-                                Label(error, systemImage: "exclamationmark.triangle")
-                                    .foregroundStyle(.orange)
-                                if vm.isDocEncryptedPDF {
-                                    SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $vm.pdfPassword)
-                                        .textInputAutocapitalization(.never)
-                                        .autocorrectionDisabled()
-                                        .accessibilityIdentifier("pdf_password_field")
-                                    if let pdfUnlockError = vm.pdfUnlockError {
-                                        Text(pdfUnlockError).font(.caption).foregroundStyle(.red)
-                                    }
-                                    Button {
-                                        vm.unlockCurrentPDF(context: context, onToast: showToast)
-                                    } label: {
-                                        HStack {
-                                            if vm.pdfUnlocking { ProgressView().controlSize(.small) }
-                                            Text(vm.pdfUnlocking ? "正在解锁识别…" : "解锁并识别 PDF")
-                                        }
-                                    }
-                                    .disabled(vm.pdfPassword.isEmpty || vm.pdfUnlocking)
-                                    .accessibilityIdentifier("unlock_pdf_button")
-                                } else {
-                                    Button("重新识别") {
-                                        vm.runAnalysis(context: context, onToast: showToast)
-                                    }
-                                    .disabled(vm.analyzing)
-                                }
-                                Button("查看原件后手动补录") {
-                                    vm.enterManualEntry(context: context)
-                                }
-                            }
-                        } else if !doc.isReady {
-                            Section {
-                                HStack(spacing: 10) {
-                                    ProgressView()
-                                    Text("正在本机识别第 \(vm.currentIndex + 1) 张单据…")
-                                        .font(.subheadline)
-                                        .foregroundStyle(AppTheme.secondary)
-                                }
-                                .padding(.vertical, 12)
-                            }
-                        } else {
-                            candidateSections(doc: doc)
-                            rejectedSection(doc: doc)
-                        }
+                        reviewListContent(doc: doc)
                     }
                     .appListBackground()
-                    .scrollDismissesKeyboard(.interactively)
+                    .scrollDismissesKeyboard(.immediately)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if !isKeyboardVisible, currentDoc.isReady {
+                            bottomReviewBar
+                        }
+                    }
                     .onChange(of: vm.editingCandidateID) { _, targetID in
                         guard let targetID else { return }
-                        // 慢机型展开「正常指标折叠区」时排版可能超过 0.12s，做两次幂等滚动兜底
                         for delay in [0.12, 0.35] {
                             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                                 guard vm.editingCandidateID == targetID else { return }
@@ -195,114 +278,18 @@ struct DocumentReviewSheet: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
-                if doc.isReady {
-                    VStack(spacing: 0) {
-                        Divider().opacity(0.6)
-                        VStack(spacing: 8) {
-                            // 键盘弹起时只保留紧凑主按钮与校验报错，收起去向选择与次要归档按钮，把可视高度还给候选编辑区；
-                            // 键盘收起后立即恢复完整归档栏
-                            if !isKeyboardVisible, !vm.unfiledSessionDocs.isEmpty {
-                                inlineArchiveBar
-                            }
-                            if let confirmError = vm.confirmError {
-                                Button {
-                                    vm.revealErrorCandidate()
-                                } label: {
-                                    Text(confirmError)
-                                        .font(.caption)
-                                        .foregroundStyle(AppTheme.abnormal)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .multilineTextAlignment(.leading)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(vm.confirmErrorIndex == nil)
-                                .accessibilityIdentifier("confirm_error_locator")
-                            }
-                            Button {
-                                if !vm.pendingIndices.isEmpty {
-                                    vm.confirmAll(context: context, onAdvance: advanceAfterConfirm)
-                                } else {
-                                    advanceAfterConfirm()
-                                }
-                            } label: {
-                                Text(vm.primaryActionTitle(context: context))
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 13)
-                                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .foregroundStyle(AppTheme.onPrimary)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(vm.analyzing || vm.aiExtracting)
-                            .accessibilityIdentifier("confirm_review_button")
-
-                            if !isKeyboardVisible, let archiveTitle = vm.explicitArchiveButtonTitle(context: context) {
-                                Button {
-                                    vm.archiveUnfiledExplicitly(context: context, onToast: showToast, onDismiss: {
-                                        AttachmentActions.registerNonReceiptChange(state: state)
-                                        state.selectedTab = .records
-                                        state.recordsSubTab = .encounters
-                                        state.recordsPath = []
-                                        dismiss()
-                                    })
-                                } label: {
-                                    Text(archiveTitle)
-                                        .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                        .foregroundStyle(AppTheme.primary)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(vm.analyzing || vm.aiExtracting)
-                                .accessibilityIdentifier("explicit_archive_button")
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial)
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-                        isKeyboardVisible = true
-                    }
-                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-                        isKeyboardVisible = false
-                    }
-                }
-            }
             .navigationTitle("核对单据")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("稍后整理") {
-                        guard vm.saveDrafts(context: context) else { return }
-                        dismiss()
-                    }
-                }
-                KeyboardBarToolbar.suggestionItem(model: keyboardBar)
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button { vm.previewTab = .image } label: {
-                            Label("全屏 / 原文对照", systemImage: "arrow.up.left.and.arrow.down.right")
-                        }
-                        .accessibilityIdentifier("open_compare_preview")
-                        Button {
-                            vm.runAnalysis(context: context, onToast: showToast)
-                        } label: {
-                            Label("重新本机识别", systemImage: "arrow.clockwise")
-                        }
-                        .disabled(vm.analyzing || vm.aiExtracting)
-                        Divider()
-                        Button(role: .destructive) { vm.showDeleteConfirm = true } label: {
-                            Label("删除这张单据", systemImage: "trash")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .accessibilityLabel("更多操作")
-                }
-            }
+            .toolbar { reviewToolbar }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            isKeyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            isKeyboardVisible = false
+        }
+
+        let s1 = base
             .alert("解锁加密 PDF", isPresented: $vm.showPDFUnlockAlert) {
                 SecureField("PDF 打开密码（如身份证后6位）", text: $vm.pdfPassword)
                 Button("取消", role: .cancel) {}
@@ -322,6 +309,8 @@ struct DocumentReviewSheet: View {
             .sheet(item: $vm.previewTab) { tab in
                 DocumentComparePreview(doc: doc, initialTab: tab)
             }
+
+        let s2 = s1
             .sheet(isPresented: $vm.showDocMetaEdit, onDismiss: {
                 vm.loadCandidates(context: context)
             }) {
@@ -333,6 +322,7 @@ struct DocumentReviewSheet: View {
                     encounters: memberEncounters,
                     onPick: { enc in
                         vm.archiveChoice = .existingEncounter(enc.id)
+                        vm.userExplicitlyChoseArchiveTarget = true
                         vm.showEncounterPicker = false
                     },
                     onCancel: { vm.showEncounterPicker = false }
@@ -352,8 +342,14 @@ struct DocumentReviewSheet: View {
                     )
                 }
             }
+
+        let s3 = s2
             .task(id: "\(doc.id.uuidString)-\(doc.storedFileName)") {
+                pdfPage = 1
+                pdfPageCount = 0
+                didLoadInlineOriginal = false
                 await vm.loadOriginalAndCheckEncryption()
+                didLoadInlineOriginal = true
             }
             .onAppear {
                 vm.loadCandidates(context: context)
@@ -366,6 +362,8 @@ struct DocumentReviewSheet: View {
                 refreshSuggestionHistory()
                 vm.maybeAutoRunAI(context: context, onToast: showToast)
             }
+
+        return s3
             .onChange(of: observations.count) { _, _ in
                 refreshSuggestionHistory()
             }
@@ -378,77 +376,234 @@ struct DocumentReviewSheet: View {
             .onDisappear {
                 vm.saveDraftsOnDisappear(context: context)
             }
+    }
+
+    @ToolbarContentBuilder
+    private var reviewToolbar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("稍后整理") {
+                if vm.currentDoc.isReady { guard vm.saveDrafts(context: context) else { return } }
+                if vm.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
+                    _ = vm.saveDraftTitleIfNeeded(context: context)
+                }
+                dismiss()
+            }
+        }
+        KeyboardBarToolbar.suggestionItem(model: keyboardBar)
+        if isKeyboardVisible {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { vm.previewTab = .image } label: {
+                    Image(systemName: "photo")
+                        .font(.subheadline.weight(.medium))
+                }
+                .accessibilityLabel("看原图对照")
+                .accessibilityIdentifier("review_keyboard_show_original")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button { vm.previewTab = .image } label: {
+                    Label("全屏 / 原文对照", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+                .accessibilityIdentifier("open_compare_preview")
+                Button {
+                    vm.runAnalysis(context: context, onToast: showToast)
+                } label: {
+                    Label("重新本机识别", systemImage: "arrow.clockwise")
+                }
+                .disabled(vm.analyzing || vm.aiExtracting)
+                Divider()
+                Button(role: .destructive) { vm.showDeleteConfirm = true } label: {
+                    Label("删除这张单据", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityLabel("更多操作")
+        }
+    }
+
+    private func handleReviewFlowFinished(_ completion: ReviewBatchCompletion) {
+        let memberID = currentDoc.member?.id
+        let finishCallback = onSingleFinished
+        dismiss()
+        finishCallback?()
+
+        if let receipt = completion.undoReceipt {
+            AttachmentActions.presentUndoBanner(
+                message: "已核对并归档 \(receipt.addedDocumentIDs.count) 份文件", receipt: receipt, state: state
+            )
+        } else {
+            AttachmentActions.registerNonReceiptChange(state: state)
+            state.toastMessage = completion.toastText
+        }
+
+        if let encID = completion.primaryEncounterID {
+            AttachmentActions.openEncounter(
+                encID, highlightDocIDs: completion.primaryEncounterDocIDs,
+                memberID: memberID, state: state, dismissSheet: nil, delay: 0.35
+            )
         }
     }
 
     // MARK: - 子区块
 
-    @ViewBuilder
-    private func originalRow(doc: MedicalDocument) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.22)) { vm.showInlineOriginal.toggle() }
-        } label: {
-            HStack(spacing: 10) {
-                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                    .frame(width: 38, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(AppTheme.line.opacity(0.4)))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(DocumentDisplayNaming.title(for: doc))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.ink)
-                        .lineLimit(2)
-                    Text(vm.showInlineOriginal ? "收起原图" : "展开原图对照")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: vm.showInlineOriginal ? "chevron.up" : "chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.secondary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.vertical, 2)
-
-        if vm.showInlineOriginal {
-            if let data = vm.inlineOriginalData {
-                DocumentPreview(
-                    data: data, mimeType: doc.mimeType,
-                    cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-inline",
-                    maxPreviewPixelSize: 1600
-                )
-                    .frame(height: 300)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .padding(.top, 6)
-            } else {
-                ProgressView("正在加载原图…")
-                    .frame(maxWidth: .infinity, minHeight: 120)
-            }
-        }
-
-        if vm.isDocEncryptedPDF && doc.recognitionError == nil {
-            Button {
-                vm.pdfUnlockError = nil
-                vm.showPDFUnlockAlert = true
-            } label: {
+    private var documentNameSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Image(systemName: vm.pdfUnlocking ? "hourglass" : "lock.fill")
-                    Text(vm.pdfUnlocking ? "正在解锁识别 PDF…" : "PDF 已加密，点这里输入密码解锁查看与识别")
-                        .font(.caption.weight(.medium))
+                    TextField("如：查血传染四项 / 12月血糖报告", text: Binding(
+                        get: { vm.draftTitle },
+                        set: { vm.updateDraftTitle($0) }
+                    ))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.ink)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        _ = vm.saveDraftTitleIfNeeded(context: context)
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    .accessibilityIdentifier("review_doc_title_field")
+
+                    if vm.titleDirty {
+                        Button("还原") { vm.resetDraftTitle() }
+                            .font(.caption)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityIdentifier("reset_review_doc_title")
+                    }
                 }
-                .foregroundStyle(AppTheme.primary)
+                if vm.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count > 60 {
+                    Text("名称最长 60 字，当前 \(vm.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count) 字")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.abnormal)
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(vm.pdfUnlocking)
-            .accessibilityIdentifier("review_unlock_encrypted_pdf")
-            if let pdfUnlockError = vm.pdfUnlockError, doc.recognitionError == nil {
-                Text(pdfUnlockError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+        } header: {
+            Text("单据名称")
+        }
+    }
+
+    @ViewBuilder
+    private func originalPreviewPanel(doc: MedicalDocument) -> some View {
+        VStack(spacing: 6) {
+            if vm.showInlineOriginal && !isKeyboardVisible {
+                VStack(spacing: 6) {
+                    HStack(spacing: 10) {
+                        Text("原图对照")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondary)
+                        if pdfPageCount > 1 {
+                            Text("第 \(pdfPage) / \(pdfPageCount) 页")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Button("收起原图") {
+                            withAnimation(.easeInOut(duration: 0.18)) { vm.showInlineOriginal = false }
+                        }
+                        .font(.caption)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AppTheme.secondary)
+                        .accessibilityIdentifier("toggle_original_preview")
+                        Button {
+                            vm.previewTab = .image
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.caption2.weight(.semibold))
+                                Text("放大对照")
+                                    .font(.caption.weight(.medium))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(AppTheme.primary)
+                        .accessibilityIdentifier("review_zoom_original_button")
+                    }
+
+                    Group {
+                        if let data = vm.inlineOriginalData {
+                            DocumentPreview(
+                                data: data, mimeType: doc.mimeType, pagedPDF: true,
+                                currentPDFPage: $pdfPage,
+                                onPDFPageCount: { count in pdfPageCount = count },
+                                cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-review-top",
+                                maxPreviewPixelSize: 1600
+                            )
+                        } else if didLoadInlineOriginal {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12).fill(AppTheme.surface)
+                                Text("原图暂未载入，可点右上角「放大对照」查看")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondary)
+                            }
+                        } else {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 12).fill(AppTheme.surface)
+                                ProgressView("正在加载原图…")
+                            }
+                        }
+                    }
+                    .frame(height: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .accessibilityIdentifier("review_inline_original_container")
+                }
+            } else {
+                Button {
+                    if isKeyboardVisible && vm.showInlineOriginal {
+                        vm.previewTab = .image
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) { vm.showInlineOriginal = true }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                            .frame(width: 22, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                        Text(isKeyboardVisible && vm.showInlineOriginal ? "原图输入中暂收起，点这里全屏对照" : "展开原图对照")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                        Spacer(minLength: 8)
+                        Text(isKeyboardVisible && vm.showInlineOriginal ? "全屏看" : "展开")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("toggle_original_preview")
+            }
+
+            if vm.isDocEncryptedPDF && doc.recognitionError == nil {
+                Button {
+                    vm.pdfUnlockError = nil
+                    vm.showPDFUnlockAlert = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: vm.pdfUnlocking ? "hourglass" : "lock.fill")
+                        Text(vm.pdfUnlocking ? "正在解锁识别 PDF…" : "PDF 已加密，点这里输入密码解锁查看与识别")
+                            .font(.caption.weight(.medium))
+                    }
+                    .foregroundStyle(AppTheme.primary)
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.pdfUnlocking)
+                .accessibilityIdentifier("review_unlock_encrypted_pdf")
+                if let pdfUnlockError = vm.pdfUnlockError {
+                    Text(pdfUnlockError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+        .background(AppTheme.bg)
+        .animation(.easeInOut(duration: 0.2), value: isKeyboardVisible)
     }
 
     @ViewBuilder
@@ -492,11 +647,7 @@ struct DocumentReviewSheet: View {
                 }
             }
         } header: {
-            Text(vm.visibleCandidateIndices.isEmpty ? "识别结果" : "识别结果（点行可修改）")
-        } footer: {
-            if !vm.visibleCandidateIndices.isEmpty {
-                Text("点「确认指标」保存结果；行尾 × 为忽略。归入就诊请用「保存到」选择去向。")
-            }
+            Text("识别结果")
         }
 
         Section {
@@ -729,6 +880,7 @@ struct DocumentReviewSheet: View {
     private var inlineArchiveBar: some View {
         @Bindable var vm = vm
         let summary = currentBatchSummary
+        let choice = vm.unifiedArchiveChoice(summary: summary)
         return VStack(spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "tray.and.arrow.down.fill")
@@ -742,8 +894,8 @@ struct DocumentReviewSheet: View {
                         vm.archiveChoice = .newEncounter
                         vm.userExplicitlyChoseArchiveTarget = true
                     } label: {
-                        Label((summary.hasConflict || vm.lacksVisitClues(summary: summary)) ? "确认是同一次看病，合并归档" : "新建一次看病",
-                              systemImage: vm.effectiveArchiveChoice(summary: summary) == .newEncounter ? "checkmark" : "plus.circle")
+                        Label((summary.hasConflict || vm.unifiedLacksVisitClues(summary: summary)) ? "确认是同一次看病，合并归档" : "新建一次看病",
+                              systemImage: choice == .newEncounter ? "checkmark" : "plus.circle")
                     }
                     if !memberEncounters.isEmpty {
                         Divider()
@@ -754,7 +906,7 @@ struct DocumentReviewSheet: View {
                             } label: {
                                 Label(
                                     "\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")",
-                                    systemImage: vm.effectiveArchiveChoice(summary: summary) == .existingEncounter(enc.id) ? "checkmark" : "calendar"
+                                    systemImage: choice == .existingEncounter(enc.id) ? "checkmark" : "calendar"
                                 )
                             }
                         }
@@ -766,15 +918,15 @@ struct DocumentReviewSheet: View {
                         }
                     }
                     Divider()
-                    Button { vm.openCustomOrganize(context: context) } label: {
-                        Label("修改日期 / 医院后归档…", systemImage: "pencil")
+                    Button { vm.showDocMetaEdit = true } label: {
+                        Label("修改名称 / 日期 / 医院…", systemImage: "pencil")
                     }
                     Button {
                         vm.archiveChoice = .leaveInInbox
                         vm.userExplicitlyChoseArchiveTarget = true
                     } label: {
                         Label("先分开保存，稍后再整理",
-                              systemImage: vm.effectiveArchiveChoice(summary: summary) == .leaveInInbox ? "checkmark" : "tray")
+                              systemImage: choice == .leaveInInbox ? "checkmark" : "tray")
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -791,7 +943,7 @@ struct DocumentReviewSheet: View {
                 .accessibilityIdentifier("inline_archive_target")
                 Spacer(minLength: 0)
             }
-            if summary.hasConflict || vm.lacksVisitClues(summary: summary) {
+            if summary.hasConflict || vm.unifiedLacksVisitClues(summary: summary) {
                 Text(archiveConflictHint(summary: summary))
                     .font(.caption2)
                     .foregroundStyle(.orange)
@@ -801,7 +953,7 @@ struct DocumentReviewSheet: View {
     }
 
     private func archiveConflictHint(summary: ArchiveRepository.BatchSummary) -> String {
-        let merged = vm.effectiveArchiveChoice(summary: summary) == .newEncounter
+        let merged = vm.unifiedArchiveChoice(summary: summary) == .newEncounter
         if summary.hasConflict {
             return merged
                 ? "已选择合并为同一次看病；若非同日同院就诊请改为分开保存"

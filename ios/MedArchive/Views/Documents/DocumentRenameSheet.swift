@@ -12,6 +12,8 @@ struct DocumentRenameSheet: View {
     @State private var name: String
     @State private var saved = false
     @State private var errorText: String?
+    @State private var originalData: Data?
+    @State private var showFullOriginal = false
 
     private let initialDisplayTitle: String
 
@@ -38,6 +40,50 @@ struct DocumentRenameSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Group {
+                            if let originalData {
+                                DocumentPreview(
+                                    data: originalData, mimeType: doc.mimeType, pagedPDF: true,
+                                    cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-rename"
+                                )
+                            } else {
+                                ZStack {
+                                    AppTheme.surface
+                                    ProgressView("正在加载原图…")
+                                }
+                            }
+                        }
+                        .frame(height: 200)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityIdentifier("rename_original_preview")
+
+                        HStack {
+                            Text("对照原图起名，一眼看懂这张是什么")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                            Spacer()
+                            Button {
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                showFullOriginal = true
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .font(.caption2.weight(.semibold))
+                                    Text("放大看原图")
+                                        .font(.caption.weight(.medium))
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityIdentifier("rename_zoom_original")
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+
                 Section {
                     TextField("单据名称（如：查血传染四项）", text: $name)
                         .submitLabel(.done)
@@ -73,6 +119,15 @@ struct DocumentRenameSheet: View {
                         .accessibilityIdentifier("save_document_rename")
                 }
                 KeyboardBarToolbar.dismissItem()
+            }
+            .task(id: doc.storedFileName) {
+                let fileName = doc.storedFileName
+                originalData = await Task.detached(priority: .userInitiated) {
+                    DocumentStore().data(for: fileName)
+                }.value
+            }
+            .sheet(isPresented: $showFullOriginal) {
+                DocumentComparePreview(doc: doc, initialTab: .image)
             }
         }
     }
