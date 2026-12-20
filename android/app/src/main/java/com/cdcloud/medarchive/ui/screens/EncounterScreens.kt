@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -347,66 +348,248 @@ fun DocumentKindBadge(doc: DocumentEntity, onPick: (DocumentKind) -> Unit) {
     }
 }
 
+private val inboxTimeFormat = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
+private fun inboxLocalDate(millis: Long): java.time.LocalDate =
+    java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+
+/** 待整理卡片上的可读添加时间：今天/昨天/月日 + HH:mm */
+internal fun formatInboxAddedTime(millis: Long, today: java.time.LocalDate = java.time.LocalDate.now()): String {
+    val day = inboxLocalDate(millis)
+    val hm = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.systemDefault()).format(inboxTimeFormat)
+    return when {
+        day == today -> "今天 $hm 添加"
+        day == today.minusDays(1) -> "昨天 $hm 添加"
+        day.year == today.year -> "${day.monthValue}月${day.dayOfMonth}日 $hm 添加"
+        else -> "${day.year}-${"%02d".format(day.monthValue)}-${"%02d".format(day.dayOfMonth)} $hm 添加"
+    }
+}
+
+/** 待整理按添加日期分组的小标题（带该组份数） */
+internal fun formatInboxDayGroupTitle(millis: Long, count: Int, today: java.time.LocalDate = java.time.LocalDate.now()): String {
+    val day = inboxLocalDate(millis)
+    val label = when {
+        day == today -> "今天添加"
+        day == today.minusDays(1) -> "昨天添加"
+        day.year == today.year -> "${day.monthValue}月${day.dayOfMonth}日添加"
+        else -> "${day.year}年${day.monthValue}月${day.dayOfMonth}日添加"
+    }
+    return "$label · $count 份"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit, onOpenEncounter: (String) -> Unit = {}) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
-    val inbox = docs.filter { it.memberId == member?.id && it.encounterId == null }.sortedByDescending { it.createdAt }
-    var attachingDocId by rememberSaveable { mutableStateOf<String?>(null) }
-    val attachingDoc = attachingDocId?.let { id -> docs.firstOrNull { it.id == id } }
+    val inbox = remember(docs, member?.id) {
+        docs.filter { it.memberId == member?.id && it.encounterId == null }.sortedByDescending { it.createdAt }
+    }
+    val reviewedById = remember(inbox) { inbox.associate { it.id to vm.repo.isReviewComplete(it) } }
+    val reviewableIds = remember(inbox, reviewedById) {
+        inbox.filter { it.isReady && reviewedById[it.id] != true }.map { it.id }
+    }
+
+    var selectionMode by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable { mutableStateOf<ArrayList<String>>(arrayListOf()) }
+    var attachDocIds by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+
+    LaunchedEffect(member?.id) {
+        selectionMode = false
+        selectedIds = arrayListOf()
+        attachDocIds = null
+    }
+
+    fun exitSelection() {
+        selectionMode = false
+        selectedIds = arrayListOf()
+    }
+
+    val inboxIdSet = remember(inbox) { inbox.map { it.id }.toSet() }
+    val effectiveSelected = remember(selectedIds, inboxIdSet) {
+        selectedIds.filter { it in inboxIdSet }.toSet()
+    }
+
+    BackHandler(enabled = selectionMode) { exitSelection() }
 
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("待整理单据") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } })
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            item {
-                Text("原件都已保存。可稍后核对指标，或点「添加到就诊」归档到对应看病。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (inbox.isEmpty()) {
-                item { Text("所有文件都已添加到就诊，没有待整理的单据", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-            items(inbox, key = { it.id }) { doc ->
-                val reviewed = remember(doc.id, doc.candidatesJson, doc.confirmedIndices, doc.rejectedIndices, doc.isReady) {
-                    vm.repo.isReviewComplete(doc)
+        TopAppBar(
+            title = { Text(if (selectionMode) "已选 ${effectiveSelected.size} 份" else "待整理单据") },
+            navigationIcon = {
+                IconButton(onClick = { if (selectionMode) exitSelection() else onBack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = if (selectionMode) "退出批量选择" else "返回")
                 }
-                Card(onClick = { onOpenDoc(doc.id) }, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        DocThumbnail(vm.repo, doc, size = 56.dp)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(doc.title, fontWeight = FontWeight.SemiBold)
+            },
+            actions = {
+                if (inbox.isNotEmpty() || selectionMode) {
+                    TextButton(onClick = { if (selectionMode) exitSelection() else selectionMode = true }) {
+                        Text(if (selectionMode) "取消" else "选择")
+                    }
+                }
+                if (!selectionMode && inbox.isNotEmpty()) {
+                    TextButton(onClick = {
+                        if (reviewableIds.isNotEmpty()) {
+                            vm.enqueueReview(reviewableIds)
+                        } else {
+                            vm.toast("待整理单据都已核对过或还在识别中，可直接添加到就诊")
+                        }
+                    }) { Text("全部核对") }
+                }
+            }
+        )
+
+        Column(Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (inbox.isEmpty()) {
+                    item(key = "empty_inbox") {
+                        Text("所有文件都已添加到就诊，没有待整理的单据", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    item(key = "inbox_hint") {
+                        Text("点卡片看原件，或勾选后一起添加到就诊", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    val byDay = inbox.groupBy { inboxLocalDate(it.createdAt) }
+                    byDay.forEach { (day, groupDocs) ->
+                        item(key = "day_hdr_${day}") {
                             Text(
-                                when {
-                                    !doc.isReady && doc.recognitionError == null -> "正在识别文字…（可先添加）"
-                                    !doc.isReady -> "未识别出文字 · 原件可查看"
-                                    reviewed -> "指标已核对"
-                                    else -> "待核对指标"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                formatInboxDayGroupTitle(groupDocs.first().createdAt, groupDocs.size),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                DocumentKindBadge(doc = doc, onPick = { vm.setDocumentKind(doc.id, it) })
+                        }
+                        items(groupDocs, key = { it.id }) { doc ->
+                            val reviewed = reviewedById[doc.id] == true
+                            val checked = doc.id in effectiveSelected
+                            val knownKindLabel = DocumentKind.fromRaw(doc.documentType)?.label?.takeIf { doc.documentType != null }
+                            val statusText = when {
+                                !doc.isReady && doc.recognitionError == null -> "识别中…可先添加"
+                                !doc.isReady -> "未识别出文字 · 原件可查看"
+                                reviewed -> "指标已核对"
+                                else -> "待核对指标"
+                            }
+                            val metaText = listOfNotNull(knownKindLabel, statusText).joinToString(" · ")
+
+                            Card(
+                                onClick = { if (selectionMode) {
+                                    selectedIds = ArrayList(if (checked) selectedIds - doc.id else selectedIds + doc.id)
+                                } else {
+                                    onOpenDoc(doc.id)
+                                } },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (selectionMode) {
+                                        Checkbox(
+                                            checked = checked,
+                                            onCheckedChange = { selectedIds = ArrayList(if (checked) selectedIds - doc.id else selectedIds + doc.id) }
+                                        )
+                                    }
+                                    DocThumbnail(vm.repo, doc, size = 56.dp)
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(doc.title, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                                        Text(
+                                            formatInboxAddedTime(doc.createdAt),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            metaText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (!doc.isReady && doc.recognitionError != null) Brand.abnormal else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (!selectionMode) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 4.dp),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        if (doc.isReady) {
+                                            TextButton(
+                                                onClick = { vm.enqueueReview(listOf(doc.id)) },
+                                                contentPadding = PaddingValues(horizontal = 10.dp)
+                                            ) { Text("核对指标", maxLines = 1) }
+                                        }
+                                        TextButton(
+                                            onClick = { attachDocIds = arrayListOf(doc.id) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp)
+                                        ) { Text("添加到就诊", maxLines = 1) }
+                                    }
+                                }
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { vm.enqueueReview(listOf(doc.id)) }) { Text("核对指标") }
-                        TextButton(onClick = { attachingDocId = doc.id }) { Text("添加到就诊") }
+                }
+            }
+
+            if (selectionMode) {
+                Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("已勾选 ${effectiveSelected.size} 份", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                selectedIds = if (effectiveSelected.size == inbox.size) arrayListOf() else ArrayList(inbox.map { it.id })
+                            }) { Text(if (effectiveSelected.size == inbox.size) "全不选" else "全选") }
+                        }
+                        Button(
+                            onClick = {
+                                if (effectiveSelected.isEmpty()) return@Button
+                                attachDocIds = ArrayList(inbox.filter { it.id in effectiveSelected }.map { it.id })
+                            },
+                            enabled = effectiveSelected.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                if (effectiveSelected.isEmpty()) "请先勾选文件" else "添加到就诊（${effectiveSelected.size} 份）",
+                                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val chosenIds = inbox.filter { it.id in effectiveSelected && it.isReady }.map { it.id }
+                                if (chosenIds.isEmpty()) {
+                                    vm.toast("所选文件还在识别中，可稍后再核对或直接添加到就诊")
+                                } else {
+                                    exitSelection()
+                                    vm.enqueueReview(chosenIds)
+                                }
+                            },
+                            enabled = effectiveSelected.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("核对所选（${effectiveSelected.size}）", maxLines = 1)
+                        }
                     }
                 }
             }
         }
     }
-    attachingDoc?.let { doc ->
+
+    attachDocIds?.let { rawIds ->
+        val ids = rawIds.toList()
+        val ownerMemberId = docs.firstOrNull { it.id == ids.firstOrNull() }?.memberId ?: member?.id ?: ""
         EncounterPickerSheet(
-            vm = vm, memberId = doc.memberId ?: member?.id ?: "", docIds = listOf(doc.id),
-            onDismiss = { attachingDocId = null },
+            vm = vm, memberId = ownerMemberId, docIds = ids,
+            onDismiss = { attachDocIds = null },
             onAttached = { res ->
-                attachingDocId = null
+                attachDocIds = null
+                exitSelection()
                 if (res.status != ArchiveRepository.AttachStatus.FAILED && res.encounterId.isNotEmpty()) {
                     onOpenEncounter(res.encounterId)
                 }
