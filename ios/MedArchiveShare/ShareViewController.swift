@@ -155,9 +155,17 @@ final class ShareViewController: UIViewController {
             "createdAt": ISO8601DateFormatter().string(from: Date()),
             "seq": seq,
         ]
-        try data.write(to: dir.appendingPathComponent("\(id).bin"), options: [.atomic, .completeFileProtection])
-        let metaData = try JSONSerialization.data(withJSONObject: meta)
-        try metaData.write(to: dir.appendingPathComponent("\(id).json"), options: [.atomic, .completeFileProtection])
+        let binURL = dir.appendingPathComponent("\(id).bin")
+        let metaURL = dir.appendingPathComponent("\(id).json")
+        do {
+            try data.write(to: binURL, options: [.atomic, .completeFileProtection])
+            let metaData = try JSONSerialization.data(withJSONObject: meta)
+            try metaData.write(to: metaURL, options: [.atomic, .completeFileProtection])
+        } catch {
+            try? FileManager.default.removeItem(at: metaURL)
+            try? FileManager.default.removeItem(at: binURL)
+            throw error
+        }
     }
 
     private func loadImageData(from provider: NSItemProvider) async throws -> (data: Data, sourceBaseName: String?) {

@@ -118,10 +118,12 @@ struct IndicatorManageSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("合并与别名")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成", action: onDone) }
+                KeyboardBarToolbar.dismissItem()
             }
             .toast($state.toastMessage)
             .alert("合并指标", isPresented: Binding(

@@ -80,6 +80,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var showPhotoPicker = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var reviewSession: ReviewSession?
+    @State private var groupPlanSession: ActiveGroupPlan?
     @State private var confirmationQueue: [PendingImportBatch] = []
     @State private var savedConfirmation: ActiveConfirmation?
     @State private var savedActionAfterDismiss: PendingSavedAction?
@@ -91,9 +92,16 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var quickAttachResult: QuickAttachResultPayload?
     @State private var attachDocumentsRequest: AttachDocumentsRequest?
 
+    private struct ActiveGroupPlan: Identifiable {
+        let id = UUID()
+        let vm: DocumentReviewViewModel
+        let memberID: UUID?
+    }
+
     private enum PendingSavedAction {
         case view([MedicalDocument], Int)
         case review([MedicalDocument])
+        case groupOrganize([MedicalDocument])
         case attachToEncounter(memberID: UUID, documentIDs: [UUID])
         case openDuplicate(MedicalDocument, ownerID: UUID?)
         case retry(ImportRetrySource)
@@ -167,12 +175,18 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .sheet(isPresented: $showManualEncounter) {
                 if let member = currentMember {
-                    EncounterEditSheet(member: member) {
-                        showManualEncounter = false
-                        state.selectedTab = .records
-                        state.recordsSubTab = .encounters
-                        state.recordsPath = []
-                    }
+                    EncounterEditSheet(
+                        member: member,
+                        submitTitle: "保存就诊",
+                        onCancel: { showManualEncounter = false },
+                        onSavedEncounter: { enc in
+                            AttachmentActions.openEncounter(
+                                enc.id, memberID: enc.member?.id ?? member.id,
+                                state: state, dismissSheet: { showManualEncounter = false }, delay: 0.3
+                            )
+                        },
+                        onDone: { showManualEncounter = false }
+                    )
                 }
             }
             .sheet(isPresented: $showScanner, onDismiss: {
@@ -262,6 +276,19 @@ struct CaptureAndReviewModifier: ViewModifier {
                 scheduleNextConfirmation()
             }) { session in
                 DocumentReviewSheet(session: session)
+            }
+            .sheet(item: $groupPlanSession, onDismiss: {
+                scheduleNextConfirmation()
+            }) { active in
+                ReviewArchivePlanSheet(
+                    vm: active.vm,
+                    memberEncounters: memberEncountersForGroupPlan(memberID: active.memberID),
+                    backButtonTitle: "稍后整理",
+                    onFinish: { result in
+                        groupPlanSession = nil
+                        AttachmentActions.handleReviewCompletion(result, memberID: active.memberID, state: state)
+                    }
+                )
             }
     }
 
@@ -421,6 +448,8 @@ struct CaptureAndReviewModifier: ViewModifier {
                 savedViewerRequest = DocumentViewerRequest(docs: docs, initialIndex: initialIndex)
             case .review(let docs):
                 openBatchReview(docs)
+            case .groupOrganize(let docs):
+                openGroupPlan(docs)
             case .attachToEncounter(let memberID, let docIDs):
                 guard !docIDs.isEmpty else { return }
                 attachDocumentsRequest = AttachDocumentsRequest(memberID: memberID, documentIDs: docIDs)
@@ -483,6 +512,14 @@ struct CaptureAndReviewModifier: ViewModifier {
                 let targetMember = members.first(where: { $0.id == memberID }) ?? active.docs.first?.member
                 guard AttachmentActions.canAttach(member: targetMember, state: state) else { return }
                 savedActionAfterDismiss = .attachToEncounter(memberID: memberID, documentIDs: ids)
+                savedConfirmation = nil
+            },
+            onGroupOrganize: { ids in
+                let ordered = ids.compactMap { id in
+                    active.docs.first(where: { $0.id == id && $0.encounter == nil && !$0.isDeleted })
+                }
+                guard !ordered.isEmpty else { return }
+                savedActionAfterDismiss = .groupOrganize(ordered)
                 savedConfirmation = nil
             },
             onReview: onReviewAction,
@@ -1098,6 +1135,25 @@ struct CaptureAndReviewModifier: ViewModifier {
         if !handled {
             consumeAutoReviewIfNeeded()
         }
+    }
+
+    private func memberEncountersForGroupPlan(memberID: UUID?) -> [Encounter] {
+        guard let memberID else { return [] }
+        let mid = memberID
+        let all = (try? context.fetch(FetchDescriptor<Encounter>())) ?? []
+        return all.filter { !$0.isDeleted && $0.modelContext != nil && $0.member?.id == mid }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
+    }
+
+    private func openGroupPlan(_ docs: [MedicalDocument]) {
+        let live = docs.filter { $0.modelContext != nil && !$0.isDeleted && $0.encounter == nil }
+        guard !live.isEmpty else {
+            scheduleNextConfirmation()
+            return
+        }
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: live, isBatchImport: true))
+        vm.loadCandidates(context: context)
+        groupPlanSession = ActiveGroupPlan(vm: vm, memberID: live.first?.member?.id)
     }
 
     private func openBatchReview(_ docs: [MedicalDocument]) {

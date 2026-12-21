@@ -317,7 +317,11 @@ struct DocumentReviewSheet: View {
 
         let s2 = s1
             .sheet(isPresented: $vm.showDocMetaEdit, onDismiss: {
-                vm.loadCandidates(context: context)
+                if vm.shouldDismissAfterMetaEdit() {
+                    dismiss()
+                } else {
+                    vm.loadCandidates(context: context)
+                }
             }) {
                 DocumentMetaEditSheet(doc: currentDoc) { vm.showDocMetaEdit = false }
             }
@@ -386,7 +390,10 @@ struct DocumentReviewSheet: View {
             }
             .onChange(of: doc.isReady) { _, ready in
                 if ready {
-                    vm.loadCandidates(context: context)
+                    // 用户正展开编辑某行候选时，晚到的 OCR 完成不得从库里重载冲掉该行尚未落库的内存草稿
+                    if vm.editingCandidateID == nil {
+                        vm.loadCandidates(context: context)
+                    }
                     vm.maybeAutoRunAI(context: context, onToast: showToast)
                 }
             }
@@ -460,35 +467,9 @@ struct DocumentReviewSheet: View {
     private func handleReviewFlowFinished(_ completion: ReviewBatchCompletion) {
         let memberID = vm.session.docs.first(where: { $0.member != nil })?.member?.id ?? currentDoc.member?.id
         let finishCallback = onSingleFinished
-        let leftover = completion.keptInInboxCount + completion.blockedInInboxCount
-        let archivedCount = completion.archivedCount
         dismiss()
         finishCallback?()
-
-        if let receipt = completion.undoReceipt {
-            var message = completion.extraUndoReceipts.isEmpty
-                ? "已核对并归档 \(receipt.addedDocumentIDs.count) 份文件"
-                : "已核对并归档到 \(completion.allUndoReceipts.count) 次就诊（共 \(archivedCount) 份）"
-            if leftover > 0 { message += "，\(leftover) 份留待整理" }
-            AttachmentActions.presentUndoBanner(
-                message: message, receipt: receipt, extraReceipts: completion.extraUndoReceipts, state: state
-            )
-        } else {
-            AttachmentActions.registerNonReceiptChange(state: state)
-            state.toastMessage = completion.toastText
-        }
-
-        if leftover > 0, archivedCount > 0 {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(0.35))
-                state.navigateToInbox()
-            }
-        } else if let encID = completion.primaryEncounterID {
-            AttachmentActions.openEncounter(
-                encID, highlightDocIDs: completion.primaryEncounterDocIDs,
-                memberID: memberID, state: state, dismissSheet: nil, delay: 0.35
-            )
-        }
+        AttachmentActions.handleReviewCompletion(completion, memberID: memberID, state: state)
     }
 
     // MARK: - 子区块
@@ -924,7 +905,7 @@ struct DocumentReviewSheet: View {
                     case .medication:
                         showToast("已记入用药记录，可在对应看病记录中查看")
                     case .date, .hospital, .documentType:
-                        vm.showDocMetaEdit = true
+                        _ = vm.openDocMetaEdit(context: context)
                     default:
                         showToast("已确认保存")
                     }
@@ -949,6 +930,9 @@ struct DocumentReviewSheet: View {
         let summary = currentBatchSummary
         let choice = vm.choice(for: currentDoc, encounters: memberEncounters)
         let unfiledCount = vm.unfiledBatchDocs.count
+        let candidates = vm.ambiguousCandidates(for: currentDoc, encounters: memberEncounters)
+        let candidateIDs = Set(candidates.map(\.id))
+        let otherEncounters = memberEncounters.filter { !candidateIDs.contains($0.id) }
         return VStack(spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "tray.and.arrow.down.fill")
@@ -958,25 +942,38 @@ struct DocumentReviewSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                 Menu {
+                    if !candidates.isEmpty {
+                        Section("候选就诊（请按科室或时间选择）") {
+                            ForEach(candidates, id: \.id) { enc in
+                                Button {
+                                    vm.setChoice(.existingEncounter(enc.id))
+                                } label: {
+                                    Label(ReviewArchivePlanner.candidateClueLabel(for: enc),
+                                          systemImage: choice == .existingEncounter(enc.id) ? "checkmark" : "clock")
+                                }
+                            }
+                        }
+                        Divider()
+                    }
                     Button {
                         vm.setChoice(.newEncounter)
                     } label: {
                         Label("新建一次看病（按本张日期医院）",
                               systemImage: choice == .newEncounter ? "checkmark" : "plus.circle")
                     }
-                    if !memberEncounters.isEmpty {
+                    if !otherEncounters.isEmpty {
                         Divider()
-                        ForEach(memberEncounters.prefix(5), id: \.id) { enc in
+                        ForEach(otherEncounters.prefix(5), id: \.id) { enc in
                             Button {
                                 vm.setChoice(.existingEncounter(enc.id))
                             } label: {
                                 Label(
-                                    "\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")",
+                                    ReviewArchivePlanner.encounterMenuLabel(for: enc),
                                     systemImage: choice == .existingEncounter(enc.id) ? "checkmark" : "calendar"
                                 )
                             }
                         }
-                        if memberEncounters.count > 5 {
+                        if otherEncounters.count > 5 {
                             Button("搜索全部 \(memberEncounters.count) 次看病记录…") {
                                 vm.showEncounterPicker = true
                             }
@@ -984,7 +981,7 @@ struct DocumentReviewSheet: View {
                         }
                     }
                     Divider()
-                    Button { vm.showDocMetaEdit = true } label: {
+                    Button { _ = vm.openDocMetaEdit(context: context) } label: {
                         Label("修改名称 / 日期 / 医院…", systemImage: "pencil")
                     }
                     Button {

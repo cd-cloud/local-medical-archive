@@ -130,12 +130,23 @@ struct RootTabView: View {
         HStack(spacing: 12) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(AppTheme.primary)
-            Text(prompt.message)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AppTheme.ink)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                let lines = prompt.message.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+                Text(lines.first ?? prompt.message)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.88)
+                if lines.count > 1 {
+                    Text(lines.dropFirst().joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
+                }
+            }
             Spacer(minLength: 8)
-            Button("撤销") {
+            Button {
                 guard state.undoAttachmentPrompt?.id == prompt.id else { return }
                 let isCurrent = AttachmentActions.isUndoPromptCurrent(prompt, state: state)
                 state.undoAttachmentPrompt = nil
@@ -144,12 +155,16 @@ struct RootTabView: View {
                     return
                 }
                 AttachmentActions.undo(prompt, context: modelContext, state: state)
+            } label: {
+                Text("撤销文件归属")
+                    .font(.subheadline.weight(.bold))
+                    .lineLimit(1)
+                    .foregroundStyle(AppTheme.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(AppTheme.primarySoft, in: Capsule())
+                    .contentShape(Capsule())
             }
-            .font(.subheadline.weight(.bold))
-            .foregroundStyle(AppTheme.primary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(AppTheme.primarySoft, in: Capsule())
             .buttonStyle(.plain)
             .accessibilityIdentifier("undo_attachment")
 

@@ -291,6 +291,9 @@ private struct GlobalSearchMemberResults: View {
     @State private var isSearching = false
     @State private var completedKey = ""
     @State private var editRefreshToken = 0
+    @State private var isSelectingShare = false
+    @State private var shareSelectedIDs = Set<UUID>()
+    @State private var multiShareRequest: MultiShareRequest?
 
     init(
         member: FamilyMember?,
@@ -349,6 +352,8 @@ private struct GlobalSearchMemberResults: View {
             hasher.combine(doc.title.count)
             hasher.combine(doc.hospital)
             hasher.combine(doc.encounter?.hospital)
+            hasher.combine(doc.encounter?.department)
+            hasher.combine(doc.originalFileName)
             hasher.combine(doc.ocrText?.count ?? 0)
             hasher.combine(doc.kindRaw)
             hasher.combine(doc.documentDate)
@@ -384,7 +389,9 @@ private struct GlobalSearchMemberResults: View {
                       documentDate: Self.isoDay($0.documentDate), createdAt: Self.savedStamp($0.createdAt),
                       kindRaw: $0.kindRaw, kindLabel: $0.kind?.label ?? "未分类",
                       encounterDate: Self.isoDay($0.encounter?.encounterDate),
-                      encounterHospital: $0.encounter?.hospital)
+                      encounterHospital: $0.encounter?.hospital,
+                      originalFileName: $0.originalFileName,
+                      encounterDepartment: $0.encounter?.department)
             },
             observations: observations.map {
                 .init(id: $0.id, indicatorName: $0.indicator?.canonicalName ?? "",
@@ -504,16 +511,55 @@ private struct GlobalSearchMemberResults: View {
                 .listRowBackground(Color.clear)
             } else {
                 if !matchedDocs.isEmpty {
-                    Section("相关文件（\(matchedDocs.count)）") {
+                    let liveShareIDs = shareSelectedIDs.intersection(Set(matchedDocs.map(\.id)))
+                    Section {
                         ForEach(Array(matchedDocs.enumerated()), id: \.element.id) { idx, doc in
-                            Button { onOpenDocuments(matchedDocs, idx) } label: {
-                                DocumentRowCard(
-                                    doc: doc,
-                                    snippet: searchResult.documentSnippets[doc.id],
-                                    dateNote: searchResult.documentDateNotes[doc.id]
-                                )
+                            if isSelectingShare {
+                                let selected = liveShareIDs.contains(doc.id)
+                                Button {
+                                    if shareSelectedIDs.contains(doc.id) { shareSelectedIDs.remove(doc.id) } else { shareSelectedIDs.insert(doc.id) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                            .font(.title3)
+                                            .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                                        DocumentRowCard(
+                                            doc: doc,
+                                            snippet: searchResult.documentSnippets[doc.id],
+                                            dateNote: searchResult.documentCrossDateNotes[doc.id] ?? searchResult.documentDateNotes[doc.id],
+                                            reasonNote: searchResult.documentReasonNotes[doc.id],
+                                            showsChevron: false
+                                        )
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("search_share_row_\(doc.id.uuidString)")
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                            } else {
+                                Button { onOpenDocuments(matchedDocs, idx) } label: {
+                                    DocumentRowCard(
+                                        doc: doc,
+                                        snippet: searchResult.documentSnippets[doc.id],
+                                        dateNote: searchResult.documentCrossDateNotes[doc.id] ?? searchResult.documentDateNotes[doc.id],
+                                        reasonNote: searchResult.documentReasonNotes[doc.id]
+                                    )
+                                }
+                                .buttonStyle(.plain)
                             }
+                        }
+                    } header: {
+                        HStack {
+                            Text("相关文件（\(matchedDocs.count)）").textCase(nil)
+                            Spacer()
+                            Button(isSelectingShare ? "取消" : "选择") {
+                                isSelectingShare.toggle()
+                                shareSelectedIDs = []
+                            }
+                            .font(.caption.weight(.medium))
                             .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityIdentifier("search_share_select_toggle")
                         }
                     }
                 }
@@ -624,6 +670,21 @@ private struct GlobalSearchMemberResults: View {
             }
         }
         .appListBackground()
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isSelectingShare, !matchedDocs.isEmpty {
+                searchShareBottomBar(matchedDocs: matchedDocs)
+            }
+        }
+        .sheet(item: $multiShareRequest) { req in
+            ShareDocumentsConfirmSheet(
+                request: req,
+                memberName: member?.displayName ?? "当前成员",
+                onShareCompleted: {
+                    shareSelectedIDs = []
+                    isSelectingShare = false
+                }
+            )
+        }
         .task(id: SearchTrigger(query: query, filter: filter, dataSignature: dataSignature, editRefreshToken: editRefreshToken)) {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty && filter.isEmpty {
@@ -653,5 +714,47 @@ private struct GlobalSearchMemberResults: View {
             isSearching = false
         }
         .onAppear { editRefreshToken += 1 }
+    }
+
+    private func searchShareBottomBar(matchedDocs: [MedicalDocument]) -> some View {
+        let liveIDs = shareSelectedIDs.intersection(Set(matchedDocs.map(\.id)))
+        let selectedDocs = matchedDocs.filter { liveIDs.contains($0.id) }
+        let allSelected = selectedDocs.count == matchedDocs.count
+        return VStack(spacing: 0) {
+            Divider().opacity(0.5)
+            HStack(spacing: 10) {
+                Button(allSelected ? "取消全选" : "全选当前 \(matchedDocs.count) 份") {
+                    if allSelected { shareSelectedIDs = [] } else { shareSelectedIDs = Set(matchedDocs.map(\.id)) }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.primary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("search_share_select_all")
+
+                Text("已选 \(selectedDocs.count) 份")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                    .accessibilityIdentifier("search_share_selected_count")
+
+                Spacer(minLength: 4)
+                Button {
+                    guard !selectedDocs.isEmpty else { return }
+                    multiShareRequest = MultiShareRequest(docs: selectedDocs)
+                } label: {
+                    Text("分享原件（\(selectedDocs.count)）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(selectedDocs.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(selectedDocs.isEmpty ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(selectedDocs.isEmpty)
+                .accessibilityIdentifier("search_share_confirm")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(.bar)
+        }
     }
 }

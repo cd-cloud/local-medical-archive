@@ -132,6 +132,43 @@ enum AttachmentActions {
         }
     }
 
+    /// 统一核对/分簇添加完成后的横幅、提示与落地页：横幅只陈述文件去向与留待整理数量，撤销横幅走多回执整体撤销
+    static func handleReviewCompletion(_ completion: ReviewBatchCompletion, memberID: UUID?, state: AppState) {
+        let leftover = completion.keptInInboxCount + completion.blockedInInboxCount
+        let archivedCount = completion.archivedCount
+        var subParts: [String] = []
+        if completion.extraUndoReceipts.isEmpty == false {
+            subParts.append("\(completion.allUndoReceipts.count) 次就诊")
+        }
+        if completion.hasCreatedEncounter { subParts.append("新建就诊撤销后保留") }
+
+        if let receipt = completion.undoReceipt {
+            let headline = "已添加 \(archivedCount) 份" + (leftover > 0 ? "，\(leftover) 份待整理" : "")
+            let message = subParts.isEmpty ? headline : headline + "\n" + subParts.joined(separator: " · ")
+            presentUndoBanner(message: message, receipt: receipt, extraReceipts: completion.extraUndoReceipts, state: state)
+        } else {
+            registerNonReceiptChange(state: state)
+            if archivedCount > 0 {
+                let tail = leftover > 0 ? "，\(leftover) 份待整理" : ""
+                state.toastMessage = "已添加 \(archivedCount) 份" + tail
+            } else {
+                state.toastMessage = completion.toastText
+            }
+        }
+
+        if leftover > 0, archivedCount > 0 {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(0.35))
+                state.navigateToInbox()
+            }
+        } else if leftover == 0, let encID = completion.primaryEncounterID {
+            openEncounter(
+                encID, highlightDocIDs: completion.primaryEncounterDocIDs,
+                memberID: memberID, state: state, dismissSheet: nil, delay: 0.35
+            )
+        }
+    }
+
     static func openEncounter(
         _ encounterID: UUID,
         highlightDocIDs: [UUID] = [],

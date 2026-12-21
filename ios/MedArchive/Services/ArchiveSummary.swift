@@ -26,9 +26,11 @@ enum ArchiveSummary {
         _ documents: [MedicalDocument], memberID: UUID?, memberEncounterIDs: Set<UUID>
     ) -> [MedicalDocument] {
         guard let memberID else { return [] }
-        return documents.filter {
-            $0.member?.id == memberID
-                || $0.encounter.map { memberEncounterIDs.contains($0.id) } == true
+        var seen = Set<UUID>()
+        return documents.filter { doc in
+            guard seen.insert(doc.id).inserted else { return false }
+            return doc.member?.id == memberID
+                || doc.encounter.map { memberEncounterIDs.contains($0.id) } == true
         }
     }
 

@@ -13,6 +13,8 @@ struct DocumentRowCard: View {
     var snippet: String? = nil
     var dateNote: String? = nil
     var showReviewState: Bool = true
+    var reasonNote: String? = nil
+    var showsChevron: Bool = true
 
     private var statusText: String? {
         guard showReviewState else { return nil }
@@ -59,6 +61,13 @@ struct DocumentRowCard: View {
                     .foregroundStyle(AppTheme.secondary)
                     .lineLimit(2)
 
+                if let reasonNote, !reasonNote.isEmpty {
+                    Text(reasonNote)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .lineLimit(1)
+                }
+
                 if let dateNote, !dateNote.isEmpty {
                     Text(dateNote)
                         .font(.caption2.weight(.medium))
@@ -74,9 +83,11 @@ struct DocumentRowCard: View {
                 }
             }
             Spacer(minLength: 4)
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
+            if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
         }
         .contentShape(Rectangle())
     }
@@ -200,6 +211,7 @@ struct SavedFilesConfirmationSheet: View {
     let onDone: () -> Void
     let onPreviewDoc: (Int) -> Void
     let onAttachToEncounter: ([UUID]) -> Void
+    var onGroupOrganize: (([UUID]) -> Void)? = nil
     let onReview: (([UUID]) -> Void)?
     let onOpenDuplicate: (DuplicateDocumentInfo) -> Void
     let onPrepareTransfer: (DuplicateDocumentInfo) -> DuplicateTransferImpact?
@@ -208,12 +220,14 @@ struct SavedFilesConfirmationSheet: View {
 
     @State private var pendingTransfer: (dup: DuplicateDocumentInfo, impact: DuplicateTransferImpact)?
     @State private var selectedDocIDs: Set<UUID>
+    @State private var detent: PresentationDetent
 
     init(
         memberName: String, memberID: UUID?, savedDocs: [MedicalDocument], outcome: ImportOutcomeSummary,
         onDone: @escaping () -> Void,
         onPreviewDoc: @escaping (Int) -> Void,
         onAttachToEncounter: @escaping ([UUID]) -> Void,
+        onGroupOrganize: (([UUID]) -> Void)? = nil,
         onReview: (([UUID]) -> Void)? = nil,
         onOpenDuplicate: @escaping (DuplicateDocumentInfo) -> Void,
         onPrepareTransfer: @escaping (DuplicateDocumentInfo) -> DuplicateTransferImpact?,
@@ -227,6 +241,7 @@ struct SavedFilesConfirmationSheet: View {
         self.onDone = onDone
         self.onPreviewDoc = onPreviewDoc
         self.onAttachToEncounter = onAttachToEncounter
+        self.onGroupOrganize = onGroupOrganize
         self.onReview = onReview
         self.onOpenDuplicate = onOpenDuplicate
         self.onPrepareTransfer = onPrepareTransfer
@@ -234,6 +249,8 @@ struct SavedFilesConfirmationSheet: View {
         self.onRetry = onRetry
         let eligible = Self.eligibleUnfiledDocs(savedDocs: savedDocs, memberID: memberID)
         _selectedDocIDs = State(initialValue: Self.hasKnownConflict(eligible) ? [] : Set(eligible.map(\.id)))
+        // 冲突/多份/含失败或重复的复杂结果直接以 .large 展开，避免 medium 半屏小窗把勾选与问题卡挤进窄滚动缝；单份纯成功保持轻量 .medium
+        _detent = State(initialValue: Self.hasKnownConflict(eligible) || !outcome.isPureSuccess || eligible.count > 1 ? .large : .medium)
     }
 
     static func eligibleUnfiledDocs(savedDocs: [MedicalDocument], memberID: UUID?) -> [MedicalDocument] {
@@ -253,6 +270,10 @@ struct SavedFilesConfirmationSheet: View {
 
     private var eligibleDocs: [MedicalDocument] {
         Self.eligibleUnfiledDocs(savedDocs: savedDocs, memberID: memberID)
+    }
+
+    private var showsSelectionCard: Bool {
+        eligibleDocs.count > 1 || (!outcome.isPureSuccess && !eligibleDocs.isEmpty)
     }
 
     private var effectiveSelectedIDs: [UUID] {
@@ -293,10 +314,6 @@ struct SavedFilesConfirmationSheet: View {
                     VStack(spacing: 14) {
                         headerBlock
 
-                        if outcome.isPureSuccess, !savedDocs.isEmpty {
-                            pureSuccessThumbnails
-                        }
-
                         if !outcome.failures.isEmpty {
                             failuresCard
                         }
@@ -309,8 +326,12 @@ struct SavedFilesConfirmationSheet: View {
                             sameMemberCard
                         }
 
-                        if eligibleDocs.count > 1 || (!outcome.isPureSuccess && !eligibleDocs.isEmpty) {
+                        if showsSelectionCard {
                             selectionCard
+                        }
+
+                        if outcome.isPureSuccess, !savedDocs.isEmpty {
+                            pureSuccessThumbnails
                         }
                     }
                     .padding(.horizontal, 24)
@@ -320,6 +341,7 @@ struct SavedFilesConfirmationSheet: View {
                 bottomBar
             }
             .background(AppTheme.bg)
+            .presentationDetents([.medium, .large], selection: $detent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -383,27 +405,29 @@ struct SavedFilesConfirmationSheet: View {
             .padding(.top, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            ZStack {
-                Circle()
-                    .fill(headerTint.opacity(0.12))
-                    .frame(width: 64, height: 64)
-                Image(systemName: headerIcon)
-                    .font(.system(size: 34))
-                    .foregroundStyle(headerTint)
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(headerTint.opacity(0.14))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: headerIcon)
+                        .font(.system(size: 20))
+                        .foregroundStyle(headerTint)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(headlineText)
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(AppTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.top, 10)
-
-            VStack(spacing: 6) {
-                Text(headlineText)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(AppTheme.ink)
-                    .multilineTextAlignment(.center)
-                Text(subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 8)
-            }
+            .padding(.top, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -442,33 +466,57 @@ struct SavedFilesConfirmationSheet: View {
 
     private var selectionCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("勾选要一起添加到就诊的文件")
+            Text(eligibleDocs.count == 1 ? "本次已保存的文件（点按可预览原件）" : "勾选要一起处理的文件")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AppTheme.secondary)
             ForEach(Array(eligibleDocs.enumerated()), id: \.element.id) { idx, doc in
                 let docID = doc.id
                 let selected = selectedDocIDs.contains(docID)
                 HStack(spacing: 8) {
-                    Button {
-                        if selected { selectedDocIDs.remove(docID) } else { selectedDocIDs.insert(docID) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .font(.title3)
-                                .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(DocumentDisplayNaming.title(for: doc))
-                                    .font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink).lineLimit(1)
-                                Text("\(doc.documentDate?.medicalDateString ?? "日期待补") · \(doc.hospital?.nilIfEmpty ?? "医院未填")")
-                                    .font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                    if eligibleDocs.count == 1 {
+                        Button {
+                            if let origIdx = savedDocs.firstIndex(where: { $0.id == docID }) {
+                                onPreviewDoc(origIdx)
                             }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "doc.text.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.primary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(DocumentDisplayNaming.title(for: doc))
+                                        .font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink).lineLimit(1)
+                                    Text("\(doc.documentDate?.medicalDateString ?? "日期待补") · \(doc.hospital?.nilIfEmpty ?? "医院未填")")
+                                        .font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("saved_single_file_preview_row")
+                    } else {
+                        Button {
+                            if selected { selectedDocIDs.remove(docID) } else { selectedDocIDs.insert(docID) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(DocumentDisplayNaming.title(for: doc))
+                                        .font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink).lineLimit(1)
+                                    Text("\(doc.documentDate?.medicalDateString ?? "日期待补") · \(doc.hospital?.nilIfEmpty ?? "医院未填")")
+                                        .font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("saved_attach_select_\(docID.uuidString)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("saved_attach_select_\(docID.uuidString)")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
 
                     if let origIdx = savedDocs.firstIndex(where: { $0.id == docID }) {
                         Button("预览") { onPreviewDoc(origIdx) }
@@ -486,58 +534,192 @@ struct SavedFilesConfirmationSheet: View {
     }
 
     private var bottomBar: some View {
-        let selectedOrAllReviewIDs: [UUID] = {
-            if effectiveSelectedIDs.isEmpty { return eligibleDocs.map(\.id) }
-            return effectiveSelectedIDs
-        }()
+        let attachIDs = effectiveSelectedIDs
+        let conflict = Self.hasKnownConflict(eligibleDocs)
+        let groupIDs = attachIDs.isEmpty ? eligibleDocs.map(\.id) : attachIDs
+        let reviewIDs = attachIDs
+
         return VStack(spacing: 8) {
-            if let onReview, !eligibleDocs.isEmpty {
-                Button {
-                    guard !selectedOrAllReviewIDs.isEmpty else { return }
-                    onReview(selectedOrAllReviewIDs)
-                } label: {
-                    Text(selectedOrAllReviewIDs.count > 1 ? "核对并整理（\(selectedOrAllReviewIDs.count) 份）" : "核对并整理")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .foregroundStyle(AppTheme.onPrimary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("saved_confirm_review")
-
-                if effectiveSelectedIDs.isEmpty {
-                    Text(Self.hasKnownConflict(eligibleDocs) ? "可能来自不同就诊，请勾选要一起添加的文件；核对并整理仍可逐张处理" : "请先勾选要添加到就诊的文件，或直接点上方核对并整理")
-                        .font(.caption2)
-                        .foregroundStyle(Self.hasKnownConflict(eligibleDocs) ? Color.orange : AppTheme.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier(Self.hasKnownConflict(eligibleDocs) ? "saved_attach_conflict_hint" : "saved_attach_selection_hint")
-                }
-
-                HStack(spacing: 10) {
-                    let attachIDs = effectiveSelectedIDs
+            if !eligibleDocs.isEmpty, (onReview != nil || onGroupOrganize != nil) {
+                if eligibleDocs.count == 1 {
+                    // 单份先存好：突出「添加到就诊」，关闭即稍后整理；核对指标为次级入口（原件预览详情内也可核对）
                     Button {
                         guard !attachIDs.isEmpty else { return }
                         onAttachToEncounter(attachIDs)
                     } label: {
-                        Text(attachIDs.count > 1 ? "添加到就诊（\(attachIDs.count) 份）" : "添加到就诊")
-                            .font(.subheadline.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: 42)
-                            .padding(.horizontal, 8)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(attachIDs.isEmpty ? 0.15 : 0.35)))
-                            .foregroundStyle(attachIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
+                        Text("添加到就诊")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .foregroundStyle(AppTheme.onPrimary)
                     }
                     .buttonStyle(.plain)
-                    .disabled(attachIDs.isEmpty)
                     .accessibilityIdentifier("saved_attach_encounter")
 
-                    Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
-                        .font(.subheadline.weight(.medium))
+                    HStack(spacing: 10) {
+                        if let onReview {
+                            Button {
+                                guard !reviewIDs.isEmpty else { return }
+                                onReview(reviewIDs)
+                            } label: {
+                                Text("核对指标")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(0.35)))
+                                    .foregroundStyle(AppTheme.primary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("saved_confirm_review")
+                        }
+                        Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
+                            .accessibilityIdentifier("saved_confirm_done")
+                    }
+                } else if conflict {
+                    // 多份且日期/医院混合：突出「按组整理」（只移动文件归属、不确认指标、可整体撤销）
+                    Button {
+                        guard !groupIDs.isEmpty else { return }
+                        if let onGroupOrganize {
+                            onGroupOrganize(groupIDs)
+                        } else {
+                            onReview?(groupIDs)
+                        }
+                    } label: {
+                        Text(groupIDs.count > 1 ? "按组整理（\(groupIDs.count) 份）" : "按组整理")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .foregroundStyle(AppTheme.onPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("saved_group_organize")
+
+                    Text("按组添加只调整文件放在哪次就诊，不确认指标；提交后可整体撤销")
+                        .font(.caption2)
                         .foregroundStyle(AppTheme.secondary)
-                        .frame(minHeight: 42)
-                        .padding(.horizontal, 10)
-                        .accessibilityIdentifier("saved_confirm_done")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("saved_group_organize_hint")
+
+                    if reviewIDs.isEmpty {
+                        Text("可能来自不同就诊，已默认全不选；可勾选后批量添加或核对，也可直接按组整理全部")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("saved_attach_conflict_hint")
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            guard !attachIDs.isEmpty else { return }
+                            onAttachToEncounter(attachIDs)
+                        } label: {
+                            Text(attachIDs.count > 1 ? "添加到就诊（\(attachIDs.count) 份）" : "添加到就诊")
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(attachIDs.isEmpty ? 0.15 : 0.35)))
+                                .foregroundStyle(attachIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(attachIDs.isEmpty)
+                        .accessibilityIdentifier("saved_attach_encounter")
+
+                        if let onReview {
+                            Button {
+                                guard !reviewIDs.isEmpty else { return }
+                                onReview(reviewIDs)
+                            } label: {
+                                Text("核对指标")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(reviewIDs.isEmpty ? 0.15 : 0.35)))
+                                    .foregroundStyle(reviewIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(reviewIDs.isEmpty)
+                            .accessibilityIdentifier("saved_confirm_review")
+                        }
+
+                        Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
+                            .accessibilityIdentifier("saved_confirm_done")
+                    }
+                } else {
+                    // 多份同日期同医院（非冲突）：保留核对整理主入口，全不选时禁用而不回退整批
+                    if let onReview {
+                        Button {
+                            guard !reviewIDs.isEmpty else { return }
+                            onReview(reviewIDs)
+                        } label: {
+                            Text(reviewIDs.count > 1 ? "核对并整理（\(reviewIDs.count) 份）" : "核对指标")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                                .background(reviewIDs.isEmpty ? AppTheme.line.opacity(0.45) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .foregroundStyle(reviewIDs.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(reviewIDs.isEmpty)
+                        .accessibilityIdentifier("saved_confirm_review")
+                    }
+                    if reviewIDs.isEmpty {
+                        Text("请先勾选要处理的文件（全不选不会动到整批）")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("saved_attach_selection_hint")
+                    }
+                    HStack(spacing: 10) {
+                        Button {
+                            guard !attachIDs.isEmpty else { return }
+                            onAttachToEncounter(attachIDs)
+                        } label: {
+                            Text(attachIDs.count > 1 ? "添加到就诊（\(attachIDs.count) 份）" : "添加到就诊")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                                .padding(.horizontal, 8)
+                                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(attachIDs.isEmpty ? 0.15 : 0.35)))
+                                .foregroundStyle(attachIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(attachIDs.isEmpty)
+                        .accessibilityIdentifier("saved_attach_encounter")
+
+                        Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(AppTheme.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
+                            .accessibilityIdentifier("saved_confirm_done")
+                    }
                 }
             } else if !eligibleDocs.isEmpty {
                 let ids = effectiveSelectedIDs
@@ -570,16 +752,19 @@ struct SavedFilesConfirmationSheet: View {
                     .accessibilityIdentifier("saved_confirm_done")
             } else {
                 Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppTheme.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 36)
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .foregroundStyle(AppTheme.onPrimary)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("saved_confirm_done")
             }
         }
         .padding(.horizontal, 24)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-        .background(.ultraThinMaterial)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+        .background(.bar)
     }
 
     private var failuresCard: some View {

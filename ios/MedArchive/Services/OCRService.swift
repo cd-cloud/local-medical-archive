@@ -533,12 +533,13 @@ struct OCRService: Sendable {
     private func recognizeSingleCGImage(_ cgImage: CGImage) async throws -> String {
         try Task.checkCancellation()
         let requestBox = VisionRequestBox()
+        let contBox = OCRContinuationBox<String>()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let gate = OCRResumeGate()
+                contBox.store(continuation)
                 let request = VNRecognizeTextRequest { request, error in
                     if let error {
-                        gate.resumeOnce { continuation.resume(throwing: error) }
+                        contBox.resumeOnce(with: .failure(error))
                         return
                     }
                     let observations = (request.results as? [VNRecognizedTextObservation]) ?? []
@@ -550,7 +551,7 @@ struct OCRService: Sendable {
                             minX: box.minX, midY: box.midY, height: box.height, width: box.width
                         )
                     }
-                    gate.resumeOnce { continuation.resume(returning: Self.reconstructLines(from: blocks)) }
+                    contBox.resumeOnce(with: .success(Self.reconstructLines(from: blocks)))
                 }
                 request.recognitionLevel = .accurate
                 request.recognitionLanguages = ["zh-Hans", "en-US"]
@@ -567,16 +568,18 @@ struct OCRService: Sendable {
                         if requestBox.isCancelled { throw CancellationError() }
                         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
                         try handler.perform([request])
-                        // 若取消发生在检查之后、perform 执行期间，Vision 可能跳过回调且不抛错；
-                        // perform 返回后兜底恢复一次 continuation（正常回调已恢复时为安全空操作）
-                        gate.resumeOnce { continuation.resume(throwing: CancellationError()) }
+                        // onCancel 或 Vision 回调已恢复时此处为安全空操作；否则在 perform 返回后兜底恢复一次
+                        contBox.resumeOnce(with: .failure(CancellationError()))
                     } catch {
-                        gate.resumeOnce { continuation.resume(throwing: error) }
+                        contBox.resumeOnce(with: .failure(error))
                     }
                 }
             }
         } onCancel: {
+            // 取消必须立即恢复 continuation：Vision 在取消后可能跳过回调或延迟返回，不能只等 perform 兜底，
+            // 否则上层 onFinish / 重试状态会被拖住数十秒。后续回调/兜底由 contBox 保证只恢复一次。
             requestBox.cancel()
+            contBox.resumeOnce(with: .failure(CancellationError()))
         }
     }
 
@@ -619,6 +622,37 @@ private final class VisionRequestBox: @unchecked Sendable {
 }
 
 /// 保证 continuation 仅恢复一次（Vision 回调报错与 perform 抛错不会双重 resume 崩溃）。
+/// 线程安全的 continuation 一次性恢复盒：兼容「onCancel 先于 continuation store 到达」与「store 已存在后被并发取消/回调」两种时序，且总在锁外恢复 continuation 防重入死锁。
+private final class OCRContinuationBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, any Error>?
+    private var finishedResult: Result<T, any Error>?
+
+    func store(_ continuation: CheckedContinuation<T, any Error>) {
+        lock.lock()
+        if let finishedResult {
+            lock.unlock()
+            continuation.resume(with: finishedResult)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resumeOnce(with result: Result<T, any Error>) {
+        lock.lock()
+        guard finishedResult == nil else {
+            lock.unlock()
+            return
+        }
+        finishedResult = result
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(with: result)
+    }
+}
+
 final class OCRResumeGate: @unchecked Sendable {
     private let lock = NSLock()
     private var didResume = false

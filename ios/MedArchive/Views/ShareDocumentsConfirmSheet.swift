@@ -1,0 +1,241 @@
+import SwiftUI
+
+struct MultiShareRequest: Identifiable {
+    let id = UUID()
+    let docs: [MedicalDocument]
+}
+
+/// 多份原件分享预检确认页：发送前展示家人、份数、缩略图与每份实际外发文件名（可读标题+真实扩展名+重名序号）；
+/// 点发送后才复制临时副本并一次拉起系统分享面板；不可读文件明确列出且不静默少发；取消保留父级勾选，结束清理临时副本。
+struct ShareDocumentsConfirmSheet: View {
+    let request: MultiShareRequest
+    let memberName: String
+    var onShareCompleted: () -> Void = {}
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var isPreparing = false
+    @State private var prepareError: String?
+    @State private var statusNote: String?
+    @State private var tempDir: URL?
+    @State private var shareBox: ShareURLsBox?
+    @State private var lastCallbackCompleted = false
+    @State private var prepareTask: Task<Void, Never>?
+    @State private var prepareToken: SharePrepareToken?
+
+    private final class SharePrepareToken: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+        func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+    }
+
+    private struct ShareURLsBox: Identifiable {
+        let id = UUID()
+        let urls: [URL]
+    }
+
+    private var docs: [MedicalDocument] {
+        request.docs.filter { !$0.isDeleted && $0.modelContext != nil }
+    }
+
+    private var outgoingNames: [String] {
+        let list = docs
+        let titles = list.map { DocumentDisplayNaming.title(for: $0) }
+        let exts = list.map {
+            ShareFileNaming.fileExtension(storedFileName: $0.storedFileName, originalFileName: $0.originalFileName, mimeType: $0.mimeType)
+        }
+        return ShareFileNaming.uniqueFileNames(titles: titles, extensions: exts)
+    }
+
+    var body: some View {
+        let docList = docs
+        let names = outgoingNames
+        NavigationStack {
+            List {
+                Section("分享给家人 / 份数") {
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.crop.circle.fill")
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityHidden(true)
+                        Text(memberName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.ink)
+                            .accessibilityIdentifier("share_confirm_member_name")
+                        Spacer()
+                        Text("共 \(docList.count) 份")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.secondary)
+                            .accessibilityIdentifier("share_confirm_count")
+                    }
+                    Text("每份原件独立发送、不合并；原件、归属与核对状态均不改变")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+
+                Section("外发文件名预览（按此顺序发送）") {
+                    ForEach(Array(docList.enumerated()), id: \.element.id) { idx, doc in
+                        HStack(spacing: 10) {
+                            DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                                .frame(width: 36, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(names.indices.contains(idx) ? names[idx] : "单据")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(AppTheme.ink)
+                                    .lineLimit(2)
+                                Text(DocumentDisplayNaming.title(for: doc))
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("share_preview_row_\(idx)")
+                    }
+                }
+
+                if let prepareError {
+                    Section {
+                        Text(prepareError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("share_prepare_error")
+                    }
+                }
+
+                if let statusNote {
+                    Section {
+                        Text(statusNote)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityIdentifier("share_status_note")
+                    }
+                }
+
+                Section {
+                    Text("若接收 App 不支持一次接收多份，可点「取消」返回改选单份分享；系统分享面板里取消不会清空你的勾选。")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            }
+            .appListBackground()
+            .navigationTitle("分享原件")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        cancelPreparation()
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("cancel_multi_share")
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    Divider().opacity(0.5)
+                    Button {
+                        prepareAndPresentShare()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isPreparing { ProgressView().controlSize(.small).tint(AppTheme.onPrimary) }
+                            Text(isPreparing ? "正在准备原件…" : "分享原件（\(docList.count)）")
+                                .font(.headline)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(docList.isEmpty || isPreparing ? AppTheme.line.opacity(0.45) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(docList.isEmpty || isPreparing ? AppTheme.secondary : AppTheme.onPrimary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(docList.isEmpty || isPreparing)
+                    .accessibilityIdentifier("confirm_multi_share")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+                .background(.bar)
+            }
+            .sheet(item: $shareBox, onDismiss: {
+                handleShareSheetDismissed()
+            }) { box in
+                ShareSheet(items: box.urls, onComplete: { completed, error in
+                    lastCallbackCompleted = completed && error == nil
+                })
+            }
+            .onDisappear {
+                cancelPreparation()
+                cleanupTemp()
+            }
+        }
+    }
+
+    private func cleanupTemp() {
+        guard let dir = tempDir else { return }
+        tempDir = nil
+        Task.detached(priority: .utility) {
+            ShareTempFileStore.remove(directory: dir)
+        }
+    }
+
+    private func handleShareSheetDismissed() {
+        cleanupTemp()
+        let completed = lastCallbackCompleted
+        lastCallbackCompleted = false
+        if completed {
+            dismiss()
+            onShareCompleted()
+        } else {
+            statusNote = "已取消或未完成分享，勾选保持不变，可调整后再次发送。"
+        }
+    }
+
+    private func cancelPreparation() {
+        prepareToken?.cancel()
+        prepareTask?.cancel()
+        prepareToken = nil
+        prepareTask = nil
+        isPreparing = false
+    }
+
+    private func prepareAndPresentShare() {
+        guard !isPreparing, !docs.isEmpty else { return }
+        cancelPreparation()
+        isPreparing = true
+        prepareError = nil
+        statusNote = nil
+
+        let docList = docs
+        let names = outgoingNames
+        let items: [(stored: String, displayTitle: String, fileName: String)] = docList.indices.map { idx in
+            let doc = docList[idx]
+            return (stored: doc.storedFileName, displayTitle: DocumentDisplayNaming.title(for: doc), fileName: names[idx])
+        }
+        let token = SharePrepareToken()
+        prepareToken = token
+        prepareTask = Task { @MainActor in
+            let outcome = await Task.detached(priority: .userInitiated) {
+                ShareTempFileStore.prepareBatchFromStore(items: items) {
+                    token.isCancelled || Task<Never, Never>.isCancelled
+                }
+            }.value
+
+            guard !token.isCancelled, !Task.isCancelled, !outcome.cancelled else {
+                ShareTempFileStore.remove(directory: outcome.dir)
+                return
+            }
+            isPreparing = false
+            prepareToken = nil
+            prepareTask = nil
+            if let urls = outcome.urls, let dir = outcome.dir {
+                cleanupTemp()
+                tempDir = dir
+                lastCallbackCompleted = false
+                shareBox = ShareURLsBox(urls: urls)
+            } else {
+                prepareError = "以下文件读取失败，本次未发送任何文件（不静默少发）：\n"
+                    + outcome.failures.map { "· \($0)" }.joined(separator: "\n")
+                    + "\n请返回取消勾选无法读取的文件后再分享。"
+            }
+        }
+    }
+}

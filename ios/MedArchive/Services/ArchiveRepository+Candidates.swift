@@ -56,6 +56,59 @@ extension ArchiveRepository {
         }
     }
 
+    /// OCR 后台识别完成回写专用合并：绝不冲掉识别期间用户已落库的修改与确认/驳回决定。
+    /// - 保留用户锁定/手输项（user_picked/manual_add 等）、user_cleared 清空标记，以及所有已被用户确认或忽略的既有候选；
+    /// - user_cleared 日期/医院压过新 OCR 同 kind 候选（防已清空日期复活）；活跃的用户锁定或已确认单值候选压过同 kind 新候选，锁定/已确认的指标/用药/疾病名压过同语义键新候选；费用不按名称键抑制；
+    /// - 未被用户触碰的旧规则/AI 候选由本次新 OCR 候选替换（重新识别不堆积陈旧候选），再统一经 `saveCandidates` 按指纹继承确认/忽略状态。
+    func applyOCRWritebackCandidates(_ ocrCandidates: [ParsedCandidate], on doc: MedicalDocument) throws {
+        let snapshot = Self.decodeSnapshot(of: doc)
+        guard !snapshot.items.isEmpty || !snapshot.confirmedIndices.isEmpty || !snapshot.rejectedIndices.isEmpty else {
+            try saveCandidates(ocrCandidates, on: doc)
+            return
+        }
+        let previous = snapshot.items
+        let confirmedSet = Set(snapshot.confirmedIndices)
+        let rejectedSet = Set(snapshot.rejectedIndices)
+
+        var preserved: [ParsedCandidate] = []
+        var preservedIDs = Set<UUID>()
+        var blockedSingletonKinds = Set<CandidateKind>()
+        var suppressedSemanticKeys = Set<String>()
+
+        for (idx, cand) in previous.enumerated() {
+            let wasConfirmed = confirmedSet.contains(idx)
+            let wasRejected = rejectedSet.contains(idx)
+            let isCleared = cand.provider == "user_cleared"
+            let keep = isCleared || AIService.isUserLockedCandidate(cand) || wasConfirmed || wasRejected
+            guard keep, preservedIDs.insert(cand.id).inserted else { continue }
+            preserved.append(cand)
+
+            if isCleared {
+                if cand.kind == .date || cand.kind == .hospital { blockedSingletonKinds.insert(cand.kind) }
+            } else if AIService.isUserLockedCandidate(cand) || wasConfirmed {
+                if cand.kind == .date || cand.kind == .hospital || cand.kind == .documentType {
+                    blockedSingletonKinds.insert(cand.kind)
+                }
+                if cand.kind == .observation || cand.kind == .medication || cand.kind == .conditionLink {
+                    suppressedSemanticKeys.insert(AIService.semanticMergeKey(cand))
+                }
+            }
+        }
+
+        var preservedFingerprints = Set(preserved.map(\.fingerprint))
+        var appendedOCR: [ParsedCandidate] = []
+        var appendedFingerprints = Set<String>()
+        for cand in ocrCandidates {
+            if blockedSingletonKinds.contains(cand.kind) { continue }
+            if cand.kind != .expense, suppressedSemanticKeys.contains(AIService.semanticMergeKey(cand)) { continue }
+            if preservedFingerprints.contains(cand.fingerprint) { continue }
+            if cand.kind != .expense, !appendedFingerprints.insert(cand.fingerprint).inserted { continue }
+            preservedFingerprints.insert(cand.fingerprint)
+            appendedOCR.append(cand)
+        }
+        try saveCandidates(preserved + appendedOCR, on: doc)
+    }
+
     /// 仅保存用户在界面上手动修改后的候选草稿,不改变已确认/已忽略语义（若旧数据含失效条目则在同一事务内重映射下标）
     func saveCandidateDrafts(_ candidates: [ParsedCandidate], on doc: MedicalDocument) throws {
         let snapshot = Self.decodeSnapshot(of: doc)

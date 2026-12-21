@@ -40,27 +40,54 @@ struct QuickCaptureSheet: View {
             }
             .padding(.top, 14)
 
-            Button(action: onScan) {
-                HStack(spacing: 12) {
-                    Image(systemName: "doc.viewfinder.fill")
-                        .font(.title2)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("拍照扫描单据")
+            HStack(spacing: 12) {
+                Button(action: onScan) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image(systemName: "doc.viewfinder.fill")
+                            .font(.title2)
+                        Text("拍照存文件")
                             .font(.headline)
-                        Text("自动拉直去阴影，支持连拍多页")
-                            .font(.caption)
-                            .opacity(0.88)
+                            .lineLimit(1)
+                        Text("拉直去阴影 · 支持连拍")
+                            .font(.caption2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .opacity(0.9)
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
+                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+                .buttonStyle(.plain)
                 .foregroundStyle(AppTheme.onPrimary)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 16)
-                .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .accessibilityIdentifier("capture_scan_entry")
+
+                Button(action: onManualVisit) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image(systemName: "calendar.badge.plus")
+                            .font(.title2)
+                        Text("记一次就诊")
+                            .font(.headline)
+                            .lineLimit(1)
+                        Text("门诊/检查/体检先记一句")
+                            .font(.caption2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .opacity(0.9)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 14)
+                    .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AppTheme.primary.opacity(0.35), lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.primary)
+                .accessibilityIdentifier("add_manual_visit")
             }
-            .buttonStyle(.plain)
 
             HStack(spacing: 12) {
                 Button(action: onPhotos) {
@@ -114,14 +141,6 @@ struct QuickCaptureSheet: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("open_wechat_guide_from_capture")
-
-            Button(action: onManualVisit) {
-                Label("添加就诊 / 检查检验", systemImage: "calendar.badge.plus")
-                    .font(.subheadline.weight(.medium))
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("add_manual_visit")
 
             Spacer(minLength: 0)
         }

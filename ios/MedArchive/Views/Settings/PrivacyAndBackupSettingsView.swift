@@ -166,8 +166,12 @@ struct BackupSettingsView: View {
             }
         }
         .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("备份与恢复")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            KeyboardBarToolbar.dismissItem()
+        }
         .toast($state.toastMessage)
         .alert("备份包将不加密", isPresented: $showPlaintextWarning) {
             Button("去设置密码", role: .cancel) {}

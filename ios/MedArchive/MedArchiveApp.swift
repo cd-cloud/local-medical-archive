@@ -287,6 +287,12 @@ struct MedArchiveApp: App {
             seedMixedBatch20(ctx: ctx, repo: repo, appState: appState)
         } else if args.contains("-UITestSeedEncounterWithUnreviewed") {
             seedEncounterWithUnreviewed(ctx: ctx, repo: repo, appState: appState)
+        } else if args.contains("-UITestSeedShareMultiDocs") {
+            seedShareMultiDocs(ctx: ctx, repo: repo, appState: appState)
+        } else if args.contains("-UITestSeedSearchReportCase") {
+            seedSearchReportCase(ctx: ctx, repo: repo, appState: appState)
+        } else if args.contains("-UITestSeedSameDayTwoDepts") {
+            seedSameDayTwoDepts(ctx: ctx, repo: repo, appState: appState)
         }
     }
 
@@ -417,6 +423,170 @@ struct MedArchiveApp: App {
                 .font: UIFont.boldSystemFont(ofSize: 22), .foregroundColor: UIColor.black,
             ])
         }.pngData()
+    }
+
+    @MainActor
+    private static func seedShareMultiDocs(ctx: ModelContext, repo: ArchiveRepository, appState: AppState) {
+        let mom = FamilyMember(displayName: "妈妈")
+        ctx.insert(mom)
+        let day = ArchiveRepository.parseISODate("2026-12-10")
+        let enc = Encounter(member: mom, encounterDate: day, hospital: "市第一医院", department: "内科", kind: .outpatient)
+        enc.id = UUID(uuidString: "F1000000-0000-0000-0000-000000000099")!
+        ctx.insert(enc)
+
+        let specs: [(title: String, kindRaw: String)] = [
+            ("血常规", "lab_report"), ("血常规", "lab_report"), ("肝功能", "lab_report"), ("发票", "invoice"),
+        ]
+        let base = Calendar.current.startOfDay(for: Date()).addingTimeInterval(9 * 3600)
+        for (idx0, spec) in specs.enumerated() {
+            let idx = idx0 + 1
+            guard let data = smallSeedImage(tag: "\(spec.title)-\(idx)", w: 600, h: 800),
+                  let doc = try? repo.ingest(data: data, originalFileName: "\(spec.title)原图\(idx).png", mimeType: "image/png", member: mom) else { continue }
+            doc.id = UUID(uuidString: String(format: "F1000000-0000-0000-0000-%012d", idx))!
+            doc.title = spec.title
+            doc.kindRaw = spec.kindRaw
+            doc.documentDate = day
+            doc.hospital = "市第一医院"
+            doc.createdAt = base.addingTimeInterval(Double(idx) * 60)
+            doc.isReady = true
+            doc.encounter = enc
+            doc.candidatesData = try? JSONEncoder().encode([
+                ParsedCandidate(kind: .documentType, provider: "rules", documentType: spec.kindRaw)
+            ])
+            doc.confirmedIndices = []
+            doc.rejectedIndices = []
+        }
+        // 第 5 份故意指向不存在的物理原件，用于验证「不可读先说明、不静默少发」
+        let broken = MedicalDocument(
+            member: mom, title: "损坏原件", storedFileName: "missing-share-file-\(UUID().uuidString).png",
+            originalFileName: "损坏原件.png", mimeType: "image/png", sha256: UUID().uuidString
+        )
+        broken.id = UUID(uuidString: "F1000000-0000-0000-0000-000000000005")!
+        broken.kindRaw = "lab_report"
+        broken.documentDate = day
+        broken.hospital = "市第一医院"
+        broken.createdAt = base.addingTimeInterval(400)
+        broken.isReady = true
+        broken.encounter = enc
+        ctx.insert(broken)
+
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
+        appState.selectedTab = .records
+        appState.recordsPath = [.encounter(enc.id)]
+    }
+
+    @MainActor
+    private static func seedSearchReportCase(ctx: ModelContext, repo: ArchiveRepository, appState: AppState) {
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        ctx.insert(mom)
+        ctx.insert(dad)
+        let encDay = ArchiveRepository.parseISODate("2026-03-31")
+        let repDay = ArchiveRepository.parseISODate("2026-04-18")
+        let savedDay = ArchiveRepository.parseISODate("2026-05-01")
+
+        let momEnc = Encounter(member: mom, encounterDate: encDay, hospital: "市一医院", department: "内分泌科", kind: .outpatient)
+        let dadEnc = Encounter(member: dad, encounterDate: encDay, hospital: "市一医院", department: "内分泌科", kind: .outpatient)
+        ctx.insert(momEnc)
+        ctx.insert(dadEnc)
+
+        func pdfData(_ text: String) -> Data {
+            UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 320, height: 420)).pdfData { ctx in
+                ctx.beginPage()
+                (text as NSString).draw(at: CGPoint(x: 20, y: 30), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 16), .foregroundColor: UIColor.black,
+                ])
+            }
+        }
+
+        if let momDoc = try? repo.ingest(data: pdfData("血细胞分析 葡萄糖 5.6"), originalFileName: "回访原单.pdf", mimeType: "application/pdf", member: mom) {
+            momDoc.id = UUID(uuidString: "B1000000-0000-0000-0000-000000000001")!
+            momDoc.title = "复查报告"
+            momDoc.documentDate = repDay
+            momDoc.createdAt = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: savedDay ?? Date()) ?? Date()
+            momDoc.hospital = "市一医院"
+            momDoc.kind = .labReport
+            momDoc.ocrText = "血细胞分析\n葡萄糖 5.6 mmol/L\n白细胞 6.0"
+            momDoc.isReady = true
+            momDoc.encounter = momEnc
+            momDoc.candidatesData = try? JSONEncoder().encode([ParsedCandidate(kind: .documentType, provider: "rules", documentType: "lab_report")])
+            momDoc.confirmedIndices = [0]
+            momDoc.rejectedIndices = []
+        }
+        if let dadDoc = try? repo.ingest(data: pdfData("爸爸 血细胞分析 葡萄糖 6.1"), originalFileName: "回访原单.pdf", mimeType: "application/pdf", member: dad) {
+            dadDoc.id = UUID(uuidString: "B1000000-0000-0000-0000-000000000002")!
+            dadDoc.title = "复查报告"
+            dadDoc.documentDate = repDay
+            dadDoc.createdAt = Calendar.current.date(bySettingHour: 9, minute: 5, second: 0, of: savedDay ?? Date()) ?? Date()
+            dadDoc.hospital = "市一医院"
+            dadDoc.kind = .labReport
+            dadDoc.ocrText = "血细胞分析\n葡萄糖 6.1 mmol/L"
+            dadDoc.isReady = true
+            dadDoc.encounter = dadEnc
+            dadDoc.candidatesData = try? JSONEncoder().encode([ParsedCandidate(kind: .documentType, provider: "rules", documentType: "lab_report")])
+            dadDoc.confirmedIndices = [0]
+            dadDoc.rejectedIndices = []
+        }
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
+        appState.selectedTab = .records
+        appState.recordsPath = [.search]
+    }
+
+    @MainActor
+    private static func seedSameDayTwoDepts(ctx: ModelContext, repo: ArchiveRepository, appState: AppState) {
+        let mom = FamilyMember(displayName: "妈妈")
+        ctx.insert(mom)
+        _ = try? repo.ensureSeedIndicators()
+        let day = ArchiveRepository.parseISODate("2026-12-10")!
+        let cal = Calendar.current
+        let e1 = Encounter(
+            member: mom, encounterDate: cal.date(bySettingHour: 9, minute: 0, second: 0, of: day),
+            hospital: "市第一医院", department: "内分泌科", kind: .outpatient, diagnosisText: "2型糖尿病"
+        )
+        e1.id = UUID(uuidString: "E2000000-0000-0000-0000-0000000000E1")!
+        let e2 = Encounter(
+            member: mom, encounterDate: cal.date(bySettingHour: 14, minute: 0, second: 0, of: day),
+            hospital: "市第一医院", department: "眼科", kind: .outpatient, diagnosisText: "结膜炎"
+        )
+        e2.id = UUID(uuidString: "E2000000-0000-0000-0000-0000000000E2")!
+        ctx.insert(e1)
+        ctx.insert(e2)
+
+        var specs: [(title: String, dateISO: String, hospital: String, kindRaw: String)] = []
+        for idx in 1...4 {
+            specs.append(("待选单据\(idx)", "2026-12-10", "市第一医院", idx % 2 == 1 ? "lab_report" : "imaging_report"))
+        }
+        for idx in 1...3 {
+            specs.append(("中医院单据\(idx)", "2026-11-05", "中医院", idx == 1 ? "prescription" : "lab_report"))
+        }
+        let base = cal.startOfDay(for: Date()).addingTimeInterval(8 * 3600)
+        var ids: [UUID] = []
+        for (idx0, spec) in specs.enumerated() {
+            let idx = idx0 + 1
+            guard let data = smallSeedImage(tag: spec.title, w: 600, h: 800),
+                  let doc = try? repo.ingest(data: data, originalFileName: "\(spec.title).png", mimeType: "image/png", member: mom) else { continue }
+            doc.id = UUID(uuidString: String(format: "E2000000-0000-0000-0000-%012d", idx))!
+            doc.title = spec.title
+            doc.documentDate = ArchiveRepository.parseISODate(spec.dateISO)
+            doc.hospital = spec.hospital
+            doc.kindRaw = spec.kindRaw
+            doc.createdAt = base.addingTimeInterval(Double(idx) * 60)
+            doc.isReady = true
+            doc.candidatesData = try? JSONEncoder().encode([
+                ParsedCandidate(kind: .documentType, provider: "rules", documentType: spec.kindRaw),
+                ParsedCandidate(kind: .observation, provider: "rules", name: "空腹血糖", valueNumeric: 5.3 + Double(idx) * 0.1, unit: "mmol/L", referenceLow: 3.9, referenceHigh: 6.1),
+            ])
+            doc.confirmedIndices = []
+            doc.rejectedIndices = []
+            ctx.insert(doc)
+            ids.append(doc.id)
+        }
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
+        appState.pendingReviewBatchIDs = ids
+        appState.autoReviewDocID = ids.first
     }
 
     @MainActor
@@ -582,8 +752,24 @@ struct MedArchiveApp: App {
         return nil
     }
 
+    private var forcedDynamicTypeSizeForUITest: DynamicTypeSize? {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-UITestAccessibilityM") { return DynamicTypeSize.accessibility1 }
+        #endif
+        return nil
+    }
+
+    @ViewBuilder
+    private var rootTabContentWithTypeSize: some View {
+        if let size = forcedDynamicTypeSizeForUITest {
+            RootTabView().dynamicTypeSize(size)
+        } else {
+            RootTabView()
+        }
+    }
+
     private var appSceneContent: some View {
-        RootTabView()
+        rootTabContentWithTypeSize
                 .preferredColorScheme(forcedColorSchemeForUITest)
                 .modelContainer(container)
                 .environment(lockService)

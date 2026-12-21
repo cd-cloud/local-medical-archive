@@ -48,7 +48,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
         // 7. 底部「+」快捷录入面板
         app.buttons["tab_add"].tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍照扫描单据'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍照存文件'")).firstMatch.waitForExistence(timeout: 5))
         shot(app, "07-底部加号录入面板")
         app.buttons["close_capture_sheet"].tap()
 

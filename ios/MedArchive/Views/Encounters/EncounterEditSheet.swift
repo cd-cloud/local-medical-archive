@@ -6,6 +6,7 @@ struct EncounterEditSheet: View {
     var existing: Encounter?
     var onDone: () -> Void
     var onCancel: (() -> Void)? = nil
+    var onSavedEncounter: ((Encounter) -> Void)? = nil
     var submitTitle: String? = nil
     var showsQuickExtras: Bool = true
     var defaultDate: Date? = nil
@@ -35,6 +36,7 @@ struct EncounterEditSheet: View {
     @State private var summary = ""
     @State private var keyboardBar = KeyboardSuggestionBarModel()
     @State private var extras = ManualEncounterExtras()
+    @State private var extrasExpanded = false
     @State private var extrasIssues = ManualEncounterExtras.ValidationIssues()
     @State private var mergingSource: Encounter?
     @State private var showMergeConfirm = false
@@ -50,11 +52,13 @@ struct EncounterEditSheet: View {
          defaultKind: EncounterKind? = nil, defaultHasDate: Bool? = nil,
          onCancel: (() -> Void)? = nil,
          newEncounterTransaction: ((Encounter) throws -> Void)? = nil,
+         onSavedEncounter: ((Encounter) -> Void)? = nil,
          onDone: @escaping () -> Void) {
         self.member = member
         self.existing = existing
         self.onDone = onDone
         self.onCancel = onCancel
+        self.onSavedEncounter = onSavedEncounter
         self.submitTitle = submitTitle
         self.showsQuickExtras = showsQuickExtras
         self.defaultDate = defaultDate
@@ -63,6 +67,7 @@ struct EncounterEditSheet: View {
         self.defaultHasDate = defaultHasDate
         self.newEncounterTransaction = newEncounterTransaction
         _date = State(initialValue: defaultDate ?? Date())
+        _extrasExpanded = State(initialValue: existing != nil)
         _hasDate = State(initialValue: defaultHasDate ?? true)
         _hospital = State(initialValue: defaultHospital ?? "")
         _kind = State(initialValue: defaultKind ?? .outpatient)
@@ -416,6 +421,35 @@ struct EncounterEditSheet: View {
 
     @ViewBuilder
     private var quickExtrasSection: some View {
+        if existing == nil {
+            Section {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { extrasExpanded.toggle() }
+                } label: {
+                    HStack {
+                        Label(extrasExpanded ? "收起费用和用药" : "展开费用和用药（可选）", systemImage: extrasExpanded ? "minus.circle" : "plus.circle")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                        Spacer()
+                        Image(systemName: extrasExpanded ? "chevron.up" : "chevron.down")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("encounter_expand_extras")
+            } footer: {
+                if !extrasExpanded { Text("先记一句话即可保存；费用与用药也可稍后补充") }
+            }
+            if extrasExpanded { extrasFieldsSection }
+        } else {
+            extrasFieldsSection
+        }
+    }
+
+    @ViewBuilder
+    private var extrasFieldsSection: some View {
         Section {
             if let existing {
                 let expCount = memberExpenses.filter { $0.encounter?.id == existing.id }.count
@@ -508,6 +542,7 @@ struct EncounterEditSheet: View {
         let issues = extras.validate()
         extrasIssues = issues
         if !issues.isEmpty {
+            extrasExpanded = true
             // 数字键盘无「完成」键，校验失败时主动收起键盘，确保输入框下方的错误提示不被遮挡
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             return false
@@ -559,6 +594,10 @@ struct EncounterEditSheet: View {
         let enc = existing ?? Encounter(member: member)
         guard saveFormFields(into: enc, insertIfNew: existing == nil) else { return }
         saved = true
-        onDone()
+        if let onSavedEncounter {
+            onSavedEncounter(enc)
+        } else {
+            onDone()
+        }
     }
 }

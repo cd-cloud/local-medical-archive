@@ -260,8 +260,11 @@ struct ArchiveRepository {
             }
             context.delete(doc)
         }
-        if findDocumentBySHA256(digest) == nil {
-            store.delete(storedFileName: stored)
+        let store = self.store
+        Persistence.afterCommit(context) {
+            if ArchiveRepository(context: context, store: store).findDocumentBySHA256(digest) == nil {
+                store.delete(storedFileName: stored)
+            }
         }
     }
 
@@ -271,8 +274,8 @@ struct ArchiveRepository {
         if let sm = source.member, let tm = target.member, sm.id != tm.id {
             throw RepositoryError.invalidInput("不同家庭成员的单据不能合并")
         }
-        if let se = source.encounter, let te = target.encounter, se.id != te.id {
-            throw RepositoryError.invalidInput("已归入不同看病记录的单据不能直接合并，请先移出到待整理")
+        if source.encounter?.id != target.encounter?.id {
+            throw RepositoryError.invalidInput("两张单据的就诊归属不同（含一张已归档、一张待整理），请先统一归属后再合并")
         }
         let mergedData: Data
         do {
@@ -292,7 +295,7 @@ struct ArchiveRepository {
         let mergedFileName = (baseName.isEmpty ? "合并单据" : baseName) + ".pdf"
         let (newStoredName, newDigest) = try store.save(data: mergedData, originalFileName: mergedFileName)
         if let existing = findDocumentBySHA256(newDigest), existing.id != target.id, existing.id != source.id {
-            store.delete(storedFileName: newStoredName)
+            // newStoredName 是按 newDigest 内容寻址的规范文件名，已归属 existing；撞重只报错，绝不删已有单据原件
             throw RepositoryError.duplicateDocument
         }
 
@@ -430,11 +433,15 @@ struct ArchiveRepository {
             throw error
         }
 
-        if findDocumentBySHA256(sourceDigest) == nil {
-            store.delete(storedFileName: sourceStored)
-        }
-        if oldTargetDigest != newDigest, findDocumentBySHA256(oldTargetDigest) == nil {
-            store.delete(storedFileName: oldTargetStored)
+        let store = self.store
+        Persistence.afterCommit(context) {
+            let repo = ArchiveRepository(context: context, store: store)
+            if repo.findDocumentBySHA256(sourceDigest) == nil {
+                store.delete(storedFileName: sourceStored)
+            }
+            if oldTargetDigest != newDigest, repo.findDocumentBySHA256(oldTargetDigest) == nil {
+                store.delete(storedFileName: oldTargetStored)
+            }
         }
     }
 
@@ -491,8 +498,12 @@ struct ArchiveRepository {
             }
             context.delete(member)
         }
-        for (digest, stored) in originals where findDocumentBySHA256(digest) == nil {
-            store.delete(storedFileName: stored)
+        let store = self.store
+        Persistence.afterCommit(context) {
+            let repo = ArchiveRepository(context: context, store: store)
+            for (digest, stored) in originals where repo.findDocumentBySHA256(digest) == nil {
+                store.delete(storedFileName: stored)
+            }
         }
     }
 

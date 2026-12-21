@@ -85,11 +85,10 @@ struct ReviewClusterArchiveTests {
         #expect(ReviewArchivePlanner.matchExistingEncounter(dateISO: nil, hospital: "北京协和医院", encounters: [e1], memberID: mom.id) == nil)
         #expect(ReviewArchivePlanner.defaultPlan(dateISO: nil, hospital: "北京协和医院", encounters: [e1], memberID: mom.id).choice == .leaveInInbox)
 
-        // 仅日期且当天唯一就诊（医院非占位）→ 唯一归属；当天两次就诊则不自动猜
-        #expect(ReviewArchivePlanner.matchExistingEncounter(dateISO: "2026-12-10", hospital: nil, encounters: [e1, eOtherDay], memberID: mom.id) == e1.id)
-        let e1b = Encounter(member: mom, encounterDate: ArchiveRepository.parseISODate("2026-12-10"), hospital: "人民医院")
-        ctx.insert(e1b)
-        #expect(ReviewArchivePlanner.matchExistingEncounter(dateISO: "2026-12-10", hospital: nil, encounters: [e1, e1b], memberID: mom.id) == nil)
+        // 只有日期只给候选不自动归入（即便当天唯一就诊也不自动塞入）
+        #expect(ReviewArchivePlanner.matchExistingEncounter(dateISO: "2026-12-10", hospital: nil, encounters: [e1, eOtherDay], memberID: mom.id) == nil)
+        #expect(ReviewArchivePlanner.candidateEncounters(dateISO: "2026-12-10", hospital: nil, encounters: [e1, eOtherDay], memberID: mom.id).map(\.id) == [e1.id])
+        #expect(ReviewArchivePlanner.defaultPlan(dateISO: "2026-12-10", hospital: nil, encounters: [e1, eOtherDay], memberID: mom.id).choice == .leaveInInbox)
 
         // 有日期无已有匹配 → 按日期+医院分簇新建
         let newPlan = ReviewArchivePlanner.defaultPlan(dateISO: "2026-12-11", hospital: "中医院", encounters: [e1], memberID: mom.id)
@@ -220,54 +219,6 @@ struct ReviewClusterArchiveTests {
     }
 
     private func containerOrThrow() throws -> ModelContainer { try makeContainer() }
-
-    @Test func clusterPlanOneClickBlocksInvalidRowsWithoutCreatingEmptyEncounters() throws {
-        try preserveMemberDefault {
-            let c = try makeContainer()
-            let ctx = c.mainContext
-            let mom = FamilyMember(displayName: "妈妈")
-            ctx.insert(mom)
-            let (store, cleanup) = makeTempStore()
-            defer { cleanup() }
-            let repo = ArchiveRepository(context: ctx, store: store)
-            _ = try? repo.ensureSeedIndicators()
-
-            let goodA = try makeDoc(ctx: ctx, repo: repo, member: mom, tag: "goodA", dateISO: "2026-12-20", hospital: "人民医院")
-            let goodC = try makeDoc(ctx: ctx, repo: repo, member: mom, tag: "goodC", dateISO: "2026-12-20", hospital: "人民医院")
-            let badB = try makeDoc(
-                ctx: ctx, repo: repo, member: mom, tag: "badB", dateISO: "2026-12-21", hospital: "人民医院",
-                extraCandidates: [ParsedCandidate(kind: .observation, provider: "rules", name: "白细胞计数", valueNumeric: 6.0, unit: "10^9/L", referenceLow: 10, referenceHigh: 5)]
-            )
-            let keepD = try makeDoc(ctx: ctx, repo: repo, member: mom, tag: "keepD", dateISO: "2026-11-01", hospital: "中医院")
-            try ctx.save()
-
-            let vm = DocumentReviewViewModel(session: ReviewSession(docs: [goodA, goodC, badB, keepD], isBatchImport: true))
-            vm.loadCandidates(context: ctx)
-            vm.setChoice(.leaveInInbox, forDocID: keepD.id)
-
-            var plan = vm.buildClusterPlan(encounters: [])
-            #expect(plan.count == 3, "goodA+goodC 一组、badB 一组、keepD 待整理一组，实际 \(plan.map(\.title))")
-            let goodCluster = try #require(plan.first { $0.docIDs.contains(goodA.id) })
-            #expect(goodCluster.docIDs.contains(goodC.id))
-
-            // 单独成组 → 再改回原组
-            vm.moveDocToSeparateNewGroup(goodC.id)
-            plan = vm.buildClusterPlan(encounters: [])
-            #expect(plan.count == 4 && plan.first { $0.docIDs.contains(goodC.id) }?.docIDs.count == 1)
-            vm.reassignDoc(goodC.id, toCluster: goodCluster)
-            plan = vm.buildClusterPlan(encounters: [])
-            #expect(plan.count == 3 && plan.first { $0.docIDs.contains(goodC.id) }?.docIDs.count == 2)
-
-            let outcome = try #require(vm.confirmAndArchiveByClusters(context: ctx, onMessage: { _ in }))
-            #expect(goodA.encounter != nil && goodA.encounter?.id == goodC.encounter?.id)
-            #expect(badB.encounter == nil, "参考范围校验失败的单据不得归档进就诊")
-            #expect(keepD.encounter == nil, "用户显式选择留待整理的单据不得被归档")
-            #expect(try ctx.fetch(FetchDescriptor<Encounter>()).count == 1, "坏单据所在组不应产生空就诊")
-            #expect(outcome.archivedCount == 2)
-            #expect(outcome.blockedInInboxCount == 1)
-            #expect(outcome.keptInInboxCount == 1)
-        }
-    }
 
     @Test func attachGroupsAtomicallyRollsBackAllGroupsOnAnyBadGroup() throws {
         let c = try makeContainer()

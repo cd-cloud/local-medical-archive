@@ -612,7 +612,8 @@ struct RegressionTests {
         let png = try #require(img.pngData())
         let gate = OCRResumeGate()
         let finishedInTime = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            let task = Task {
+            // 与生产 DocumentIngestService 一致用 Task.detached 在全局执行器跑 OCR，避免并行 MainActor 测试队列拥塞被误判为 OCR 取消挂起
+            let task = Task.detached {
                 _ = try? await OCRService().recognize(data: png, mimeType: "image/png")
                 gate.resumeOnce { cont.resume(returning: true) }
             }
@@ -2771,7 +2772,7 @@ struct RegressionTests {
 
         let vm = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
         vm.loadCandidates(context: ctx)
-        #expect(vm.primaryActionTitle(context: ctx) == "保存并继续")
+        #expect(vm.primaryActionTitle(context: ctx) == "确认本张指标并继续")
 
         var dismissed = false
         vm.confirmAll(context: ctx, onAdvance: {
@@ -2781,7 +2782,7 @@ struct RegressionTests {
 
         // d2 为最后一张未处理单据
         vm.loadCandidates(context: ctx)
-        #expect(vm.primaryActionTitle(context: ctx) == "保存并完成")
+        #expect(vm.primaryActionTitle(context: ctx) == "确认本张指标并完成")
         vm.confirmAll(context: ctx, onAdvance: {
             vm.handleCurrentDocCompleted(context: ctx, onToast: { _ in }, onDismiss: { dismissed = true }, onSingleFinished: nil)
         })

@@ -74,6 +74,10 @@ struct InboxView: View {
         selectedIDs.intersection(Set(inboxDocs.map(\.id)))
     }
 
+    private var outsideSelectedCount: Int {
+        liveSelectedIDs.subtracting(Set(visibleInboxDocs.map(\.id))).count
+    }
+
     private var allSelected: Bool {
         !visibleInboxDocs.isEmpty && visibleInboxDocs.allSatisfy { liveSelectedIDs.contains($0.id) }
     }
@@ -117,6 +121,25 @@ struct InboxView: View {
         return inboxDocs.filter { doc in
             matchesSearch(doc, dateISO: ReviewArchivePlanner.dateISO(for: doc), hospital: ReviewArchivePlanner.hospitalName(for: doc), tokens: tokens)
         }
+    }
+
+    private var orderedVisibleDocs: [MedicalDocument] {
+        visibleSections.flatMap(\.docs)
+    }
+
+    private var reviewAllTargets: [MedicalDocument] {
+        let visible = orderedVisibleDocs
+        let repo = ArchiveRepository(context: context)
+        let unreviewed = visible.filter { !repo.isReviewComplete($0) }
+        let actionable = unreviewed.filter { $0.isReady || $0.recognitionError != nil }
+        return actionable.isEmpty ? (unreviewed.isEmpty ? visible : unreviewed) : actionable
+    }
+
+    private var outsideSimilarCount: Int {
+        guard isSelecting, !liveSelectedIDs.isEmpty else { return 0 }
+        let inVisible = ReviewArchivePlanner.similarSelectionIDs(selectedIDs: liveSelectedIDs, in: visibleInboxDocs)
+        let inAll = ReviewArchivePlanner.similarSelectionIDs(selectedIDs: liveSelectedIDs, in: inboxDocs)
+        return inAll.subtracting(inVisible).count
     }
 
     private var visibleSections: [InboxSection] {
@@ -227,51 +250,70 @@ struct InboxView: View {
     @ViewBuilder
     private var topActionBar: some View {
         if isSelecting {
-            HStack(spacing: 14) {
-                Button(allSelected ? "取消全选" : "全选") {
-                    let visibleIDs = Set(visibleInboxDocs.map(\.id))
-                    if allSelected {
-                        selectedIDs.subtract(visibleIDs)
-                    } else {
-                        selectedIDs.formUnion(visibleIDs)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    Button(outsideSelectedCount > 0 ? "清空已选" : (allSelected ? "取消全选" : "全选当前 \(visibleInboxDocs.count) 份")) {
+                        if outsideSelectedCount > 0 {
+                            selectedIDs = []
+                            return
+                        }
+                        let visibleIDs = Set(visibleInboxDocs.map(\.id))
+                        if allSelected {
+                            selectedIDs.subtract(visibleIDs)
+                        } else {
+                            selectedIDs.formUnion(visibleIDs)
+                        }
                     }
-                }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(AppTheme.primary)
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("inbox_select_all_toggle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.primary)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("inbox_select_all_toggle")
 
-                Button("同组一起选") {
-                    selectedIDs = ReviewArchivePlanner.similarSelectionIDs(selectedIDs: liveSelectedIDs, in: inboxDocs)
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(liveSelectedIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
-                .buttonStyle(.plain)
-                .disabled(liveSelectedIDs.isEmpty)
-                .accessibilityIdentifier("inbox_select_similar")
+                    Button("同组一起选") {
+                        selectedIDs.formUnion(ReviewArchivePlanner.similarSelectionIDs(selectedIDs: liveSelectedIDs, in: visibleInboxDocs))
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(liveSelectedIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
+                    .buttonStyle(.plain)
+                    .disabled(liveSelectedIDs.isEmpty)
+                    .accessibilityIdentifier("inbox_select_similar")
 
-                Spacer(minLength: 4)
-                Text("已选 \(liveSelectedIDs.count) 份")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
-                    .accessibilityIdentifier("inbox_selected_count")
+                    Spacer(minLength: 4)
+                    Text(outsideSelectedCount > 0 ? "已选 \(liveSelectedIDs.count) 份（含筛选外 \(outsideSelectedCount)）" : "已选 \(liveSelectedIDs.count) 份")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondary)
+                        .accessibilityIdentifier("inbox_selected_count")
+                }
+                if outsideSimilarCount > 0 {
+                    Button("筛选外还有 \(outsideSimilarCount) 份同组文件，点此一并选中") {
+                        selectedIDs.formUnion(ReviewArchivePlanner.similarSelectionIDs(selectedIDs: liveSelectedIDs, in: inboxDocs))
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(AppTheme.primary)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("inbox_select_similar_outside")
+                }
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 4)
         } else {
             HStack(spacing: 10) {
+                let reviewTargets = reviewAllTargets
                 Button {
                     startReviewAll()
                 } label: {
-                    Label("核对并整理", systemImage: "checklist")
+                    Label(searchTokens.isEmpty ? "核对并整理" : "核对结果中的 \(reviewTargets.count) 份", systemImage: "checklist")
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                        .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .foregroundStyle(AppTheme.onPrimary)
+                        .background(reviewTargets.isEmpty ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(reviewTargets.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
                         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .disabled(reviewTargets.isEmpty)
                 .accessibilityIdentifier("inbox_review_all")
 
                 Button {
@@ -353,12 +395,12 @@ struct InboxView: View {
                 } label: {
                     Text("核对所选（\(count)）")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
                         .background(count == 0 ? AppTheme.line.opacity(0.3) : AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.primary)
                 }
                 .buttonStyle(.plain)
                 .disabled(count == 0)
@@ -507,7 +549,7 @@ struct InboxView: View {
     }
 
     private func enterSelectionMode() {
-        selectedIDs = Set(visibleInboxDocs.map(\.id))
+        selectedIDs = []
         isSelecting = true
     }
 
@@ -529,11 +571,8 @@ struct InboxView: View {
     }
 
     private func startReviewAll() {
-        guard !inboxDocs.isEmpty else { return }
-        let repo = ArchiveRepository(context: context)
-        let unreviewed = orderedInboxDocs.filter { !repo.isReviewComplete($0) }
-        let actionable = unreviewed.filter { $0.isReady || $0.recognitionError != nil }
-        let targets = actionable.isEmpty ? (unreviewed.isEmpty ? orderedInboxDocs : unreviewed) : actionable
+        let targets = reviewAllTargets
+        guard !targets.isEmpty else { return }
         reviewSession = ReviewSession(docs: targets, isBatchImport: true)
     }
 
@@ -651,12 +690,14 @@ struct OrganizeSheet: View {
                 }
             }
             .appListBackground()
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("记为一次看病")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(isAutoPresented ? "稍后" : "取消", action: onCancel)
                 }
+                KeyboardBarToolbar.dismissItem()
             }
             .toast($state.toastMessage)
             .sheet(isPresented: $showEncounterPicker) {

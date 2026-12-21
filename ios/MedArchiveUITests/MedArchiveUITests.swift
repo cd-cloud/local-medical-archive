@@ -109,9 +109,12 @@ final class MedArchiveUITests: XCTestCase {
 
         app.buttons["save_encounter_nav"].tap()
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '北京大学第三医院'")).firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 4), "手动保存就诊后应直接打开新就诊详情并露出「加文件」")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '北京大学第三医院'")).firstMatch.exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
 
         // 3. 再次新建就诊:空输入聚焦医院框应直接带出刚保存过的高频历史
+        XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 3))
         app.buttons["tab_add"].tap()
         app.buttons["add_manual_visit"].tap()
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 3))
@@ -159,7 +162,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(addBtn.waitForExistence(timeout: 3))
         addBtn.tap()
         XCTAssertTrue(app.staticTexts["添加就诊或单据"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍照扫描单据'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '拍照存文件'")).firstMatch.exists)
         XCTAssertTrue(app.buttons["从相册选图"].exists)
         XCTAssertTrue(app.buttons["从文件导入"].exists)
         XCTAssertTrue(app.buttons["add_manual_visit"].exists)
@@ -764,7 +767,12 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 3))
 
         // 1. 先填一个格式错误的费用并点保存：表单应报错且不得向数据库插入空白看病记录
-        let feeField = app.textFields["encounter_quick_expense_total"]
+        var feeField = app.textFields["encounter_quick_expense_total"]
+        if !feeField.exists {
+            let expandBtn = app.buttons["encounter_expand_extras"]
+            if expandBtn.waitForExistence(timeout: 2) { expandBtn.tap() }
+        }
+        feeField = app.textFields["encounter_quick_expense_total"]
         if !feeField.exists { app.swipeUp() }
         XCTAssertTrue(feeField.waitForExistence(timeout: 3))
         typeTextReliably("abc", into: feeField)
@@ -788,7 +796,12 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 3))
 
         // 2. 顺手填写正确费用与一种用药，一次保存全部入库
-        let feeField2 = app.textFields["encounter_quick_expense_total"]
+        var feeField2 = app.textFields["encounter_quick_expense_total"]
+        if !feeField2.exists {
+            let expandBtn = app.buttons["encounter_expand_extras"]
+            if expandBtn.exists { expandBtn.tap() }
+        }
+        feeField2 = app.textFields["encounter_quick_expense_total"]
         if !feeField2.exists { app.swipeUp() }
         XCTAssertTrue(feeField2.waitForExistence(timeout: 3))
         typeTextReliably("86.5", into: feeField2)
@@ -806,13 +819,14 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["save_encounter_nav"].tap()
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
 
-        // 「我的」页显示 ¥86.50 年度费用；看病详情页显示刚记录的用药「阿莫西林」
-        app.buttons["tab_more"].tap()
-        XCTAssertTrue(app.staticTexts["¥86.50"].waitForExistence(timeout: 3))
-        app.buttons["tab_records"].tap()
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '门诊'")).firstMatch.tap()
+        // 保存后直接落在新建就诊详情：露出「加文件」并立即看到刚记录的用药；返回后再核对「我的」年度费用
+        XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["用药记录(1)"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["阿莫西林"].exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["tab_more"].waitForExistence(timeout: 3))
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.staticTexts["¥86.50"].waitForExistence(timeout: 3))
     }
 
     func testMemoryFallbackModeBlocksCaptureAndRestore() {

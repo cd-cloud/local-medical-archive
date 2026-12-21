@@ -197,8 +197,10 @@ enum DocumentIngestService {
             }
             throw RepositoryError.invalidInput("解锁后的文件保存失败，请检查手机剩余空间后重试")
         }
-        if oldDigest != digest, repo.findDocumentBySHA256(oldDigest) == nil {
-            store.delete(storedFileName: oldStored)
+        Persistence.afterCommit(context) {
+            if oldDigest != digest, ArchiveRepository(context: context, store: store).findDocumentBySHA256(oldDigest) == nil {
+                store.delete(storedFileName: oldStored)
+            }
         }
         return UnlockedPDFPayload(data: unlocked, replacedOriginal: true)
     }
@@ -242,7 +244,8 @@ enum DocumentIngestService {
         store: DocumentStore = DocumentStore(),
         payloadOverride: Data? = nil,
         onFinish: (() -> Void)? = nil,
-        onReady: ((MedicalDocument) -> Void)? = nil
+        onReady: ((MedicalDocument) -> Void)? = nil,
+        ocrRunner: (@Sendable (Data, String) async throws -> (text: String, engine: String, candidates: [ParsedCandidate]))? = nil
     ) {
         guard inFlight.insert(doc.id).inserted else { onFinish?(); return }
         let id = doc.id
@@ -315,12 +318,25 @@ enum DocumentIngestService {
                             throw RecognitionFailure.originalMissing
                         }
                     }
-                    let (text, engine) = try await OCRService().recognize(data: payload, mimeType: mime)
+                    let text: String
+                    let engine: String
+                    let candidates: [ParsedCandidate]
+                    if let ocrRunner {
+                        let out = try await ocrRunner(payload, mime)
+                        text = out.text
+                        engine = out.engine
+                        candidates = out.candidates
+                    } else {
+                        let r = try await OCRService().recognize(data: payload, mimeType: mime)
+                        text = r.text
+                        engine = r.engine
+                        candidates = MedicalTextParser().parse(text: r.text)
+                    }
                     try Task.checkCancellation()
                     guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         throw RecognitionFailure.noText
                     }
-                    return (text, engine, MedicalTextParser().parse(text: text))
+                    return (text, engine, candidates)
                 }.value
                 // 识别期间单据可能已被用户删除：检查 isDeleted 并按 id 重查，绝不把已删单据写回或触发 SwiftData 访问崩溃
                 guard !doc.isDeleted,
@@ -337,7 +353,7 @@ enum DocumentIngestService {
                     liveDoc.ocrEngine = result.1
                     liveDoc.isReady = true
                     liveDoc.recognitionError = nil
-                    try ArchiveRepository(context: context).saveCandidates(result.2, on: liveDoc)
+                    try ArchiveRepository(context: context).applyOCRWritebackCandidates(result.2, on: liveDoc)
                 }
                 onFinish?()
                 onReady?(liveDoc)

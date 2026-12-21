@@ -25,6 +25,9 @@ struct EncounterDetailView: View {
     @State private var pendingViewerEditDoc: MedicalDocument?
     @State private var docToEdit: MedicalDocument?
     @State private var reviewUnreviewedSession: ReviewSession?
+    @State private var isSelectingShareDocs = false
+    @State private var shareSelectedIDs = Set<UUID>()
+    @State private var multiShareRequest: MultiShareRequest?
     @State private var renameDoc: MedicalDocument?
     @State private var showQuickSummary = false
     @State private var kindBatchFilter: KindBatchFilter?
@@ -126,6 +129,9 @@ struct EncounterDetailView: View {
                 deleteSection
             }
             .appListBackground()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if isSelectingShareDocs { shareSelectionBottomBar }
+            }
             .onAppear { scrollProxy = proxy }
         }
         let s1 = base
@@ -197,6 +203,16 @@ struct EncounterDetailView: View {
             .sheet(item: $reviewUnreviewedSession) { session in
                 DocumentReviewSheet(session: session)
             }
+            .sheet(item: $multiShareRequest) { req in
+                ShareDocumentsConfirmSheet(
+                    request: req,
+                    memberName: encounter.member?.displayName ?? "家人",
+                    onShareCompleted: {
+                        shareSelectedIDs = []
+                        isSelectingShareDocs = false
+                    }
+                )
+            }
             .sheet(item: $kindBatchFilter) { filter in
                 let matched = encounter.documents
                     .filter { $0.kind == filter.kind }
@@ -220,6 +236,11 @@ struct EncounterDetailView: View {
                     state.activeEncounterDetailID = nil
                 }
                 highlightTask?.cancel()
+            }
+            .onChange(of: encounter.member?.id) { _, _ in
+                isSelectingShareDocs = false
+                shareSelectedIDs = []
+                multiShareRequest = nil
             }
             .onChange(of: encounter.documents.map(\.id)) { _, _ in
                 syncFrozenDocOrder(with: encounter.documents)
@@ -393,11 +414,12 @@ struct EncounterDetailView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
+            .foregroundStyle(prominent ? AppTheme.onPrimary : AppTheme.primary)
             .frame(maxWidth: .infinity, minHeight: 38)
+            .background(prominent ? AppTheme.primary : AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(prominent ? AppTheme.onPrimary : AppTheme.primary)
-        .background(prominent ? AppTheme.primary : AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityIdentifier(identifier)
     }
 
@@ -455,11 +477,20 @@ struct EncounterDetailView: View {
                 Text(sortedDocs.isEmpty ? "本次就诊的文件" : "本次就诊的文件（\(sortedDocs.count)）")
                     .textCase(nil)
                 Spacer(minLength: 8)
-                if !unreviewedDocs.isEmpty {
+                if isSelectingShareDocs {
+                    Button("取消") {
+                        isSelectingShareDocs = false
+                        shareSelectedIDs = []
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityIdentifier("encounter_share_select_cancel")
+                } else if !unreviewedDocs.isEmpty {
                     Button {
                         reviewUnreviewedSession = ReviewSession(docs: unreviewedDocs, isBatchImport: true)
                     } label: {
-                        Text("核对未核对（\(unreviewedDocs.count)）")
+                        Text("核对剩余 \(unreviewedDocs.count) 份")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(AppTheme.primary)
                             .padding(.horizontal, 8)
@@ -674,46 +705,199 @@ struct EncounterDetailView: View {
 
     /// 单据类型一览：顶部一排小标签直观展示类型分布，点按（尤其「未分类」）可直接弹出快速分类面板
     private func documentTypeSummaryRow(groups: ArchiveSummary.DocumentGroups) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(groups.kindCounts, id: \.kind?.rawValue) { entry in
-                    let kind = entry.kind
-                    let tint = documentTint(for: kind)
-                    Button {
-                        kindBatchFilter = KindBatchFilter(kind: kind)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: kind?.iconName ?? "doc.badge.plus")
-                                .font(.caption2)
-                            Text("\(kind?.label ?? "未分类") \(entry.count)")
-                                .font(.caption2.weight(.medium))
-                            if kind == nil {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(groups.kindCounts, id: \.kind?.rawValue) { entry in
+                        let kind = entry.kind
+                        let tint = documentTint(for: kind)
+                        Button {
+                            kindBatchFilter = KindBatchFilter(kind: kind)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: kind?.iconName ?? "doc.badge.plus")
+                                    .font(.caption2)
+                                Text("\(kind?.label ?? "未分类") \(entry.count)")
+                                    .font(.caption2.weight(.medium))
+                                if kind == nil {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 8, weight: .semibold))
+                                }
                             }
+                            .foregroundStyle(tint)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(tint.opacity(0.1), in: Capsule())
+                            .overlay(
+                                Capsule().stroke(tint.opacity(kind == nil ? 0.4 : 0), style: StrokeStyle(lineWidth: 0.8, dash: kind == nil ? [2, 2] : []))
+                            )
                         }
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(tint.opacity(0.1), in: Capsule())
-                        .overlay(
-                            Capsule().stroke(tint.opacity(kind == nil ? 0.4 : 0), style: StrokeStyle(lineWidth: 0.8, dash: kind == nil ? [2, 2] : []))
-                        )
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(kind?.label ?? "未分类") \(entry.count) 份，点按管理类型")
+                        .accessibilityIdentifier("encounter_doc_kind_chip_\(kind?.rawValue ?? "unclassified")")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(kind?.label ?? "未分类") \(entry.count) 份，点按管理类型")
-                    .accessibilityIdentifier("encounter_doc_kind_chip_\(kind?.rawValue ?? "unclassified")")
                 }
+                .padding(.vertical, 2)
             }
-            .padding(.vertical, 2)
+            if !isSelectingShareDocs {
+                Button {
+                    isSelectingShareDocs = true
+                    shareSelectedIDs = []
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.caption2)
+                        Text("选择分享")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(AppTheme.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(AppTheme.primarySoft, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityIdentifier("encounter_share_select_toggle")
+            }
         }
+        .padding(.vertical, 2)
         .listRowSeparator(.hidden)
     }
 
+    private var shareSelectionBottomBar: some View {
+        let orderedDocs = stableDocumentGroups(for: encounter.documents).sortedDocuments
+        let allSelected = !orderedDocs.isEmpty && orderedDocs.allSatisfy { shareSelectedIDs.contains($0.id) }
+        return VStack(spacing: 0) {
+            Divider().opacity(0.5)
+            if dynamicTypeSize.isAccessibilitySize {
+                shareBottomBarAccessibilityContent(orderedDocs: orderedDocs, allSelected: allSelected)
+            } else {
+                shareBottomBarRegularContent(orderedDocs: orderedDocs, allSelected: allSelected)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    private func shareBottomBarAccessibilityContent(orderedDocs: [MedicalDocument], allSelected: Bool) -> some View {
+        let selectedCount = shareSelectedIDs.intersection(Set(orderedDocs.map(\.id))).count
+        return VStack(spacing: 8) {
+            HStack {
+                Button(allSelected ? "取消全选" : "全选") {
+                    shareSelectedIDs = allSelected ? [] : Set(orderedDocs.map(\.id))
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppTheme.primary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("encounter_share_select_all")
+
+                Spacer(minLength: 12)
+
+                Text("已选 \(selectedCount) 份")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                    .accessibilityIdentifier("encounter_share_selected_count")
+            }
+
+            Button {
+                guard selectedCount > 0 else { return }
+                multiShareRequest = MultiShareRequest(docs: orderedDocs.filter { shareSelectedIDs.contains($0.id) })
+            } label: {
+                Text("分享原件（\(selectedCount)）")
+                    .font(.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .foregroundStyle(selectedCount == 0 ? AppTheme.secondary : AppTheme.onPrimary)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .padding(.horizontal, 12)
+                    .background(selectedCount == 0 ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedCount == 0)
+            .accessibilityIdentifier("encounter_share_confirm")
+        }
+    }
+
+    private func shareBottomBarRegularContent(orderedDocs: [MedicalDocument], allSelected: Bool) -> some View {
+        let selectedDocs = orderedDocs.filter { shareSelectedIDs.contains($0.id) }
+        return HStack(spacing: 12) {
+            Button(allSelected ? "取消全选" : "全选") {
+                shareSelectedIDs = allSelected ? [] : Set(orderedDocs.map(\.id))
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(AppTheme.primary)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("encounter_share_select_all")
+
+            Text("已选 \(selectedDocs.count) 份")
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondary)
+                .accessibilityIdentifier("encounter_share_selected_count")
+
+            Spacer(minLength: 4)
+
+            Button {
+                guard !selectedDocs.isEmpty else { return }
+                multiShareRequest = MultiShareRequest(docs: selectedDocs)
+            } label: {
+                Text("分享原件（\(selectedDocs.count)）")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(selectedDocs.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(selectedDocs.isEmpty ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedDocs.isEmpty)
+            .accessibilityIdentifier("encounter_share_confirm")
+        }
+    }
+
+    @ViewBuilder
     private func encounterDocumentRow(_ doc: MedicalDocument, in sortedDocs: [MedicalDocument]) -> some View {
+        if isSelectingShareDocs {
+            let selected = shareSelectedIDs.contains(doc.id)
+            Button {
+                if shareSelectedIDs.contains(doc.id) { shareSelectedIDs.remove(doc.id) } else { shareSelectedIDs.insert(doc.id) }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                        .frame(width: 40, height: 48)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(DocumentDisplayNaming.title(for: doc))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                            .lineLimit(1)
+                        Text(subtitleLine(for: doc))
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("encounter_share_row_\(doc.id.uuidString)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .listRowBackground(selected ? AppTheme.primarySoft : AppTheme.surface)
+        } else {
+            normalEncounterDocumentRow(doc, in: sortedDocs)
+        }
+    }
+
+    private func normalEncounterDocumentRow(_ doc: MedicalDocument, in sortedDocs: [MedicalDocument]) -> some View {
         let highlighted = highlightedDocIDs.contains(doc.id)
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 Button {
                     if let idx = sortedDocs.firstIndex(where: { $0.id == doc.id }) {
                         viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
@@ -735,9 +919,6 @@ struct EncounterDetailView: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.gray)
                     }
                     .contentShape(Rectangle())
                 }
@@ -747,15 +928,31 @@ struct EncounterDetailView: View {
 
                 Button { renameDoc = doc } label: {
                     Image(systemName: "pencil")
-                        .font(.subheadline.weight(.medium))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(AppTheme.primary)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 32, height: 32)
+                        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("重命名单据")
                 .accessibilityHint("对照原图修改单据显示名称")
                 .accessibilityIdentifier("doc_rename_\(doc.id.uuidString)")
+
+                Button {
+                    if let idx = sortedDocs.firstIndex(where: { $0.id == doc.id }) {
+                        viewerRequest = DocumentViewerRequest(docs: sortedDocs, initialIndex: idx)
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(.gray)
+                        .frame(width: 22, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看原件：\(DocumentDisplayNaming.title(for: doc))")
+                .accessibilityIdentifier("encounter_open_doc_\(doc.id.uuidString)")
             }
 
             HStack(spacing: 6) {

@@ -215,12 +215,9 @@ struct DocumentViewerSheet: View {
         shareTask?.cancel()
         cleanupShareTempFile()
         let stored = doc.storedFileName
-        let ext = (stored as NSString).pathExtension
-        let base = (doc.originalFileName as NSString).deletingPathExtension.isEmpty
-            ? doc.title
-            : (doc.originalFileName as NSString).deletingPathExtension
-        let safeBase = base.replacingOccurrences(of: "/", with: "_")
-        let fileName = ext.isEmpty ? safeBase : "\(safeBase).\(ext)"
+        let base = ShareFileNaming.sanitizedBaseName(DocumentDisplayNaming.title(for: doc))
+        let ext = ShareFileNaming.fileExtension(storedFileName: doc.storedFileName, originalFileName: doc.originalFileName, mimeType: doc.mimeType)
+        let fileName = ext.isEmpty ? base : "\(base).\(ext)"
         shareTask = Task { @MainActor in
             let copied = await Task.detached(priority: .userInitiated) { () -> (fileURL: URL, directory: URL)? in
                 guard let data = DocumentStore().data(for: stored) else { return nil }
@@ -238,6 +235,8 @@ struct DocumentViewerSheet: View {
             if let copied {
                 shareTempDir = copied.directory
                 shareURL = copied.fileURL
+            } else {
+                state.toastMessage = "原件读取失败，暂时无法分享；请确认本机存储空间后重试"
             }
         }
     }
@@ -322,6 +321,9 @@ struct DocumentMetaEditSheet: View {
         _ownerID = State(initialValue: doc.member?.id)
     }
 
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var exceedsNameLimit: Bool { trimmedName.count > 60 }
+
     var body: some View {
         @Bindable var state = state
         NavigationStack {
@@ -331,6 +333,12 @@ struct DocumentMetaEditSheet: View {
                         .submitLabel(.done)
                         .onSubmit { dismissKeyboard() }
                         .accessibilityIdentifier("doc_meta_title_field")
+                    if exceedsNameLimit {
+                        Text("名称最长 60 字，当前 \(trimmedName.count) 字，请删减后保存")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.abnormal)
+                            .accessibilityIdentifier("doc_meta_limit_hint")
+                    }
                     if members.count > 1 {
                         Picker("归属家庭成员", selection: $ownerID) {
                             ForEach(members.filter { !ArchiveRepository.isDemoMember($0) || $0.id == doc.member?.id }, id: \.id) { m in
@@ -366,7 +374,7 @@ struct DocumentMetaEditSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        guard !saved else { return }
+                        guard !saved, !exceedsNameLimit else { return }
                         let newOwner = members.first { $0.id == ownerID }
                         let ownerChanged = newOwner != nil && newOwner?.id != doc.member?.id
                         let nameChanged = name.trimmingCharacters(in: .whitespacesAndNewlines) != initialName
@@ -399,7 +407,7 @@ struct DocumentMetaEditSheet: View {
                             onDone()
                         }
                     }
-                    .disabled(saved)
+                    .disabled(saved || exceedsNameLimit)
                     .accessibilityIdentifier("save_doc_meta_button")
                 }
                 KeyboardBarToolbar.dismissItem()

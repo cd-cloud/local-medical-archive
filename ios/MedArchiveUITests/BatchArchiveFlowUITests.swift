@@ -40,7 +40,7 @@ final class BatchArchiveFlowUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 5))
         let summary = app.staticTexts["archive_plan_summary_text"]
         XCTAssertTrue(summary.waitForExistence(timeout: 3))
-        XCTAssertEqual(summary.label, "将归入 4 次就诊（其中新建 3 次），5 份留待整理", "默认应按日期+医院分簇并匹配已有就诊：\(summary.label)")
+        XCTAssertEqual(summary.label, "归入 4 次就诊 15 份，5 份留待整理", "默认应按日期+医院分簇并匹配已有就诊：\(summary.label)")
         shot(app, "batch20-分组归档总览默认智能分组")
 
         // 把第 19 张（体检长图一）移到「留在待整理」，汇总份数即时更新；再移回原组恢复
@@ -51,22 +51,29 @@ final class BatchArchiveFlowUITests: XCTestCase {
         let stayItem = popoverItem(app, label: "留在待整理")
         XCTAssertTrue(stayItem.waitForExistence(timeout: 3))
         stayItem.tap()
-        XCTAssertEqual(summary.label, "将归入 4 次就诊（其中新建 3 次），6 份留待整理")
+        XCTAssertEqual(summary.label, "归入 4 次就诊 14 份，6 份留待整理")
 
-        // doc19 已移入排最后的「留在待整理」组；List 会预加载屏幕外单元格（exists=true 但未入屏），必须滚到 isHittable 再点
+        // doc19 已移入排最后的「留在待整理」组；List 预加载屏幕外单元格（exists=true 未入屏），且 isHittable 只保证中心点可见，
+        // 必须滚到整个 chip 都位于底部固定按钮上方再点，避免触点落到被底栏遮挡的下缘或底栏主按钮上
         let chipMenu19Again = popoverItem(app, id: "cluster_doc_menu_\(doc19)")
+        let planConfirmBtn = app.buttons["confirm_cluster_plan_button"]
         var scrollTries = 0
-        while !(chipMenu19Again.exists && chipMenu19Again.isHittable) && scrollTries < 8 {
+        while scrollTries < 8 {
+            let fullyAboveBar = chipMenu19Again.exists && chipMenu19Again.frame.maxY < planConfirmBtn.frame.minY - 8
+                && chipMenu19Again.frame.minY > 130
+            if fullyAboveBar { break }
             app.swipeUp()
-            usleep(300_000)
+            usleep(350_000)
             scrollTries += 1
         }
-        XCTAssertTrue(chipMenu19Again.exists && chipMenu19Again.isHittable, "滚动后 doc19 的分组菜单应在屏幕内可点")
+        XCTAssertTrue(chipMenu19Again.exists && chipMenu19Again.isHittable
+            && chipMenu19Again.frame.maxY < planConfirmBtn.frame.minY - 8,
+            "doc19 分组按钮应完整位于底部归档按钮上方（chip=\(chipMenu19Again.frame) confirm=\(planConfirmBtn.frame)）")
         chipMenu19Again.tap()
         let moveBack = popoverItem(app, label: "移到：2026-12-12 · 慈铭体检中心")
         XCTAssertTrue(moveBack.waitForExistence(timeout: 3))
         moveBack.tap()
-        XCTAssertEqual(summary.label, "将归入 4 次就诊（其中新建 3 次），5 份留待整理")
+        XCTAssertEqual(summary.label, "归入 4 次就诊 15 份，5 份留待整理")
 
         // 一键按分组归档：15 份进入 4 次就诊（含并入已有就诊），5 份无日期留在待整理
         let confirm = app.buttons["confirm_cluster_plan_button"]
@@ -77,8 +84,10 @@ final class BatchArchiveFlowUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["待整理文件"].waitForExistence(timeout: 8), "部分文件留在待整理时应落到待整理页方便继续处理")
         let undoBtn = app.buttons["undo_attachment"]
         XCTAssertTrue(undoBtn.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '已核对并归档到 4 次就诊'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '已添加 15 份，5 份待整理'")).firstMatch.exists)
         XCTAssertEqual(inboxRowCount(app), 5, "默认 5 份无日期单据应留在待整理，实际 \(inboxRowCount(app))")
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == '待核对'")).count, 5, "按分组添加不确认指标，留下的 5 份仍应为待核对")
+        XCTAssertFalse(app.staticTexts["已核对 · 待归档"].exists, "按分组添加不得把未核对文件变成已核对")
         shot(app, "batch20-分簇归档后5份留待整理与整体撤销横幅")
 
         // 一次撤销把跨 4 个就诊的 15 份全部退回待整理（共 20 份回到待整理）
@@ -212,6 +221,8 @@ final class BatchArchiveFlowUITests: XCTestCase {
         app.buttons["inbox_batch_select_enter"].tap()
         let selectedCount = app.staticTexts["inbox_selected_count"]
         XCTAssertTrue(selectedCount.waitForExistence(timeout: 3))
+        XCTAssertEqual(selectedCount.label, "已选 0 份", "进入选择模式应默认零选中")
+        app.buttons["inbox_select_all_toggle"].tap()
         XCTAssertEqual(selectedCount.label, "已选 20 份")
         app.buttons["inbox_select_all_toggle"].tap()
         XCTAssertEqual(selectedCount.label, "已选 0 份")
@@ -233,7 +244,7 @@ final class BatchArchiveFlowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["本次就诊的文件（3）"].waitForExistence(timeout: 8))
         let reviewBtn = app.buttons["encounter_review_unreviewed"]
         XCTAssertTrue(reviewBtn.waitForExistence(timeout: 4))
-        XCTAssertEqual(reviewBtn.label, "核对未核对（2）")
+        XCTAssertEqual(reviewBtn.label, "核对剩余 2 份")
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH 'encounter_doc_pending_'")).count, 2)
         shot(app, "就诊页-未核对徽标与一键核对入口")
 

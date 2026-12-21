@@ -532,7 +532,7 @@ struct AIService: Sendable {
         return merged
     }
 
-    private static func isUserLockedCandidate(_ c: ParsedCandidate) -> Bool {
+    static func isUserLockedCandidate(_ c: ParsedCandidate) -> Bool {
         guard ObservationValueParser.isUserAssertedProvider(c.provider) else { return false }
         switch c.kind {
         case .date:
@@ -548,7 +548,7 @@ struct AIService: Sendable {
         }
     }
 
-    private static func semanticMergeKey(_ c: ParsedCandidate) -> String {
+    static func semanticMergeKey(_ c: ParsedCandidate) -> String {
         func norm(_ s: String?) -> String { (s ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
         switch c.kind {
         case .observation: return "obs:\(norm(c.name))"

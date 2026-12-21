@@ -77,7 +77,18 @@ struct HomeView: View {
         .navigationBarHidden(true)
         .sheet(isPresented: $showManualEncounter) {
             if let member {
-                EncounterEditSheet(member: member) { showManualEncounter = false }
+                EncounterEditSheet(
+                    member: member,
+                    submitTitle: "保存就诊",
+                    onCancel: { showManualEncounter = false },
+                    onSavedEncounter: { enc in
+                        AttachmentActions.openEncounter(
+                            enc.id, memberID: enc.member?.id ?? member.id,
+                            state: state, dismissSheet: { showManualEncounter = false }, delay: 0.3
+                        )
+                    },
+                    onDone: { showManualEncounter = false }
+                )
             }
         }
         .sheet(item: $viewerRequest, onDismiss: {

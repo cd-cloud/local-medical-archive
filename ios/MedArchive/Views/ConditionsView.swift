@@ -28,11 +28,13 @@ struct ConditionsView: View {
             listSections
         }
         .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("疾病档案")
         .safeAreaInset(edge: .bottom) {
             footerHint
         }
         .toolbar {
+            KeyboardBarToolbar.dismissItem()
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {

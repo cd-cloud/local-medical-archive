@@ -1,7 +1,8 @@
 import Foundation
 import SwiftData
 
-/// 混合批次智能归档规划纯逻辑：从主字段与未拒绝候选中提取报告日期/医院线索，匹配已有就诊或按「日期+医院」分簇新建。
+/// 混合批次智能归档规划纯逻辑：从主字段与未拒绝候选中提取报告日期/医院线索。
+/// 自动匹配只在「日期+医院都明确且同成员同日同院恰好唯一」时发生；同日同院多次或只有日期只给候选不自动归入。
 /// 所有函数只做内存读取，不写模型、不触发渲染期状态修改，便于单测与在任意非阻塞时机调用。
 @MainActor
 enum ReviewArchivePlanner {
@@ -60,39 +61,43 @@ enum ReviewArchivePlanner {
         return shorter >= 3 && (a.contains(b) || b.contains(a))
     }
 
-    /// 智能匹配已有就诊（保守、可解释）：
-    /// 1) 日期与医院都明确：同成员同日期且医院名归一化相等（或长度≥3互相包含）→ 命中最近创建的一次；
-    /// 2) 只有明确日期：当天同成员恰好只有 1 次就诊（医院非空）→ 唯一候选可归属，命中；
-    /// 3) 只有医院无日期：不自动匹配（防把同医院不同次看病合并），交由用户指定。
+    private static func liveMemberEncounters(_ encounters: [Encounter], memberID: UUID) -> [Encounter] {
+        encounters.filter { !$0.isDeleted && $0.modelContext != nil && $0.member?.id == memberID }
+    }
+
+    static func hospitalDateMatches(dateISO: String?, hospital: String?, encounters: [Encounter], memberID: UUID) -> [Encounter] {
+        guard let dateISO, let hospital, !isPlaceholderHospital(hospital) else { return [] }
+        let targetH = normHospital(hospital)
+        return liveMemberEncounters(encounters, memberID: memberID).filter { enc in
+            guard enc.encounterDate?.medicalDateString == dateISO else { return false }
+            let eh = normHospital(enc.hospital)
+            guard !eh.isEmpty, !isPlaceholderHospital(enc.hospital) else { return false }
+            return eh == targetH || hospitalMatches(eh, targetH)
+        }.sorted { ($0.encounterDate ?? $0.createdAt) < ($1.encounterDate ?? $1.createdAt) }
+    }
+
+    /// 供用户手动挑选的候选就诊：有日期+医院时给同日同院全部候选；只有日期时给当天全部候选（只给候选，不自动归入）。
+    static func candidateEncounters(dateISO: String?, hospital: String?, encounters: [Encounter], memberID: UUID) -> [Encounter] {
+        guard let dateISO else { return [] }
+        if let hospital, !isPlaceholderHospital(hospital) {
+            return hospitalDateMatches(dateISO: dateISO, hospital: hospital, encounters: encounters, memberID: memberID)
+        }
+        return liveMemberEncounters(encounters, memberID: memberID)
+            .filter { $0.encounterDate?.medicalDateString == dateISO }
+            .sorted { ($0.encounterDate ?? $0.createdAt) < ($1.encounterDate ?? $1.createdAt) }
+    }
+
+    /// 自动归属唯一且保守：仅当日期与医院都明确、且同成员同日同院恰好只有 1 次就诊时命中；
+    /// 同日同院多个就诊（如内分泌科/眼科两科室）或仅有日期一律返回 nil，交由用户手动选。
     static func matchExistingEncounter(
         dateISO: String?, hospital: String?, encounters: [Encounter], memberID: UUID
     ) -> UUID? {
-        let live = encounters.filter {
-            !$0.isDeleted && $0.modelContext != nil && $0.member?.id == memberID
-        }
-        guard !live.isEmpty else { return nil }
-
-        if let dateISO, let hospital {
-            let targetH = normHospital(hospital)
-            let matches = live.filter { enc in
-                guard enc.encounterDate?.medicalDateString == dateISO else { return false }
-                let eh = normHospital(enc.hospital)
-                guard !eh.isEmpty else { return false }
-                return eh == targetH || hospitalMatches(eh, targetH)
-            }.sorted { $0.createdAt > $1.createdAt }
-            if let first = matches.first { return first.id }
-        }
-
-        if let dateISO, hospital == nil {
-            let sameDay = live.filter { $0.encounterDate?.medicalDateString == dateISO }
-            if sameDay.count == 1, let only = sameDay.first, !isPlaceholderHospital(only.hospital) {
-                return only.id
-            }
-        }
-        return nil
+        let matches = hospitalDateMatches(dateISO: dateISO, hospital: hospital, encounters: encounters, memberID: memberID)
+        return matches.count == 1 ? matches.first?.id : nil
     }
 
-    /// 每张单据的默认去向（不修改任何状态）：优先智能匹配已有就诊；其次有可靠日期按「日期+医院」分簇新建；完全无日期则默认留在待整理。
+    /// 每张单据的默认去向（不修改任何状态）：唯一日期+医院匹配已有就诊；有候选但不确定则留待整理待用户选；
+    /// 其余有可靠日期按「日期+医院」分簇新建；完全无日期默认留在待整理。
     static func defaultPlan(
         for doc: MedicalDocument, encounters: [Encounter], memberID: UUID
     ) -> (choice: DocumentReviewViewModel.ArchiveTarget, newClusterKey: String?, matchedExisting: Bool) {
@@ -105,13 +110,51 @@ enum ReviewArchivePlanner {
         if let existingID = matchExistingEncounter(dateISO: dateISO, hospital: hospital, encounters: encounters, memberID: memberID) {
             return (.existingEncounter(existingID), nil, true)
         }
+        if !candidateEncounters(dateISO: dateISO, hospital: hospital, encounters: encounters, memberID: memberID).isEmpty {
+            return (.leaveInInbox, nil, false)
+        }
         if let dateISO {
             return (.newEncounter, newClusterKey(dateISO: dateISO, hospital: hospital), false)
         }
         return (.leaveInInbox, nil, false)
     }
 
-    /// 待整理「同组一起选」：已选中有明确日期时扩展「同日期且医院兼容（相同或一方缺失）」的待整理单据；
+    /// 候选就诊可区分线索：有可靠时刻给「上午/下午 HH:mm」，优先科室 + 诊断/摘要（都无则回退类型名）
+    static func candidateClueLabel(for enc: Encounter) -> String {
+        var parts: [String] = []
+        if let d = enc.encounterDate {
+            let cal = Calendar.current
+            let h = cal.component(.hour, from: d)
+            let m = cal.component(.minute, from: d)
+            if h != 0 || m != 0 {
+                let period = h < 12 ? "上午" : (h < 18 ? "下午" : "晚上")
+                parts.append(String(format: "%@ %02d:%02d", period, h, m))
+            }
+        }
+        if let dept = enc.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            parts.append(dept)
+        }
+        let detail = (enc.diagnosisText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty)
+            ?? enc.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        if let detail, !detail.isEmpty { parts.append(String(detail.prefix(12))) }
+        if parts.isEmpty { parts.append(enc.kind.label) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 菜单中的就诊条目：日期 · 医院 · 科室（无科室时带类型/摘要线索），避免同日同院不同科室显示成两行一样的文字
+    static func encounterMenuLabel(for enc: Encounter) -> String {
+        let dateStr = enc.encounterDate?.medicalDateString ?? "未定"
+        let hosp = enc.hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "未知医院"
+        var parts = [dateStr, hosp]
+        if let dept = enc.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            parts.append(dept)
+        } else {
+            parts.append(candidateClueLabel(for: enc))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// 待整理「同组一起选」：在传入集合范围内，已选中有明确日期时扩展「同日期且医院兼容（相同或一方缺失）」的单据；
     /// 已选都无日期但有明确医院时扩展同医院单据；否则返回原选中集合。
     static func similarSelectionIDs(selectedIDs: Set<UUID>, in docs: [MedicalDocument]) -> Set<UUID> {
         guard !selectedIDs.isEmpty else { return selectedIDs }

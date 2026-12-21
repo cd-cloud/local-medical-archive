@@ -28,6 +28,8 @@ struct GlobalSearchSnapshot: Sendable {
         var kindLabel: String = ""
         var encounterDate: String? = nil
         var encounterHospital: String? = nil
+        var originalFileName: String? = nil
+        var encounterDepartment: String? = nil
     }
     struct ObservationItem: Sendable {
         let id: UUID
@@ -71,6 +73,10 @@ struct GlobalSearchResult: Sendable, Equatable {
     var documentSnippets: [UUID: String] = [:]
     /// 当月份/日期线索仅命中「保存时间」而未命中报告/就诊日期时，向用户说明（如「9月保存 · 3月检查」）
     var documentDateNotes: [UUID: String] = [:]
+    /// 文本月份线索命中来源说明（如「按 3 月就诊找到」「按 5 月保存找到」）
+    var documentReasonNotes: [UUID: String] = [:]
+    /// 跨月上下文（如「3 月就诊 · 报告 4 月 18 日」），避免把晚出报告误当成另一份检查
+    var documentCrossDateNotes: [UUID: String] = [:]
 
     var isEmpty: Bool {
         encounterIDs.isEmpty && documentIDs.isEmpty && observationIDs.isEmpty
@@ -115,8 +121,15 @@ enum GlobalSearchEngine {
     }
 
     /// 将用户输入拆成独立线索：「市一医院 血常规」「市一医院，血常规」「3月、血糖」按词分别匹配不同字段（词间 AND、同义词间 OR）
+    private static let knownDepartmentPrefixes: [String] = [
+        "心血管内科", "神经内科", "神经外科", "消化内科", "呼吸内科", "内分泌科", "泌尿外科",
+        "耳鼻喉科", "口腔科", "皮肤科", "急诊科", "妇产科", "心内科", "呼吸科", "消化科",
+        "肾内科", "血液科", "肿瘤科", "中医科", "骨科", "眼科", "儿科", "妇科", "产科",
+        "全科", "老年科", "康复科", "感染科", "风湿科",
+    ].sorted { $0.count > $1.count }
+
     nonisolated static func tokenize(_ rawQuery: String) -> [String] {
-        rawQuery
+        let rawParts = rawQuery
             .replacingOccurrences(of: "　", with: " ")
             .replacingOccurrences(of: "，", with: " ")
             .replacingOccurrences(of: "、", with: " ")
@@ -126,6 +139,83 @@ enum GlobalSearchEngine {
             .split(whereSeparator: \.isWhitespace)
             .map { $0.trimmingCharacters(in: .punctuationCharacters) }
             .filter { !$0.isEmpty }
+        return rawParts.flatMap { splitCompoundToken($0, depth: 0) }
+    }
+
+    /// 支持「4月血常规」「血常规4月」「内分泌科血常规」连写自动拆成独立线索；纯科室或纯日期词保持原样
+    nonisolated static func splitCompoundToken(_ token: String, depth: Int) -> [String] {
+        guard depth < 3, token.count > 2 else { return [token] }
+        if let m = token.firstMatch(of: #/^((?:20\d{2}年\d{1,2}月(?:\d{1,2}[日号])?)|(?:20\d{2}[-/]\d{1,2}(?:[-/]\d{1,2})?)|(?:\d{1,2}月(?:\d{1,2}[日号])?))(.+)$/#) {
+            let head = String(m.1)
+            let rest = String(m.2).trimmingCharacters(in: .punctuationCharacters)
+            if !rest.isEmpty, datePrefixes(for: head) != nil {
+                return [head] + splitCompoundToken(rest, depth: depth + 1)
+            }
+        }
+        for dept in knownDepartmentPrefixes where token.hasPrefix(dept) && token.count > dept.count {
+            let rest = String(token.dropFirst(dept.count)).trimmingCharacters(in: .punctuationCharacters)
+            if !rest.isEmpty {
+                return [dept] + splitCompoundToken(rest, depth: depth + 1)
+            }
+        }
+        if token.count > 3, let m = token.wholeMatch(of: #/^(.+)((?:20\d{2}年)?\d{1,2}月(?:\d{1,2}[日号])?)$/#) {
+            let head = String(m.1)
+            let tail = String(m.2)
+            if !head.isEmpty, datePrefixes(for: tail) != nil, datePrefixes(for: head) == nil {
+                return splitCompoundToken(head, depth: depth + 1) + [tail]
+            }
+        }
+        return [token]
+    }
+
+    private nonisolated static func spacedMonthNumber(_ isoPrefix: String) -> Int? {
+        guard isoPrefix.count >= 2, let m = Int(isoPrefix.suffix(2)), (1...12).contains(m) else { return nil }
+        return m
+    }
+
+    private nonisolated static func monthDayText(_ iso: String?) -> String? {
+        guard let iso, iso.count >= 10 else { return nil }
+        let s = iso.prefix(10)
+        guard let mon = Int(s.dropFirst(5).prefix(2)), (1...12).contains(mon),
+              let day = Int(s.dropFirst(8).prefix(2)), (1...31).contains(day) else { return nil }
+        return "\(mon) 月 \(day) 日"
+    }
+
+    private nonisolated static func monthSourceReason(
+        for doc: GlobalSearchSnapshot.DocumentItem,
+        clues: [(year: String?, yearMonth: String?, fullDate: String?, month: String?)]
+    ) -> (reason: String, cross: String?)? {
+        for clue in clues {
+            let monText: String? = clue.yearMonth.flatMap { spacedMonthNumber(String($0.suffix(2))) }.map { "\($0) 月" }
+                ?? clue.month.flatMap { Int($0.prefix(2)).flatMap { (1...12).contains($0) ? $0 : nil } }.map { "\($0) 月" }
+            guard let monText else { continue }
+            let reason: String?
+            if matchesDateToken(doc.documentDate, clue: clue) {
+                reason = "按 \(monText)报告找到"
+            } else if matchesDateToken(doc.encounterDate, clue: clue) {
+                reason = "按 \(monText)就诊找到"
+            } else if matchesDateToken(doc.createdAt, clue: clue) {
+                reason = "按 \(monText)保存找到"
+            } else {
+                reason = nil
+            }
+            guard let reason else { continue }
+
+            var cross: String? = nil
+            if let docDate = doc.documentDate, let repMD = monthDayText(docDate) {
+                if let encDate = doc.encounterDate, encDate.count >= 7, docDate.count >= 7,
+                   encDate.prefix(7) != docDate.prefix(7),
+                   let encMon = Int(encDate.dropFirst(5).prefix(2)), (1...12).contains(encMon) {
+                    cross = "\(encMon) 月就诊 · 报告 \(repMD)"
+                } else if reason.contains("保存"), doc.createdAt.count >= 7,
+                          doc.createdAt.prefix(7) != docDate.prefix(7),
+                          let createdMon = Int(doc.createdAt.dropFirst(5).prefix(2)), (1...12).contains(createdMon) {
+                    cross = "\(createdMon) 月保存 · 报告 \(repMD)"
+                }
+            }
+            return (reason, cross)
+        }
+        return nil
     }
 
     /// 归一化常见中文/数字时间写法：2026-03、2026年3月、3月、3月18日、2026-03-18、2026年
@@ -236,6 +326,11 @@ enum GlobalSearchEngine {
         return nil
     }
 
+    private nonisolated static func uniqueIDs(_ ids: [UUID]) -> [UUID] {
+        var seen = Set<UUID>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
     nonisolated static func search(
         _ snapshot: GlobalSearchSnapshot,
         query rawQuery: String,
@@ -249,7 +344,8 @@ enum GlobalSearchEngine {
         if tokens.isEmpty {
             var result = GlobalSearchResult()
             if !filter.isEmpty {
-                for doc in snapshot.documents where matchesFilter(doc, filter: filter) {
+                var seenDocIDs = Set<UUID>()
+                for doc in snapshot.documents where matchesFilter(doc, filter: filter) && seenDocIDs.insert(doc.id).inserted {
                     result.documentIDs.append(doc.id)
                     if let note = savedDateNote(for: doc, clues: filterClues) {
                         result.documentDateNotes[doc.id] = note
@@ -306,16 +402,21 @@ enum GlobalSearchEngine {
             }.map(\.id)
         }
 
+        let queryDateClues = tokens.compactMap { datePrefixes(for: $0) }
         for doc in snapshot.documents where matchesFilter(doc, filter: filter) {
             let hit = allTokensMatch(
                 dates: [doc.documentDate, doc.encounterDate, doc.createdAt],
-                fields: [doc.title, doc.kindLabel, doc.ocrText],
+                fields: [doc.title, doc.kindLabel, doc.ocrText, doc.originalFileName, doc.encounterDepartment],
                 hospitalFields: [doc.hospital, doc.encounterHospital]
             )
             if hit {
                 result.documentIDs.append(doc.id)
                 if let note = savedDateNote(for: doc, clues: dateClues) {
                     result.documentDateNotes[doc.id] = note
+                }
+                if let rc = monthSourceReason(for: doc, clues: queryDateClues) {
+                    result.documentReasonNotes[doc.id] = rc.reason
+                    if let cross = rc.cross { result.documentCrossDateNotes[doc.id] = cross }
                 }
                 if let ocr = doc.ocrText, !ocr.isEmpty {
                     for (idx, token) in tokens.enumerated() where datePrefixes(for: token) == nil {
@@ -358,6 +459,12 @@ enum GlobalSearchEngine {
             )
         }.map(\.id)
 
+        result.encounterIDs = uniqueIDs(result.encounterIDs)
+        result.documentIDs = uniqueIDs(result.documentIDs)
+        result.observationIDs = uniqueIDs(result.observationIDs)
+        result.medicationIDs = uniqueIDs(result.medicationIDs)
+        result.expenseIDs = uniqueIDs(result.expenseIDs)
+        result.memberIDs = uniqueIDs(result.memberIDs)
         return result
     }
 

@@ -67,6 +67,22 @@ enum SharedInboxService {
         let item: SharedInboxItem
     }
 
+    /// 清理中断/写元数据失败遗留的孤儿 `.bin`（无对应 `.json`）。带 5 分钟修改时间宽限期，保护扩展正在写入尚未落 `.json` 的新文件；
+    /// 有配对 `.json` 的待重试原件一律不动，也不计入面向用户的丢弃计数。
+    static func cleanupStaleOrphanBins(files: [URL], in dir: URL, fileManager fm: FileManager = .default, now: Date = Date()) {
+        let metaPaths = Set(files.filter { $0.pathExtension == "json" }.map { $0.deletingPathExtension().lastPathComponent })
+        let cutoff = now.addingTimeInterval(-300)
+        for binURL in files where binURL.pathExtension == "bin" {
+            let stem = binURL.deletingPathExtension().lastPathComponent
+            guard !metaPaths.contains(stem) else { continue }
+            guard fm.fileExists(atPath: dir.appendingPathComponent(stem).appendingPathExtension("json").path) == false else { continue }
+            let attrs = try? fm.attributesOfItem(atPath: binURL.path)
+            let mtime = (attrs?[.modificationDate] as? Date) ?? .distantPast
+            guard mtime < cutoff else { continue }
+            try? fm.removeItem(at: binURL)
+        }
+    }
+
     @discardableResult
     static func drain(inboxDirectory: URL?, into context: ModelContext,
                       ingest: ((Data, String, String, FamilyMember) throws -> MedicalDocument)? = nil) -> [MedicalDocument] {
@@ -86,6 +102,7 @@ enum SharedInboxService {
             .protectionKey: FileProtectionType.complete
         ])
         guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return [] }
+        cleanupStaleOrphanBins(files: files, in: dir, fileManager: fm)
         let repo = ArchiveRepository(context: context)
         let members = (try? context.fetch(FetchDescriptor<FamilyMember>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
         let realMembers = members.filter { !ArchiveRepository.isDemoMember($0) }

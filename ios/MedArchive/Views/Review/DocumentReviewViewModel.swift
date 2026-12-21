@@ -20,6 +20,7 @@ struct ReviewBatchCompletion: Sendable, Equatable {
     var undoReceipt: AttachmentReceipt?
     var extraUndoReceipts: [AttachmentReceipt] = []
     var blockedInInboxCount: Int = 0
+    var hasCreatedEncounter: Bool = false
 
     var allUndoReceipts: [AttachmentReceipt] {
         (undoReceipt.map { [$0] } ?? []) + extraUndoReceipts
@@ -48,6 +49,7 @@ final class DocumentReviewViewModel {
     }
 
     let session: ReviewSession
+    let sessionMemberID: UUID?
     var currentIndex: Int
     var deletedIDs = Set<UUID>()
     var closingAfterDeletingCurrent = false
@@ -106,6 +108,7 @@ final class DocumentReviewViewModel {
 
     init(session: ReviewSession) {
         self.session = session
+        self.sessionMemberID = session.docs.first?.member?.id
         self.currentIndex = Self.initialIndex(for: session.docs)
         self.processedDocIDs = Set(session.docs.filter { Self.isSnapshotReviewComplete($0) }.map(\.id))
     }
@@ -262,7 +265,7 @@ final class DocumentReviewViewModel {
     func primaryActionTitle(context: ModelContext) -> String {
         if analyzing { return "正在识别…" }
         if aiExtracting { return "AI 正在重读…" }
-        return hasUnprocessedOtherDoc ? "保存并继续" : "保存并完成"
+        return hasUnprocessedOtherDoc ? "确认本张指标并继续" : "确认本张指标并完成"
     }
 
     var canMergeWithPrevious: Bool {
@@ -270,7 +273,7 @@ final class DocumentReviewViewModel {
         let prevDoc = session.docs[currentIndex - 1]
         guard prevDoc.isReady && !deletedIDs.contains(prevDoc.id) && !deletedIDs.contains(currentDoc.id) else { return false }
         if let pm = prevDoc.member, let cm = currentDoc.member, pm.id != cm.id { return false }
-        if let pe = prevDoc.encounter, let ce = currentDoc.encounter, pe.id != ce.id { return false }
+        if prevDoc.encounter?.id != currentDoc.encounter?.id { return false }
         return true
     }
 
@@ -330,6 +333,25 @@ final class DocumentReviewViewModel {
             draftTitle = DocumentDisplayNaming.title(for: currentDoc)
         }
         return ok
+    }
+
+    /// 打开「修改名称/日期/医院」前先把核对页未落库的候选草稿与名称草稿保存，避免表单基于旧 title 初始化或保存后被旧草稿反向覆盖。
+    /// 名称超长/保存失败时返回 false 不打开表单，让核对页直接显示错误。
+    @discardableResult
+    func openDocMetaEdit(context: ModelContext) -> Bool {
+        if currentDoc.isReady {
+            guard saveDrafts(context: context) else { return false }
+        }
+        guard saveDraftTitleIfNeeded(context: context) else { return false }
+        showDocMetaEdit = true
+        return true
+    }
+
+    /// 元数据表单关闭后若当前单据已被删除或转移到其他成员，应关闭本批次核对，避免在旧成员的 @Query 与批次会话里继续混批处理。
+    func shouldDismissAfterMetaEdit() -> Bool {
+        if currentDoc.modelContext == nil || currentDoc.isDeleted { return true }
+        if let smid = sessionMemberID, currentDoc.member?.id != smid { return true }
+        return false
     }
 
     @discardableResult

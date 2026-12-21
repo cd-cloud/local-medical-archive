@@ -339,8 +339,12 @@ extension ArchiveRepository {
                 for m in demoMembers { context.delete(m) }
             }
         }
-        for (digest, stored) in sampleOriginals where findDocumentBySHA256(digest) == nil {
-            store.delete(storedFileName: stored)
+        let store = self.store
+        Persistence.afterCommit(context) {
+            let repo = ArchiveRepository(context: context, store: store)
+            for (digest, stored) in sampleOriginals where repo.findDocumentBySHA256(digest) == nil {
+                store.delete(storedFileName: stored)
+            }
         }
         return result
     }
