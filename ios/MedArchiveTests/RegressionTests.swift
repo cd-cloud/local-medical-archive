@@ -9,9 +9,7 @@ import UIKit
 @MainActor
 struct RegressionTests {
     private func container() throws -> ModelContainer {
-        let schema = Schema([FamilyMember.self, Encounter.self, MedicalDocument.self,
-            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ExpenseRecord.self, MedicationRecord.self])
+        let schema = MedArchiveSchema.make()
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])
@@ -2918,8 +2916,8 @@ struct RegressionTests {
         )
 
         // 重新打开同一磁盘库：4 份文件与原件都完整可读
-        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
-        let reopened = try ModelContainer(for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [
+        let schema = MedArchiveSchema.make()
+        let reopened = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, url: storeURL)
         ])
         let ctx = reopened.mainContext
@@ -2938,8 +2936,8 @@ struct RegressionTests {
     private func runI1QuickAttachPhaseOne(
         storeURL: URL, store: DocumentStore, memberID: UUID, encounterID: UUID
     ) async throws -> [UUID] {
-        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
-        let container = try ModelContainer(for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [
+        let schema = MedArchiveSchema.make()
+        let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, url: storeURL)
         ])
         let context = container.mainContext

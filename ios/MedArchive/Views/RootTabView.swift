@@ -47,6 +47,7 @@ struct RootTabView: View {
                                 case .search: GlobalSearchView(member: currentMember).navigationBarHidden(false)
                                 case .documents: MemberDocumentsView(member: currentMember).navigationBarHidden(false)
                                 case .encounter(let id): EncounterRouteView(encounterID: id)
+                                case .collection(let id): CollectionRouteView(collectionID: id).navigationBarHidden(false)
                                 }
                             }
                     }

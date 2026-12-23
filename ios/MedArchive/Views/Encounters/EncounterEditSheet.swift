@@ -13,6 +13,7 @@ struct EncounterEditSheet: View {
     var defaultHospital: String? = nil
     var defaultKind: EncounterKind? = nil
     var defaultHasDate: Bool? = nil
+    var defaultCollectionID: UUID? = nil
     /// 在保存表单字段的同一个事务内执行额外写入（如新建并关联文件），任一步失败整批回滚
     var newEncounterTransaction: ((Encounter) throws -> Void)? = nil
     @Environment(\.modelContext) private var context
@@ -25,6 +26,7 @@ struct EncounterEditSheet: View {
     @Query private var memberMedications: [MedicationRecord]
     @Query private var conditions: [ConditionTag]
     @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
+    @Query private var collections: [CareCollection]
 
     @State private var saved = false
     @State private var hasDate = true
@@ -34,6 +36,8 @@ struct EncounterEditSheet: View {
     @State private var kind: EncounterKind = .outpatient
     @State private var diagnosis = ""
     @State private var summary = ""
+    @State private var collectionID: UUID?
+    @State private var showNewCollectionSheet = false
     @State private var keyboardBar = KeyboardSuggestionBarModel()
     @State private var extras = ManualEncounterExtras()
     @State private var extrasExpanded = false
@@ -50,6 +54,7 @@ struct EncounterEditSheet: View {
          submitTitle: String? = nil, showsQuickExtras: Bool = true,
          defaultDate: Date? = nil, defaultHospital: String? = nil,
          defaultKind: EncounterKind? = nil, defaultHasDate: Bool? = nil,
+         defaultCollectionID: UUID? = nil,
          onCancel: (() -> Void)? = nil,
          newEncounterTransaction: ((Encounter) throws -> Void)? = nil,
          onSavedEncounter: ((Encounter) -> Void)? = nil,
@@ -65,6 +70,8 @@ struct EncounterEditSheet: View {
         self.defaultHospital = defaultHospital
         self.defaultKind = defaultKind
         self.defaultHasDate = defaultHasDate
+        self.defaultCollectionID = defaultCollectionID
+        _collectionID = State(initialValue: existing?.collection?.id ?? defaultCollectionID)
         self.newEncounterTransaction = newEncounterTransaction
         _date = State(initialValue: defaultDate ?? Date())
         _extrasExpanded = State(initialValue: existing != nil)
@@ -76,16 +83,13 @@ struct EncounterEditSheet: View {
         _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
         _memberMedications = Query(filter: #Predicate<MedicationRecord> { $0.isConfirmed && $0.member?.id == mid })
+        _collections = Query(filter: #Predicate<CareCollection> { $0.member?.id == mid })
     }
 
     private var memberExpenses: [ExpenseRecord] {
         ArchiveSummary.memberExpenses(
             confirmedExpenses, memberID: member.id, memberEncounterIDs: Set(encounters.map(\.id))
         )
-    }
-
-    private var activeConditions: [ConditionTag] {
-        conditions.filter { $0.isActive }
     }
 
     private var mergeableEncounters: [Encounter] {
@@ -106,27 +110,8 @@ struct EncounterEditSheet: View {
                 }
 
                 let otherMembers = allMembers.filter { $0.id != existing?.member?.id }
-                if let existing, !activeConditions.isEmpty || !mergeableEncounters.isEmpty || !otherMembers.isEmpty {
+                if existing != nil, !mergeableEncounters.isEmpty || !otherMembers.isEmpty {
                     Section {
-                        if !activeConditions.isEmpty {
-                            let linkedCount = activeConditions.filter { $0.encounterIDs.contains(existing.id) }.count
-                            Menu {
-                                ForEach(activeConditions, id: \.id) { tag in
-                                    Button {
-                                        toggleCondition(tag, in: existing)
-                                    } label: {
-                                        if tag.encounterIDs.contains(existing.id) {
-                                            Label(tag.name, systemImage: "checkmark")
-                                        } else {
-                                            Text(tag.name)
-                                        }
-                                    }
-                                }
-                            } label: {
-                                LabeledContent("关联疾病标签", value: linkedCount > 0 ? "已关联 \(linkedCount) 项" : "未关联")
-                            }
-                            .accessibilityIdentifier("edit_encounter_conditions")
-                        }
                         if !mergeableEncounters.isEmpty {
                             Menu {
                                 ForEach(mergeableEncounters.prefix(10), id: \.id) { other in
@@ -236,6 +221,15 @@ struct EncounterEditSheet: View {
                     onCancel: { showMergePicker = false }
                 )
             }
+            .sheet(isPresented: $showNewCollectionSheet) {
+                CollectionEditSheet(
+                    member: member,
+                    onCreated: { created in
+                        collectionID = created.id
+                    },
+                    onDone: { showNewCollectionSheet = false }
+                )
+            }
             .alert("转到其他家庭成员", isPresented: Binding(
                 get: { pendingNewOwner != nil },
                 set: { if !$0 { pendingNewOwner = nil } }
@@ -270,6 +264,10 @@ struct EncounterEditSheet: View {
     }
 
     private var isExamGroup: Bool { kind == .exam || kind == .checkup }
+
+    private var pickerCollections: [CareCollection] {
+        collections.filter { (!$0.isDeleted && !$0.isDone) || ($0.id == collectionID && !$0.isDeleted) }.sorted { $0.name < $1.name }
+    }
 
     private var hospitalPlaceholder: String {
         if kind == .checkup { return "体检中心" }
@@ -406,6 +404,25 @@ struct EncounterEditSheet: View {
                 SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
             }
+            Picker("归入事项（可选）", selection: $collectionID) {
+                Text("不归入事项").tag(UUID?.none)
+                ForEach(pickerCollections, id: \.id) { coll in
+                    Text(coll.name).tag(UUID?.some(coll.id))
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("encounter_collection_picker")
+            Button {
+                showNewCollectionSheet = true
+            } label: {
+                Label("新建事项并归入", systemImage: "folder.badge.plus")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("encounter_new_collection_button")
         } header: {
             Text("基础信息")
         } footer: {
@@ -521,16 +538,6 @@ struct EncounterEditSheet: View {
         }
     }
 
-    private func toggleCondition(_ tag: ConditionTag, in encounter: Encounter) {
-        Persistence.update(context) {
-            if tag.encounterIDs.contains(encounter.id) {
-                tag.encounterIDs.removeAll { $0 == encounter.id }
-            } else {
-                tag.encounterIDs.append(encounter.id)
-            }
-        }
-    }
-
     private func fieldError(_ message: String, identifier: String) -> some View {
         Text(message)
             .font(.caption)
@@ -570,6 +577,11 @@ struct EncounterEditSheet: View {
             enc.kind = kind
             enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
             enc.summaryText = summary.isEmpty ? nil : summary
+            if let collectionID {
+                enc.collection = collections.first { $0.id == collectionID && $0.member?.id == member.id && !$0.isDeleted }
+            } else {
+                enc.collection = nil
+            }
             let repo = ArchiveRepository(context: context)
             if dateChanged {
                 try repo.propagateEncounterMetadata(enc, previousDate: previousDate, previousHospital: previousHospital)

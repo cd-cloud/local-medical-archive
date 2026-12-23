@@ -143,15 +143,8 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         shot(app, "20b-体检对比")
         app.navigationBars.buttons["我的"].tap()
 
-        // 疾病档案 + 疾病详情
-        app.buttons["疾病档案"].tap()
-        XCTAssertTrue(app.navigationBars["疾病档案"].waitForExistence(timeout: 5))
-        shot(app, "21-疾病档案")
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '2型糖尿病'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["2型糖尿病"].waitForExistence(timeout: 5))
-        shot(app, "22-疾病详情")
-        app.navigationBars.buttons["疾病档案"].tap()
-        app.navigationBars.buttons["我的"].tap()
+        // 疾病档案入口已按产品决定下线（数据模型保留兼容）
+        XCTAssertFalse(app.buttons["疾病档案"].exists)
 
         // 费用与报销
         app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch.tap()

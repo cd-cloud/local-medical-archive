@@ -491,6 +491,8 @@ struct ArchiveRepository {
             }
             for doc in member.documents { context.delete(doc) }
             for enc in member.encounters { context.delete(enc) }
+            let memberColls = try context.fetch(FetchDescriptor<CareCollection>()).filter { $0.member?.id == member.id }
+            for coll in memberColls { context.delete(coll) }
             let tags = try context.fetch(FetchDescriptor<ConditionTag>())
             for tag in tags {
                 tag.encounterIDs.removeAll { encIDs.contains($0) }

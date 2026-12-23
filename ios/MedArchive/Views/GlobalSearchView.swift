@@ -382,7 +382,7 @@ private struct GlobalSearchMemberResults: View {
                 .init(id: $0.id, hospital: $0.hospital, department: $0.department,
                       diagnosisText: $0.diagnosisText, summaryText: $0.summaryText,
                       conditionNames: (conditionNamesByEncounter[$0.id] ?? []).joined(separator: " "),
-                      encounterDate: Self.isoDay($0.encounterDate))
+                      encounterDate: Self.isoDay($0.encounterDate), collectionName: $0.collection?.name)
             },
             documents: documents.map {
                 .init(id: $0.id, title: $0.title, hospital: $0.hospital, ocrText: $0.ocrText,
@@ -391,7 +391,7 @@ private struct GlobalSearchMemberResults: View {
                       encounterDate: Self.isoDay($0.encounter?.encounterDate),
                       encounterHospital: $0.encounter?.hospital,
                       originalFileName: $0.originalFileName,
-                      encounterDepartment: $0.encounter?.department)
+                      encounterDepartment: $0.encounter?.department, collectionName: $0.encounter?.collection?.name)
             },
             observations: observations.map {
                 .init(id: $0.id, indicatorName: $0.indicator?.canonicalName ?? "",

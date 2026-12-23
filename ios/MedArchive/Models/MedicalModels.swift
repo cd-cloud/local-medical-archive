@@ -36,6 +36,7 @@ final class Encounter {
     var summaryText: String?
     var sourceType: String
     var createdAt: Date
+    var collection: CareCollection? = nil
 
     @Relationship(deleteRule: .nullify, inverse: \MedicalDocument.encounter) var documents: [MedicalDocument] = []
 
@@ -99,6 +100,34 @@ final class MedicalDocument {
         self.ocrEngine = ocrEngine
         self.isReady = false
         self.createdAt = Date()
+    }
+}
+
+@Model
+final class CareCollection {
+    @Attribute(.unique) var id: UUID
+    var member: FamilyMember?
+    var name: String
+    var note: String?
+    var statusRaw: String = "active"
+    var createdAt: Date
+    var updatedAt: Date
+
+    @Relationship(deleteRule: .nullify, inverse: \Encounter.collection) var encounters: [Encounter] = []
+
+    var isDone: Bool {
+        get { statusRaw == "done" }
+        set { statusRaw = newValue ? "done" : "active" }
+    }
+
+    init(member: FamilyMember?, name: String, note: String? = nil, isDone: Bool = false) {
+        self.id = UUID()
+        self.member = member
+        self.name = name
+        self.note = note
+        self.statusRaw = isDone ? "done" : "active"
+        self.createdAt = Date()
+        self.updatedAt = Date()
     }
 }
 

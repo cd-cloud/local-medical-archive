@@ -23,9 +23,7 @@ struct DeepQATests {
     }
 
     private func makeContainer() throws -> ModelContainer {
-        let schema = Schema([FamilyMember.self, Encounter.self, MedicalDocument.self,
-            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ExpenseRecord.self, MedicationRecord.self])
+        let schema = MedArchiveSchema.make()
         let c = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])

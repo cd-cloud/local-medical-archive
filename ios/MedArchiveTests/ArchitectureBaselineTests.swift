@@ -7,7 +7,7 @@ import UIKit
 @MainActor
 struct ArchitectureBaselineTests {
     private func makeMemoryContainer() throws -> ModelContainer {
-        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+        let schema = MedArchiveSchema.make()
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])
@@ -15,16 +15,15 @@ struct ArchitectureBaselineTests {
         return container
     }
 
-    @Test func schemaV1OnDiskStoreReopensThroughMigrationPlanWithoutDataLoss() throws {
-        #expect(MedArchiveSchemaV1.models.count == 8, "新增或修改 @Model 时必须同步评估 Schema 版本与迁移计划")
-        #expect(MedArchiveMigrationPlan.schemas.count == 1)
+    @Test func currentSchemaOnDiskStoreReopensWithoutDataLossAndSupportsCollections() throws {
+        #expect(MedArchiveSchema.models.count == 9, "新增或修改 @Model 时必须同步评估 Schema 与轻量迁移测试")
 
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lma-schema-v1-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("lma-schema-v2-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let storeURL = dir.appendingPathComponent("default.store")
-        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+        let schema = MedArchiveSchema.make()
 
         let memberID = UUID()
         let encounterID = UUID()
@@ -35,7 +34,7 @@ struct ArchitectureBaselineTests {
 
         do {
             let container = try ModelContainer(
-                for: schema, migrationPlan: MedArchiveMigrationPlan.self,
+                for: schema,
                 configurations: [ModelConfiguration(schema: schema, url: storeURL)]
             )
             let ctx = container.mainContext
@@ -79,31 +78,95 @@ struct ArchitectureBaselineTests {
             try Persistence.transaction(ctx) {}
         }
 
-        // 从同一磁盘文件重新打开容器，验证全部 8 类实体、关系与标量字段完整无损，且重开后可继续正常事务写入
-        let reopened = try ModelContainer(
-            for: schema, migrationPlan: MedArchiveMigrationPlan.self,
-            configurations: [ModelConfiguration(schema: schema, url: storeURL)]
-        )
-        let ctx = reopened.mainContext
-        let member = try #require(ctx.fetch(FetchDescriptor<FamilyMember>()).first)
-        #expect(member.id == memberID && member.birthYear == 1965 && member.notes == "青霉素过敏")
-        let enc = try #require(ctx.fetch(FetchDescriptor<Encounter>()).first)
-        #expect(enc.id == encounterID && enc.hospital == "迁移测试医院" && enc.kind == .outpatient)
-        let doc = try #require(ctx.fetch(FetchDescriptor<MedicalDocument>()).first)
-        #expect(doc.id == docID && doc.encounter?.id == encounterID && doc.isReady)
-        let obs = try #require(ctx.fetch(FetchDescriptor<ObservationRecord>()).first)
-        #expect(obs.id == obsID && obs.valueNumeric == 5.5 && obs.indicator?.canonicalName == "空腹血糖")
-        let exp = try #require(ctx.fetch(FetchDescriptor<ExpenseRecord>()).first)
-        #expect(exp.id == expID && exp.totalCents == 12345 && exp.status == .reimbursed)
-        let med = try #require(ctx.fetch(FetchDescriptor<MedicationRecord>()).first)
-        #expect(med.id == medID && med.drugName == "苯磺酸氨氯地平片" && med.notes == "晨起服用")
-        let tag = try #require(ctx.fetch(FetchDescriptor<ConditionTag>()).first { $0.name == "高血压" })
-        #expect(tag.encounterIDs == [encounterID] && tag.documentIDs == [docID])
+        do {
+            let reopened = try ModelContainer(
+                for: schema,
+                configurations: [ModelConfiguration(schema: schema, url: storeURL)]
+            )
+            let ctx = reopened.mainContext
+            let member = try #require(ctx.fetch(FetchDescriptor<FamilyMember>()).first)
+            #expect(member.id == memberID && member.birthYear == 1965 && member.notes == "青霉素过敏")
+            let enc = try #require(ctx.fetch(FetchDescriptor<Encounter>()).first)
+            #expect(enc.id == encounterID && enc.hospital == "迁移测试医院" && enc.kind == .outpatient)
+            #expect(enc.collection == nil)
+            let doc = try #require(ctx.fetch(FetchDescriptor<MedicalDocument>()).first)
+            #expect(doc.id == docID && doc.encounter?.id == encounterID && doc.isReady)
+            let obs = try #require(ctx.fetch(FetchDescriptor<ObservationRecord>()).first)
+            #expect(obs.id == obsID && obs.valueNumeric == 5.5 && obs.indicator?.canonicalName == "空腹血糖")
+            let exp = try #require(ctx.fetch(FetchDescriptor<ExpenseRecord>()).first)
+            #expect(exp.id == expID && exp.totalCents == 12345 && exp.status == .reimbursed)
+            let med = try #require(ctx.fetch(FetchDescriptor<MedicationRecord>()).first)
+            #expect(med.id == medID && med.drugName == "苯磺酸氨氯地平片" && med.notes == "晨起服用")
+            let tag = try #require(ctx.fetch(FetchDescriptor<ConditionTag>()).first { $0.name == "高血压" })
+            #expect(tag.encounterIDs == [encounterID] && tag.documentIDs == [docID])
 
-        #expect(Persistence.update(ctx, { member.notes = "更新后的备注" }))
-        #expect(member.notes == "更新后的备注")
-        try? ArchiveRepository(context: ctx).deleteMember(member)
-        try? ctx.save()
+            let repo = ArchiveRepository(context: ctx)
+            let coll = try repo.createCollection(name: "心内科复查", member: member)
+            try repo.assignEncounterToCollection(enc, to: coll)
+            try ctx.save()
+            #expect(enc.collection?.id == coll.id)
+        }
+
+        // 第二次重开验证事项关系已真实落盘，且删除成员时级联清理事项而不残留孤儿分组
+        do {
+            let reopened2 = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: storeURL)])
+            let ctx2 = reopened2.mainContext
+            let coll = try #require(ctx2.fetch(FetchDescriptor<CareCollection>()).first)
+            #expect(coll.name == "心内科复查" && coll.orderedLiveEncounters.count == 1)
+            let member = try #require(ctx2.fetch(FetchDescriptor<FamilyMember>()).first)
+            try ArchiveRepository(context: ctx2).deleteMember(member)
+            #expect(try ctx2.fetch(FetchDescriptor<CareCollection>()).isEmpty)
+            #expect(try ctx2.fetch(FetchDescriptor<Encounter>()).isEmpty)
+        }
+    }
+
+    @Test func productionBuildV1StoreFixtureLightweightMigratesWithoutDataLoss() throws {
+        let bundle = Bundle(for: BundleFixtureToken.self)
+        let fixtureURL = try #require(
+            bundle.url(forResource: "schema_v1_baseline", withExtension: "sqlite")
+                ?? bundle.url(forResource: "schema_v1_baseline", withExtension: "sqlite", subdirectory: "Fixtures"),
+            "缺少真实 V1 迁移基线库 Fixtures/schema_v1_baseline.sqlite"
+        )
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lma-v1-migrate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let storeURL = dir.appendingPathComponent("default.store")
+        try FileManager.default.copyItem(at: fixtureURL, to: storeURL)
+
+        let schema = MedArchiveSchema.make()
+        do {
+            // 不传自定义 migrationPlan：走 SwiftData 自动轻量迁移，为新增 CareCollection 表与 Encounter.collection 可空外键建列
+            let migrated = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: storeURL)])
+            let ctx = migrated.mainContext
+            ctx.autosaveEnabled = false
+
+            let member = try #require(try ctx.fetch(FetchDescriptor<FamilyMember>()).first { $0.displayName == "迁移样本妈妈" })
+            #expect(member.birthYear == 1968)
+            let encs = try ctx.fetch(FetchDescriptor<Encounter>())
+            #expect(encs.count == 2, "V1 老库两次就诊必须完整保留，实际 \(encs.count)")
+            #expect(encs.allSatisfy { $0.collection == nil && $0.hospital == "样本市第一医院" })
+            let doc = try #require(try ctx.fetch(FetchDescriptor<MedicalDocument>()).first { $0.title == "术前血常规" })
+            #expect(doc.encounter != nil && doc.isReady)
+            let obs = try #require(try ctx.fetch(FetchDescriptor<ObservationRecord>()).first)
+            #expect(obs.valueNumeric == 6.2 && obs.isConfirmed && obs.encounter != nil)
+
+            let repo = ArchiveRepository(context: ctx)
+            let coll = try repo.createCollection(name: "智齿治疗", note: "拔牙到拆线", member: member)
+            try repo.setCollectionMembership(collection: coll, selectedEncounterIDs: encs.map(\.id))
+            try ctx.save()
+            #expect(coll.orderedLiveEncounters.count == 2)
+            #expect(encs.allSatisfy { $0.collection?.id == coll.id })
+        }
+
+        // 迁移后再重开，确认新表与关系在迁移后的磁盘库上稳定持久化
+        let reopened = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: storeURL)])
+        let ctx2 = reopened.mainContext
+        let colls = try ctx2.fetch(FetchDescriptor<CareCollection>())
+        #expect(colls.count == 1 && colls.first?.name == "智齿治疗")
+        #expect(colls.first?.orderedLiveEncounters.count == 2)
+        #expect(try ctx2.fetch(FetchDescriptor<MedicalDocument>()).count == 1)
+        #expect(try ctx2.fetch(FetchDescriptor<ObservationRecord>()).count == 1)
     }
 
     @Test func reviewViewModelDrivesBatchConfirmMergeAndArchiveFlow() throws {
@@ -693,3 +756,5 @@ struct ArchitectureBaselineTests {
         }
     }
 }
+
+private final class BundleFixtureToken {}

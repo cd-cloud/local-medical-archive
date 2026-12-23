@@ -1328,21 +1328,13 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["暂无费用明细"].waitForExistence(timeout: 4))
         shot(app, "fix-expenses-member-switch-in-place")
 
-        // 疾病档案页同样就地切换不弹栈（子页面无底部 Tab 栏，用左上角返回键回「我的」根页）
+        // 疾病档案入口已按产品决定下线：返回「我的」根页后断言不再展示
         let expNavButtons = app.navigationBars["费用与报销"].buttons.allElementsBoundByIndex
         let backBtn = expNavButtons.min { $0.frame.minX < $1.frame.minX }
         XCTAssertNotNil(backBtn)
         backBtn?.tap()
-        XCTAssertTrue(app.staticTexts["疾病档案"].waitForExistence(timeout: 4))
-        app.staticTexts["疾病档案"].tap()
-        XCTAssertTrue(app.navigationBars["疾病档案"].waitForExistence(timeout: 4))
-        app.buttons["member_switcher"].firstMatch.tap()
-        let momItem2 = popoverItem(app, label: "妈妈(演示)")
-        XCTAssertTrue(momItem2.waitForExistence(timeout: 3))
-        momItem2.tap()
-        usleep(500_000)
-        XCTAssertTrue(app.navigationBars["疾病档案"].exists, "疾病档案页内切换成员不得把当前页弹回「我的」根页")
-        XCTAssertTrue(app.buttons["member_switcher"].firstMatch.label.contains("妈妈(演示)"))
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["疾病档案"].exists)
     }
 
     func testMetaEditSheetShowsUnclassifiedHonestlyAndRenameKeepsKindUnclassified() {

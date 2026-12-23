@@ -10,6 +10,7 @@ struct GlobalSearchSnapshot: Sendable {
         let summaryText: String?
         var conditionNames: String = ""
         var encounterDate: String? = nil
+        var collectionName: String? = nil
     }
     struct MemberItem: Sendable {
         let id: UUID
@@ -30,6 +31,7 @@ struct GlobalSearchSnapshot: Sendable {
         var encounterHospital: String? = nil
         var originalFileName: String? = nil
         var encounterDepartment: String? = nil
+        var collectionName: String? = nil
     }
     struct ObservationItem: Sendable {
         let id: UUID
@@ -390,7 +392,7 @@ enum GlobalSearchEngine {
         result.encounterIDs = snapshot.encounters.filter {
             allTokensMatch(
                 dates: [$0.encounterDate],
-                fields: [$0.department, $0.diagnosisText, $0.summaryText, $0.conditionNames],
+                fields: [$0.department, $0.diagnosisText, $0.summaryText, $0.conditionNames, $0.collectionName],
                 hospitalFields: [$0.hospital]
             )
         }.map(\.id)
@@ -406,7 +408,7 @@ enum GlobalSearchEngine {
         for doc in snapshot.documents where matchesFilter(doc, filter: filter) {
             let hit = allTokensMatch(
                 dates: [doc.documentDate, doc.encounterDate, doc.createdAt],
-                fields: [doc.title, doc.kindLabel, doc.ocrText, doc.originalFileName, doc.encounterDepartment],
+                fields: [doc.title, doc.kindLabel, doc.ocrText, doc.originalFileName, doc.encounterDepartment, doc.collectionName],
                 hospitalFields: [doc.hospital, doc.encounterHospital]
             )
             if hit {

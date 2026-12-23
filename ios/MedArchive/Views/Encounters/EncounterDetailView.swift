@@ -9,7 +9,6 @@ struct EncounterDetailView: View {
 
     @Query private var observations: [ObservationRecord]
     @Query private var expenses: [ExpenseRecord]
-    @Query private var conditions: [ConditionTag]
     @Query private var medications: [MedicationRecord]
     @Query private var allIndicators: [IndicatorDefinition]
     @State private var showEdit = false
@@ -91,9 +90,6 @@ struct EncounterDetailView: View {
     private var encObs: [ObservationRecord] { observations }
     private var encExpenses: [ExpenseRecord] { expenses }
     private var encMeds: [MedicationRecord] { medications }
-    private var encConditions: [ConditionTag] {
-        conditions.filter { $0.encounterIDs.contains(encounter.id) }
-    }
 
     static func abnormalFlag(for obs: ObservationRecord) -> String? {
         ObservationAbnormality.flag(
@@ -289,28 +285,21 @@ struct EncounterDetailView: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.ink)
             }
-            if !encConditions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(encConditions, id: \.id) { tag in
-                            NavigationLink {
-                                ConditionDetailView(tag: tag, member: encounter.member)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "cross.case.fill").font(.caption2)
-                                    Text(tag.name).font(.caption.weight(.medium))
-                                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                                }
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(AppTheme.primarySoft, in: Capsule())
-                                .foregroundStyle(AppTheme.primary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityHint("查看该疾病的历次看病")
-                        }
+            if let coll = encounter.collection, !coll.isDeleted {
+                NavigationLink(value: RecordsDestination.collection(coll.id)) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.primary)
+                        Text("所属事项：\(coll.name)")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .lineLimit(2)
+                        Spacer(minLength: 4)
                     }
+                    .contentShape(Rectangle())
                 }
+                .accessibilityIdentifier("encounter_collection_link")
             }
             summaryActionButtons
                 .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))

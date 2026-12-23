@@ -3,21 +3,17 @@ import SwiftData
 import SwiftUI
 import UIKit
 
-/// 首个固化版本基线（v0.2.26 起）：后续模型变更请新增 SchemaV2+ 并在 MigrationPlan 中追加迁移阶段。
-enum MedArchiveSchemaV1: VersionedSchema {
-    static var versionIdentifier: Schema.Version { Schema.Version(1, 0, 0) }
-    static var models: [any PersistentModel.Type] {
-        [
-            FamilyMember.self, Encounter.self, MedicalDocument.self,
-            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ExpenseRecord.self, MedicationRecord.self,
-        ]
-    }
-}
+/// 当前统一数据库 Schema（唯一模型清单来源）。
+/// 新增可选字段或新表属于轻量变更，由 SwiftData 自动轻量迁移打开旧磁盘库（须用 Fixtures 中的真实老库夹具实测）；
+/// 只有改列类型、拆表等无法轻量推断的变更才引入 VersionedSchema + 显式 MigrationPlan 与冻结旧模型。
+enum MedArchiveSchema {
+    static let models: [any PersistentModel.Type] = [
+        FamilyMember.self, Encounter.self, MedicalDocument.self,
+        ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
+        ExpenseRecord.self, MedicationRecord.self, CareCollection.self,
+    ]
 
-enum MedArchiveMigrationPlan: SchemaMigrationPlan {
-    static var schemas: [any VersionedSchema.Type] { [MedArchiveSchemaV1.self] }
-    static var stages: [MigrationStage] { [] }
+    static func make() -> Schema { Schema(models) }
 }
 
 @main
@@ -66,7 +62,7 @@ struct MedArchiveApp: App {
     }
 
     private static func makeContainer() -> (ModelContainer, isFallback: Bool) {
-        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+        let schema = MedArchiveSchema.make()
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-SimulateMemoryFallback") {
             let fallback = try! ModelContainer(
@@ -85,7 +81,7 @@ struct MedArchiveApp: App {
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory)
         do {
             let container = try ModelContainer(
-                for: schema, migrationPlan: MedArchiveMigrationPlan.self, configurations: [config]
+                for: schema, configurations: [config]
             )
             if !inMemory {
                 applyDatabaseFileProtection()
@@ -101,7 +97,7 @@ struct MedArchiveApp: App {
             return (container, false)
         } catch {
             // 数据库损坏或迁移失败时不再 fatalError 闪退：降级为内存容器并明确告知用户本次修改不会被保存
-            let fallbackSchema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+            let fallbackSchema = MedArchiveSchema.make()
             let fallback = try! ModelContainer(
                 for: fallbackSchema,
                 configurations: [ModelConfiguration(schema: fallbackSchema, isStoredInMemoryOnly: true)]
@@ -293,7 +289,61 @@ struct MedArchiveApp: App {
             seedSearchReportCase(ctx: ctx, repo: repo, appState: appState)
         } else if args.contains("-UITestSeedSameDayTwoDepts") {
             seedSameDayTwoDepts(ctx: ctx, repo: repo, appState: appState)
+        } else if args.contains("-UITestSeedCollectionsBase") {
+            seedCollectionsBase(ctx: ctx, repo: repo, appState: appState, tinyImageData: tinyImageData)
         }
+    }
+
+    @MainActor
+    private static func seedCollectionsBase(
+        ctx: ModelContext, repo: ArchiveRepository, appState: AppState,
+        tinyImageData: (String) -> Data
+    ) {
+        let mom = FamilyMember(displayName: "妈妈")
+        let dad = FamilyMember(displayName: "爸爸")
+        ctx.insert(mom); ctx.insert(dad)
+
+        var firstEncID: UUID?
+        let specs: [(String, String, String?, EncounterKind, String, String)] = [
+            ("2026-12-10", "市第一医院", "口腔科", .outpatient, "智齿发炎", "初诊口腔检查"),
+            ("2026-12-17", "市第一医院", "口腔科", .outpatient, "拔牙后拆线", "复查拆线"),
+            ("2026-12-12", "慈铭体检中心", nil, .checkup, "", "年度体检"),
+        ]
+        for (dayStr, hosp, dept, kind, diag, title) in specs {
+            let enc = Encounter(
+                member: mom, encounterDate: ArchiveRepository.parseISODate(dayStr),
+                hospital: hosp, department: dept, kind: kind,
+                diagnosisText: diag.isEmpty ? nil : diag
+            )
+            if firstEncID == nil { firstEncID = enc.id }
+            ctx.insert(enc)
+            if let doc = try? repo.ingest(data: tinyImageData(title), originalFileName: "\(title).png", mimeType: "image/png", member: mom) {
+                doc.title = title
+                doc.encounter = enc
+                doc.documentDate = ArchiveRepository.parseISODate(dayStr)
+                doc.hospital = hosp
+                doc.kindRaw = DocumentKind.labReport.rawValue
+                doc.isReady = true
+            }
+        }
+        if let tag = try? repo.findOrCreateCondition(name: "高血压"), let fid = firstEncID {
+            tag.encounterIDs = [fid]
+        }
+
+        let dadEnc = Encounter(member: dad, encounterDate: ArchiveRepository.parseISODate("2026-12-11"), hospital: "爸爸医院", department: "内科", diagnosisText: "爸爸专属病")
+        ctx.insert(dadEnc)
+        if let dadDoc = try? repo.ingest(data: tinyImageData("爸爸化验单"), originalFileName: "爸爸化验单.png", mimeType: "image/png", member: dad) {
+            dadDoc.title = "爸爸化验单"
+            dadDoc.encounter = dadEnc
+            dadDoc.documentDate = ArchiveRepository.parseISODate("2026-12-11")
+            dadDoc.hospital = "爸爸医院"
+            dadDoc.kindRaw = DocumentKind.labReport.rawValue
+            dadDoc.isReady = true
+        }
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
+        appState.selectedTab = .records
+        appState.recordsPath = []
     }
 
     @MainActor

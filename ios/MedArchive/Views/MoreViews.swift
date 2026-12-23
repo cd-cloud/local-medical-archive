@@ -73,9 +73,6 @@ struct MoreView: View {
                         }
                     }
                 }
-                NavigationLink(value: MoreDestination.conditions) {
-                    Label("疾病档案", systemImage: "cross.case")
-                }
             }
 
             Section {

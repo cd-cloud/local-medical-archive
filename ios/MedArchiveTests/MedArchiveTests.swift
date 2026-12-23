@@ -327,11 +327,7 @@ struct MoneyParserTests {
 @MainActor
 struct ArchiveRepositoryTests {
     private func makeRepo() throws -> (ModelContainer, ArchiveRepository) {
-        let schema = Schema([
-            FamilyMember.self, Encounter.self, MedicalDocument.self,
-            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ExpenseRecord.self, MedicationRecord.self,
-        ])
+        let schema = MedArchiveSchema.make()
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])
@@ -1142,11 +1138,7 @@ struct SmartSuggestionAndAppLockTests {
 @MainActor
 struct UXWalkthroughRegressionTests {
     private func makeRepo() throws -> (ModelContainer, ArchiveRepository) {
-        let schema = Schema([
-            FamilyMember.self, Encounter.self, MedicalDocument.self,
-            ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self,
-            ExpenseRecord.self, MedicationRecord.self,
-        ])
+        let schema = MedArchiveSchema.make()
         let container = try ModelContainer(for: schema, configurations: [
             ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         ])
@@ -1648,7 +1640,7 @@ struct UXWalkthroughRegressionTests {
         #expect(!ZipArchive.containsEncryptedPayload(in: bomb))
 
         // 投递箱毒丸 .json：首次计入已清理损坏缓存（非可重试失败），第二次不再重复报错
-        let container = try ModelContainer(for: Schema([FamilyMember.self, Encounter.self, MedicalDocument.self, ConditionTag.self, IndicatorDefinition.self, ObservationRecord.self, ExpenseRecord.self, MedicationRecord.self]), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
+        let container = try ModelContainer(for: MedArchiveSchema.make(), configurations: [ModelConfiguration(isStoredInMemoryOnly: true)])
         defer { withExtendedLifetime(container) {} }
         container.mainContext.insert(FamilyMember(displayName: "本人"))
         try container.mainContext.save()
@@ -1728,12 +1720,10 @@ struct UXWalkthroughRegressionTests {
         #expect(!asciiPrefix.contains("13800138000"))
         #expect(!asciiPrefix.contains("11010119900307777X"))
 
-        #expect(MedArchiveSchemaV1.models.count == 8)
-        #expect(MedArchiveSchemaV1.versionIdentifier == Schema.Version(1, 0, 0))
-        #expect(MedArchiveMigrationPlan.schemas.count == 1)
-        let schema = Schema(versionedSchema: MedArchiveSchemaV1.self)
+        #expect(MedArchiveSchema.models.count == 9)
+        let schema = MedArchiveSchema.make()
         let container = try ModelContainer(
-            for: schema, migrationPlan: MedArchiveMigrationPlan.self,
+            for: schema,
             configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
         )
         defer { withExtendedLifetime(container) {} }

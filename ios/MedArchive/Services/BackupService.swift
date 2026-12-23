@@ -76,7 +76,10 @@ struct BackupService {
                 return .init(id: e.id.uuidString, memberId: mid, encounterDate: Self.dateString(e.encounterDate),
                              hospital: e.hospital, department: e.department, encounterType: e.kindRaw,
                              diagnosisText: e.diagnosisText, summaryText: e.summaryText,
-                             sourceType: e.sourceType, createdAt: Self.iso.string(from: e.createdAt))
+                             sourceType: e.sourceType, createdAt: Self.iso.string(from: e.createdAt),
+                             collectionId: e.collection?.id.uuidString, collectionName: e.collection?.name,
+                             collectionStatus: e.collection.map { $0.isDone ? "done" : "active" },
+                             collectionNote: e.collection?.note)
             },
             documents: documents.map { d in
                 // 统一走容错只读快照：即使老单据残留已下线候选类型，也导出有效候选与准确重映射的核对下标，绝不丢核对状态
@@ -496,6 +499,53 @@ struct BackupService {
                 context.insert(enc)
                 encMap[id] = enc
             }
+        }
+
+        // 事项（可选字段）：同一 collectionId 必须归属同一位家人，跨成员共用同一事项 ID 视为损坏包整体回滚；
+        // 老版本备份无 collectionId/collectionName 时 decodeIfPresent 为 nil 跳过绑定；本地就诊已归属事项时不抢改（非破坏合并），
+        // 仅在未归属时补上，避免合并旧备份把本地整理好的就诊拉走或留下空壳事项。
+        let existingCollections = try context.fetch(FetchDescriptor<CareCollection>())
+        var collectionsByKey: [String: CareCollection] = [:]
+        var claimedMemberByCollID: [UUID: UUID] = [:]
+        for c in existingCollections where !c.isDeleted {
+            collectionsByKey["\(c.id.uuidString)|\(c.member?.id.uuidString ?? "")"] = c
+            if let mid = c.member?.id {
+                claimedMemberByCollID[c.id] = mid
+            }
+        }
+        for dto in backup.encounters {
+            guard let rawCid = dto.collectionId, !rawCid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            let cid = uuid(rawCid)
+            guard let member = memberMap[uuid(dto.memberId)], let enc = encMap[uuid(dto.id)], enc.member?.id == member.id else {
+                throw BackupError.crossMemberReference
+            }
+            if let claimed = claimedMemberByCollID[cid], claimed != member.id {
+                throw BackupError.crossMemberReference
+            }
+            claimedMemberByCollID[cid] = member.id
+            if enc.collection != nil { continue }
+            let rawName = (dto.collectionName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanName = String((rawName.isEmpty ? "事项" : rawName).prefix(30))
+            let key = "\(cid.uuidString)|\(member.id.uuidString)"
+            let coll: CareCollection
+            if let found = collectionsByKey[key] {
+                coll = found
+                if coll.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { coll.name = cleanName }
+            } else {
+                let created = CareCollection(member: member, name: cleanName)
+                created.id = cid
+                context.insert(created)
+                collectionsByKey[key] = created
+                coll = created
+            }
+            if let st = dto.collectionStatus, !st.isEmpty {
+                coll.statusRaw = st == "done" ? "done" : "active"
+            }
+            if let rawNote = dto.collectionNote {
+                let cleanNote = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanNote.isEmpty { coll.note = String(cleanNote.prefix(200)) }
+            }
+            enc.collection = coll
         }
 
         try store.ensureDirectory()

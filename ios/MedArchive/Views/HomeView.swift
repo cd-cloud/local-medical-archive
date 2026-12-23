@@ -16,7 +16,11 @@ struct HomeView: View {
     @Query private var allDocuments: [MedicalDocument]
     @Query private var encounters: [Encounter]
     @Query private var observations: [ObservationRecord]
+    @Query private var memberCollections: [CareCollection]
 
+    private enum BrowseMode { case byVisit, byCollection }
+    @State private var browseMode: BrowseMode = .byVisit
+    @State private var showNewCollection = false
     @State private var showManualEncounter = false
     @State private var viewerRequest: DocumentViewerRequest?
     @State private var pendingViewerEditDoc: MedicalDocument?
@@ -28,6 +32,7 @@ struct HomeView: View {
         let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
+        _memberCollections = Query(filter: #Predicate<CareCollection> { $0.member?.id == mid })
     }
 
     private var memberEncounters: [Encounter] {
@@ -75,6 +80,11 @@ struct HomeView: View {
         }
         .background(AppTheme.bg)
         .navigationBarHidden(true)
+        .sheet(isPresented: $showNewCollection) {
+            if let member {
+                CollectionEditSheet(member: member, existing: nil, onDone: { showNewCollection = false })
+            }
+        }
         .sheet(isPresented: $showManualEncounter) {
             if let member {
                 EncounterEditSheet(
@@ -323,7 +333,37 @@ struct HomeView: View {
                         recentSavedSection(docs: recentDocs)
                     }
 
-                    if memberEncounters.isEmpty {
+                    HStack {
+                        Text(browseMode == .byVisit ? "按次就诊" : "就医事项")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondary)
+                        Spacer(minLength: 8)
+                        if browseMode == .byCollection {
+                            Button {
+                                guard state.guardWritableArchive() else { return }
+                                showNewCollection = true
+                            } label: {
+                                Label("新建事项", systemImage: "plus")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home_new_collection_button")
+                        }
+                    }
+                    .padding(.leading, 4)
+                    .padding(.top, 4)
+
+                    Picker("浏览方式", selection: $browseMode) {
+                        Text("按次").tag(BrowseMode.byVisit)
+                        Text("按事项").tag(BrowseMode.byCollection)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("home_browse_mode_picker")
+
+                    if browseMode == .byCollection {
+                        CollectionListContent(collections: memberCollections)
+                    } else if memberEncounters.isEmpty {
                         HStack(spacing: 8) {
                             Image(systemName: "lock.shield")
                                 .foregroundStyle(AppTheme.primary)
@@ -335,11 +375,6 @@ struct HomeView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .appCardBackground(cornerRadius: 14)
                     } else {
-                        Text("按次就诊")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(AppTheme.secondary)
-                            .padding(.leading, 4)
-                            .padding(.top, 4)
                         ForEach(groupedByYear, id: \.year) { group in
                             VStack(alignment: .leading, spacing: 10) {
                                 Text(group.year)

@@ -242,21 +242,9 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["待办事项"].exists, "待办功能已移除,「我的」不再显示待办入口")
-        let condEntry = app.buttons["疾病档案"]
-        XCTAssertTrue(condEntry.waitForExistence(timeout: 3))
-
-        // 1. 疾病详情页可点进关联就诊
-        condEntry.tap()
-        XCTAssertTrue(app.navigationBars["疾病档案"].waitForExistence(timeout: 3))
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '2型糖尿病'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["2型糖尿病"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["关联就诊(3)"].waitForExistence(timeout: 3))
-        app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院'")).firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3)
-                      || app.staticTexts["医保支付"].exists)
-        app.navigationBars.buttons["2型糖尿病"].tap()
-        app.navigationBars.buttons["疾病档案"].tap()
-        app.navigationBars.buttons["我的"].tap()
+        // 1. 疾病档案入口已按产品决定下线（底层 ConditionTag 数据保留兼容），「我的」不再展示
+        XCTAssertFalse(app.buttons["疾病档案"].exists, "「我的」健康工具区不应再显示疾病档案入口")
+        XCTAssertFalse(app.staticTexts["疾病档案"].exists)
 
         // 2. 费用汇总与编辑医保/报销
         app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch.tap()
@@ -430,15 +418,12 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(datePickerButton.waitForExistence(timeout: 4))
 
         let conditionMenu = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '关联疾病标签'")).firstMatch
-        for _ in 0..<8 where !(conditionMenu.exists && conditionMenu.isHittable) {
+        XCTAssertFalse(conditionMenu.exists, "疾病标签入口已下线，编辑就诊不再显示「关联疾病标签」")
+        let collectionPicker = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'encounter_collection_picker'")).firstMatch
+        for _ in 0..<8 where !(collectionPicker.exists && collectionPicker.isHittable) {
             app.swipeUp()
         }
-        XCTAssertTrue(conditionMenu.waitForExistence(timeout: 3), "编辑就诊信息底部应提供「更多管理 → 关联疾病标签」")
-        XCTAssertTrue(conditionMenu.isHittable, "「关联疾病标签」滑入屏幕后必须可点击")
-        conditionMenu.tap()
-        XCTAssertTrue(app.buttons["2型糖尿病"].waitForExistence(timeout: 2))
-        XCTAssertTrue(app.buttons["高血压"].exists)
-        app.navigationBars["编辑看病记录"].tap()
+        XCTAssertTrue(collectionPicker.waitForExistence(timeout: 3), "编辑就诊基础信息应提供可选「归入事项」")
         app.buttons["取消"].tap()
 
         XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
@@ -717,15 +702,10 @@ final class MedArchiveUITests: XCTestCase {
                       "首启点「先看看演示效果」应直接展示示例档案时间线")
         XCTAssertTrue(app.buttons["exit_demo_create_own"].exists, "演示档案首页应提供一键建自己档案的出口")
 
-        // 2. 就诊详情点疾病胶囊应进入该疾病的关联看病列表，不再直接显示 × 误删关联
+        // 2. 就诊详情不再展示疾病胶囊标签（疾病标签 UI 已下线），保留检验指标等信息展示
         app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch.tap()
         XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["解除高血压关联"].exists)
-        let condTag = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '高血压'")).firstMatch
-        XCTAssertTrue(condTag.waitForExistence(timeout: 2))
-        condTag.tap()
-        XCTAssertTrue(app.staticTexts["关联就诊(2)"].waitForExistence(timeout: 3))
-        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '高血压'")).firstMatch.exists)
         app.navigationBars.buttons.firstMatch.tap()
 
         // 3. 「我的」顶部成员卡片可点进家庭成员管理；设置里有 GitHub 开源入口且无「未配置 API」黑话
@@ -768,13 +748,18 @@ final class MedArchiveUITests: XCTestCase {
 
         // 1. 先填一个格式错误的费用并点保存：表单应报错且不得向数据库插入空白看病记录
         var feeField = app.textFields["encounter_quick_expense_total"]
-        if !feeField.exists {
+        for _ in 0..<8 where !feeField.exists {
             let expandBtn = app.buttons["encounter_expand_extras"]
-            if expandBtn.waitForExistence(timeout: 2) { expandBtn.tap() }
+            if expandBtn.exists && expandBtn.isHittable {
+                if expandBtn.label.contains("展开") { expandBtn.tap() }
+            } else {
+                app.swipeUp()
+            }
+            usleep(150_000)
         }
         feeField = app.textFields["encounter_quick_expense_total"]
-        if !feeField.exists { app.swipeUp() }
-        XCTAssertTrue(feeField.waitForExistence(timeout: 3))
+        for _ in 0..<4 where !(feeField.exists && feeField.isHittable) { app.swipeUp() }
+        XCTAssertTrue(feeField.waitForExistence(timeout: 3) && feeField.isHittable)
         typeTextReliably("abc", into: feeField)
         app.buttons["save_encounter_nav"].tap()
         let feeError = app.staticTexts["encounter_form_validation_error"]
@@ -797,20 +782,26 @@ final class MedArchiveUITests: XCTestCase {
 
         // 2. 顺手填写正确费用与一种用药，一次保存全部入库
         var feeField2 = app.textFields["encounter_quick_expense_total"]
-        if !feeField2.exists {
+        for _ in 0..<8 where !feeField2.exists {
             let expandBtn = app.buttons["encounter_expand_extras"]
-            if expandBtn.exists { expandBtn.tap() }
+            if expandBtn.exists && expandBtn.isHittable {
+                if expandBtn.label.contains("展开") { expandBtn.tap() }
+            } else {
+                app.swipeUp()
+            }
+            usleep(150_000)
         }
         feeField2 = app.textFields["encounter_quick_expense_total"]
-        if !feeField2.exists { app.swipeUp() }
-        XCTAssertTrue(feeField2.waitForExistence(timeout: 3))
+        for _ in 0..<4 where !(feeField2.exists && feeField2.isHittable) { app.swipeUp() }
+        XCTAssertTrue(feeField2.waitForExistence(timeout: 3) && feeField2.isHittable)
         typeTextReliably("86.5", into: feeField2)
         let kbDone = app.buttons["keyboard_dismiss_done"]
         XCTAssertTrue(kbDone.waitForExistence(timeout: 3), "数字键盘上方应提供「收起键盘」工具栏按钮")
         kbDone.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "点「收起键盘」后数字键盘必须收起")
         let addMed = app.buttons["encounter_quick_add_med"]
-        if !addMed.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !(addMed.exists && addMed.isHittable) { app.swipeUp() }
+        XCTAssertTrue(addMed.exists && addMed.isHittable)
         addMed.tap()
         let medName = app.textFields["encounter_quick_med_name_0"]
         XCTAssertTrue(medName.waitForExistence(timeout: 2))
