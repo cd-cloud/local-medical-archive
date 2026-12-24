@@ -97,11 +97,15 @@ final class CollectionFlowUITests: XCTestCase {
         editBtn.tap()
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 4))
 
-        let newCollectionEntry = byId(app, "encounter_new_collection_button")
-        scrollTo(app, newCollectionEntry)
-        XCTAssertTrue(newCollectionEntry.waitForExistence(timeout: 3) && newCollectionEntry.isHittable, "无既有事项时应合并为一个「归入事项（可选）」入口")
-        XCTAssertTrue(newCollectionEntry.label.contains("归入事项"), "合并入口文案应说明归入事项，实际：\(newCollectionEntry.label)")
-        XCTAssertFalse(byId(app, "encounter_collection_picker").exists, "没有任何可选事项时不显示只有「不归入事项」的空下拉框")
+        let collRow = byId(app, "encounter_collection_picker")
+        scrollTo(app, collRow)
+        XCTAssertTrue(collRow.waitForExistence(timeout: 3) && collRow.isHittable, "编辑就诊基础信息应有单行「归入事项（可选）」入口")
+        XCTAssertFalse(byId(app, "encounter_new_collection_button").exists, "表单里不应再额外单独占一行新建事项按钮")
+        collRow.tap()
+        XCTAssertTrue(app.navigationBars["归入事项"].waitForExistence(timeout: 3), "点归入事项行应直接推进标准选择页")
+        XCTAssertTrue(byId(app, "collection_picker_new_button").waitForExistence(timeout: 3), "选择页内提供新建事项入口")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '关联疾病标签'")).firstMatch.exists)
 
         app.buttons["取消"].tap()
@@ -201,14 +205,12 @@ final class CollectionFlowUITests: XCTestCase {
         scrollTo(app, picker)
         XCTAssertTrue(picker.waitForExistence(timeout: 3) && picker.isHittable)
         picker.tap()
+        XCTAssertTrue(app.navigationBars["归入事项"].waitForExistence(timeout: 3))
 
-        var option = popoverItem(app, label: "补牙复查")
-        if !option.waitForExistence(timeout: 2) {
-            option = app.descendants(matching: .any).matching(NSPredicate(format: "label == '补牙复查'")).allElementsBoundByIndex.last ?? option
-        }
-        XCTAssertTrue(option.waitForExistence(timeout: 3), "事项菜单中应列出「补牙复查」")
+        let option = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'collection_picker_row_' AND label CONTAINS '补牙复查'")).firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 3), "选择页列表中应列出「补牙复查」")
         option.tap()
-        usleep(300_000)
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3), "点选事项后应自动返回编辑表单")
 
         let save = byId(app, "save_encounter_nav")
         XCTAssertTrue(save.waitForExistence(timeout: 3) && save.isHittable)
@@ -271,8 +273,12 @@ final class CollectionFlowUITests: XCTestCase {
         editBtn.tap()
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 4))
 
-        let newCollBtn = byId(app, "encounter_new_collection_button")
-        scrollTo(app, newCollBtn)
+        let pickerRow = byId(app, "encounter_collection_picker")
+        scrollTo(app, pickerRow)
+        XCTAssertTrue(pickerRow.waitForExistence(timeout: 3) && pickerRow.isHittable)
+        pickerRow.tap()
+        XCTAssertTrue(app.navigationBars["归入事项"].waitForExistence(timeout: 3))
+        let newCollBtn = byId(app, "collection_picker_new_button")
         XCTAssertTrue(newCollBtn.waitForExistence(timeout: 3) && newCollBtn.isHittable)
         newCollBtn.tap()
         XCTAssertTrue(app.navigationBars["新建事项"].waitForExistence(timeout: 4))
@@ -290,6 +296,7 @@ final class CollectionFlowUITests: XCTestCase {
         XCTAssertTrue(saveNew.waitForExistence(timeout: 2) && saveNew.isHittable)
         saveNew.tap()
         XCTAssertTrue(app.navigationBars["新建事项"].waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.navigationBars["归入事项"].waitForNonExistence(timeout: 4), "新建事项保存后选择页应自动收回，回到编辑表单")
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
 
         let saveEnc = byId(app, "save_encounter_nav")

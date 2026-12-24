@@ -275,18 +275,56 @@ struct EncounterDetailView: View {
     @ViewBuilder
     private func summarySection(placeLine: String) -> some View {
         Section {
-            if let diag = encounter.diagnosisText, !diag.isEmpty {
-                Text(diag.medicalDiagnosisDisplay)
-                    .font(.subheadline.weight(.medium))
+            Group {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        dateLabelRow
+                        Text("档案：\(encounter.member?.displayName ?? "家人")")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        dateLabelRow
+                        Spacer(minLength: 8)
+                        Text("档案：\(encounter.member?.displayName ?? "家人")")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("encounter_summary_date_owner")
+            if let items = encounter.examItemsText, !items.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("检查项目：\(items)")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("encounter_exam_items_text")
+            }
+            if let diag = encounter.diagnosisText, !diag.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(isExamGroup ? "检查结果" : "诊断")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                    Text(diag.medicalDiagnosisDisplay)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.ink)
+                }
             }
             if let sum = encounter.summaryText, !sum.isEmpty {
-                Text(sum)
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.ink)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(isExamGroup ? "摘要" : "就诊摘要")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                    Text(sum)
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.ink)
+                }
             }
             if let coll = encounter.collection, !coll.isDeleted {
-                NavigationLink(value: RecordsDestination.collection(coll.id)) {
+                NavigationLink(destination: CollectionDetailView(collection: coll)) {
                     HStack(spacing: 8) {
                         Image(systemName: "folder.fill")
                             .font(.subheadline)
@@ -334,6 +372,20 @@ struct EncounterDetailView: View {
                 .accessibilityIdentifier("encounter_edit_info_button")
             }
             .textCase(nil)
+        }
+    }
+
+    private var dateLabelRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "calendar")
+                .font(.caption)
+                .foregroundStyle(AppTheme.secondary)
+                .accessibilityHidden(true)
+            Text(encounter.encounterDate?.medicalDateString ?? "就诊日期待补")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(AppTheme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
     }
 
@@ -497,8 +549,13 @@ struct EncounterDetailView: View {
 
     @ViewBuilder
     private func observationsSection() -> some View {
-        if !encObs.isEmpty {
-            Section {
+        Section {
+            if encObs.isEmpty {
+                Text("暂无已确认指标，可点「记指标」手动添加")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                    .accessibilityIdentifier("encounter_empty_obs_hint")
+            } else {
                 ForEach(encObs, id: \.id) { obs in
                     let flag = Self.abnormalFlag(for: obs)
                     NavigationLink {
@@ -517,27 +574,27 @@ struct EncounterDetailView: View {
                         }
                     }
                 }
-            } header: {
-                HStack {
-                    Text("检验指标(\(encObs.count))")
-                    Spacer()
-                    Button {
-                        guard state.guardWritableArchive() else { return }
-                        showAddObs = true
-                    } label: {
-                        HStack(spacing: 2) {
-                            Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
-                            Text("记指标").font(.caption.weight(.medium))
-                        }
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AppTheme.primary)
-                    .accessibilityIdentifier("encounter_add_indicator_button")
-                }
-                .textCase(nil)
             }
+        } header: {
+            HStack {
+                Text(encObs.isEmpty ? "检验指标" : "检验指标(\(encObs.count))")
+                Spacer()
+                Button {
+                    guard state.guardWritableArchive() else { return }
+                    showAddObs = true
+                } label: {
+                    HStack(spacing: 2) {
+                        Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                        Text("记指标").font(.caption.weight(.medium))
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.primary)
+                .accessibilityIdentifier("encounter_add_indicator_button")
+            }
+            .textCase(nil)
         }
     }
 
@@ -904,7 +961,7 @@ struct EncounterDetailView: View {
                                 .lineLimit(1)
                             Text(subtitleLine(for: doc))
                                 .font(.caption2)
-                                .foregroundStyle(doc.recognitionError != nil ? Color.orange : AppTheme.secondary)
+                                .foregroundStyle(doc.recognitionError != nil ? AppTheme.warning : AppTheme.secondary)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
@@ -949,7 +1006,7 @@ struct EncounterDetailView: View {
                 if !ArchiveRepository(context: context).isReviewComplete(doc) {
                     Text(doc.isReady ? "待核对" : (doc.recognitionError != nil ? "待补录" : "识别中"))
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(AppTheme.warning)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(Color.orange.opacity(0.12), in: Capsule())
@@ -974,16 +1031,14 @@ struct EncounterDetailView: View {
     }
 
     private func subtitleLine(for doc: MedicalDocument) -> String {
-        let title = DocumentDisplayNaming.title(for: doc)
         var parts: [String] = []
-        if let kindLabel = doc.kind?.label, !kindLabel.isEmpty, kindLabel != title { parts.append(kindLabel) }
         if let d = doc.documentDate { parts.append(d.medicalDateString) }
         if !doc.isReady && doc.recognitionError == nil {
             parts.append("识别中")
         } else if doc.recognitionError != nil {
             parts.append("识别未完成")
         }
-        if doc.recognitionError == nil && doc.isReady { parts.append("点击查看原图") }
+        if doc.recognitionError == nil && doc.isReady { parts.insert("点击查看原图", at: 0) }
         return parts.isEmpty ? "点击查看原图" : parts.joined(separator: " · ")
     }
 }

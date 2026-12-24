@@ -73,6 +73,7 @@ struct AISettingsSection: View {
                             Text(p.label).tag(p.id)
                         }
                     }
+                        .pickerStyle(.navigationLink)
                     .onChange(of: s.provider) { oldID, newID in
                         if let preset = AIPreset.all.first(where: { $0.id == newID }), !preset.baseURL.isEmpty {
                             s.baseURL = preset.baseURL

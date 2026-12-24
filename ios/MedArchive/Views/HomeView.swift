@@ -127,11 +127,13 @@ struct HomeView: View {
                 Text("找报告、病历、发票")
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
-                Spacer()
-                Text("可按 3月 · 医院 · 项目 找")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Text("可按月份、医院、项目找")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.secondary)
+                        .lineLimit(1)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -287,24 +289,38 @@ struct HomeView: View {
                 }
 
                 if memberEncounters.isEmpty && recentDocs.isEmpty {
-                    freshEmptyHero
-                    Button {
-                        guard state.guardWritableArchive() else { return }
-                        showManualEncounter = true
-                    } label: {
-                        Label("手动添加就诊 / 检查", systemImage: "square.and.pencil")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.primary)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(AppTheme.primary.opacity(0.35), lineWidth: 1)
-                            )
+                    VStack(spacing: 16) {
+                        Button {
+                            guard state.guardWritableArchive() else { return }
+                            state.showCaptureSheet = true
+                        } label: {
+                            Label("拍第一张单据 / 传报告", systemImage: "plus.circle.fill")
+                                .font(.title3.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 60)
+                                .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .foregroundStyle(AppTheme.onPrimary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("拍第一张单据或传报告")
+
+                        Button {
+                            guard state.guardWritableArchive() else { return }
+                            showManualEncounter = true
+                        } label: {
+                            Label("手动添加就诊 / 检查", systemImage: "square.and.pencil")
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(AppTheme.primary)
+                                .frame(maxWidth: .infinity, minHeight: 56)
+                                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .stroke(AppTheme.primary.opacity(0.35), lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("empty_manual_visit")
                     }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 12)
-                    .accessibilityIdentifier("empty_manual_visit")
+                    .containerRelativeFrame(.vertical, alignment: .center)
                 } else {
                     if inboxCount > 0 {
                         Button {
@@ -388,6 +404,7 @@ struct HomeView: View {
                                         encounterCard(enc, abnormalCount: abnormalCounts[enc.id] ?? 0)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityIdentifier("home_encounter_card_\(enc.id.uuidString)")
                                 }
                             }
                         }
@@ -398,55 +415,6 @@ struct HomeView: View {
             .padding(.top, 6)
             .padding(.bottom, 24)
         }
-    }
-
-    /// 新用户空档案时的极简聚焦首屏：只讲清「这是干嘛的」和「下一步点这里」
-    private var freshEmptyHero: some View {
-        VStack(spacing: 18) {
-            ZStack {
-                Circle()
-                    .fill(AppTheme.primarySoft)
-                    .frame(width: 84, height: 84)
-                Image(systemName: "doc.viewfinder")
-                    .font(.system(size: 38, weight: .medium))
-                    .foregroundStyle(AppTheme.primary)
-            }
-            .padding(.top, 36)
-
-            VStack(spacing: 8) {
-                Text("把化验单和病历，整理成\n\(member?.displayName ?? "你")的健康时间线")
-                    .font(.title3.weight(.bold))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(AppTheme.ink)
-                Text("全部仅存本机 · 不上传云端")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
-            }
-
-            Button {
-                guard state.guardWritableArchive() else { return }
-                state.showCaptureSheet = true
-            } label: {
-                Label("拍第一张单据 / 传报告", systemImage: "plus.circle.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .foregroundStyle(AppTheme.onPrimary)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("拍第一张单据或传报告")
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-
-            Text("拍照、选图或导入 PDF，也可从微信转发")
-                .font(.caption)
-                .foregroundStyle(AppTheme.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 20)
     }
 
     private func recentSavedSection(docs: [MedicalDocument]) -> some View {
@@ -530,7 +498,14 @@ struct HomeView: View {
                 .font(.body.weight(.semibold))
                 .foregroundStyle(AppTheme.ink)
 
-            if let diag = enc.diagnosisText, !diag.isEmpty {
+            if let rawItems = enc.examItemsText, !rawItems.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let items = rawItems.trimmingCharacters(in: .whitespacesAndNewlines)
+                let diag = (enc.diagnosisText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                Text(diag.isEmpty ? items : "\(items) · \(diag.medicalDiagnosisDisplay)")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                    .lineLimit(2)
+            } else if let diag = enc.diagnosisText, !diag.isEmpty {
                 Text(diag.medicalDiagnosisDisplay)
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)

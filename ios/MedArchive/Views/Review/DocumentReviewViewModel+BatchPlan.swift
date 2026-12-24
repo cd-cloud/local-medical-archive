@@ -166,7 +166,7 @@ extension DocumentReviewViewModel {
                 parts.append(dept)
                 return parts.joined(separator: " · ")
             }.joined(separator: " / ")
-            return "同日 \(amb.count) 个候选（\(labels)），暂不替你选，点「保存到」选择"
+            return "同日有 \(amb.count) 次可能对应的就诊（\(labels)），暂不替你选，点「保存到」选择"
         }
         let plan = buildClusterPlan(encounters: encounters)
         let currentChoice = choice(for: currentDoc, encounters: encounters)

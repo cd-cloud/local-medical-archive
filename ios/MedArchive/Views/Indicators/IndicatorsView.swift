@@ -118,20 +118,19 @@ struct IndicatorsView: View {
                     }
                     .buttonStyle(.plain)
                     if !useOverview, let ind = selected {
-                        Menu {
-                            Button {
-                                managingIndicator = ind
-                            } label: {
-                                Label("合并指标 / 添加别名…", systemImage: "arrow.triangle.merge")
-                            }
-                            .accessibilityIdentifier("open_indicator_manage")
+                        Button {
+                            managingIndicator = ind
                         } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.title3)
-                                .foregroundStyle(AppTheme.secondary)
-                                .frame(width: 32, height: 32)
+                            Label("合并/别名", systemImage: "arrow.triangle.merge")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.primarySoft, in: Capsule())
+                                .contentShape(Rectangle())
                         }
-                        .accessibilityLabel("指标管理")
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("指标管理：合并指标 / 添加别名")
                         .accessibilityIdentifier("manage_indicator_menu")
                     }
                 }
@@ -165,7 +164,7 @@ struct IndicatorsView: View {
                             if unitGroups.count > 1 {
                                 Label("不同单位的结果已分开展示，未做自动换算。", systemImage: "exclamationmark.triangle.fill")
                                     .font(.caption)
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(AppTheme.warning)
                             }
 
                             if unitGroups.isEmpty && textRecords.isEmpty {
@@ -311,7 +310,7 @@ struct IndicatorsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("待核对（\(suspects.count) 条未读出有效结果）")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(AppTheme.warning)
                 VStack(spacing: 0) {
                     ForEach(Array(suspects.enumerated()), id: \.element.id) { idx, obs in
                         Button { editingObs = obs } label: {
@@ -327,7 +326,7 @@ struct IndicatorsView: View {
                                 Spacer()
                                 Text("点按修改或删除")
                                     .font(.caption)
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(AppTheme.warning)
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondary)

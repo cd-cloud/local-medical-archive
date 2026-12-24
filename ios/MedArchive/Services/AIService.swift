@@ -473,7 +473,7 @@ struct AIService: Sendable {
         let strongRuleDocType = rule.first {
             $0.kind == .documentType
                 && ($0.provider == "user_picked"
-                    || ($0.provider == "manual_add" && $0.documentType != nil && $0.documentType != "other")
+                    || ($0.provider == "manual_add" && $0.documentType != DocumentKind.other.rawValue)
                     || ($0.provider == "swift_rules" && $0.documentType != nil && $0.documentType != "other"))
         }
         let aiDocType = ai.first { $0.kind == .documentType }
@@ -499,7 +499,9 @@ struct AIService: Sendable {
         for kind in [CandidateKind.date, .hospital] {
             let locked = rule.first { $0.kind == kind && isUserLockedCandidate($0) }
             let cleared = rule.first(where: { $0.kind == kind && $0.provider == "user_cleared" })
-            if let chosen = locked ?? cleared ?? ai.first(where: { $0.kind == kind }) ?? rule.first(where: { $0.kind == kind }) {
+            // 用户刚手动点「补一条」尚未填完的空 manual_add 行也要保留不被 AI 顶掉；非空 manual_add 已走 locked
+            let manualOpen = rule.first { $0.kind == kind && $0.provider == "manual_add" }
+            if let chosen = locked ?? cleared ?? manualOpen ?? ai.first(where: { $0.kind == kind }) ?? rule.first(where: { $0.kind == kind }) {
                 merged.append(chosen)
                 seenTypes.insert(kind.rawValue)
                 seenFingerprints.insert(chosen.fingerprint)

@@ -36,8 +36,8 @@ struct EncounterEditSheet: View {
     @State private var kind: EncounterKind = .outpatient
     @State private var diagnosis = ""
     @State private var summary = ""
+    @State private var examItems = ""
     @State private var collectionID: UUID?
-    @State private var showNewCollectionSheet = false
     @State private var keyboardBar = KeyboardSuggestionBarModel()
     @State private var extras = ManualEncounterExtras()
     @State private var extrasExpanded = false
@@ -45,10 +45,12 @@ struct EncounterEditSheet: View {
     @State private var mergingSource: Encounter?
     @State private var showMergeConfirm = false
     @State private var showMergePicker = false
+    @State private var showMemberTransferSheet = false
     @State private var pendingNewOwner: FamilyMember?
     @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
     @State private var deptHist: [String: SuggestionHistoryStat] = [:]
     @State private var condHist: [String: SuggestionHistoryStat] = [:]
+    @State private var examItemsHist: [String: SuggestionHistoryStat] = [:]
 
     init(member: FamilyMember, existing: Encounter? = nil,
          submitTitle: String? = nil, showsQuickExtras: Bool = true,
@@ -113,36 +115,22 @@ struct EncounterEditSheet: View {
                 if existing != nil, !mergeableEncounters.isEmpty || !otherMembers.isEmpty {
                     Section {
                         if !mergeableEncounters.isEmpty {
-                            Menu {
-                                ForEach(mergeableEncounters.prefix(10), id: \.id) { other in
-                                    Button("\(other.encounterDate?.medicalDateString ?? "未定") \(other.hospital ?? "未知医院")") {
-                                        guard validateExtras() else { return }
-                                        mergingSource = other
-                                        showMergeConfirm = true
-                                    }
-                                }
-                                if mergeableEncounters.count > 10 {
-                                    Divider()
-                                    Button("搜索全部 \(mergeableEncounters.count) 次看病记录…") {
-                                        guard validateExtras() else { return }
-                                        showMergePicker = true
-                                    }
-                                }
+                                                        Button {
+                                guard validateExtras() else { return }
+                                showMergePicker = true
                             } label: {
                                 Label("合并其他看病到本次", systemImage: "arrow.triangle.merge")
                             }
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier("edit_encounter_merge")
                         }
                         if !otherMembers.isEmpty {
-                            Menu {
-                                ForEach(otherMembers, id: \.id) { m in
-                                    Button("转到「\(m.displayName)」名下") {
-                                        pendingNewOwner = m
-                                    }
-                                }
+                                                        Button {
+                                showMemberTransferSheet = true
                             } label: {
                                 Label("转到其他家庭成员…", systemImage: "person.crop.circle.badge.arrow.right")
                             }
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier("reassign_encounter_member")
                         }
                     } header: {
@@ -157,6 +145,7 @@ struct EncounterEditSheet: View {
             .appListBackground()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle(existing == nil ? (submitTitle == "新建并添加" ? "新建就诊" : "添加就诊") : "编辑看病记录")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { if let onCancel { onCancel() } else { onDone() } }
@@ -179,10 +168,19 @@ struct EncounterEditSheet: View {
                     kind = existing.kind
                     diagnosis = existing.diagnosisText ?? ""
                     summary = existing.summaryText ?? ""
+                    examItems = existing.examItemsText ?? ""
                 }
                 hospitalHist = SmartSuggestionService.hospitalHistory(encounters: encounters, documents: documents, observations: observations)
                 deptHist = SmartSuggestionService.departmentHistory(encounters: encounters)
                 condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
+                var exHist: [String: SuggestionHistoryStat] = [:]
+                for item in encounters {
+                    guard let raw = item.examItemsText, !raw.isEmpty else { continue }
+                    for part in raw.components(separatedBy: CharacterSet(charactersIn: "、,，;；/\n")) {
+                        SmartSuggestionService.record(part, into: &exHist, at: item.createdAt)
+                    }
+                }
+                examItemsHist = exHist
             }
             .confirmationDialog(
                 "确定将「\(mergingSource?.encounterDate?.medicalDateString ?? "未定日期") \(mergingSource?.hospital ?? "")」并入本次就诊吗？",
@@ -207,6 +205,16 @@ struct EncounterEditSheet: View {
                 }
                 Button("取消", role: .cancel) { mergingSource = nil }
             }
+            .sheet(isPresented: $showMemberTransferSheet) {
+                let targets = allMembers.filter { $0.id != (existing?.member?.id ?? member.id) && !$0.isDeleted }
+                OptionListSheet(
+                    title: "转到其他家庭成员",
+                    items: targets.map { m in
+                        OptionListItem(id: m.id.uuidString, title: "转到「\(m.displayName)」名下", icon: "person.crop.circle",
+                                       dismissFirst: true, action: { self.pendingNewOwner = m })
+                    }
+                )
+            }
             .sheet(isPresented: $showMergePicker) {
                 EncounterPickerSheet(
                     title: "合并哪次看病到本次？",
@@ -219,15 +227,6 @@ struct EncounterEditSheet: View {
                         }
                     },
                     onCancel: { showMergePicker = false }
-                )
-            }
-            .sheet(isPresented: $showNewCollectionSheet) {
-                CollectionEditSheet(
-                    member: member,
-                    onCreated: { created in
-                        collectionID = created.id
-                    },
-                    onDone: { showNewCollectionSheet = false }
                 )
             }
             .alert("转到其他家庭成员", isPresented: Binding(
@@ -265,9 +264,6 @@ struct EncounterEditSheet: View {
 
     private var isExamGroup: Bool { kind == .exam || kind == .checkup }
 
-    private var pickerCollections: [CareCollection] {
-        collections.filter { (!$0.isDeleted && !$0.isDone) || ($0.id == collectionID && !$0.isDeleted) }.sorted { $0.name < $1.name }
-    }
 
     private var hospitalPlaceholder: String {
         if kind == .checkup { return "体检中心" }
@@ -282,7 +278,7 @@ struct EncounterEditSheet: View {
         } header: {
             Text("类型")
         } footer: {
-            Text(isExamGroup ? "检验、影像等报告按检查地点选择" : "去医院门诊、急诊或住院看病")
+            Text(isExamGroup ? "只做化验、影像、胃镜等检查（未看门诊）或体检时选" : "看门诊、急诊或住院时选")
         }
     }
 
@@ -319,7 +315,7 @@ struct EncounterEditSheet: View {
     private var kindSubPicker: some View {
         if isExamGroup {
             HStack(spacing: 10) {
-                examKindCard(kind: .exam, title: "医院检查检验", subtitle: "医院化验、影像、病理", icon: "waveform.path.ecg", identifier: "encounter_kind_option_exam")
+                examKindCard(kind: .exam, title: "医院检查检验", subtitle: "医院化验、影像、病理", icon: "cross.case", identifier: "encounter_kind_option_exam")
                 examKindCard(kind: .checkup, title: "体检中心", subtitle: "体检机构综合检查", icon: "heart.text.square", identifier: "encounter_kind_option_checkup")
             }
             .padding(.vertical, 4)
@@ -342,9 +338,9 @@ struct EncounterEditSheet: View {
         return Button {
             kind = target
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 Image(systemName: icon)
-                    .font(.title3)
+                    .font(.body)
                     .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -355,8 +351,8 @@ struct EncounterEditSheet: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, minHeight: 84, alignment: .topLeading)
-            .padding(12)
+            .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
+            .padding(10)
             .background(selected ? AppTheme.primarySoft : AppTheme.bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -390,6 +386,16 @@ struct EncounterEditSheet: View {
 
     private var basicInfoSection: some View {
         Section {
+            HStack(spacing: 8) {
+                Text("保存到")
+                    .foregroundStyle(AppTheme.ink)
+                Spacer(minLength: 8)
+                Text(member.displayName)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("encounter_owner_row")
             if existing != nil || defaultHasDate != nil {
                 Toggle("已知就诊日期", isOn: $hasDate)
             }
@@ -398,64 +404,51 @@ struct EncounterEditSheet: View {
             }
             SmartSuggestField(placeholder: hospitalPlaceholder, text: $hospital, kind: .hospital, history: hospitalHist, barModel: keyboardBar)
             if isExamGroup {
-                SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar)
+                SmartSuggestField(placeholder: "检查项目", text: $examItems, kind: .examItem, history: examItemsHist, barModel: keyboardBar, allowsMultiple: true)
+                SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar, allowsMultiple: true, axis: .vertical)
             } else {
                 SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist, barModel: keyboardBar)
                 SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
             }
-            if pickerCollections.isEmpty {
-                Button {
-                    showNewCollectionSheet = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Text("归入事项（可选）")
-                            .foregroundStyle(AppTheme.ink)
-                        Spacer(minLength: 8)
-                        Text("新建事项")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.primary)
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("encounter_new_collection_button")
-            } else {
-                Picker("归入事项（可选）", selection: $collectionID) {
-                    Text("不归入事项").tag(UUID?.none)
-                    ForEach(pickerCollections, id: \.id) { coll in
-                        Text(coll.name).tag(UUID?.some(coll.id))
-                    }
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("encounter_collection_picker")
-
-                Button {
-                    showNewCollectionSheet = true
-                } label: {
-                    Label("新建事项并归入", systemImage: "folder.badge.plus")
+            NavigationLink {
+                EncounterCollectionPickerPage(
+                    member: member,
+                    collections: collections,
+                    currentID: collectionID,
+                    onSelect: { picked in collectionID = picked }
+                )
+            } label: {
+                HStack(spacing: 8) {
+                    Text("归入事项（可选）")
+                    Spacer(minLength: 8)
+                    Text(selectedCollectionLabel)
                         .font(.subheadline)
-                        .foregroundStyle(AppTheme.primary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .foregroundStyle(collectionID == nil ? AppTheme.secondary : AppTheme.primary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("encounter_new_collection_button")
             }
+            .accessibilityIdentifier("encounter_collection_picker")
         } header: {
             Text("基础信息")
         } footer: {
             if submitTitle == "新建并添加" && (defaultDate != nil || defaultHospital != nil) {
                 Text("已按有把握的识别结果预填，可直接修改；其余可留空")
             } else if isExamGroup {
-                Text("填写检查结果或结论，均可留空")
+                Text("检查项目写做了什么（如胃镜、验血、CT），检查结果写结论，均可留空")
             } else {
                 Text("诊断填病名，摘要记症状或医嘱；均可留空")
             }
         }
+    }
+
+
+    private var selectedCollectionLabel: String {
+        guard let collectionID,
+              let found = collections.first(where: { $0.id == collectionID && !$0.isDeleted }) else {
+            return "不归入事项"
+        }
+        return found.name
     }
 
     @ViewBuilder
@@ -529,7 +522,7 @@ struct EncounterEditSheet: View {
                             .accessibilityIdentifier("encounter_quick_med_name_\(idx)")
                         Button {
                             extras.medications.removeAll { $0.id == med.id }
-                            extrasIssues.medicationErrors.removeValue(forKey: idx)
+                            extrasIssues.medicationErrors = [:]
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.tertiary)
@@ -572,6 +565,7 @@ struct EncounterEditSheet: View {
         extrasIssues = issues
         if !issues.isEmpty {
             extrasExpanded = true
+            state.toastMessage = issues.firstMessage ?? "请检查费用与用药"
             // 数字键盘无「完成」键，校验失败时主动收起键盘，确保输入框下方的错误提示不被遮挡
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             return false
@@ -599,6 +593,7 @@ struct EncounterEditSheet: View {
             enc.kind = kind
             enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
             enc.summaryText = summary.isEmpty ? nil : summary
+            enc.examItemsText = examItems.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             if let collectionID {
                 enc.collection = collections.first { $0.id == collectionID && $0.member?.id == member.id && !$0.isDeleted }
             } else {
@@ -632,6 +627,155 @@ struct EncounterEditSheet: View {
             onSavedEncounter(enc)
         } else {
             onDone()
+        }
+    }
+}
+
+
+/// 「归入事项」推入选择页：用系统标准 push/pop 替代 .menu 气泡缩放菜单，点选即返回表单；
+/// 新建事项内联在本页完成并自动选中带回，表单里只占一行。
+struct EncounterCollectionPickerPage: View {
+    let member: FamilyMember
+    let collections: [CareCollection]
+    let currentID: UUID?
+    let onSelect: (UUID?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var showCreate = false
+    @State private var pendingCreatedID: UUID?
+
+    private var selectableCollections: [CareCollection] {
+        let base = collections.filter { !$0.isDeleted && (!$0.isDone || $0.id == currentID) }
+            .sorted { lhs, rhs in
+                if lhs.isDone != rhs.isDone { return !lhs.isDone }
+                return lhs.name < rhs.name
+            }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return base }
+        return base.filter { ($0.name + " " + ($0.note ?? "")).lowercased().contains(q) }
+    }
+
+    private func choose(_ id: UUID?) {
+        onSelect(id)
+        dismiss()
+    }
+
+    private var hasSelectableItems: Bool {
+        collections.contains { !$0.isDeleted && (!$0.isDone || $0.id == currentID) }
+    }
+
+    private var pickerList: some View {
+        List {
+            Section {
+                Button {
+                    choose(nil)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("不归入事项")
+                            .foregroundStyle(AppTheme.ink)
+                        Spacer(minLength: 8)
+                        if currentID == nil {
+                            Image(systemName: "checkmark")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.primary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("collection_picker_none")
+
+                ForEach(selectableCollections, id: \.id) { coll in
+                    Button {
+                        choose(coll.id)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(coll.name)
+                                .foregroundStyle(AppTheme.ink)
+                                .lineLimit(1)
+                            if coll.isDone {
+                                Text("已完成")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            if currentID == coll.id {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primary)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("collection_picker_row_\(coll.id.uuidString)")
+                    .accessibilityAddTraits(currentID == coll.id ? .isSelected : [])
+                }
+            } header: {
+                if !selectableCollections.isEmpty {
+                    Text("可选事项")
+                }
+            }
+
+            Section {
+                Button {
+                    showCreate = true
+                } label: {
+                    Label("新建事项", systemImage: "plus.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("collection_picker_new_button")
+            } footer: {
+                Text("同一件事的几趟就诊（如拔智齿复查）可放在一起；单次看病不用选")
+            }
+
+            if selectableCollections.isEmpty && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    Text("没有匹配的事项，可点上方「新建事项」创建")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            }
+        }
+        .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    var body: some View {
+        Group {
+            if hasSelectableItems {
+                pickerList.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索事项名称")
+            } else {
+                pickerList
+            }
+        }
+        .navigationTitle("归入事项")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarHidden(false)
+        .toolbar {
+            KeyboardBarToolbar.dismissItem()
+        }
+        .sheet(isPresented: $showCreate) {
+            CollectionEditSheet(
+                member: member,
+                initialName: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                onCreated: { created in pendingCreatedID = created.id },
+                onDone: {
+                    let newID = pendingCreatedID
+                    pendingCreatedID = nil
+                    showCreate = false
+                    if let newID {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            onSelect(newID)
+                            dismiss()
+                        }
+                    }
+                }
+            )
         }
     }
 }

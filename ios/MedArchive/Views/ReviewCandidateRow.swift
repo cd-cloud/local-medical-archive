@@ -133,44 +133,61 @@ struct CandidateRow: View {
         switch candidate.kind {
         case .documentType:
             let currentKind = DocumentKind(rawValue: candidate.documentType ?? "")
-            Picker("单据类型", selection: Binding(
-                get: { DocumentKind(rawValue: candidate.documentType ?? "") ?? .other },
-                set: {
-                    if candidate.documentType != $0.rawValue {
-                        candidate.documentType = $0.rawValue
+            Picker("单据类型", selection: Binding<DocumentKind?>(
+                get: { candidate.documentType.flatMap(DocumentKind.init(rawValue:)) },
+                set: { newKind in
+                    let raw = newKind?.rawValue
+                    if candidate.documentType != raw {
+                        candidate.documentType = raw
                         if candidate.provider != "manual_add" { candidate.provider = "user_picked" }
                     }
                 }
             )) {
+                Text("未分类").tag(DocumentKind?.none)
                 Section("常用类型") {
                     ForEach(DocumentKindMenuOptions.primaryKinds(encounterKind: encounterKind, current: currentKind)) { kind in
-                        Text(kind.label).tag(kind)
+                        Text(kind.label).tag(kind as DocumentKind?)
                     }
                 }
                 let more = DocumentKindMenuOptions.moreKinds(encounterKind: encounterKind, current: currentKind)
                 if !more.isEmpty {
                     Section("更多类型") {
                         ForEach(more) { kind in
-                            Text(kind.label).tag(kind)
+                            Text(kind.label).tag(kind as DocumentKind?)
                         }
                     }
                 }
             }
+            .pickerStyle(.navigationLink)
         case .date:
-            DatePicker(
-                "单据日期",
-                selection: Binding(
-                    get: { candidate.dateString.flatMap(ArchiveRepository.parseISODate) ?? Date() },
-                    set: { newDate in
-                        let s = newDate.medicalDateString
-                        if candidate.dateString != s {
-                            candidate.dateString = s
-                            if candidate.provider != "manual_add" { candidate.provider = "user_picked" }
-                        }
+            Toggle("已知单据日期", isOn: Binding(
+                get: { candidate.dateString?.isEmpty == false },
+                set: { known in
+                    if known {
+                        candidate.dateString = Date().medicalDateString
+                    } else {
+                        candidate.dateString = nil
                     }
-                ),
-                displayedComponents: .date
-            )
+                    if candidate.provider != "manual_add" { candidate.provider = "user_picked" }
+                }
+            ))
+            .font(.subheadline)
+            if candidate.dateString?.isEmpty == false {
+                DatePicker(
+                    "单据日期",
+                    selection: Binding(
+                        get: { candidate.dateString.flatMap(ArchiveRepository.parseISODate) ?? Date() },
+                        set: { newDate in
+                            let s = newDate.medicalDateString
+                            if candidate.dateString != s {
+                                candidate.dateString = s
+                                if candidate.provider != "manual_add" { candidate.provider = "user_picked" }
+                            }
+                        }
+                    ),
+                    displayedComponents: .date
+                )
+            }
         case .observation:
             labeledField("指标名称") {
                 SmartSuggestField(placeholder: "如 空腹血糖 / HbA1c", text: binding(\.name), kind: .indicator, history: suggestionHistory, barModel: suggestionBarModel)

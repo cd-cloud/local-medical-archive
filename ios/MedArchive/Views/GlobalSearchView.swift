@@ -6,6 +6,7 @@ struct GlobalSearchView: View {
     @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
     @Environment(AppState.self) private var state
     @State private var activeMemberID: UUID?
+    @State private var showMemberScopeSheet = false
     @State private var query: String
     @State private var filter = GlobalSearchEngine.DocumentFilter()
     @State private var viewerRequest: DocumentViewerRequest?
@@ -79,18 +80,8 @@ struct GlobalSearchView: View {
             Text("正在查")
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.secondary)
-            Menu {
-                ForEach(realMembers, id: \.id) { m in
-                    Button {
-                        selectMember(m)
-                    } label: {
-                        if m.id == currentMember?.id {
-                            Label(m.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(m.displayName)
-                        }
-                    }
-                }
+            Button {
+                showMemberScopeSheet = true
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "person.crop.circle.fill")
@@ -105,12 +96,22 @@ struct GlobalSearchView: View {
                 .padding(.vertical, 5)
                 .background(AppTheme.primarySoft, in: Capsule())
             }
+            .buttonStyle(.plain)
             .accessibilityIdentifier("search_member_scope")
             Spacer()
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
         .padding(.bottom, 4)
+        .sheet(isPresented: $showMemberScopeSheet) {
+            OptionListSheet(
+                title: "选择查找成员",
+                items: realMembers.map { m in
+                    OptionListItem(id: m.id.uuidString, title: m.displayName, icon: nil,
+                                   isSelected: m.id == currentMember?.id, action: { selectMember(m) })
+                }
+            )
+        }
     }
 
     @ViewBuilder
@@ -120,12 +121,12 @@ struct GlobalSearchView: View {
                 memberID: currentMember?.id,
                 filter: $filter
             )
+            .id(currentMember?.id)
         }
     }
 
     private func selectMember(_ m: FamilyMember) {
         activeMemberID = m.id
-        state.selectedMemberID = m.id
     }
 }
 
@@ -148,44 +149,41 @@ private struct GlobalSearchFilterBar: View {
         ArchiveSummary.memberDocuments(allDocuments, memberID: memberID, memberEncounterIDs: Set(encounters.map(\.id)))
     }
 
-    @State private var availableHospitals: [String] = []
-    @State private var availableMonths: [String] = []
+    @State private var activeFilterSheet: FilterSheetKind?
 
-    private var optionsRevision: Int {
-        var hasher = Hasher()
-        for doc in documents {
-            hasher.combine(doc.id)
-            hasher.combine(doc.hospital)
-            hasher.combine(doc.encounter?.hospital)
-            hasher.combine(doc.documentDate)
-            hasher.combine(doc.createdAt)
-        }
-        return hasher.finalize()
+    private enum FilterSheetKind: String, Identifiable {
+        case time, hospital, kind
+        var id: String { rawValue }
     }
 
-    private func refreshOptions() {
-        let docs = documents
+    private var availableHospitals: [String] {
         var seen = Set<String>()
-        var hospitals: [String] = []
-        var months = Set<String>()
+        var result: [String] = []
+        for doc in documents {
+            let h = ReviewArchivePlanner.hospitalName(for: doc) ?? (doc.encounter?.hospital?.isEmpty == false ? doc.encounter?.hospital : nil)
+            if let h, !h.isEmpty, seen.insert(h).inserted { result.append(h) }
+        }
+        return result.sorted()
+    }
+
+    private var availableMonths: [String] {
         let cal = Calendar.current
-        for doc in docs {
-            if let h = (doc.hospital?.isEmpty == false ? doc.hospital : doc.encounter?.hospital), !seen.contains(h) {
-                seen.insert(h)
-                hospitals.append(h)
-            }
-            let created = doc.createdAt
-            months.insert(String(format: "%04d-%02d", cal.component(.year, from: created), cal.component(.month, from: created)))
-            if let d = doc.documentDate {
+        var months = Set<String>()
+        for doc in documents {
+            for d in [doc.createdAt, doc.documentDate, doc.encounter?.encounterDate].compactMap({ $0 }) {
                 months.insert(String(format: "%04d-%02d", cal.component(.year, from: d), cal.component(.month, from: d)))
             }
         }
-        availableHospitals = hospitals.sorted()
-        availableMonths = months.sorted(by: >).prefix(12).map { $0 }
+        return Array(months.sorted(by: >).prefix(12))
+    }
+
+    private static func monthDisplayTitle(_ ym: String) -> String {
+        guard ym.count == 7, let year = Int(ym.prefix(4)), let mon = Int(ym.suffix(2)), (1...12).contains(mon) else { return ym }
+        return "\(year)年\(mon)月"
     }
 
     private var timeLabel: String {
-        if let ym = filter.yearMonth { return ym }
+        if let ym = filter.yearMonth { return Self.monthDisplayTitle(ym) }
         if let days = filter.recentDays { return "近\(days)天" }
         return "时间"
     }
@@ -193,64 +191,118 @@ private struct GlobalSearchFilterBar: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Menu {
-                    Button { filter.yearMonth = nil; filter.recentDays = nil } label: {
-                        Label("全部时间", systemImage: filter.yearMonth == nil && filter.recentDays == nil ? "checkmark" : "circle")
-                    }
-                    Button { filter.yearMonth = nil; filter.recentDays = 30 } label: {
-                        Label("近30天保存", systemImage: filter.recentDays == 30 ? "checkmark" : "circle")
-                    }
-                    Button { filter.yearMonth = nil; filter.recentDays = 90 } label: {
-                        Label("近90天保存", systemImage: filter.recentDays == 90 ? "checkmark" : "circle")
-                    }
-                    if !availableMonths.isEmpty {
-                        Section("报告或保存月份") {
-                            ForEach(availableMonths, id: \.self) { ym in
-                                Button { filter.recentDays = nil; filter.yearMonth = ym } label: {
-                                    Label(ym, systemImage: filter.yearMonth == ym ? "checkmark" : "calendar")
-                                }
-                            }
-                        }
-                    }
+                Button {
+                    activeFilterSheet = .time
                 } label: {
                     filterChipLabel(title: timeLabel, active: filter.yearMonth != nil || filter.recentDays != nil)
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("search_filter_time")
 
-                Menu {
-                    Button { filter.hospital = nil } label: {
-                        Label("全部医院", systemImage: filter.hospital == nil ? "checkmark" : "circle")
-                    }
-                    ForEach(availableHospitals, id: \.self) { h in
-                        Button { filter.hospital = h } label: {
-                            Label(h, systemImage: filter.hospital == h ? "checkmark" : "circle")
-                        }
-                    }
+                Button {
+                    activeFilterSheet = .hospital
                 } label: {
                     filterChipLabel(title: filter.hospital ?? "医院", active: filter.hospital != nil)
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("search_filter_hospital")
 
-                Menu {
-                    Button { filter.kindRaw = nil } label: {
-                        Label("全部类型", systemImage: filter.kindRaw == nil ? "checkmark" : "circle")
-                    }
-                    ForEach(DocumentKind.allCases.filter { $0 != .other }) { kind in
-                        Button { filter.kindRaw = kind.rawValue } label: {
-                            Label(kind.label, systemImage: filter.kindRaw == kind.rawValue ? "checkmark" : kind.iconName)
-                        }
-                    }
+                Button {
+                    activeFilterSheet = .kind
                 } label: {
                     let label = filter.kindRaw.flatMap(DocumentKind.init(rawValue:))?.label ?? "类型"
                     filterChipLabel(title: label, active: filter.kindRaw != nil)
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("search_filter_kind")
+
+                if !filter.isEmpty {
+                    Button {
+                        filter = GlobalSearchEngine.DocumentFilter()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                            Text("清除筛选")
+                                .font(.caption.weight(.medium))
+                        }
+                        .foregroundStyle(AppTheme.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(AppTheme.surface, in: Capsule())
+                        .overlay(Capsule().stroke(AppTheme.primary.opacity(0.35)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("search_clear_filters_inline")
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
         }
-        .onAppear(perform: refreshOptions)
-        .onChange(of: optionsRevision) { _, _ in refreshOptions() }
+        .sheet(item: $activeFilterSheet) { which in
+            filterSheet(for: which)
+        }
+    }
+
+    private func filterSheet(for which: FilterSheetKind) -> OptionListSheet {
+        switch which {
+        case .time:
+            let quickItems: [OptionListItem] = [
+                OptionListItem(id: "all", title: "全部时间", icon: "calendar",
+                               isSelected: filter.yearMonth == nil && filter.recentDays == nil,
+                               action: { self.filter.yearMonth = nil; self.filter.recentDays = nil }),
+                OptionListItem(id: "d30", title: "近30天保存", icon: "clock",
+                               isSelected: filter.recentDays == 30,
+                               action: { self.filter.yearMonth = nil; self.filter.recentDays = 30 }),
+                OptionListItem(id: "d90", title: "近90天保存", icon: "clock",
+                               isSelected: filter.recentDays == 90,
+                               action: { self.filter.yearMonth = nil; self.filter.recentDays = 90 }),
+            ]
+            var currentExtra = quickItems
+            if let ym = filter.yearMonth, !availableMonths.contains(ym) {
+                currentExtra.append(OptionListItem(
+                    id: "current-ym-\(ym)", title: Self.monthDisplayTitle(ym),
+                    icon: "calendar", subtitle: "当前筛选（该成员暂无对应月份）", isSelected: true,
+                    action: { self.filter.recentDays = nil; self.filter.yearMonth = ym }
+                ))
+            }
+            let monthItems = availableMonths.map { ym in
+                OptionListItem(id: "m-\(ym)", title: Self.monthDisplayTitle(ym), icon: "calendar",
+                               isSelected: filter.yearMonth == ym,
+                               action: { self.filter.recentDays = nil; self.filter.yearMonth = ym })
+            }
+            var sections: [OptionListSection] = [OptionListSection(id: "quick", header: nil, items: currentExtra)]
+            if !monthItems.isEmpty {
+                sections.append(OptionListSection(id: "months", header: "报告、就诊或保存月份", items: monthItems))
+            }
+            return OptionListSheet(title: "按时间查找", sections: sections)
+
+        case .hospital:
+            var items = [OptionListItem(id: "all", title: "全部医院", icon: "building.2",
+                                        isSelected: filter.hospital == nil,
+                                        action: { self.filter.hospital = nil })]
+            if let h = filter.hospital, !availableHospitals.contains(h) {
+                items.append(OptionListItem(id: "current-h-\(h)", title: h, icon: "building.2", subtitle: "当前筛选（该成员暂无对应单据）",
+                                           isSelected: true, action: { self.filter.hospital = h }))
+            }
+            items += availableHospitals.map { h in
+                OptionListItem(id: h, title: h, icon: "building.2",
+                               isSelected: filter.hospital == h,
+                               action: { self.filter.hospital = h })
+            }
+            return OptionListSheet(title: "按医院查找", items: items, showsSearch: true, searchPrompt: "搜索医院")
+
+        case .kind:
+            var items = [OptionListItem(id: "all", title: "全部类型", icon: "square.grid.2x2",
+                                        isSelected: filter.kindRaw == nil,
+                                        action: { self.filter.kindRaw = nil })]
+            items += DocumentKind.allCases.map { kind in
+                OptionListItem(id: kind.rawValue, title: kind.label, icon: kind.iconName,
+                               isSelected: filter.kindRaw == kind.rawValue,
+                               action: { self.filter.kindRaw = kind.rawValue })
+            }
+            return OptionListSheet(title: "按类型查找", items: items)
+        }
     }
 
     private func filterChipLabel(title: String, active: Bool) -> some View {
@@ -382,7 +434,8 @@ private struct GlobalSearchMemberResults: View {
                 .init(id: $0.id, hospital: $0.hospital, department: $0.department,
                       diagnosisText: $0.diagnosisText, summaryText: $0.summaryText,
                       conditionNames: (conditionNamesByEncounter[$0.id] ?? []).joined(separator: " "),
-                      encounterDate: Self.isoDay($0.encounterDate), collectionName: $0.collection?.name)
+                      encounterDate: Self.isoDay($0.encounterDate), collectionName: $0.collection?.name,
+                      examItemsText: $0.examItemsText)
             },
             documents: documents.map {
                 .init(id: $0.id, title: $0.title, hospital: $0.hospital, ocrText: $0.ocrText,
@@ -424,7 +477,6 @@ private struct GlobalSearchMemberResults: View {
 
         let browseDocs: [MedicalDocument] = isBrowseMode ? documents.sorted { $0.createdAt > $1.createdAt } : []
         let matchedDocs = searchResult.documentIDs.compactMap { docByID[$0] }
-            .sorted { ($0.documentDate ?? $0.createdAt) > ($1.documentDate ?? $1.createdAt) }
         let matchedEncounters = searchResult.encounterIDs.compactMap { encByID[$0] }
             .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
         let matchedObs = searchResult.observationIDs.compactMap { obsByID[$0] }
@@ -455,7 +507,7 @@ private struct GlobalSearchMemberResults: View {
                         }
                     }
                     if browseDocs.count > 3 {
-                        Section("全部文件（\(browseDocs.count)）") {
+                        Section("更早保存（\(browseDocs.count - 3)）") {
                             ForEach(Array(browseDocs.dropFirst(3).enumerated()), id: \.element.id) { offset, doc in
                                 Button { onOpenDocuments(browseDocs, offset + 3) } label: {
                                     DocumentRowCard(doc: doc)
@@ -465,7 +517,7 @@ private struct GlobalSearchMemberResults: View {
                         }
                     }
                 }
-            } else if isSearching && completedKey != currentKey && searchResult.isEmpty {
+            } else if !isBrowseMode && completedKey != currentKey {
                 ProgressView("正在查找…")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 28)
@@ -590,6 +642,9 @@ private struct GlobalSearchMemberResults: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
                                         .font(.subheadline.weight(.medium))
+                                    if let items = enc.examItemsText, !items.isEmpty {
+                                        Text("检查项目：\(items)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    }
                                     if let diag = enc.diagnosisText, !diag.isEmpty {
                                         Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
@@ -605,7 +660,7 @@ private struct GlobalSearchMemberResults: View {
                                 valueNumeric: obs.valueNumeric, valueText: obs.valueText,
                                 referenceLow: obs.referenceLow, referenceHigh: obs.referenceHigh
                             )
-                            let tint: Color = flag == "↓" ? .orange : (flag != nil ? AppTheme.abnormal : AppTheme.ink)
+                            let tint: Color = flag == "↓" ? AppTheme.warning : (flag != nil ? AppTheme.abnormal : AppTheme.ink)
                             HStack {
                                 Button { onEditObservation(obs) } label: {
                                     HStack {

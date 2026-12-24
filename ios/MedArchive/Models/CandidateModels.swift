@@ -221,7 +221,7 @@ struct ParsedCandidate: Codable, Sendable, Identifiable, Equatable {
     var displaySummary: String {
         switch kind {
         case .documentType:
-            return DocumentKind(rawValue: documentType ?? "")?.label ?? (documentType ?? "未知类型")
+            return DocumentKind(rawValue: documentType ?? "")?.label ?? (documentType ?? "未分类")
         case .date:
             return dateString ?? ""
         case .hospital:

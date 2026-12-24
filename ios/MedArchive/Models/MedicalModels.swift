@@ -34,6 +34,7 @@ final class Encounter {
     var kindRaw: String
     var diagnosisText: String?
     var summaryText: String?
+    var examItemsText: String? = nil
     var sourceType: String
     var createdAt: Date
     var collection: CareCollection? = nil
@@ -47,7 +48,7 @@ final class Encounter {
 
     init(member: FamilyMember, encounterDate: Date? = nil, hospital: String? = nil,
          department: String? = nil, kind: EncounterKind = .outpatient,
-         diagnosisText: String? = nil, summaryText: String? = nil) {
+         diagnosisText: String? = nil, summaryText: String? = nil, examItemsText: String? = nil) {
         self.id = UUID()
         self.member = member
         self.encounterDate = encounterDate
@@ -56,6 +57,7 @@ final class Encounter {
         self.kindRaw = kind.rawValue
         self.diagnosisText = diagnosisText
         self.summaryText = summaryText
+        self.examItemsText = examItemsText
         self.sourceType = "manual"
         self.createdAt = Date()
     }

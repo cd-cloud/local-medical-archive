@@ -143,6 +143,25 @@ struct SmartSuggestField: View {
     var service: SmartSuggestionService = .shared
     var onPick: (() -> Void)? = nil
     var barModel: KeyboardSuggestionBarModel? = nil
+    /// 多值输入（如检查项目「胃镜、验血」、多项检查结果）：联想只看最后分隔符后的尾段，点选只替换尾段保留已选前段
+    var allowsMultiple: Bool = false
+    var axis: Axis = .horizontal
+    var accessibilityID: String? = nil
+
+    private nonisolated static let multiSeparators = CharacterSet(charactersIn: "、,，;；/ \n\t")
+
+    nonisolated static func querySegment(from raw: String, allowsMultiple: Bool) -> String {
+        guard allowsMultiple else { return raw }
+        guard let range = raw.rangeOfCharacter(from: Self.multiSeparators, options: .backwards) else { return raw }
+        return String(raw[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    nonisolated static func replacingSelection(in raw: String, with title: String, allowsMultiple: Bool) -> String {
+        guard allowsMultiple else { return title }
+        guard let range = raw.rangeOfCharacter(from: Self.multiSeparators, options: .backwards) else { return title }
+        let prefix = String(raw[..<range.lowerBound]).trimmingCharacters(in: Self.multiSeparators)
+        return prefix.isEmpty ? title : "\(prefix)、\(title)"
+    }
 
     @FocusState private var isFocused: Bool
     @State private var dismissed = false
@@ -150,13 +169,22 @@ struct SmartSuggestField: View {
 
     private var items: [SmartSuggestion] {
         guard isFocused, !dismissed else { return [] }
-        return service.suggestions(for: kind, query: text, history: history, limit: 5)
+        return service.suggestions(for: kind, query: Self.querySegment(from: text, allowsMultiple: allowsMultiple), history: history, limit: 5)
+    }
+
+    private func applyPick(_ item: SmartSuggestion) {
+        text = Self.replacingSelection(in: text, with: item.title, allowsMultiple: allowsMultiple)
+        dismissed = true
+        isFocused = false
+        onPick?()
     }
 
     var body: some View {
         let suggestions = items
         return VStack(alignment: .leading, spacing: 6) {
-            TextField(placeholder, text: $text)
+            TextField(placeholder, text: $text, axis: axis)
+                .lineLimit(axis == .vertical ? 5 : 1)
+                .accessibilityIdentifier(accessibilityID ?? placeholder)
                 .focused($isFocused)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -184,10 +212,7 @@ struct SmartSuggestField: View {
         VStack(spacing: 0) {
             ForEach(Array(suggestions.enumerated()), id: \.element.id) { idx, item in
                 Button {
-                    text = item.title
-                    dismissed = true
-                    isFocused = false
-                    onPick?()
+                    applyPick(item)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: item.isFromHistory ? "clock.arrow.circlepath" : "text.badge.checkmark")
@@ -233,10 +258,7 @@ struct SmartSuggestField: View {
             barModel.kindRaw = kind.rawValue
             barModel.items = suggestions
             barModel.onSelect = { item in
-                text = item.title
-                dismissed = true
-                isFocused = false
-                onPick?()
+                applyPick(item)
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             }
         } else if barModel.ownerID == fieldID {

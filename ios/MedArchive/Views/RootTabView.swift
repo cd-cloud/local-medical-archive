@@ -109,7 +109,7 @@ struct RootTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(state)
-        .toast($state.toastMessage)
+        .toast($state.toastMessage, serial: state.toastSerial)
         .captureAndReviewCoordinator(currentMember: currentMember)
         .onAppear { state.selectMember(from: members) }
         .onChange(of: members.map(\.id)) { _, _ in

@@ -8,6 +8,13 @@ private extension Color {
 }
 
 enum AppTheme {
+    /// 警示说明文字专用色（浅色深琥珀白底 ≥6:1、深色亮琥珀深底 ≥8:1），替代对比度不足的纯 .orange 小字
+    static let warning = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 1.0, green: 0.72, blue: 0.29, alpha: 1.0)
+            : UIColor(red: 0.54, green: 0.29, blue: 0.0, alpha: 1.0)
+    })
+
     static let primary = Color.adaptive(
         light: UIColor(red: 0.059, green: 0.463, blue: 0.412, alpha: 1),
         dark: UIColor(red: 0.200, green: 0.780, blue: 0.690, alpha: 1)
@@ -25,6 +32,14 @@ enum AppTheme {
     static let abnormal = Color.adaptive(
         light: UIColor(red: 0.780, green: 0.157, blue: 0.157, alpha: 1),
         dark: UIColor(red: 1.000, green: 0.460, blue: 0.410, alpha: 1)
+    )
+    static let positive = Color.adaptive(
+        light: UIColor(red: 0.11, green: 0.42, blue: 0.20, alpha: 1),
+        dark: UIColor(red: 0.45, green: 0.88, blue: 0.55, alpha: 1)
+    )
+    static let info = Color.adaptive(
+        light: UIColor(red: 0.12, green: 0.34, blue: 0.68, alpha: 1),
+        dark: UIColor(red: 0.48, green: 0.74, blue: 1.0, alpha: 1)
     )
     static let bg = Color(UIColor.systemGroupedBackground)
     static let surface = Color(UIColor.secondarySystemGroupedBackground)
@@ -118,33 +133,54 @@ struct EmptyStateView: View {
 
 struct ToastModifier: ViewModifier {
     @Binding var message: String?
+    var serial: Int = 0
+
+    private func duration(for text: String) -> Double {
+        if text.count <= 16 { return 3.0 }
+        if text.count <= 40 { return 5.0 }
+        return 8.0
+    }
+
     func body(content: Content) -> some View {
-        content.overlay(alignment: .top) {
+        let seconds = message.map(duration) ?? 3.0
+        let toastKey = "\(serial)#\(message ?? "")"
+        return content.overlay(alignment: .top) {
             if let message {
                 Text(message)
                     .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(AppTheme.primary.opacity(0.3)))
-                    .shadow(radius: 6)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .task(id: message) {
-                        try? await Task.sleep(for: .seconds(message.count > 16 ? 4.0 : 2.5))
-                        if self.message == message {
-                            withAnimation { self.message = nil }
+                    .padding(.vertical, 11)
+                    .frame(maxWidth: 340)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.primary.opacity(0.3)))
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .allowsHitTesting(false)
+                    .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
+                    .task(id: toastKey) {
+                        try? await Task.sleep(for: .seconds(seconds))
+                        if !Task.isCancelled, self.message != nil {
+                            withAnimation(.easeOut(duration: 0.2)) { self.message = nil }
                         }
                     }
             }
         }
-        .animation(.spring(duration: 0.25), value: message)
+        .animation(.easeOut(duration: 0.22), value: message)
+        .animation(.easeOut(duration: 0.22), value: serial)
+        .onChange(of: message) { _, newValue in
+            if let newValue {
+                UIAccessibility.post(notification: .announcement, argument: newValue)
+            }
+        }
     }
 }
 
 extension View {
-    func toast(_ message: Binding<String?>) -> some View {
-        modifier(ToastModifier(message: message))
+    func toast(_ message: Binding<String?>, serial: Int = 0) -> some View {
+        modifier(ToastModifier(message: message, serial: serial))
     }
 
     func appListBackground() -> some View {

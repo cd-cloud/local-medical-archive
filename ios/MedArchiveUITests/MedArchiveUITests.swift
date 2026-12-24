@@ -419,11 +419,11 @@ final class MedArchiveUITests: XCTestCase {
 
         let conditionMenu = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '关联疾病标签'")).firstMatch
         XCTAssertFalse(conditionMenu.exists, "疾病标签入口已下线，编辑就诊不再显示「关联疾病标签」")
-        let collectionEntry = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'encounter_new_collection_button' OR identifier == 'encounter_collection_picker'")).firstMatch
+        let collectionEntry = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'encounter_collection_picker'")).firstMatch
         for _ in 0..<8 where !(collectionEntry.exists && collectionEntry.isHittable) {
             app.swipeUp()
         }
-        XCTAssertTrue(collectionEntry.waitForExistence(timeout: 3) && collectionEntry.isHittable, "编辑就诊基础信息应提供可选「归入事项」入口（无既有事项时为合并新建入口）")
+        XCTAssertTrue(collectionEntry.waitForExistence(timeout: 3) && collectionEntry.isHittable, "编辑就诊基础信息应提供单行「归入事项（可选）」入口")
         app.buttons["取消"].tap()
 
         XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
@@ -528,7 +528,7 @@ final class MedArchiveUITests: XCTestCase {
 
         scrollClearOfBottomBar(app.buttons["manual_add_candidate"], in: app, above: app.buttons["confirm_review_button"])
         app.buttons["manual_add_candidate"].tap()
-        app.buttons["补一条诊断 / 疾病"].tap()
+        app.buttons["补一条诊断"].tap()
         let condField = app.textFields.matching(NSPredicate(format: "placeholderValue == '如 2型糖尿病'"))
         XCTAssertTrue(condField.firstMatch.waitForExistence(timeout: 3))
         XCTAssertEqual(condField.count, 1, "手动补诊断不应因分段交集渲染出重复行")
@@ -644,12 +644,11 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["全部指标（8 项）"].waitForExistence(timeout: 3),
                       "从就诊详情进入指标页后，点「‹ 全部指标」必须能切回总览列表")
 
-        // 2b. 指标趋势页右上角「···」菜单可打开指标管理，且不会把完全不相关的指标平铺出来误合并
+        // 2b. 指标趋势页「合并/别名」直出按钮打开指标管理（不再白弹一层单项气泡），且不会平铺无关指标误合并
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH '肌酐'")).firstMatch.tap()
         let manageMenu = app.buttons["manage_indicator_menu"]
         XCTAssertTrue(manageMenu.waitForExistence(timeout: 3))
         manageMenu.tap()
-        app.buttons["open_indicator_manage"].tap()
         XCTAssertTrue(app.navigationBars["合并与别名"].waitForExistence(timeout: 3))
         XCTAssertTrue(app.textFields["indicator_alias_input"].exists)
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'merge_indicator_target_'")).firstMatch.exists,
@@ -854,17 +853,16 @@ final class MedArchiveUITests: XCTestCase {
     }
 
     private func scrollClearOfBottomBar(_ element: XCUIElement, in app: XCUIApplication, above anchor: XCUIElement) {
-        // List 懒加载下屏幕下方的行初始可能不在无障碍树里：先滚动查找，再断言位置与可点性
-        for _ in 0..<6 where !element.exists {
-            app.collectionViews.firstMatch.swipeUp()
-            Thread.sleep(forTimeInterval: 0.25)
+        for _ in 0..<10 where !element.exists {
+            swipeFrontListUp(app)
+            Thread.sleep(forTimeInterval: 0.2)
         }
         XCTAssertTrue(element.waitForExistence(timeout: 3), "滚动查找后目标元素应存在于列表中")
-        for _ in 0..<6 {
+        for _ in 0..<10 {
             let limit = anchor.frame.minY - 8
             if element.isHittable && element.frame.maxY < limit && element.frame.minY > 140 { return }
-            app.collectionViews.firstMatch.swipeUp()
-            Thread.sleep(forTimeInterval: 0.25)
+            swipeFrontListUp(app)
+            Thread.sleep(forTimeInterval: 0.2)
         }
         XCTAssertTrue(element.isHittable, "目标按钮在滚动后仍应可点击（不被底部安全区遮挡）")
     }
@@ -890,4 +888,14 @@ func popoverItem(_ app: XCUIApplication, id: String? = nil, label: String? = nil
         pred = NSPredicate(format: "label == %@ AND elementType IN %@", label ?? "", typeNums)
     }
     return app.descendants(matching: .any).matching(pred).firstMatch
+}
+
+/// 在前台最上层滚动列表内做可控慢速短距下滑/上推（起点与终点都在列表自身可视框内，避开弹层根容器偏移与惯性甩过头）
+@MainActor
+func swipeFrontListUp(_ app: XCUIApplication) {
+    let cands = app.collectionViews.allElementsBoundByIndex.filter { $0.exists && $0.frame.minY >= 0 && $0.frame.width > 200 }
+    guard let cv = cands.first else { return }
+    let start = cv.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: cv.frame.width * 0.5, dy: cv.frame.height * 0.45))
+    let end = cv.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: cv.frame.width * 0.5, dy: cv.frame.height * 0.15))
+    start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
 }

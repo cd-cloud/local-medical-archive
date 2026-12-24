@@ -79,7 +79,7 @@ struct BackupService {
                              sourceType: e.sourceType, createdAt: Self.iso.string(from: e.createdAt),
                              collectionId: e.collection?.id.uuidString, collectionName: e.collection?.name,
                              collectionStatus: e.collection.map { $0.isDone ? "done" : "active" },
-                             collectionNote: e.collection?.note)
+                             collectionNote: e.collection?.note, examItemsText: e.examItemsText)
             },
             documents: documents.map { d in
                 // 统一走容错只读快照：即使老单据残留已下线候选类型，也导出有效候选与准确重映射的核对下标，绝不丢核对状态
@@ -485,13 +485,14 @@ struct BackupService {
             if let existing = pairedEncByBackupID[id] {
                 if existing.diagnosisText?.isEmpty != false, let diag = dto.diagnosisText { existing.diagnosisText = diag }
                 if existing.summaryText?.isEmpty != false, let sum = dto.summaryText { existing.summaryText = sum }
+                if existing.examItemsText?.isEmpty != false, let ei = dto.examItemsText, !ei.isEmpty { existing.examItemsText = ei }
                 encMap[id] = existing
             } else {
                 let enc = Encounter(
                     member: member, encounterDate: Self.parseDate(dto.encounterDate),
                     hospital: dto.hospital, department: dto.department,
                     kind: EncounterKind(rawValue: dto.encounterType) ?? .outpatient,
-                    diagnosisText: dto.diagnosisText, summaryText: dto.summaryText
+                    diagnosisText: dto.diagnosisText, summaryText: dto.summaryText, examItemsText: dto.examItemsText
                 )
                 enc.id = id
                 enc.sourceType = dto.sourceType

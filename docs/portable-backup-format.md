@@ -55,7 +55,7 @@ checksums.txt       # 外层每个文件的 SHA-256，不含自身
 | `createdAt` | ISO-8601 UTC 时间 |
 | `source` | `"ios"` 或 `"desktop"` |
 | `members` | `{id, displayName, birthYear, notes, createdAt}` |
-| `encounters` | `{id, memberId, encounterDate(YYYY-MM-DD), hospital, department, encounterType, diagnosisText, summaryText, sourceType, createdAt, collectionId?, collectionName?, collectionStatus?, collectionNote?}`（`collectionId`/`collectionName`/`collectionStatus(active|done)`/`collectionNote` 为 iOS v0.2.80 起可选事项归属字段；恢复时仅在本地就诊尚未归属事项时补上（不抢改本地已有归属），老版本无这些字段时恢复为未归事项；同一 `collectionId` 不得跨成员，`format` 仍为 `lma-portable-v1`，后端/旧端按已知键读取自动忽略可选新字段） |
+| `encounters` | `{id, memberId, encounterDate(YYYY-MM-DD), hospital, department, encounterType, diagnosisText, summaryText, sourceType, createdAt, collectionId?, collectionName?, collectionStatus?, collectionNote?, examItemsText?}`（`collectionId`/`collectionName`/`collectionStatus(active|done)`/`collectionNote` 为 iOS v0.2.80 起可选事项归属字段；`examItemsText` 为检查检验/体检「检查项目」可选字段（老包无则 nil，本地已有非空值不覆盖）；事项归属恢复时仅在本地就诊尚未归属事项时补上（不抢改本地已有归属），老版本无事项字段时恢复为未归事项；同一 `collectionId` 不得跨成员，`format` 仍为 `lma-portable-v1`，后端/旧端按已知键读取自动忽略可选新字段） |
 | `documents` | `{id, memberId, encounterId, title, documentType, documentDate, hospital, archiveFile, originalFilename, mimeType, sha256, ocrText, ocrEngine, isReady, candidates?, confirmedIndices, rejectedIndices, createdAt}` |
 | `conditions` | `{id, name, aliases, isActive, encounterIds[], documentIds[]}` |
 | `indicators` | `{id, categoryName, canonicalName, aliases[], commonUnits[], loinc, isActive}` |

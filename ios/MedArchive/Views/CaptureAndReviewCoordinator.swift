@@ -96,12 +96,14 @@ struct CaptureAndReviewModifier: ViewModifier {
         let id = UUID()
         let vm: DocumentReviewViewModel
         let memberID: UUID?
+        /// 来源批次全部未归档单据 ID（部分勾选只整理 K 份时，完成后其余未归档份如实提示并落地待整理）
+        var originBatchDocIDs: [UUID] = []
     }
 
     private enum PendingSavedAction {
         case view([MedicalDocument], Int)
         case review([MedicalDocument])
-        case groupOrganize([MedicalDocument])
+        case groupOrganize([MedicalDocument], [UUID])
         case attachToEncounter(memberID: UUID, documentIDs: [UUID])
         case openDuplicate(MedicalDocument, ownerID: UUID?)
         case retry(ImportRetrySource)
@@ -286,7 +288,14 @@ struct CaptureAndReviewModifier: ViewModifier {
                     backButtonTitle: "稍后整理",
                     onFinish: { result in
                         groupPlanSession = nil
-                        AttachmentActions.handleReviewCompletion(result, memberID: active.memberID, state: state)
+                        var adjusted = result
+                        let originIDs = active.originBatchDocIDs
+                        if !originIDs.isEmpty,
+                           let liveUnfiled = try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { originIDs.contains($0.id) }))
+                               .filter({ !$0.isDeleted && $0.encounter == nil }).count {
+                            adjusted.keptInInboxCount = max(adjusted.keptInInboxCount, max(0, liveUnfiled - adjusted.blockedInInboxCount))
+                        }
+                        AttachmentActions.handleReviewCompletion(adjusted, memberID: active.memberID, state: state)
                     }
                 )
             }
@@ -448,8 +457,11 @@ struct CaptureAndReviewModifier: ViewModifier {
                 savedViewerRequest = DocumentViewerRequest(docs: docs, initialIndex: initialIndex)
             case .review(let docs):
                 openBatchReview(docs)
-            case .groupOrganize(let docs):
-                openGroupPlan(docs)
+            case .groupOrganize(let docs, let originIDs):
+                let originLive = originIDs.compactMap { id in
+                    try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == id })).first
+                }
+                openGroupPlan(docs, originDocs: originLive)
             case .attachToEncounter(let memberID, let docIDs):
                 guard !docIDs.isEmpty else { return }
                 attachDocumentsRequest = AttachDocumentsRequest(memberID: memberID, documentIDs: docIDs)
@@ -519,7 +531,8 @@ struct CaptureAndReviewModifier: ViewModifier {
                     active.docs.first(where: { $0.id == id && $0.encounter == nil && !$0.isDeleted })
                 }
                 guard !ordered.isEmpty else { return }
-                savedActionAfterDismiss = .groupOrganize(ordered)
+                let allUnfiledIDs = active.docs.filter { $0.modelContext != nil && !$0.isDeleted && $0.encounter == nil }.map(\.id)
+                savedActionAfterDismiss = .groupOrganize(ordered, allUnfiledIDs)
                 savedConfirmation = nil
             },
             onReview: onReviewAction,
@@ -570,7 +583,6 @@ struct CaptureAndReviewModifier: ViewModifier {
                 savedConfirmation = nil
             }
         )
-        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 
@@ -1000,7 +1012,7 @@ struct CaptureAndReviewModifier: ViewModifier {
 
     private func presentQuickAttachResultWhenReady(_ payload: QuickAttachResultPayload, attempt: Int) {
         let busyModal = showScanner || showPhotoPicker || activeFileImporter != nil || showUnfiledPicker
-            || savedConfirmation != nil || reviewSession != nil || savedViewerRequest != nil
+            || savedConfirmation != nil || reviewSession != nil || savedViewerRequest != nil || groupPlanSession != nil
         if busyModal, attempt < 8 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 presentQuickAttachResultWhenReady(payload, attempt: attempt + 1)
@@ -1084,7 +1096,7 @@ struct CaptureAndReviewModifier: ViewModifier {
               !showUnfiledPicker, quickAttachResult == nil, !isFinishingQuickAttach,
               quickAttachContext == nil,
               attachDocumentsRequest == nil,
-              reviewSession == nil, savedViewerRequest == nil, savedConfirmation == nil,
+              reviewSession == nil, savedViewerRequest == nil, savedConfirmation == nil, groupPlanSession == nil,
               !confirmationQueue.isEmpty else { return }
         let next = confirmationQueue.removeFirst()
         let docs = next.documentIDs.compactMap { id in
@@ -1145,7 +1157,7 @@ struct CaptureAndReviewModifier: ViewModifier {
             .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
 
-    private func openGroupPlan(_ docs: [MedicalDocument]) {
+    private func openGroupPlan(_ docs: [MedicalDocument], originDocs: [MedicalDocument]? = nil) {
         let live = docs.filter { $0.modelContext != nil && !$0.isDeleted && $0.encounter == nil }
         guard !live.isEmpty else {
             scheduleNextConfirmation()
@@ -1153,7 +1165,8 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
         let vm = DocumentReviewViewModel(session: ReviewSession(docs: live, isBatchImport: true))
         vm.loadCandidates(context: context)
-        groupPlanSession = ActiveGroupPlan(vm: vm, memberID: live.first?.member?.id)
+        let originIDs = (originDocs ?? live).filter { $0.modelContext != nil && !$0.isDeleted && $0.encounter == nil }.map(\.id)
+        groupPlanSession = ActiveGroupPlan(vm: vm, memberID: live.first?.member?.id, originBatchDocIDs: originIDs)
     }
 
     private func openBatchReview(_ docs: [MedicalDocument]) {

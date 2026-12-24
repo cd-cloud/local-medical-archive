@@ -531,6 +531,9 @@ struct ArchiveRepository {
             for obs in try observations(forEncounterID: sourceID) { obs.encounter = target }
             for exp in try expenses(forEncounterID: sourceID) { exp.encounter = target }
             for med in try medications(forEncounterID: sourceID) { med.encounter = target }
+            if target.examItemsText?.isEmpty != false, let srcItems = source.examItemsText, !srcItems.isEmpty {
+                target.examItemsText = srcItems
+            }
             let tags = try context.fetch(FetchDescriptor<ConditionTag>())
             for tag in tags where tag.encounterIDs.contains(sourceID) {
                 tag.encounterIDs.removeAll { $0 == sourceID }

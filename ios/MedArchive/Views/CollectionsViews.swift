@@ -121,7 +121,6 @@ struct CollectionDetailView: View {
     private var liveEncounters: [Encounter] { collection.orderedLiveEncounters }
 
     var body: some View {
-        @Bindable var state = state
         Group {
             if collection.isDeleted || collection.modelContext == nil {
                 ContentUnavailableView("该事项已解散", systemImage: "folder")
@@ -139,7 +138,6 @@ struct CollectionDetailView: View {
                     .accessibilityIdentifier("collection_edit_button")
             }
         }
-        .toast($state.toastMessage)
         .sheet(isPresented: $showEdit) {
             if let member = collection.member {
                 CollectionEditSheet(member: member, existing: collection, onDone: { showEdit = false })
@@ -283,6 +281,12 @@ struct CollectionDetailView: View {
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(AppTheme.ink)
                                         .lineLimit(2)
+                                    if let items = enc.examItemsText, !items.isEmpty {
+                                        Text("检查项目：\(items)")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .lineLimit(1)
+                                    }
                                     if let diag = enc.diagnosisText, !diag.isEmpty {
                                         Text(diag)
                                             .font(.caption)
@@ -305,8 +309,8 @@ struct CollectionDetailView: View {
                                 Text("移出")
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(AppTheme.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 8)
+                                    .frame(minWidth: 44, minHeight: 34)
+                                    .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -384,12 +388,12 @@ struct CollectionEditSheet: View {
     @State private var isDone: Bool
     @State private var errorText: String?
 
-    init(member: FamilyMember, existing: CareCollection? = nil, onCreated: ((CareCollection) -> Void)? = nil, onDone: @escaping () -> Void) {
+    init(member: FamilyMember, existing: CareCollection? = nil, initialName: String = "", onCreated: ((CareCollection) -> Void)? = nil, onDone: @escaping () -> Void) {
         self.member = member
         self.existing = existing
         self.onCreated = onCreated
         self.onDone = onDone
-        _name = State(initialValue: existing?.name ?? "")
+        _name = State(initialValue: existing?.name ?? initialName)
         _note = State(initialValue: existing?.note ?? "")
         _isDone = State(initialValue: existing?.isDone ?? false)
     }
@@ -497,7 +501,7 @@ struct CollectionLinkEncountersSheet: View {
         let tokens = searchText.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init).filter { !$0.isEmpty }
         guard !tokens.isEmpty else { return sorted }
         return sorted.filter { enc in
-            let hay = "\(enc.hospital ?? "") \(enc.department ?? "") \(enc.diagnosisText ?? "") \(enc.kind.label) \(enc.encounterDate?.medicalDateString ?? "") \(enc.collection?.name ?? "")".lowercased()
+            let hay = "\(enc.hospital ?? "") \(enc.department ?? "") \(enc.diagnosisText ?? "") \(enc.examItemsText ?? "") \(enc.summaryText ?? "") \(enc.kind.label) \(enc.encounterDate?.medicalDateString ?? "") \(enc.collection?.name ?? "")".lowercased()
             return tokens.allSatisfy { hay.contains($0) }
         }
     }
@@ -509,7 +513,7 @@ struct CollectionLinkEncountersSheet: View {
                 Section {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(AppTheme.secondary)
-                        TextField("按医院、科室、诊断或日期筛选", text: $searchText)
+                        TextField("按医院、科室、检查项目或日期筛选", text: $searchText)
                             .textInputAutocapitalization(.never)
                             .submitLabel(.done)
                             .onSubmit { dismissKeyboard() }
@@ -524,6 +528,12 @@ struct CollectionLinkEncountersSheet: View {
                 }
 
                 Section {
+                    if visibleEncounters.isEmpty {
+                        Text(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "这位家人还没有就诊记录，可点「取消」后新建就诊加入" : "没有匹配的就诊，可换个关键词或清空筛选")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .accessibilityIdentifier("collection_link_empty_hint")
+                    }
                     ForEach(visibleEncounters, id: \.id) { enc in
                         let selected = selectedIDs.contains(enc.id)
                         let inOther = enc.collection != nil && enc.collection?.id != collection.id
@@ -544,7 +554,7 @@ struct CollectionLinkEncountersSheet: View {
                                     if inOther, let otherName = enc.collection?.name {
                                         Text("当前在「\(otherName)」事项，勾选保存后移入本事项")
                                             .font(.caption2)
-                                            .foregroundStyle(.orange)
+                                            .foregroundStyle(AppTheme.warning)
                                     }
                                     Text("\(enc.documents.filter { !$0.isDeleted }.count) 份单据")
                                         .font(.caption2)
@@ -618,6 +628,7 @@ struct CollectionDocumentsShareSheet: View {
     let collection: CareCollection
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selectedIDs: Set<UUID> = []
     @State private var multiShareRequest: MultiShareRequest?
 
@@ -643,7 +654,29 @@ struct CollectionDocumentsShareSheet: View {
                     ContentUnavailableView("事项内还没有单据", systemImage: "doc", description: Text("各次就诊添加文件后可在这里跨次勾选分享"))
                 } else {
                     ForEach(docGroups, id: \.enc.id) { group in
+                        let groupIDs = group.docs.map(\.id)
+                        let groupAllSelected = groupIDs.allSatisfy { selectedIDs.contains($0) }
                         Section {
+                            Button {
+                                if groupAllSelected {
+                                    selectedIDs.subtract(groupIDs)
+                                } else {
+                                    selectedIDs.formUnion(groupIDs)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: groupAllSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.caption)
+                                    Text(groupAllSelected ? "取消本次已选" : "选择本次 \(group.docs.count) 份")
+                                        .font(.caption.weight(.medium))
+                                    Spacer()
+                                }
+                                .foregroundStyle(AppTheme.primary)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("collection_pick_enc_\(group.enc.id.uuidString)")
+
                             ForEach(group.docs, id: \.id) { doc in
                                 let selected = selectedIDs.contains(doc.id)
                                 Button {
@@ -693,37 +726,24 @@ struct CollectionDocumentsShareSheet: View {
                 if !docs.isEmpty {
                     VStack(spacing: 0) {
                         Divider().opacity(0.5)
-                        HStack(spacing: 10) {
-                            Button(allSelected ? "取消全选" : "全选 \(docs.count) 份") {
-                                if allSelected { selectedIDs = [] } else { selectedIDs = Set(docs.map(\.id)) }
+                        Group {
+                            if dynamicTypeSize.isAccessibilitySize {
+                                VStack(spacing: 8) {
+                                    HStack(spacing: 10) {
+                                        shareSelectAllButton(allSelected: allSelected, count: docs.count)
+                                        Spacer(minLength: 4)
+                                        shareSelectedCountLabel(count: sel.count)
+                                    }
+                                    shareConfirmButton(sel: sel, prominent: true)
+                                }
+                            } else {
+                                HStack(spacing: 10) {
+                                    shareSelectAllButton(allSelected: allSelected, count: docs.count)
+                                    shareSelectedCountLabel(count: sel.count)
+                                    Spacer(minLength: 4)
+                                    shareConfirmButton(sel: sel, prominent: false)
+                                }
                             }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.primary)
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("collection_share_select_all")
-
-                            Text("已选 \(sel.count) 份")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.secondary)
-                                .accessibilityIdentifier("collection_share_selected_count")
-
-                            Spacer(minLength: 4)
-
-                            Button {
-                                guard !sel.isEmpty else { return }
-                                multiShareRequest = MultiShareRequest(docs: sel)
-                            } label: {
-                                Text("分享原件（\(sel.count)）")
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(1)
-                                    .foregroundStyle(sel.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-                                    .background(sel.isEmpty ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(sel.isEmpty)
-                            .accessibilityIdentifier("collection_share_confirm")
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 9)
@@ -739,5 +759,43 @@ struct CollectionDocumentsShareSheet: View {
                 )
             }
         }
+    }
+
+    private func shareSelectAllButton(allSelected: Bool, count: Int) -> some View {
+        Button(allSelected ? "取消全选" : "全选 \(count) 份") {
+            if allSelected { selectedIDs = [] } else { selectedIDs = Set(groups.flatMap(\.docs).map(\.id)) }
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(AppTheme.primary)
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("collection_share_select_all")
+    }
+
+    private func shareSelectedCountLabel(count: Int) -> some View {
+        Text("已选 \(count) 份")
+            .font(.caption)
+            .foregroundStyle(AppTheme.secondary)
+            .accessibilityIdentifier("collection_share_selected_count")
+    }
+
+    private func shareConfirmButton(sel: [MedicalDocument], prominent: Bool) -> some View {
+        Button {
+            guard !sel.isEmpty else { return }
+            multiShareRequest = MultiShareRequest(docs: sel)
+        } label: {
+            Text(sel.isEmpty ? "分享原件" : "分享原件（\(sel.count)）")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(sel.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
+                .padding(.horizontal, 14)
+                .frame(maxWidth: prominent ? .infinity : nil, minHeight: prominent ? 44 : 38)
+                .background(
+                    sel.isEmpty ? AppTheme.line.opacity(0.4) : AppTheme.primary,
+                    in: prominent ? RoundedRectangle(cornerRadius: 12, style: .continuous) : RoundedRectangle(cornerRadius: 18, style: .continuous)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(sel.isEmpty)
+        .accessibilityIdentifier("collection_share_confirm")
     }
 }

@@ -10,9 +10,11 @@ struct EncounterSummaryQuickEditSheet: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
 
+    @State private var examItemsText: String
     @State private var resultText: String
     @State private var summaryText: String
     @State private var saved = false
+    @State private var keyboardBar = KeyboardSuggestionBarModel()
 
     private var isExamGroup: Bool {
         encounter.kind == .exam || encounter.kind == .checkup
@@ -22,7 +24,11 @@ struct EncounterSummaryQuickEditSheet: View {
         let newResult = resultText.trimmingCharacters(in: .whitespacesAndNewlines)
         let oldResult = (encounter.diagnosisText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if newResult != oldResult { return true }
-        if isExamGroup { return false }
+        if isExamGroup {
+            let newItems = examItemsText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let oldItems = (encounter.examItemsText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return newItems != oldItems
+        }
         let newSummary = summaryText.trimmingCharacters(in: .whitespacesAndNewlines)
         let oldSummary = (encounter.summaryText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return newSummary != oldSummary
@@ -31,6 +37,7 @@ struct EncounterSummaryQuickEditSheet: View {
     init(encounter: Encounter, onDone: @escaping () -> Void) {
         self.encounter = encounter
         self.onDone = onDone
+        _examItemsText = State(initialValue: encounter.examItemsText ?? "")
         _resultText = State(initialValue: encounter.diagnosisText ?? "")
         _summaryText = State(initialValue: encounter.summaryText ?? "")
     }
@@ -40,21 +47,30 @@ struct EncounterSummaryQuickEditSheet: View {
             Form {
                 Section {
                     if isExamGroup {
-                        TextField("检查结果", text: $resultText, axis: .vertical)
-                            .lineLimit(2...8)
-                            .accessibilityIdentifier("quick_summary_result_field")
+                        SmartSuggestField(
+                            placeholder: "检查项目", text: $examItemsText, kind: .examItem,
+                            history: [:], barModel: keyboardBar, allowsMultiple: true,
+                            accessibilityID: "quick_summary_exam_items_field"
+                        )
+                        SmartSuggestField(
+                            placeholder: "检查结果", text: $resultText, kind: .condition,
+                            history: [:], barModel: keyboardBar, allowsMultiple: true, axis: .vertical,
+                            accessibilityID: "quick_summary_result_field"
+                        )
                     } else {
-                        TextField("诊断", text: $resultText, axis: .vertical)
-                            .lineLimit(1...4)
-                            .accessibilityIdentifier("quick_summary_diag_field")
+                        SmartSuggestField(
+                            placeholder: "诊断", text: $resultText, kind: .condition,
+                            history: [:], barModel: keyboardBar, axis: .vertical,
+                            accessibilityID: "quick_summary_diag_field"
+                        )
                         TextField("就诊摘要（可选）", text: $summaryText, axis: .vertical)
                             .lineLimit(2...6)
                             .accessibilityIdentifier("quick_summary_text_field")
                     }
                 } header: {
-                    Text(isExamGroup ? "检查结果" : "诊断与摘要")
+                    Text(isExamGroup ? "检查项目与检查结果" : "诊断与摘要")
                 } footer: {
-                    Text(isExamGroup ? "只记录检查结论，不改动日期、机构或类型；改日期或机构请回上一页点「编辑信息」。" : "只补充诊断与摘要，不改动日期、医院或类型；改日期或医院请回上一页点「编辑信息」。")
+                    Text(isExamGroup ? "改日期、机构或类型请点「编辑信息」" : "改日期、医院或类型请点「编辑信息」")
                 }
             }
             .appListBackground()
@@ -71,7 +87,7 @@ struct EncounterSummaryQuickEditSheet: View {
                         .disabled(saved || !hasChanges)
                         .accessibilityIdentifier("save_quick_summary")
                 }
-                KeyboardBarToolbar.dismissItem()
+                KeyboardBarToolbar.suggestionItem(model: keyboardBar)
             }
         }
     }
@@ -81,10 +97,13 @@ struct EncounterSummaryQuickEditSheet: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         let newResult = resultText.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let newSummary = summaryText.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let newItems = examItemsText.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let examGroup = isExamGroup
         let ok = Persistence.update(context) {
             encounter.diagnosisText = newResult
-            if !examGroup {
+            if examGroup {
+                encounter.examItemsText = newItems
+            } else {
                 encounter.summaryText = newSummary
             }
         }

@@ -5,11 +5,12 @@ enum SuggestionKind: String, Sendable {
     case department
     case condition
     case indicator
+    case examItem
 
     var historyBadge: String { "历史" }
     var catalogBadge: String {
         switch self {
-        case .hospital, .department, .condition: "常用"
+        case .hospital, .department, .condition, .examItem: "常用"
         case .indicator: "指标库"
         }
     }
@@ -54,16 +55,61 @@ struct SmartSuggestionService: Sendable {
 
     static let shared = SmartSuggestionService()
 
+    /// iOS 本地常用检查项目词库（不动跨端共享 JSON）：覆盖内镜/验血/影像/超声/肺功能等常用叫法与别名
+    static let examItemCatalog: [(name: String, aliases: [String])] = [
+        ("胃镜", ["上消化道内镜", "胃镜检查", "无痛胃镜"]),
+        ("肠镜", ["结肠镜", "大肠镜", "肠镜检查", "无痛肠镜"]),
+        ("内镜", ["内镜检查", "内镜检査"]),
+        ("胶囊内镜", ["胶囊胃镜", "胶囊肠镜"]),
+        ("验血", ["抽血", "抽血化验", "血液检查", "抽血检查"]),
+        ("血常规", ["血象"]),
+        ("尿常规", ["尿检"]),
+        ("大便常规", ["便常规"]),
+        ("生化全套", ["生化全套检查"]),
+        ("肝功能", ["肝功"]),
+        ("肾功能", ["肾功"]),
+        ("血脂", ["血脂四项", "血脂全套"]),
+        ("血糖", ["空腹血糖", "测血糖"]),
+        ("糖化血红蛋白", ["糖化", "HbA1c"]),
+        ("甲状腺功能", ["甲功", "甲功五项", "甲功三项"]),
+        ("肿瘤标志物", ["肿标", "肿瘤标志物筛查"]),
+        ("幽门螺杆菌", ["碳13呼气", "碳14呼气", "呼气试验", "C13呼气", "C14呼气"]),
+        ("腹部B超", ["腹部彩超", "肝胆胰脾B超", "肝胆B超"]),
+        ("泌尿系B超", ["双肾B超", "肾脏B超"]),
+        ("甲状腺B超", ["甲状腺彩超"]),
+        ("乳腺B超", ["乳腺彩超"]),
+        ("妇科B超", ["盆腔B超", "阴超"]),
+        ("心脏彩超", ["心脏超声", "心超"]),
+        ("颈动脉B超", ["颈动脉彩超"]),
+        ("胸部CT", ["肺部CT", "肺CT", "胸部CT平扫"]),
+        ("头颅CT", ["脑部CT", "头部CT"]),
+        ("胸部X光", ["胸片", "胸透", "DR胸片"]),
+        ("核磁共振", ["MRI", "磁共振", "核磁"]),
+        ("心电图", ["十二导联心电图", "ECG"]),
+        ("动态心电图", ["Holter", "24小时心电图"]),
+        ("骨密度", ["骨密度检查"]),
+        ("肺功能", ["肺功能检查"]),
+        ("眼底检查", ["眼底照相"]),
+        ("病理活检", ["病理检查", "活检"]),
+        ("阴道镜", ["阴道镜检查"]),
+        ("支气管镜", ["气管镜"]),
+        ("喉镜", ["鼻咽镜", "电子喉镜"]),
+        ("鼻内镜", ["鼻腔镜"]),
+        ("口腔全景片", ["牙片", "口腔CT", "全景片"]),
+    ]
+
     private let hospitalEntries: [IndexedEntry]
     private let departmentEntries: [IndexedEntry]
     private let conditionEntries: [IndexedEntry]
     private let indicatorEntries: [IndexedEntry]
+    private let examItemEntries: [IndexedEntry]
 
     init(bundle: Bundle? = nil) {
         let catalog = Self.loadCatalog(bundle: bundle)
         hospitalEntries = Self.index(catalog?.hospitals ?? [])
         departmentEntries = Self.index(catalog?.departments ?? [])
         conditionEntries = Self.index(catalog?.conditions ?? [])
+        examItemEntries = Self.index(Self.examItemCatalog.map { CatalogEntry(name: $0.name, aliases: $0.aliases) })
         indicatorEntries = IndicatorCatalog.defaults.map { seed in
             IndexedEntry(
                 title: seed.canonical,
@@ -191,6 +237,7 @@ struct SmartSuggestionService: Sendable {
         case .department: entries = departmentEntries
         case .condition: entries = conditionEntries
         case .indicator: entries = indicatorEntries
+        case .examItem: entries = examItemEntries
         }
         return Self.rank(query: query, entries: entries, history: history, kind: kind, limit: limit)
     }
@@ -215,7 +262,7 @@ struct SmartSuggestionService: Sendable {
                 .prefix(limit)
                 .map { SmartSuggestion(title: $0.key, kind: kind, isFromHistory: true, count: $0.value.count, matchedAlias: nil) }
             if !recent.isEmpty { return Array(recent) }
-            guard kind == .department else { return [] }
+            guard kind == .department || kind == .examItem else { return [] }
             return entries.prefix(limit).map {
                 SmartSuggestion(title: $0.title, kind: kind, isFromHistory: false, count: 0, matchedAlias: nil)
             }

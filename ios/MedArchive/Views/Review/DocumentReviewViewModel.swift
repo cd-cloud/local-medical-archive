@@ -376,12 +376,20 @@ final class DocumentReviewViewModel {
 
     func addCandidate(of kind: CandidateKind, context: ModelContext) {
         guard saveDrafts(context: context) else { return }
+        // 单值项（类型/日期/医院）已有可见候选时直接展开原行供修改，不追加第二条造成两行矛盾绿勾
+        if kind == .documentType || kind == .date || kind == .hospital,
+           let existingIdx = visibleCandidateIndices.first(where: { candidates[$0].kind == kind }) {
+            newlyAddedIndex = existingIdx
+            editingCandidateID = candidates[existingIdx].id
+            return
+        }
         let fresh: ParsedCandidate
         switch kind {
         case .documentType:
-            fresh = ParsedCandidate(kind: kind, provider: "manual_add", documentType: currentDoc.kindRaw ?? DocumentKind.other.rawValue)
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", documentType: currentDoc.kindRaw)
         case .date:
-            fresh = ParsedCandidate(kind: kind, provider: "manual_add", dateString: (currentDoc.documentDate ?? Date()).medicalDateString)
+            // 绝不默认填今天：未选日期时 dateString 保持 nil，由行内「已知单据日期」开关显式开启
+            fresh = ParsedCandidate(kind: kind, provider: "manual_add", dateString: currentDoc.documentDate?.medicalDateString)
         case .hospital:
             fresh = ParsedCandidate(kind: kind, provider: "manual_add", hospital: currentDoc.hospital ?? "")
         case .observation:

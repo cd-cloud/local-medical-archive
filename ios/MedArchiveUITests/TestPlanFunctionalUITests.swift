@@ -30,11 +30,8 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.buttons["saved_dup_open_owner_0"].exists, "默认应提供查看已有原件")
         XCTAssertTrue(app.buttons["saved_dup_correct_menu_0"].exists, "纠正归属应为次级入口")
 
-        // 2. 打开纠正归属菜单并取消：原归属不变，确认页仍在
+        // 2. 点「移到妈妈」直接弹确认框（不再多套一层单项气泡菜单），取消后原归属不变
         app.buttons["saved_dup_correct_menu_0"].tap()
-        let moveItem = app.buttons["saved_dup_move_0"]
-        XCTAssertTrue(moveItem.waitForExistence(timeout: 3))
-        moveItem.tap()
         let moveConfirm = app.buttons["saved_dup_move_confirm"].firstMatch
         XCTAssertTrue(moveConfirm.waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '从「爸爸」移到「妈妈」'")).firstMatch.exists)
@@ -54,8 +51,6 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         // 3. 再次进入并确认转移：切到妈妈名下并打开原件，首页出现妈妈待整理提醒
         app.buttons["saved_dup_correct_menu_0"].tap()
-        XCTAssertTrue(moveItem.waitForExistence(timeout: 3))
-        moveItem.tap()
         XCTAssertTrue(moveConfirm.waitForExistence(timeout: 3))
         moveConfirm.tap()
         let closeViewer = app.buttons["close_document_viewer"]
@@ -125,20 +120,22 @@ final class TestPlanFunctionalUITests: XCTestCase {
         // 1. 第一批结果正常展示
         XCTAssertTrue(app.staticTexts["已保存到妈妈的档案"].exists)
 
-        // 2. 点原件缩略图打开阅读器期间，第二批结果不得丢失也不得叠在阅读器上
+        // 2. 点原件缩略图在确认页内打开阅读器：预览不销毁本批确认页，第二批也不叠在阅读器上
         app.buttons["saved_confirm_thumb_0"].tap()
         let closeViewer = app.buttons["close_document_viewer"]
         XCTAssertTrue(closeViewer.waitForExistence(timeout: 5))
-        XCTAssertFalse(done.exists, "阅读器打开期间不应同时弹出下一批确认页")
+        XCTAssertFalse(app.staticTexts["1 份已在妈妈档案 · 1 份未保存"].exists, "第 1 批查看器打开期间第二批确认页不得叠上来")
 
-        // 3. 关闭阅读器后，第二批（同成员重复 + 失败）依次弹出且明细完整
+        // 3. 关闭阅读器应回到第 1 批确认页；点「完成」结束本批后才依次弹出第二批
         closeViewer.tap()
-        XCTAssertTrue(done.waitForExistence(timeout: 6), "上一批阅读器关闭后应依次展示第二批结果")
-        XCTAssertTrue(app.staticTexts["1 份已在妈妈档案 · 1 份未保存"].exists)
+        XCTAssertTrue(app.staticTexts["已保存到妈妈的档案"].waitForExistence(timeout: 4), "关闭预览后应回到原批次确认页")
+        XCTAssertTrue(done.waitForExistence(timeout: 4) && done.isHittable)
+        done.tap()
+        XCTAssertTrue(app.staticTexts["1 份已在妈妈档案 · 1 份未保存"].waitForExistence(timeout: 6), "完成第 1 批后应依次展示第二批结果")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '第 2 张照片：读取失败'")).firstMatch.exists)
         XCTAssertTrue(app.buttons["saved_dup_open_same_0"].exists, "同成员重复应提供打开已有原件")
         XCTAssertTrue(app.buttons["saved_retry_failed"].exists)
-        done.tap()
+        app.buttons["saved_confirm_done"].tap()
         XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 4))
     }
 
@@ -653,8 +650,11 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertEqual(hospField.value as? String, "市第一医院")
         XCTAssertFalse(app.textFields["科室"].exists, "检查检验不适用科室，不应显示科室输入框")
         XCTAssertFalse(app.textFields["就诊摘要"].exists)
-        XCTAssertTrue(app.textFields["检查结果"].exists, "检查检验的「诊断」应改为「检查结果」")
+        let examResultField = app.textFields["检查结果"]
+        for _ in 0..<5 where !examResultField.exists { app.swipeUp() }
+        XCTAssertTrue(examResultField.waitForExistence(timeout: 2), "检查检验的「诊断」应改为「检查结果」（小屏滑入视野后可见）")
         shot(app, "49-OCR高把握预填新建就诊")
+        for _ in 0..<5 where !(hospField.exists && hospField.isHittable) { app.swipeDown() }
 
         // 键盘上方常驻「收起键盘」按钮：点一下即可收起中文/文本键盘
         hospField.tap()
@@ -689,6 +689,14 @@ final class TestPlanFunctionalUITests: XCTestCase {
     func testNewEncounterLowConfidenceLeavesBlankAndAllowsExamCenterChoice() {
         let app = launch(seedArgument: "-UITestSeedPrefillUnknown")
         XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].waitForExistence(timeout: 6))
+        // 候选日期不同（12-12 vs 11-05），真实候选回退冲突检测生效后默认全不选；用户明确勾选 2 份后再添加
+        let initialAttach = app.buttons["saved_attach_encounter"]
+        XCTAssertTrue(initialAttach.exists && !initialAttach.isEnabled, "候选日期冲突时应默认全不选，实际 enabled=\(initialAttach.isEnabled)")
+        for rowBtn in app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'saved_attach_select_'")).allElementsBoundByIndex where rowBtn.identifier != "saved_batch_select_all_toggle" {
+            rowBtn.tap()
+        }
+        XCTAssertTrue(app.buttons["saved_attach_encounter"].isEnabled, "勾选 2 份后添加到就诊可用")
+
         app.buttons["saved_attach_encounter"].tap()
         XCTAssertTrue(app.buttons["picker_new_encounter"].waitForExistence(timeout: 4))
         app.buttons["picker_new_encounter"].tap()
@@ -716,8 +724,20 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertFalse(app.buttons["encounter_kind_option_exam"].isSelected)
         XCTAssertTrue(app.textFields["体检中心"].waitForExistence(timeout: 2))
         XCTAssertFalse(app.textFields["就诊摘要"].exists, "体检不显示就诊摘要")
+        let itemsField = app.textFields["检查项目"]
+        for _ in 0..<4 where !(itemsField.exists && itemsField.isHittable) { app.swipeUp() }
+        XCTAssertTrue(itemsField.waitForExistence(timeout: 2) && itemsField.isHittable, "体检/检查检验必须有独立的「检查项目」输入框")
+        itemsField.tap()
+        itemsField.typeText("胃镜")
+        let itemsKbDone = app.buttons["keyboard_dismiss_done"]
+        if itemsKbDone.waitForExistence(timeout: 2) && itemsKbDone.isHittable {
+            itemsKbDone.tap()
+            _ = app.keyboards.firstMatch.waitForNonExistence(timeout: 2)
+        }
+        usleep(300_000)
         let resultField = app.textFields["检查结果"]
-        XCTAssertTrue(resultField.waitForExistence(timeout: 2), "体检的「诊断」改为「检查结果」")
+        for _ in 0..<4 where !(resultField.exists && resultField.isHittable) { app.swipeUp() }
+        XCTAssertTrue(resultField.waitForExistence(timeout: 2) && resultField.isHittable, "体检的「诊断」改为「检查结果」，与检查项目并列")
         shot(app, "50-检查检验二级选项卡与低把握不预填")
 
         resultField.tap()
@@ -731,6 +751,9 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.navigationBars["体检"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["未见明显异常"].waitForExistence(timeout: 4), "填入的检查结果应保存并展示在体检详情页")
+        let detailItemsText = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'encounter_exam_items_text'")).firstMatch
+        for _ in 0..<5 where !(detailItemsText.exists && detailItemsText.isHittable) { app.swipeDown() }
+        XCTAssertTrue(detailItemsText.waitForExistence(timeout: 4) && detailItemsText.label == "检查项目：胃镜", "填入的检查项目应保存并展示在体检详情页，实际 label：\(detailItemsText.label)")
         XCTAssertTrue(app.buttons["encounter_add_result_button"].exists)
         XCTAssertEqual(app.buttons["encounter_add_result_button"].label, "补充结果")
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "encounter_checkup_compare_link").firstMatch.exists, "体检详情应保留「与既往体检对比」入口")
@@ -1073,7 +1096,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
             if manualAdd.exists && manualAdd.isHittable && manualAdd.frame.maxY < confirmBar.frame.minY - 8 && manualAdd.frame.minY > 140 {
                 break
             }
-            app.collectionViews.firstMatch.swipeUp()
+            swipeFrontListUp(app)
             usleep(250_000)
         }
         XCTAssertTrue(manualAdd.exists && manualAdd.isHittable && manualAdd.frame.maxY < confirmBar.frame.minY - 8, "手动补一条按钮应滚到底栏上方可见可点")
@@ -1135,10 +1158,30 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertEqual(dateSwitch.value as? String, "0")
         XCTAssertFalse(app.buttons["日期选择器"].exists, "开关关闭时不显示日期选择器、不默认展示今天")
 
-        let knob = dateSwitch.switches.firstMatch.exists ? dateSwitch.switches.firstMatch : dateSwitch
-        knob.tap()
+        let barTarget = app.buttons["inline_archive_target"]
+        let anchorField = app.textFields["review_doc_title_field"]
+        func ensureSwitchAboveBottomBar() {
+            for _ in 0..<8 where !(dateSwitch.exists && dateSwitch.isHittable
+                && barTarget.exists
+                && dateSwitch.frame.minY > 150
+                && dateSwitch.frame.maxY < barTarget.frame.minY - 8) {
+                let start = anchorField.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                let end = start.withOffset(CGVector(dx: 0, dy: -230))
+                start.press(forDuration: 0.08, thenDragTo: end)
+                usleep(300_000)
+            }
+        }
+        func tapSwitchKnob() {
+            dateSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+        }
+        ensureSwitchAboveBottomBar()
+        tapSwitchKnob()
+        for _ in 0..<20 where (dateSwitch.value as? String) != "1" { usleep(100_000) }
+        XCTAssertEqual(dateSwitch.value as? String, "1", "打开已知单据日期开关后开关值应为 1")
         XCTAssertTrue(app.buttons["日期选择器"].waitForExistence(timeout: 3), "用户明确打开开关后才显示日期选择器")
-        knob.tap()
+        ensureSwitchAboveBottomBar()
+        tapSwitchKnob()
+        for _ in 0..<20 where (dateSwitch.value as? String) != "0" { usleep(100_000) }
         XCTAssertTrue(app.buttons["日期选择器"].waitForNonExistence(timeout: 3), "再次关闭开关后日期清空且不显示选择器")
         shot(app, "59-空候选未分类与可选日期诚实显示")
     }
@@ -1197,7 +1240,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         let confirmBar = app.buttons["confirm_review_button"]
         for _ in 0..<6 {
             if manualAdd.exists && manualAdd.isHittable && manualAdd.frame.maxY < confirmBar.frame.minY - 8 && manualAdd.frame.minY > 140 { break }
-            app.collectionViews.firstMatch.swipeUp()
+            swipeFrontListUp(app)
             usleep(250_000)
         }
         manualAdd.tap()

@@ -81,7 +81,6 @@ struct BackupSettingsView: View {
     private var isBusy: Bool { isExporting || isImporting }
 
     var body: some View {
-        @Bindable var state = state
         Form {
             Section {
                 LabeledContent("当前本机档案", value: "\(members.count) 位成员 · \(encounters.count) 次看病 · \(documents.count) 份单据")
@@ -172,7 +171,6 @@ struct BackupSettingsView: View {
         .toolbar {
             KeyboardBarToolbar.dismissItem()
         }
-        .toast($state.toastMessage)
         .alert("备份包将不加密", isPresented: $showPlaintextWarning) {
             Button("去设置密码", role: .cancel) {}
             Button("仍要明文导出", role: .destructive, action: performExport)

@@ -16,6 +16,7 @@ struct DocumentViewerSheet: View {
     @State private var shareTempDir: URL?
     @State private var shareTask: Task<Void, Never>?
     @State private var showMetaEdit = false
+    @State private var showViewerActionsSheet = false
     @State private var attachRequest: AttachDocumentsRequest?
 
     init(docs: [MedicalDocument], initialIndex: Int = 0, showsEncounterBar: Bool = true, onEdit: ((MedicalDocument) -> Void)? = nil) {
@@ -114,23 +115,13 @@ struct DocumentViewerSheet: View {
                             .accessibilityIdentifier("review_from_viewer")
                         }
 
-                        Menu {
-                            Button {
-                                showMetaEdit = true
-                            } label: {
-                                Label("修改名称 / 日期 / 医院 / 类型", systemImage: "pencil")
-                            }
-                            if let onEdit {
-                                Button {
-                                    onEdit(doc)
-                                    dismiss()
-                                } label: {
-                                    Label("核对识别内容（指标 / 费用等）", systemImage: "checklist")
-                                }
-                            }
+                        Button {
+                            showViewerActionsSheet = true
                         } label: {
                             Image(systemName: "ellipsis.circle")
                         }
+                        .buttonStyle(.plain)
+                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityLabel("核对或编辑")
                         .accessibilityIdentifier("edit_from_viewer")
                     }
@@ -141,6 +132,9 @@ struct DocumentViewerSheet: View {
                 cleanupShareTempFile()
             }) { url in
                 ShareSheet(items: [url])
+            }
+            .sheet(isPresented: $showViewerActionsSheet) {
+                viewerActionsSheet(onEdit: onEdit)
             }
             .sheet(isPresented: $showMetaEdit) {
                 if let doc = currentDoc {
@@ -153,6 +147,23 @@ struct DocumentViewerSheet: View {
                 cleanupShareTempFile()
             }
         }
+    }
+
+    private func viewerActionsSheet(onEdit: ((MedicalDocument) -> Void)?) -> OptionListSheet {
+        guard let doc = currentDoc else { return OptionListSheet(title: "核对或编辑", items: []) }
+        var items = [
+            OptionListItem(id: "meta", title: "修改名称 / 日期 / 医院 / 类型", icon: "pencil",
+                           dismissFirst: true, action: { self.showMetaEdit = true })
+        ]
+        if let onEdit {
+            items.append(OptionListItem(id: "review", title: "核对识别内容（指标 / 费用等）", icon: "checklist",
+                                        dismissFirst: true,
+                                        action: {
+                                            onEdit(doc)
+                                            self.dismiss()
+                                        }))
+        }
+        return OptionListSheet(title: "核对或编辑", items: items)
     }
 
     @ViewBuilder
@@ -345,6 +356,7 @@ struct DocumentMetaEditSheet: View {
                                 Text(m.displayName).tag(UUID?.some(m.id))
                             }
                         }
+                            .pickerStyle(.navigationLink)
                         .accessibilityIdentifier("doc_meta_owner_picker")
                     }
                     Toggle("已知单据日期", isOn: $hasDate)
@@ -360,6 +372,7 @@ struct DocumentMetaEditSheet: View {
                         }
                         ForEach(DocumentKind.allCases) { Text($0.label).tag(DocumentKind?.some($0)) }
                     }
+                        .pickerStyle(.navigationLink)
                 } footer: {
                     Text(ownerID != doc.member?.id
                          ? "转到其他成员后，这张单据及其识别出的指标、费用会一并转移，并放入该成员的「待整理」。名称留空则恢复默认名称。"

@@ -12,6 +12,7 @@ struct ExpensesView: View {
     @State private var editingExpense: ExpenseRecord?
     @State private var selectedYear: Int? = nil
     @State private var statusFilter: StatusFilter = .all
+    @State private var showStatusFilterSheet = false
 
     private enum StatusFilter: String, CaseIterable {
         case all, pending, reimbursed, notRequired
@@ -79,14 +80,8 @@ struct ExpensesView: View {
                             ForEach(availableYears, id: \.self) { year in
                                 yearChip(title: "\(year) 年", year: year)
                             }
-                            Menu {
-                                ForEach(StatusFilter.allCases, id: \.self) { f in
-                                    Button {
-                                        statusFilter = f
-                                    } label: {
-                                        Label(f.label, systemImage: statusFilter == f ? "checkmark" : "")
-                                    }
-                                }
+                            Button {
+                                showStatusFilterSheet = true
                             } label: {
                                 HStack(spacing: 4) {
                                     Text(statusFilter.label).font(.caption.weight(.medium))
@@ -98,6 +93,7 @@ struct ExpensesView: View {
                                 .background(statusFilter == .all ? AppTheme.surface : AppTheme.primarySoft, in: Capsule())
                                 .overlay(Capsule().stroke(AppTheme.line.opacity(0.4)))
                             }
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier("expense_status_filter")
                         }
                         .padding(.vertical, 2)
@@ -158,7 +154,7 @@ struct ExpensesView: View {
                                             tint: x.status == .reimbursed ? .green : (x.status == .notRequired ? AppTheme.secondary : .orange)
                                         )
                                         if x.encounter == nil {
-                                            BadgeView(text: "待放入看病记录", tint: .orange)
+                                            BadgeView(text: "待放入看病记录", tint: AppTheme.warning)
                                         }
                                     }
                                 }
@@ -193,6 +189,15 @@ struct ExpensesView: View {
         .onChange(of: member?.id) { _, _ in
             selectedYear = nil
             statusFilter = .all
+        }
+        .sheet(isPresented: $showStatusFilterSheet) {
+            OptionListSheet(
+                title: "报销状态",
+                items: StatusFilter.allCases.map { f in
+                    OptionListItem(id: f.rawValue, title: f.label, isSelected: self.statusFilter == f,
+                                   action: { self.statusFilter = f })
+                }
+            )
         }
         .sheet(isPresented: $showNew) {
             NewExpenseSheet(encounters: memberEncounters) { showNew = false }
@@ -259,6 +264,7 @@ struct NewExpenseSheet: View {
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")").tag(UUID?.some(enc.id))
                             }
                         }
+                            .pickerStyle(.navigationLink)
                         TextField("总费用（元）", text: $total).keyboardType(.decimalPad)
                         TextField("个人自付（元，可选）", text: $selfPay).keyboardType(.decimalPad)
                         TextField("医保支付（元，可选）", text: $insurance).keyboardType(.decimalPad)
@@ -266,6 +272,7 @@ struct NewExpenseSheet: View {
                         Picker("报销状态", selection: $reimbStatus) {
                             ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
                         }
+                            .pickerStyle(.navigationLink)
                         if let validationError {
                             Text(validationError)
                                 .font(.caption)
@@ -363,6 +370,7 @@ struct ExpenseEditSheet: View {
                     Picker("报销状态", selection: $status) {
                         ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
                     }
+                        .pickerStyle(.navigationLink)
                     TextField("备注（可选）", text: $notes)
                     if let validationError {
                         Text(validationError)

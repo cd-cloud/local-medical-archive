@@ -728,6 +728,45 @@ struct ArchitectureBaselineTests {
         try? repo.deleteMember(m)
     }
 
+    @Test func appSourceNeverReintroducesBubbleMenuOrMenuPicker() throws {
+        let iosRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let dir = iosRoot.appendingPathComponent("MedArchive")
+        let enumerator = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)!
+        let menuRegex = try NSRegularExpression(pattern: #"\bMenu\s*\{"#)
+        let pickerMenuRegex = try NSRegularExpression(pattern: #"\.pickerStyle\(\s*\.menu\s*\)"#)
+        var scanned = 0
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            scanned += 1
+            let raw = try String(contentsOf: url, encoding: .utf8)
+            let source = raw
+                .replacingOccurrences(of: #"/\*[\s\S]*?\*/"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"(?m)//.*$"#, with: "", options: .regularExpression)
+            let range = NSRange(source.startIndex..., in: source)
+            if menuRegex.firstMatch(in: source, range: range) != nil
+                || pickerMenuRegex.firstMatch(in: source, range: range) != nil {
+                Issue.record("\(url.lastPathComponent) 引入了气泡 Menu 或 .pickerStyle(.menu)，应改用 OptionListSheet 或推页列表")
+            }
+
+            // Form/List/VStack 中未显式声明 .pickerStyle 的 Picker 在 iOS 26/27 默认就是 ↕ 气泡菜单，必须显式指定非 menu 样式
+            let lines = source.components(separatedBy: "\n")
+            let pickerLineRegex = try NSRegularExpression(pattern: #"(?<![A-Za-z.])Picker\s*\("#)
+            for (idx, line) in lines.enumerated() {
+                let lr = NSRange(line.startIndex..., in: line)
+                guard pickerLineRegex.firstMatch(in: line, range: lr) != nil else { continue }
+                let windowEnd = min(lines.count, idx + 40)
+                let window = lines[idx..<windowEnd].joined(separator: "\n")
+                if !window.contains(".pickerStyle(") {
+                    Issue.record("\(url.lastPathComponent) 第 \(idx + 1) 行 Picker 未显式指定非气泡 .pickerStyle（默认 ↕ 菜单气泡）")
+                }
+                let labelWindow = lines[idx..<min(lines.count, idx + 25)].joined(separator: "\n")
+                if labelWindow.contains(".labelsHidden()") && !window.contains(".pickerStyle(.segmented)") {
+                    Issue.record("\(url.lastPathComponent) 第 \(idx + 1) 行 Picker 使用 labelsHidden 会退化为气泡按钮")
+                }
+            }
+        }
+        #expect(scanned > 40, "源码扫描必须覆盖 MedArchive 目录文件（实际 \(scanned)）")
+    }
+
     @Test func swiftDataPredicatesNeverUseDoubleHopOptionalChainsThatCrashIOS26() throws {
         // iOS ≤ 26 CoreData 对 #Predicate 中的双跳可选链(如 encounter?.member?.id)生成 TERNARY SQL 会抛 NSInvalidArgumentException 崩溃
         let iosRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

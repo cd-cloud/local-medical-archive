@@ -90,7 +90,12 @@ final class AppState {
     var selectedIndicatorID: UUID?
     var recordsPath: [RecordsDestination] = []
     var morePath: [MoreDestination] = []
-    var toastMessage: String?
+    var toastMessage: String? {
+        didSet {
+            if toastMessage != nil { toastSerial += 1 }
+        }
+    }
+    private(set) var toastSerial = 0
     var showAddMember = false {
         didSet {
             if showAddMember && !guardWritableArchive() { showAddMember = false }

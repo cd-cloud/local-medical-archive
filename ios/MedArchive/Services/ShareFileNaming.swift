@@ -28,7 +28,11 @@ nonisolated enum ShareFileNaming {
         var out: [String] = []
         for (idx, title) in titles.enumerated() {
             let ext = idx < extensions.count ? extensions[idx] : ""
-            let base = sanitizedBaseName(title)
+            var base = sanitizedBaseName(title)
+            if !ext.isEmpty, base.lowercased().hasSuffix("." + ext.lowercased()) {
+                base = String(base.dropLast(ext.count + 1)).trimmingCharacters(in: .whitespaces)
+                if base.isEmpty { base = "单据" }
+            }
             func makeName(_ suffix: String) -> String {
                 let stem = base + suffix
                 return ext.isEmpty ? stem : "\(stem).\(ext)"

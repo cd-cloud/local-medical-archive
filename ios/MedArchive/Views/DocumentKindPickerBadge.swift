@@ -1,41 +1,55 @@
 import SwiftData
 import SwiftUI
 
-/// 单据类型菜单内容：按当前就诊类型精简顶层常用项，低频类型收进「更多单据类型」子菜单，当前选中项始终可见。
-struct DocumentKindMenuContent: View {
+/// 单据类型底部选择页：常用类型在前，「更多单据类型」在同页内展开/收起（不再弹气泡菜单与嵌套二级子菜单），当前选中项高亮打勾。
+struct DocumentKindOptionSheetContent: View {
+    let title: String
     let encounterKind: EncounterKind?
     let current: DocumentKind?
-    let showCheckmark: Bool
     let onSelect: (DocumentKind) -> Void
 
-    var body: some View {
-        ForEach(DocumentKindMenuOptions.primaryKinds(encounterKind: encounterKind, current: current)) { kind in
-            optionButton(kind)
-        }
-        let more = DocumentKindMenuOptions.moreKinds(encounterKind: encounterKind, current: current)
-        if !more.isEmpty {
-            Menu {
-                ForEach(more) { kind in
-                    optionButton(kind)
-                }
-            } label: {
-                Label("更多单据类型", systemImage: "ellipsis.circle")
-            }
-            .accessibilityIdentifier("doc_kind_more_menu")
-        }
-    }
+    @State private var showMore = false
 
-    private func optionButton(_ kind: DocumentKind) -> some View {
-        Button {
-            onSelect(kind)
-        } label: {
-            Label(kind.label, systemImage: (showCheckmark && current == kind) ? "checkmark" : kind.iconName)
+    var body: some View {
+        let primary = DocumentKindMenuOptions.primaryKinds(encounterKind: encounterKind, current: current)
+        let more = DocumentKindMenuOptions.moreKinds(encounterKind: encounterKind, current: current)
+
+        var rows = primary.map { kind in
+            OptionListItem(
+                id: kind.rawValue, title: kind.label,
+                icon: kind.iconName,
+                isSelected: current == kind,
+                accessibilityID: "doc_kind_option_\(kind.rawValue)",
+                action: { onSelect(kind) }
+            )
         }
-        .accessibilityIdentifier("doc_kind_option_\(kind.rawValue)")
+        if !more.isEmpty {
+            rows.append(OptionListItem(
+                id: "more-toggle",
+                title: showMore ? "收起更多类型" : "更多单据类型",
+                icon: showMore ? "chevron.up.circle" : "ellipsis.circle",
+                isSelected: false,
+                accessibilityID: "doc_kind_more_menu",
+                closesSheet: false,
+                action: { self.showMore.toggle() }
+            ))
+            if showMore {
+                rows += more.map { kind in
+                    OptionListItem(
+                        id: "more-\(kind.rawValue)", title: kind.label,
+                        icon: kind.iconName,
+                        isSelected: current == kind,
+                        accessibilityID: "doc_kind_option_\(kind.rawValue)",
+                        action: { onSelect(kind) }
+                    )
+                }
+            }
+        }
+        return OptionListSheet(title: title, sections: [OptionListSection(id: "kinds", header: nil, items: rows)], initialLarge: true)
     }
 }
 
-/// 单据类型小标签：点按直接弹出类型菜单修改，无需层层进入编辑页
+/// 单据类型小标签：点按弹出底部列表修改类型，不弹气泡菜单，无需进入编辑页
 struct DocumentKindPickerBadge: View {
     let doc: MedicalDocument
     var tint: Color = AppTheme.secondary
@@ -43,17 +57,13 @@ struct DocumentKindPickerBadge: View {
 
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @State private var showKindSheet = false
 
     private var isUnclassified: Bool { doc.kind == nil }
 
     var body: some View {
-        Menu {
-            DocumentKindMenuContent(
-                encounterKind: doc.encounter?.kind,
-                current: doc.kind,
-                showCheckmark: true,
-                onSelect: apply
-            )
+        Button {
+            showKindSheet = true
         } label: {
             HStack(spacing: 3) {
                 Text(doc.kind?.label ?? "未分类")
@@ -72,8 +82,17 @@ struct DocumentKindPickerBadge: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("单据类型：\(doc.kind?.label ?? "未分类")，点按修改")
         .accessibilityIdentifier("doc_kind_badge_\(doc.id.uuidString)")
+        .sheet(isPresented: $showKindSheet) {
+            DocumentKindOptionSheetContent(
+                title: "单据类型",
+                encounterKind: doc.encounter?.kind,
+                current: doc.kind,
+                onSelect: apply
+            )
+        }
     }
 
     private func apply(_ kind: DocumentKind) {
@@ -99,19 +118,15 @@ struct DocumentKindBatchSheet: View {
 
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @State private var showBatchKindSheet = false
 
     var body: some View {
         NavigationStack {
             List {
                 if docs.count > 1 {
                     Section {
-                        Menu {
-                            DocumentKindMenuContent(
-                                encounterKind: encounterKind,
-                                current: nil,
-                                showCheckmark: false,
-                                onSelect: applyToAll
-                            )
+                        Button {
+                            showBatchKindSheet = true
                         } label: {
                             HStack {
                                 Text("全部设为…")
@@ -122,7 +137,9 @@ struct DocumentKindBatchSheet: View {
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.primary)
                             }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("batch_set_doc_kind_menu")
                     }
                 }
@@ -151,6 +168,14 @@ struct DocumentKindBatchSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成", action: onClose)
                 }
+            }
+            .sheet(isPresented: $showBatchKindSheet) {
+                DocumentKindOptionSheetContent(
+                    title: "全部设为",
+                    encounterKind: encounterKind,
+                    current: nil,
+                    onSelect: applyToAll
+                )
             }
         }
     }

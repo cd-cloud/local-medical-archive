@@ -9,6 +9,8 @@ struct DocumentReviewSheet: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showEmptyKindSheet = false
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @Query private var observations: [ObservationRecord]
@@ -23,6 +25,9 @@ struct DocumentReviewSheet: View {
     @State private var pdfPageCount = 0
     @State private var didLoadInlineOriginal = false
     @State private var showArchivePlanSheet = false
+    @State private var showArchiveTargetSheet = false
+    @State private var showReviewMoreSheet = false
+    @State private var showManualAddSheet = false
     @State private var showBatchMergeSheet = false
     @State private var longImageDetected = false
 
@@ -157,7 +162,7 @@ struct DocumentReviewSheet: View {
         if let error = doc.recognitionError {
             Section("识别未完成") {
                 Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(AppTheme.warning)
                 if vm.isDocEncryptedPDF {
                     SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $vm.pdfPassword)
                         .textInputAutocapitalization(.never)
@@ -345,6 +350,15 @@ struct DocumentReviewSheet: View {
                     }
                 )
             }
+            .sheet(isPresented: $showArchiveTargetSheet) {
+                makeArchiveTargetSheet()
+            }
+            .sheet(isPresented: $showReviewMoreSheet) {
+                makeReviewMoreSheet()
+            }
+            .sheet(isPresented: $showManualAddSheet) {
+                makeManualAddSheet()
+            }
             .sheet(isPresented: $showBatchMergeSheet) {
                 BatchMergePagesSheet(vm: vm)
             }
@@ -425,43 +439,61 @@ struct DocumentReviewSheet: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button { vm.previewTab = .image } label: {
-                    Label("全屏 / 原文对照", systemImage: "arrow.up.left.and.arrow.down.right")
-                }
-                .accessibilityIdentifier("open_compare_preview")
-                if vm.unfiledBatchDocs.count > 1 {
-                    Button {
-                        showArchivePlanSheet = true
-                    } label: {
-                        Label("分组归档总览（一次归档整批）", systemImage: "square.stack.3d.up")
-                    }
-                    .accessibilityIdentifier("open_archive_plan_from_toolbar")
-                }
-                if vm.batchDocs.filter({ $0.isReady && !vm.deletedIDs.contains($0.id) }).count >= 2 {
-                    Button {
-                        showBatchMergeSheet = true
-                    } label: {
-                        Label("多选合并几页…", systemImage: "rectangle.stack.badge.plus")
-                    }
-                    .accessibilityIdentifier("open_batch_merge_pages")
-                }
-                Button {
-                    vm.runAnalysis(context: context, onToast: showToast)
-                } label: {
-                    Label("重新本机识别", systemImage: "arrow.clockwise")
-                }
-                .disabled(vm.analyzing || vm.aiExtracting)
-                Divider()
-                Button(role: .destructive) { vm.showDeleteConfirm = true } label: {
-                    Label("删除这张单据", systemImage: "trash")
-                }
+                        Button {
+                showReviewMoreSheet = true
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
             .accessibilityLabel("更多操作")
             .accessibilityIdentifier("review_more_menu")
         }
+    }
+
+    private func makeReviewMoreSheet() -> OptionListSheet {
+        var items: [OptionListItem] = [
+            OptionListItem(id: "compare", title: "全屏 / 原文对照", icon: "arrow.up.left.and.arrow.down.right",
+                           accessibilityID: "open_compare_preview", dismissFirst: true,
+                           action: { vm.previewTab = .image }),
+        ]
+        if vm.unfiledBatchDocs.count > 1 {
+            items.append(OptionListItem(id: "group-plan", title: "分组归档总览", icon: "square.stack.3d.up",
+                                        accessibilityID: "open_archive_plan_from_toolbar", dismissFirst: true,
+                                        action: { self.showArchivePlanSheet = true }))
+        }
+        if vm.batchDocs.filter({ $0.isReady && !vm.deletedIDs.contains($0.id) }).count >= 2 {
+            items.append(OptionListItem(id: "merge", title: "多选合并几页…", icon: "rectangle.stack.badge.plus",
+                                        accessibilityID: "open_batch_merge_pages", dismissFirst: true,
+                                        action: { self.showBatchMergeSheet = true }))
+        }
+        items.append(OptionListItem(id: "rerun", title: "重新本机识别", icon: "arrow.clockwise",
+                                    isEnabled: !(vm.analyzing || vm.aiExtracting),
+                                    action: { vm.runAnalysis(context: context, onToast: showToast) }))
+        items.append(OptionListItem(id: "delete", title: "删除这张单据", icon: "trash",
+                                    isDestructive: true, dismissFirst: true,
+                                    action: { vm.showDeleteConfirm = true }))
+        return OptionListSheet(title: "更多操作", items: items)
+    }
+
+    private func makeManualAddSheet() -> OptionListSheet {
+        let addSection = OptionListSection(id: "add", header: nil, items: [
+            OptionListItem(id: "obs", title: "补一条检验指标", icon: "waveform.path.ecg",
+                           action: { vm.addCandidate(of: .observation, context: context) }),
+            OptionListItem(id: "med", title: "补一条用药 / 药品", icon: "pills",
+                           action: { vm.addCandidate(of: .medication, context: context) }),
+            OptionListItem(id: "exp", title: "补一条费用金额", icon: "yensign.circle",
+                           action: { vm.addCandidate(of: .expense, context: context) }),
+            OptionListItem(id: "cond", title: "补一条诊断", icon: "cross.case",
+                           action: { vm.addCandidate(of: .conditionLink, context: context) }),
+        ])
+        let metaSection = OptionListSection(id: "meta", header: nil, items: [
+            OptionListItem(id: "kind", title: "改单据类型", icon: "doc.text",
+                           action: { vm.addCandidate(of: .documentType, context: context) }),
+            OptionListItem(id: "date", title: "补单据日期", icon: "calendar",
+                           action: { vm.addCandidate(of: .date, context: context) }),
+            OptionListItem(id: "hosp", title: "补医院名称", icon: "building.2",
+                           action: { vm.addCandidate(of: .hospital, context: context) }),
+        ])
+        return OptionListSheet(title: "手动补一条", sections: [addSection, metaSection])
     }
 
     private func handleReviewFlowFinished(_ completion: ReviewBatchCompletion) {
@@ -724,15 +756,8 @@ struct DocumentReviewSheet: View {
                     .accessibilityIdentifier("ai_reread_button")
                 }
 
-                Menu {
-                    Button { vm.addCandidate(of: .observation, context: context) } label: { Label("补一条检验指标", systemImage: "waveform.path.ecg") }
-                    Button { vm.addCandidate(of: .medication, context: context) } label: { Label("补一条用药 / 药品", systemImage: "pills") }
-                    Button { vm.addCandidate(of: .expense, context: context) } label: { Label("补一条费用金额", systemImage: "yensign.circle") }
-                    Button { vm.addCandidate(of: .conditionLink, context: context) } label: { Label("补一条诊断 / 疾病", systemImage: "cross.case") }
-                    Divider()
-                    Button { vm.addCandidate(of: .documentType, context: context) } label: { Label("改单据类型", systemImage: "doc.text") }
-                    Button { vm.addCandidate(of: .date, context: context) } label: { Label("补单据日期", systemImage: "calendar") }
-                    Button { vm.addCandidate(of: .hospital, context: context) } label: { Label("补医院名称", systemImage: "building.2") }
+                                Button {
+                    showManualAddSheet = true
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus.circle")
@@ -744,6 +769,7 @@ struct DocumentReviewSheet: View {
                     .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("manual_add_candidate")
             }
             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
@@ -761,21 +787,36 @@ struct DocumentReviewSheet: View {
             HStack {
                 Text("单据类型").font(.subheadline)
                 Spacer()
-                Picker("单据类型", selection: Binding<DocumentKind?>(
-                    get: { doc.kind },
-                    set: { newKind in
-                        if let newKind {
-                            vm.updateInlineMetadata(date: doc.documentDate, hospital: doc.hospital, kind: newKind, context: context)
-                        }
+                Button {
+                    showEmptyKindSheet = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(doc.kind?.label ?? "未分类")
+                            .font(.subheadline)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2)
                     }
-                )) {
-                    if doc.kind == nil {
-                        Text("未分类").tag(DocumentKind?.none)
-                    }
-                    ForEach(DocumentKind.allCases) { Text($0.label).tag(DocumentKind?.some($0)) }
+                    .foregroundStyle(AppTheme.primary)
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 8)
+                    .contentShape(Rectangle())
                 }
-                .labelsHidden()
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("empty_doc_kind_picker")
+            }
+            .sheet(isPresented: $showEmptyKindSheet) {
+                OptionListSheet(
+                    title: "单据类型",
+                    items: DocumentKind.allCases.map { kind in
+                        OptionListItem(
+                            id: kind.rawValue, title: kind.label, icon: kind.iconName,
+                            isSelected: doc.kind == kind,
+                            action: {
+                                vm.updateInlineMetadata(date: doc.documentDate, hospital: doc.hospital, kind: kind, context: context)
+                            }
+                        )
+                    }
+                )
             }
             Divider()
             Toggle("已知单据日期", isOn: Binding(
@@ -926,129 +967,144 @@ struct DocumentReviewSheet: View {
         }
     }
 
-    private var inlineArchiveBar: some View {
-        let summary = currentBatchSummary
+    private func makeArchiveTargetSheet() -> OptionListSheet {
         let choice = vm.choice(for: currentDoc, encounters: memberEncounters)
         let unfiledCount = vm.unfiledBatchDocs.count
         let candidates = vm.ambiguousCandidates(for: currentDoc, encounters: memberEncounters)
         let candidateIDs = Set(candidates.map(\.id))
         let otherEncounters = memberEncounters.filter { !candidateIDs.contains($0.id) }
+
+        var sections: [OptionListSection] = []
+        if !candidates.isEmpty {
+            let candItems = candidates.map { enc in
+                OptionListItem(id: "cand-\(enc.id.uuidString)",
+                               title: ReviewArchivePlanner.candidateClueLabel(for: enc),
+                               icon: "clock",
+                               isSelected: choice == .existingEncounter(enc.id),
+                               action: { vm.setChoice(.existingEncounter(enc.id)) })
+            }
+            sections.append(OptionListSection(id: "candidates", header: "候选就诊（请按科室或时间选择）", items: candItems))
+        }
+
+        var primary: [OptionListItem] = [
+            OptionListItem(id: "new", title: "新建一次看病（按本张日期医院）", icon: "plus.circle",
+                           isSelected: choice == .newEncounter,
+                           action: { vm.setChoice(.newEncounter) })
+        ]
+        primary += otherEncounters.prefix(5).map { enc in
+            OptionListItem(id: "enc-\(enc.id.uuidString)",
+                           title: ReviewArchivePlanner.encounterMenuLabel(for: enc),
+                           icon: "calendar",
+                           isSelected: choice == .existingEncounter(enc.id),
+                           action: { vm.setChoice(.existingEncounter(enc.id)) })
+        }
+        if otherEncounters.count > 5 {
+            primary.append(OptionListItem(id: "search-all", title: "搜索全部 \(memberEncounters.count) 次看病记录…",
+                                          icon: "magnifyingglass",
+                                          accessibilityID: "search_all_encounters_for_archive",
+                                          dismissFirst: true,
+                                          action: { vm.showEncounterPicker = true }))
+        }
+        sections.append(OptionListSection(id: "targets", header: nil, items: primary))
+
+        var tools: [OptionListItem] = [
+            OptionListItem(id: "edit-meta", title: "修改名称 / 日期 / 医院…", icon: "pencil",
+                           dismissFirst: true,
+                           action: { _ = vm.openDocMetaEdit(context: context) }),
+            OptionListItem(id: "leave-inbox", title: "先分开保存，稍后再整理", icon: "tray",
+                           isSelected: choice == .leaveInInbox,
+                           action: { vm.setChoice(.leaveInInbox) }),
+        ]
+        if unfiledCount > 1 {
+            let applyCount = unfiledCount - 1
+            tools.append(OptionListItem(id: "apply-rest", title: "将此去向应用到剩余全部", icon: "arrow.down.to.line.compact",
+                                        accessibilityID: "apply_choice_to_remaining", dismissFirst: true,
+                                        action: {
+                                            vm.applyCurrentChoiceToRemaining(encounters: memberEncounters)
+                                            showToast("已将当前去向应用到剩余 \(applyCount) 份")
+                                        }))
+            tools.append(OptionListItem(id: "group-plan", title: "按分组总览一次归档…", icon: "square.stack.3d.up",
+                                        accessibilityID: "open_archive_plan_from_menu", dismissFirst: true,
+                                        action: { self.showArchivePlanSheet = true }))
+        }
+        sections.append(OptionListSection(id: "tools", header: nil, items: tools))
+        return OptionListSheet(title: "保存到（选择去向）", sections: sections)
+    }
+
+    private var inlineArchiveBar: some View {
+        let summary = currentBatchSummary
+        let choice = vm.choice(for: currentDoc, encounters: memberEncounters)
+        let unfiledCount = vm.unfiledBatchDocs.count
         return VStack(spacing: 4) {
-            HStack(spacing: 8) {
-                Image(systemName: "tray.and.arrow.down.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.primary)
-                Text("保存到")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
-                Menu {
-                    if !candidates.isEmpty {
-                        Section("候选就诊（请按科室或时间选择）") {
-                            ForEach(candidates, id: \.id) { enc in
-                                Button {
-                                    vm.setChoice(.existingEncounter(enc.id))
-                                } label: {
-                                    Label(ReviewArchivePlanner.candidateClueLabel(for: enc),
-                                          systemImage: choice == .existingEncounter(enc.id) ? "checkmark" : "clock")
-                                }
-                            }
-                        }
-                        Divider()
-                    }
-                    Button {
-                        vm.setChoice(.newEncounter)
-                    } label: {
-                        Label("新建一次看病（按本张日期医院）",
-                              systemImage: choice == .newEncounter ? "checkmark" : "plus.circle")
-                    }
-                    if !otherEncounters.isEmpty {
-                        Divider()
-                        ForEach(otherEncounters.prefix(5), id: \.id) { enc in
-                            Button {
-                                vm.setChoice(.existingEncounter(enc.id))
-                            } label: {
-                                Label(
-                                    ReviewArchivePlanner.encounterMenuLabel(for: enc),
-                                    systemImage: choice == .existingEncounter(enc.id) ? "checkmark" : "calendar"
-                                )
-                            }
-                        }
-                        if otherEncounters.count > 5 {
-                            Button("搜索全部 \(memberEncounters.count) 次看病记录…") {
-                                vm.showEncounterPicker = true
-                            }
-                            .accessibilityIdentifier("search_all_encounters_for_archive")
-                        }
-                    }
-                    Divider()
-                    Button { _ = vm.openDocMetaEdit(context: context) } label: {
-                        Label("修改名称 / 日期 / 医院…", systemImage: "pencil")
-                    }
-                    Button {
-                        vm.setChoice(.leaveInInbox)
-                    } label: {
-                        Label("先分开保存，稍后再整理",
-                              systemImage: choice == .leaveInInbox ? "checkmark" : "tray")
-                    }
-                    if unfiledCount > 1 {
-                        Divider()
-                        Button {
-                            let applyCount = unfiledCount - 1
-                            vm.applyCurrentChoiceToRemaining(encounters: memberEncounters)
-                            showToast("已将当前去向应用到剩余 \(applyCount) 份")
-                        } label: {
-                            Label("将此去向应用到剩余全部", systemImage: "arrow.down.to.line.compact")
-                        }
-                        .accessibilityIdentifier("apply_choice_to_remaining")
-                        Button {
-                            showArchivePlanSheet = true
-                        } label: {
-                            Label("按分组总览一次归档…", systemImage: "square.stack.3d.up")
-                        }
-                        .accessibilityIdentifier("open_archive_plan_from_menu")
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(vm.archiveTargetTitle(summary: summary, encounters: memberEncounters))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.primary)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.primary)
-                    }
-                    .contentShape(Rectangle())
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    archiveTargetRow(summary: summary, encounters: memberEncounters)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if unfiledCount > 1 { groupPlanButton }
                 }
-                .accessibilityIdentifier("inline_archive_target")
-                Spacer(minLength: 4)
-                if unfiledCount > 1 {
-                    Button {
-                        showArchivePlanSheet = true
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "square.stack.3d.up")
-                                .font(.caption2.weight(.semibold))
-                            Text("分组归档")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(AppTheme.primary)
-                        .fixedSize()
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(AppTheme.primarySoft, in: Capsule())
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("open_archive_plan_button")
+            } else {
+                HStack(spacing: 8) {
+                    archiveTargetRow(summary: summary, encounters: memberEncounters)
+                    Spacer(minLength: 4)
+                    if unfiledCount > 1 { groupPlanButton }
                 }
             }
             if let hint = vm.archiveHintText(summary: summary, encounters: memberEncounters) {
                 Text(hint)
                     .font(.caption2)
-                    .foregroundStyle(choice == .leaveInInbox ? Color.orange : AppTheme.secondary)
+                    .foregroundStyle(choice == .leaveInInbox ? AppTheme.warning : AppTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func archiveTargetRow(summary: ArchiveRepository.BatchSummary, encounters: [Encounter]) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "tray.and.arrow.down.fill")
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.primary)
+            Button {
+                showArchiveTargetSheet = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text("保存到")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondary)
+                    Text(vm.archiveTargetTitle(summary: summary, encounters: encounters))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.primary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("inline_archive_target")
+        }
+    }
+
+    private var groupPlanButton: some View {
+        Button {
+            showArchivePlanSheet = true
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "square.stack.3d.up")
+                    .font(.caption2.weight(.semibold))
+                Text("分组归档")
+                    .font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(AppTheme.primary)
+            .fixedSize()
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(AppTheme.primarySoft, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("open_archive_plan_button")
     }
 }

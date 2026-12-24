@@ -9,52 +9,51 @@ struct MemberSwitcher: View {
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showMemberSheet = false
+
+    private var memberSheetItems: OptionListSheet {
+        let memberItems = members.map { m in
+            OptionListItem(id: m.id.uuidString, title: m.displayName, icon: "person.crop.circle",
+                           isSelected: m.id == current?.id,
+                           action: {
+                               if resetsNavigationStack {
+                                   state.switchSelectedMember(to: m.id)
+                               } else {
+                                   state.selectedMemberID = m.id
+                               }
+                           })
+        }
+        var actionItems: [OptionListItem] = []
+        if current?.isDemo == true {
+            actionItems.append(OptionListItem(id: "demo-own", title: "建我自己的档案（退出演示）",
+                                              icon: "person.crop.circle.badge.checkmark",
+                                              dismissFirst: true,
+                                              action: {
+                                                  guard state.guardWritableArchive() else { return }
+                                                  state.clearDemoAfterCreatingMember = true
+                                                  state.showAddMember = true
+                                              }))
+        }
+        actionItems.append(OptionListItem(id: "add-member", title: "添加家庭成员",
+                                          icon: "person.badge.plus", dismissFirst: true,
+                                          action: { state.showAddMember = true }))
+        var sections = [OptionListSection(id: "members", header: nil, items: memberItems)]
+        sections.append(OptionListSection(id: "actions", header: nil, items: actionItems))
+        return OptionListSheet(title: "切换家庭成员", sections: sections)
+    }
 
     var body: some View {
-        Menu {
-            ForEach(members, id: \.id) { m in
-                Button {
-                    if resetsNavigationStack {
-                        state.switchSelectedMember(to: m.id)
-                    } else {
-                        state.selectedMemberID = m.id
-                    }
-                } label: {
-                    if m.id == current?.id {
-                        Label(m.displayName, systemImage: "checkmark")
-                    } else {
-                        Text(m.displayName)
-                    }
-                }
-            }
-            if current?.isDemo == true {
-                Divider()
-                Button {
-                    guard state.guardWritableArchive() else { return }
-                    state.clearDemoAfterCreatingMember = true
-                    state.showAddMember = true
-                } label: {
-                    Label("建我自己的档案（退出演示）", systemImage: "person.crop.circle.badge.checkmark")
-                }
-            }
-            Divider()
-            Button {
-                state.showAddMember = true
-            } label: {
-                Label("添加家庭成员", systemImage: "person.badge.plus")
-            }
+        Button {
+            showMemberSheet = true
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "person.crop.circle.fill")
                     .font(.subheadline)
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Text(current?.displayName ?? "选择成员")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 92, alignment: .leading)
-                }
+                Text(current?.displayName ?? "选择成员")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 92, alignment: .leading)
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
             }
@@ -64,7 +63,11 @@ struct MemberSwitcher: View {
             .background(AppTheme.primarySoft, in: Capsule())
         }
         .fixedSize()
+        .buttonStyle(.plain)
         .accessibilityLabel("当前成员：\(current?.displayName ?? "未选择")，切换家庭成员")
         .accessibilityIdentifier("member_switcher")
+        .sheet(isPresented: $showMemberSheet) {
+            memberSheetItems
+        }
     }
 }

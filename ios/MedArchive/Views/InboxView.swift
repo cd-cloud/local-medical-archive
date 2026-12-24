@@ -469,7 +469,7 @@ struct InboxView: View {
                 HStack(spacing: 6) {
                     Text(statusText(for: doc, reviewed: reviewed))
                         .font(.caption2)
-                        .foregroundStyle(reviewed ? AppTheme.primary : .orange)
+                        .foregroundStyle(reviewed ? AppTheme.primary : AppTheme.warning)
                     Text(InboxDisplayLogic.addedTimeText(for: doc.createdAt))
                         .font(.caption2)
                         .foregroundStyle(AppTheme.secondary)
@@ -529,7 +529,7 @@ struct InboxView: View {
                     Image(systemName: "tray.and.arrow.down")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.primary)
-                        .frame(width: 36, height: 40)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -653,7 +653,7 @@ struct OrganizeSheet: View {
                     Section {
                         Label("所选单据包含不同日期或医院，如非同一次看病建议分批归档", systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(AppTheme.warning)
                     }
                 }
                 Section("这次看病的基本信息（已自动带出）") {
@@ -673,6 +673,7 @@ struct OrganizeSheet: View {
                                 Text("\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")").tag(UUID?.some(enc.id))
                             }
                         }
+                            .pickerStyle(.navigationLink)
                         Button("搜索全部 \(memberEncounters.count) 次看病记录…") {
                             showEncounterPicker = true
                         }

@@ -76,6 +76,62 @@ struct CheckupComparisonView: View {
         )
     }
 
+    private enum ComparePickerTarget: String, Identifiable {
+        case current, previous
+        var id: String { rawValue }
+    }
+
+    @State private var comparePickerTarget: ComparePickerTarget?
+
+    private func comparePickerButton(title: String, value: String, target: ComparePickerTarget) -> some View {
+        Button {
+            comparePickerTarget = target
+        } label: {
+            HStack(spacing: 8) {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.ink)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.primary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.primary)
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(target == .previous ? "checkup_compare_previous_picker" : "checkup_compare_current_picker")
+    }
+
+    private var comparePickerSheet: some View {
+        OptionListSheet(
+            title: comparePickerTarget == .current ? "选择本次记录" : "选择对比记录",
+            items: candidates
+                .filter { enc in comparePickerTarget == .current || enc.id != currentEncounter?.id }
+                .map { enc in
+                    OptionListItem(
+                        id: enc.id.uuidString,
+                        title: "\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")",
+                        icon: "calendar",
+                        isSelected: comparePickerTarget == .current ? enc.id == currentEncounter?.id : enc.id == previousEncounter?.id,
+                        action: {
+                            guard let target = comparePickerTarget else { return }
+                            if target == .current {
+                                currentID = enc.id
+                                if previousID == enc.id { previousID = nil }
+                            } else {
+                                previousID = enc.id
+                            }
+                        }
+                    )
+                }
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -99,27 +155,19 @@ struct CheckupComparisonView: View {
                     .padding(.top, 24)
                 } else if let curr = currentEncounter, let prev = previousEncounter {
                     SectionCard(title: "对比时间") {
-                        Picker("本次", selection: Binding(
-                            get: { curr.id },
-                            set: { newID in
-                                currentID = newID
-                                if previousID == newID { previousID = nil }
-                            }
-                        )) {
-                            ForEach(candidates, id: \.id) { enc in
-                                Text("\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")").tag(enc.id)
-                            }
+                        Group {
+                        comparePickerButton(
+                            title: "本次",
+                            value: "\(curr.encounterDate?.medicalDateString ?? "未定") · \(curr.hospital ?? "未知医院")",
+                            target: .current
+                        )
+                        comparePickerButton(
+                            title: "对比上次",
+                            value: "\(prev.encounterDate?.medicalDateString ?? "未定") · \(prev.hospital ?? "未知医院")",
+                            target: .previous
+                        )
                         }
-                        let otherCandidates = candidates.filter { $0.id != curr.id }
-                        Picker("对比上次", selection: Binding(
-                            get: { prev.id },
-                            set: { previousID = $0 }
-                        )) {
-                            ForEach(otherCandidates, id: \.id) { enc in
-                                Text("\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")").tag(enc.id)
-                            }
-                        }
-                        .accessibilityIdentifier("checkup_compare_previous_picker")
+                        .sheet(item: $comparePickerTarget) { _ in comparePickerSheet }
                     }
 
                     let result = CheckupComparisonEngine.compare(previous: snapshot(for: prev), current: snapshot(for: curr))

@@ -34,10 +34,10 @@ struct ReviewArchivePlanSheet: View {
             List {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("先存好原件，按分组一次整理到位")
+                        Text("按分组一次添加到就诊")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.ink)
-                        Text("默认按「日期 + 医院」自动分组，同日期同医院的单据只建一次就诊；点任意单据卡片可查看原图、改归其它组、单独成组或留在待整理。")
+                        Text("已按「日期 + 医院」自动分组，同组共用一次就诊。点单据卡可看原图或调整分组。")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -98,8 +98,9 @@ struct ReviewArchivePlanSheet: View {
 
                     let currentClusters = vm.buildClusterPlan(encounters: memberEncounters)
                     let currentClusterID = currentClusters.first(where: { $0.docIDs.contains(docID) })?.id
-                    ForEach(currentClusters.filter { $0.id != currentClusterID && $0.id != "inbox" }) { target in
-                        Button("移到：\(target.title)") {
+                    ForEach(Array(currentClusters.filter { $0.id != currentClusterID && $0.id != "inbox" }.enumerated()), id: \.element.id) { pos, target in
+                        let others = currentClusters.filter { $0.id != currentClusterID && $0.id != "inbox" }
+                        Button(duplicateTargetLabel(target, pos: pos, in: others)) {
                             vm.reassignDoc(docID, toCluster: target)
                         }
                     }
@@ -119,6 +120,12 @@ struct ReviewArchivePlanSheet: View {
             }
             .toast(Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }))
         }
+    }
+
+    private func duplicateTargetLabel(_ target: ReviewArchiveCluster, pos: Int, in others: [ReviewArchiveCluster]) -> String {
+        let sameCount = others.filter { $0.title == target.title }.count
+        guard sameCount > 1 else { return "移到：\(target.title)" }
+        return "移到：\(target.title)（第 \(pos + 1) 组 · \(target.docIDs.count) 份）"
     }
 
     private func iconName(for kind: ReviewArchiveCluster.GroupKind) -> String {
@@ -165,22 +172,41 @@ struct ReviewArchivePlanSheet: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(AppTheme.secondary)
                     .fixedSize()
-                if !cluster.isInbox && !cluster.docIDs.isEmpty {
-                    Menu {
+                if !cluster.docIDs.isEmpty {
+                    if cluster.isInbox {
+                        Button {
+                            let key = "inbox-group-\(cluster.id)"
+                            for id in cluster.docIDs {
+                                vm.setChoice(.newEncounter, forDocID: id, customNewClusterKey: key)
+                            }
+                        } label: {
+                            Text("整组建就诊")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(AppTheme.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.primarySoft, in: Capsule())
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("整组新建一次就诊")
+                        .accessibilityIdentifier("cluster_inbox_new_\(cluster.id)")
+                    } else {
                         Button {
                             for id in cluster.docIDs { vm.setChoice(.leaveInInbox, forDocID: id) }
                         } label: {
-                            Label("整组留在待整理", systemImage: "tray")
+                            Text("整组留待整理")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(AppTheme.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.bg, in: Capsule())
+                                .contentShape(Rectangle())
                         }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.subheadline)
-                            .foregroundStyle(AppTheme.secondary)
-                            .frame(width: 28, height: 24)
-                            .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("整组留在待整理")
+                        .accessibilityIdentifier("cluster_group_menu_\(cluster.id)")
                     }
-                    .accessibilityLabel("整组调整")
-                    .accessibilityIdentifier("cluster_group_menu_\(cluster.id)")
                 }
             }
 
@@ -215,15 +241,11 @@ struct ReviewArchivePlanSheet: View {
                         .frame(width: 58, height: 72)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.line.opacity(0.45)))
-                    HStack(spacing: 2) {
-                        Text(title)
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.ink)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(AppTheme.primary)
-                    }
+                    Text(title)
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.ink)
+                        .lineLimit(1)
+                        .padding(.horizontal, 2)
                 }
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
@@ -233,8 +255,8 @@ struct ReviewArchivePlanSheet: View {
             .accessibilityIdentifier("cluster_doc_menu_\(doc.id.uuidString)")
 
             Text(statusLabel)
-                .font(.system(size: 10))
-                .foregroundStyle(statusLabel == "待核对" ? Color.orange : (statusLabel == "已核对" ? AppTheme.primary : AppTheme.secondary))
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(statusLabel == "待核对" ? AppTheme.warning : (statusLabel == "已核对" ? AppTheme.primary : AppTheme.secondary))
         }
         .frame(maxWidth: .infinity)
     }
@@ -285,7 +307,11 @@ struct ReviewArchivePlanSheet: View {
                 .font(.subheadline.weight(.medium))
                 .buttonStyle(.plain)
                 .foregroundStyle(AppTheme.primary)
-                .frame(minHeight: 28)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
+                .padding(.horizontal, 16)
+                .padding(.top, 2)
                 .accessibilityIdentifier("back_to_review_from_plan_button")
         }
         .padding(.top, 6)

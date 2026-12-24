@@ -11,6 +11,7 @@ struct GlobalSearchSnapshot: Sendable {
         var conditionNames: String = ""
         var encounterDate: String? = nil
         var collectionName: String? = nil
+        var examItemsText: String? = nil
     }
     struct MemberItem: Sendable {
         let id: UUID
@@ -119,6 +120,21 @@ enum GlobalSearchEngine {
         for group in medicalTermGroups where group.contains(where: { q == $0.lowercased() }) {
             for term in group where !terms.contains(term) { terms.append(term) }
         }
+        if terms.count == 1 {
+            for suffix in ["报告单", "报告", "化验单", "检验单", "化验", "检查"] where q.hasSuffix(suffix) {
+                let core = String(query.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
+                guard !core.isEmpty, core.count < query.count else { continue }
+                let coreLower = core.lowercased()
+                let matchedGroups = medicalTermGroups.filter { group in group.contains(where: { coreLower == $0.lowercased() }) }
+                if !matchedGroups.isEmpty {
+                    terms.append(core)
+                    for group in matchedGroups {
+                        for term in group where !terms.contains(term) { terms.append(term) }
+                    }
+                    break
+                }
+            }
+        }
         return terms
     }
 
@@ -191,7 +207,11 @@ enum GlobalSearchEngine {
     ) -> (reason: String, cross: String?)? {
         for clue in clues {
             let monText: String? = clue.yearMonth.flatMap { spacedMonthNumber(String($0.suffix(2))) }.map { "\($0) 月" }
-                ?? clue.month.flatMap { Int($0.prefix(2)).flatMap { (1...12).contains($0) ? $0 : nil } }.map { "\($0) 月" }
+                ?? clue.month.flatMap { m -> String? in
+                    if m.contains("-") { return dateClueLabel(clue) }
+                    guard let mon = Int(m.prefix(2)), (1...12).contains(mon) else { return nil }
+                    return "\(mon) 月"
+                }
             guard let monText else { continue }
             let reason: String?
             if matchesDateToken(doc.documentDate, clue: clue) {
@@ -242,7 +262,7 @@ enum GlobalSearchEngine {
             let day = String(format: "%02d", dayNum)
             return (year, ym, "\(ym)-\(day)", mon)
         }
-        if let m = t.wholeMatch(of: #/^(20\d{2})年(\d{1,2})月(?:(\d{1,2})[日号])?$/#) {
+        if let m = t.wholeMatch(of: #/^(20\d{2})年(\d{1,2})月(?:份)?(?:(\d{1,2})[日号])?$/#) {
             let year = String(m.1)
             guard let monNum = Int(m.2), (1...12).contains(monNum) else { return nil }
             let mon = String(format: "%02d", monNum)
@@ -252,7 +272,7 @@ enum GlobalSearchEngine {
             let day = String(format: "%02d", dayNum)
             return (year, ym, "\(ym)-\(day)", mon)
         }
-        if let m = t.wholeMatch(of: #/^(\d{1,2})月(?:(\d{1,2})[日号])?$/#) {
+        if let m = t.wholeMatch(of: #/^(\d{1,2})月(?:份)?(?:(\d{1,2})[日号])?$/#) {
             guard let monNum = Int(m.1), (1...12).contains(monNum) else { return nil }
             let mon = String(format: "%02d", monNum)
             if let dayRaw = m.2 {
@@ -261,6 +281,14 @@ enum GlobalSearchEngine {
                 return (nil, nil, nil, "\(mon)-\(day)")
             }
             return (nil, nil, nil, mon)
+        }
+        // 支持「4/18」「4-18」月日简写：只在原始 token 上匹配 [-/]，避免把化验小数「5.5」误判为 5 月 5 日
+        if let m = token.wholeMatch(of: #/^(\d{1,2})[/-](\d{1,2})$/#),
+           let monNum = Int(m.1), (1...12).contains(monNum),
+           let dayNum = Int(m.2), isValidDay(dayNum, month: monNum) {
+            let mon = String(format: "%02d", monNum)
+            let day = String(format: "%02d", dayNum)
+            return (nil, nil, nil, "\(mon)-\(day)")
         }
         return nil
     }
@@ -317,7 +345,15 @@ enum GlobalSearchEngine {
 
     private nonisolated static func dateClueLabel(_ clue: (year: String?, yearMonth: String?, fullDate: String?, month: String?)) -> String? {
         if let ym = clue.yearMonth, let mon = Int(ym.suffix(2)), (1...12).contains(mon) { return "\(mon)月" }
-        if let mmdd = clue.month, let mon = Int(mmdd.prefix(2)), (1...12).contains(mon) { return "\(mon)月" }
+        if let mmdd = clue.month {
+            if mmdd.contains("-") {
+                let parts = mmdd.split(separator: "-")
+                if parts.count == 2, let mon = Int(parts[0]), let day = Int(parts[1]), (1...12).contains(mon) {
+                    return "\(mon)月\(day)日"
+                }
+            }
+            if let mon = Int(mmdd.prefix(2)), (1...12).contains(mon) { return "\(mon)月" }
+        }
         if let year = clue.year { return "\(year)年" }
         return nil
     }
@@ -360,7 +396,9 @@ enum GlobalSearchEngine {
             var result = GlobalSearchResult()
             if !filter.isEmpty {
                 var seenDocIDs = Set<UUID>()
-                for doc in snapshot.documents where matchesFilter(doc, filter: filter) && seenDocIDs.insert(doc.id).inserted {
+                let filtered = snapshot.documents.filter { matchesFilter($0, filter: filter) }
+                    .sorted { ($0.documentDate ?? $0.createdAt) > ($1.documentDate ?? $1.createdAt) }
+                for doc in filtered where seenDocIDs.insert(doc.id).inserted {
                     result.documentIDs.append(doc.id)
                     if let note = savedDateNote(for: doc, clues: filterClues) {
                         result.documentDateNotes[doc.id] = note
@@ -405,7 +443,7 @@ enum GlobalSearchEngine {
         result.encounterIDs = snapshot.encounters.filter {
             allTokensMatch(
                 dates: [$0.encounterDate],
-                fields: [$0.department, $0.diagnosisText, $0.summaryText, $0.conditionNames, $0.collectionName],
+                fields: [$0.department, $0.diagnosisText, $0.summaryText, $0.conditionNames, $0.collectionName, $0.examItemsText],
                 hospitalFields: [$0.hospital]
             )
         }.map(\.id)
@@ -480,6 +518,21 @@ enum GlobalSearchEngine {
         result.medicationIDs = uniqueIDs(result.medicationIDs)
         result.expenseIDs = uniqueIDs(result.expenseIDs)
         result.memberIDs = uniqueIDs(result.memberIDs)
+
+        // 指标命中时把其来源单据一并召回（去重、过当前筛选并排在直接命中文件之后），方便直接打开原报告
+        let docByID = Dictionary(snapshot.documents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let obsByID = Dictionary(snapshot.observations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var knownDocIDs = Set(result.documentIDs)
+        for obsID in result.observationIDs {
+            guard let srcID = obsByID[obsID]?.documentID, !knownDocIDs.contains(srcID),
+                  let srcDoc = docByID[srcID], matchesFilter(srcDoc, filter: filter) else { continue }
+            knownDocIDs.insert(srcID)
+            result.documentIDs.append(srcID)
+            if result.documentReasonNotes[srcID] == nil,
+               let obs = obsByID[obsID], !obs.indicatorName.isEmpty {
+                result.documentReasonNotes[srcID] = "含已确认指标：\(obs.indicatorName)"
+            }
+        }
         return result
     }
 

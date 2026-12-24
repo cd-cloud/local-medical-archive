@@ -73,7 +73,7 @@ struct ShareDocumentsConfirmSheet: View {
                             .lineLimit(1)
                             .accessibilityIdentifier("share_confirm_count")
                     }
-                    Text("资料所属人不是收件人：发给谁请在下一步系统分享面板中选择。每份原件独立发送、不合并。")
+                    Text("资料所属人不是收件人，发给谁在下一步系统面板选择；取消分享不会清空勾选。每份原件独立发送。")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -90,7 +90,7 @@ struct ShareDocumentsConfirmSheet: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(AppTheme.ink)
                                     .lineLimit(2)
-                                Text(DocumentDisplayNaming.title(for: doc))
+                                Text("\((doc.hospital?.isEmpty == false ? doc.hospital : doc.encounter?.hospital) ?? "医院未填") · \(doc.documentDate?.medicalDateString ?? "日期待补")")
                                     .font(.caption2)
                                     .foregroundStyle(AppTheme.secondary)
                                     .lineLimit(1)
@@ -120,10 +120,12 @@ struct ShareDocumentsConfirmSheet: View {
                     }
                 }
 
-                Section {
-                    Text("若接收 App 不支持一次接收多份，可点「取消」返回改选单份分享；系统分享面板里取消不会清空你的勾选。")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
+                if docList.count > 10 {
+                    Section {
+                        Text("微信等部分应用一次最多接收 10 个文件，超过时请分批发送。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
                 }
             }
             .appListBackground()
