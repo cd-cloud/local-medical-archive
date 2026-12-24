@@ -99,10 +99,12 @@ final class ReportImprovementUITests: XCTestCase {
         let app = launch(seedArgument: "-UITestSeedSavedMultiConflict")
         let groupBtn = app.buttons["saved_group_organize"]
         XCTAssertTrue(groupBtn.waitForExistence(timeout: 6))
-        XCTAssertTrue(groupBtn.label.contains("按组整理"))
+        XCTAssertEqual(groupBtn.label, "预览全部 2 份分组", "零勾选时主按钮须明示预览全部份数且不写入")
         XCTAssertTrue(groupBtn.isEnabled)
         let conflictAttach = app.buttons["saved_attach_encounter"]
         let conflictReview = app.buttons["saved_confirm_review"]
+        XCTAssertEqual(conflictReview.label, "核对指标", "核对指标固定为次级操作")
+        XCTAssertTrue(groupBtn.frame.minY < conflictReview.frame.minY, "文件去向主按钮应在核对指标上方")
         XCTAssertFalse(conflictAttach.isEnabled)
         XCTAssertFalse(conflictReview.isEnabled, "全不选时核对指标禁用，绝不回退到整批")
         XCTAssertTrue(app.staticTexts["saved_attach_conflict_hint"].exists)

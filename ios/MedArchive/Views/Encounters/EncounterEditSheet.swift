@@ -404,25 +404,47 @@ struct EncounterEditSheet: View {
                 SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar)
                 TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
             }
-            Picker("归入事项（可选）", selection: $collectionID) {
-                Text("不归入事项").tag(UUID?.none)
-                ForEach(pickerCollections, id: \.id) { coll in
-                    Text(coll.name).tag(UUID?.some(coll.id))
-                }
-            }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("encounter_collection_picker")
-            Button {
-                showNewCollectionSheet = true
-            } label: {
-                Label("新建事项并归入", systemImage: "folder.badge.plus")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if pickerCollections.isEmpty {
+                Button {
+                    showNewCollectionSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("归入事项（可选）")
+                            .foregroundStyle(AppTheme.ink)
+                        Spacer(minLength: 8)
+                        Text("新建事项")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.primary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
                     .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("encounter_new_collection_button")
+            } else {
+                Picker("归入事项（可选）", selection: $collectionID) {
+                    Text("不归入事项").tag(UUID?.none)
+                    ForEach(pickerCollections, id: \.id) { coll in
+                        Text(coll.name).tag(UUID?.some(coll.id))
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("encounter_collection_picker")
+
+                Button {
+                    showNewCollectionSheet = true
+                } label: {
+                    Label("新建事项并归入", systemImage: "folder.badge.plus")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("encounter_new_collection_button")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("encounter_new_collection_button")
         } header: {
             Text("基础信息")
         } footer: {

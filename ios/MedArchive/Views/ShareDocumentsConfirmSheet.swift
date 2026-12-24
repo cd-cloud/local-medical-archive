@@ -52,24 +52,31 @@ struct ShareDocumentsConfirmSheet: View {
         let names = outgoingNames
         NavigationStack {
             List {
-                Section("分享给家人 / 份数") {
-                    HStack(spacing: 10) {
+                Section("资料所属人 / 份数") {
+                    HStack(spacing: 6) {
                         Image(systemName: "person.crop.circle.fill")
                             .foregroundStyle(AppTheme.primary)
                             .accessibilityHidden(true)
+                        Text("资料所属人 ·")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.secondary)
+                            .lineLimit(1)
                         Text(memberName)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(AppTheme.ink)
+                            .lineLimit(1)
                             .accessibilityIdentifier("share_confirm_member_name")
-                        Spacer()
+                        Spacer(minLength: 4)
                         Text("共 \(docList.count) 份")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(AppTheme.secondary)
+                            .lineLimit(1)
                             .accessibilityIdentifier("share_confirm_count")
                     }
-                    Text("每份原件独立发送、不合并；原件、归属与核对状态均不改变")
+                    Text("资料所属人不是收件人：发给谁请在下一步系统分享面板中选择。每份原件独立发送、不合并。")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Section("外发文件名预览（按此顺序发送）") {

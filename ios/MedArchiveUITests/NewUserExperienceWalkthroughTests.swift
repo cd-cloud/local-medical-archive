@@ -322,7 +322,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         let sheetTexts = app.staticTexts.allElementsBoundByIndex.map(\.label)
         XCTAssertTrue(app.staticTexts["已保存到本人的档案"].exists, "确认页实际文案：\(sheetTexts)")
         XCTAssertTrue(app.buttons["saved_attach_encounter"].exists)
-        XCTAssertTrue(app.buttons["saved_confirm_review"].exists, "纯成功页也应提供「核对并整理」主入口")
+        XCTAssertTrue(app.buttons["saved_confirm_review"].exists, "保存页也应提供「核对指标」入口")
         savedDone.tap()
         let realFileRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '微信分享真实化验单'")).firstMatch
         XCTAssertTrue(realFileRow.waitForExistence(timeout: 4), "真实分享文件应出现在本人首页最近保存中；当前按钮：\(app.buttons.allElementsBoundByIndex.map(\.label))")

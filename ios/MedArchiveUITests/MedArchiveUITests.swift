@@ -419,11 +419,11 @@ final class MedArchiveUITests: XCTestCase {
 
         let conditionMenu = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '关联疾病标签'")).firstMatch
         XCTAssertFalse(conditionMenu.exists, "疾病标签入口已下线，编辑就诊不再显示「关联疾病标签」")
-        let collectionPicker = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'encounter_collection_picker'")).firstMatch
-        for _ in 0..<8 where !(collectionPicker.exists && collectionPicker.isHittable) {
+        let collectionEntry = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'encounter_new_collection_button' OR identifier == 'encounter_collection_picker'")).firstMatch
+        for _ in 0..<8 where !(collectionEntry.exists && collectionEntry.isHittable) {
             app.swipeUp()
         }
-        XCTAssertTrue(collectionPicker.waitForExistence(timeout: 3), "编辑就诊基础信息应提供可选「归入事项」")
+        XCTAssertTrue(collectionEntry.waitForExistence(timeout: 3) && collectionEntry.isHittable, "编辑就诊基础信息应提供可选「归入事项」入口（无既有事项时为合并新建入口）")
         app.buttons["取消"].tap()
 
         XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))

@@ -114,6 +114,7 @@ struct CollectionDetailView: View {
     @State private var showEdit = false
     @State private var showLinkPicker = false
     @State private var showNewEncounter = false
+    @State private var showShareFiles = false
     @State private var showDeleteAlert = false
     @State private var actionError: String?
 
@@ -153,9 +154,18 @@ struct CollectionDetailView: View {
                     member: member,
                     submitTitle: "保存并加入事项",
                     defaultCollectionID: collection.id,
+                    onSavedEncounter: { enc in
+                        AttachmentActions.openEncounter(
+                            enc.id, memberID: member.id, state: state,
+                            dismissSheet: { showNewEncounter = false }, delay: 0.3
+                        )
+                    },
                     onDone: { showNewEncounter = false }
                 )
             }
+        }
+        .sheet(isPresented: $showShareFiles) {
+            CollectionDocumentsShareSheet(collection: collection)
         }
         .alert("解散这个事项？", isPresented: $showDeleteAlert) {
             Button("解散事项，保留资料", role: .destructive) { dissolveCollection() }
@@ -223,6 +233,26 @@ struct CollectionDetailView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("collection_new_encounter_button")
+                }
+
+                if summary.documentCount > 0 {
+                    Button {
+                        showShareFiles = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            Label("选择文件分享（共 \(summary.documentCount) 份）", systemImage: "square.and.arrow.up")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(AppTheme.primary)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("collection_share_files_entry")
                 }
             }
 
@@ -578,6 +608,136 @@ struct CollectionLinkEncountersSheet: View {
             onDone()
         } catch {
             errorText = error.localizedDescription
+        }
+    }
+}
+
+
+/// 事项内跨就诊文件选择分享页：按就诊分组列出全部存活单据，默认零选中；复用 ShareDocumentsConfirmSheet 预检与取消保留重试。
+struct CollectionDocumentsShareSheet: View {
+    let collection: CareCollection
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var multiShareRequest: MultiShareRequest?
+
+    private var groups: [(enc: Encounter, docs: [MedicalDocument])] {
+        guard !collection.isDeleted, collection.modelContext != nil else { return [] }
+        return collection.orderedLiveEncounters.compactMap { enc in
+            let docs = enc.documents.filter { !$0.isDeleted && $0.modelContext != nil }.sorted { $0.createdAt < $1.createdAt }
+            return docs.isEmpty ? nil : (enc, docs)
+        }
+    }
+
+    private var allDocs: [MedicalDocument] { groups.flatMap(\.docs) }
+    private var selectedDocs: [MedicalDocument] { allDocs.filter { selectedIDs.contains($0.id) } }
+
+    var body: some View {
+        let docGroups = groups
+        let docs = allDocs
+        let sel = selectedDocs
+        let allSelected = !docs.isEmpty && sel.count == docs.count
+        NavigationStack {
+            List {
+                if docs.isEmpty {
+                    ContentUnavailableView("事项内还没有单据", systemImage: "doc", description: Text("各次就诊添加文件后可在这里跨次勾选分享"))
+                } else {
+                    ForEach(docGroups, id: \.enc.id) { group in
+                        Section {
+                            ForEach(group.docs, id: \.id) { doc in
+                                let selected = selectedIDs.contains(doc.id)
+                                Button {
+                                    if selected { selectedIDs.remove(doc.id) } else { selectedIDs.insert(doc.id) }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                            .font(.title3)
+                                            .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                                        DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                                            .frame(width: 36, height: 44)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(DocumentDisplayNaming.title(for: doc))
+                                                .font(.subheadline.weight(.medium))
+                                                .foregroundStyle(AppTheme.ink)
+                                                .lineLimit(2)
+                                            Text("\(doc.kind?.label ?? "未分类") · \(doc.documentDate?.medicalDateString ?? "日期待补")")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("collection_share_row_\(doc.id.uuidString)")
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                            }
+                        } header: {
+                            Text("\(group.enc.encounterDate?.medicalDateString ?? "未定日期") · \(group.enc.hospital ?? "未知医院")\(group.enc.department.map { " · \($0)" } ?? "")")
+                        }
+                    }
+                }
+            }
+            .appListBackground()
+            .navigationTitle("选择文件分享")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .accessibilityIdentifier("collection_share_close")
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !docs.isEmpty {
+                    VStack(spacing: 0) {
+                        Divider().opacity(0.5)
+                        HStack(spacing: 10) {
+                            Button(allSelected ? "取消全选" : "全选 \(docs.count) 份") {
+                                if allSelected { selectedIDs = [] } else { selectedIDs = Set(docs.map(\.id)) }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.primary)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("collection_share_select_all")
+
+                            Text("已选 \(sel.count) 份")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                                .accessibilityIdentifier("collection_share_selected_count")
+
+                            Spacer(minLength: 4)
+
+                            Button {
+                                guard !sel.isEmpty else { return }
+                                multiShareRequest = MultiShareRequest(docs: sel)
+                            } label: {
+                                Text("分享原件（\(sel.count)）")
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                    .foregroundStyle(sel.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(sel.isEmpty ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(sel.isEmpty)
+                            .accessibilityIdentifier("collection_share_confirm")
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(.bar)
+                    }
+                }
+            }
+            .sheet(item: $multiShareRequest) { req in
+                ShareDocumentsConfirmSheet(
+                    request: req,
+                    memberName: collection.member?.displayName ?? "当前成员",
+                    onShareCompleted: { selectedIDs = [] }
+                )
+            }
         }
     }
 }

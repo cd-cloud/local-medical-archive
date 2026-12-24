@@ -97,9 +97,11 @@ final class CollectionFlowUITests: XCTestCase {
         editBtn.tap()
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 4))
 
-        let picker = byId(app, "encounter_collection_picker")
-        scrollTo(app, picker)
-        XCTAssertTrue(picker.waitForExistence(timeout: 3), "编辑就诊基础信息内应有「归入事项（可选）」")
+        let newCollectionEntry = byId(app, "encounter_new_collection_button")
+        scrollTo(app, newCollectionEntry)
+        XCTAssertTrue(newCollectionEntry.waitForExistence(timeout: 3) && newCollectionEntry.isHittable, "无既有事项时应合并为一个「归入事项（可选）」入口")
+        XCTAssertTrue(newCollectionEntry.label.contains("归入事项"), "合并入口文案应说明归入事项，实际：\(newCollectionEntry.label)")
+        XCTAssertFalse(byId(app, "encounter_collection_picker").exists, "没有任何可选事项时不显示只有「不归入事项」的空下拉框")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '关联疾病标签'")).firstMatch.exists)
 
         app.buttons["取消"].tap()
@@ -247,7 +249,15 @@ final class CollectionFlowUITests: XCTestCase {
         save.tap()
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 5))
 
-        XCTAssertTrue(app.navigationBars["拔智齿"].waitForExistence(timeout: 4))
+        // 与首页手录一致：保存后直接打开本次就诊详情并露出「加文件」，可直接补拍处方
+        let addFiles = app.buttons["encounter_add_files_button"]
+        XCTAssertTrue(addFiles.waitForExistence(timeout: 6) && addFiles.isHittable,
+                      "事项内新建就诊保存后应直达当次详情露出「加文件」，不应退回事项详情还要再点开")
+        let collLink = byId(app, "encounter_collection_link")
+        XCTAssertTrue(collLink.waitForExistence(timeout: 3) && collLink.label.contains("拔智齿"), "新建就诊应已归入当前「拔智齿」事项")
+
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["拔智齿"].waitForExistence(timeout: 4), "从新建就诊详情返回应回到所属事项详情")
         XCTAssertEqual(matchingPrefix(app, "collection_encounter_row_").count, 1, "事项内新建就诊应直接进入该事项")
     }
 
@@ -320,5 +330,85 @@ final class CollectionFlowUITests: XCTestCase {
         XCTAssertEqual(dadCards.count, 1)
         XCTAssertTrue(dadCards.firstMatch.label.contains("爸爸年度体检"))
         XCTAssertFalse(dadCards.firstMatch.label.contains("拔智齿"))
+    }
+
+    func testCollectionCrossVisitMultiSelectShareCancelAndRetryKeepsOnlyChosenDocs() {
+        let app = launchSeed()
+        XCTAssertTrue(app.buttons["member_switcher"].waitForExistence(timeout: 6))
+
+        createCollectionViaUI(app, name: "拔智齿")
+        matchingPrefix(app, "collection_card_").firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["拔智齿"].waitForExistence(timeout: 4))
+
+        byId(app, "collection_edit_encounters_button").tap()
+        XCTAssertTrue(app.navigationBars["关联已有就诊"].waitForExistence(timeout: 4))
+        for date in ["2026-12-10", "2026-12-17"] {
+            let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'collection_link_row_' AND label CONTAINS %@", date)).firstMatch
+            scrollTo(app, row)
+            XCTAssertTrue(row.waitForExistence(timeout: 3) && row.isHittable)
+            row.tap()
+        }
+        byId(app, "collection_link_save_button").tap()
+        XCTAssertTrue(app.navigationBars["关联已有就诊"].waitForNonExistence(timeout: 4))
+        XCTAssertEqual(matchingPrefix(app, "collection_encounter_row_").count, 2)
+
+        let shareEntry = byId(app, "collection_share_files_entry")
+        scrollTo(app, shareEntry)
+        XCTAssertTrue(shareEntry.waitForExistence(timeout: 4) && shareEntry.isHittable)
+        shareEntry.tap()
+        XCTAssertTrue(app.navigationBars["选择文件分享"].waitForExistence(timeout: 4))
+
+        // 默认零选中，分享按钮禁用
+        XCTAssertEqual(app.staticTexts["collection_share_selected_count"].label, "已选 0 份")
+        XCTAssertFalse(app.buttons["collection_share_confirm"].isEnabled)
+
+        // 从两次不同就诊各选一份：初诊口腔检查（12-10）与 复查拆线（12-17），不选 年度体检（12-12）
+        let row1 = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'collection_share_row_' AND label CONTAINS '初诊口腔检查'")).firstMatch
+        let row2 = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'collection_share_row_' AND label CONTAINS '复查拆线'")).firstMatch
+        scrollTo(app, row1)
+        XCTAssertTrue(row1.waitForExistence(timeout: 3) && row1.isHittable)
+        row1.tap()
+        XCTAssertEqual(app.staticTexts["collection_share_selected_count"].label, "已选 1 份")
+        scrollTo(app, row2)
+        XCTAssertTrue(row2.waitForExistence(timeout: 3) && row2.isHittable)
+        row2.tap()
+        XCTAssertEqual(app.staticTexts["collection_share_selected_count"].label, "已选 2 份")
+
+        app.buttons["collection_share_confirm"].tap()
+        XCTAssertTrue(app.buttons["confirm_multi_share"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.staticTexts["share_confirm_member_name"].label, "妈妈")
+        XCTAssertEqual(app.staticTexts["share_confirm_count"].label, "共 2 份")
+
+        let preview0 = app.descendants(matching: .any).matching(identifier: "share_preview_row_0").firstMatch
+        let preview1 = app.descendants(matching: .any).matching(identifier: "share_preview_row_1").firstMatch
+        XCTAssertTrue(preview0.exists && preview1.exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "share_preview_row_2").firstMatch.exists)
+        let joined = preview0.label + "\n" + preview1.label
+        XCTAssertTrue(joined.contains("初诊口腔检查") && joined.contains("复查拆线"), "预检只应包含跨次勾选的两份，实际：\(joined)")
+        XCTAssertFalse(joined.contains("年度体检"), "未勾选的年度体检绝不能混入分享")
+
+        // 取消预检 -> 勾选保留
+        app.buttons["cancel_multi_share"].tap()
+        XCTAssertTrue(app.buttons["collection_share_confirm"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.staticTexts["collection_share_selected_count"].label, "已选 2 份")
+
+        // 重试 -> 进系统分享面板再取消 -> 预检页提示勾选不变 -> 再退出预检仍保留所选两份
+        app.buttons["collection_share_confirm"].tap()
+        XCTAssertTrue(app.buttons["confirm_multi_share"].waitForExistence(timeout: 4))
+        app.buttons["confirm_multi_share"].tap()
+        let closeSys = app.descendants(matching: .any).matching(identifier: "header.closeButton").firstMatch
+        XCTAssertTrue(closeSys.waitForExistence(timeout: 8), "重试发送应真正拉起系统分享面板")
+        closeSys.tap()
+        XCTAssertTrue(app.staticTexts["share_status_note"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["share_status_note"].label.contains("勾选保持不变"))
+        app.buttons["cancel_multi_share"].tap()
+
+        XCTAssertTrue(app.buttons["collection_share_confirm"].waitForExistence(timeout: 4))
+        XCTAssertEqual(app.staticTexts["collection_share_selected_count"].label, "已选 2 份")
+        XCTAssertEqual(app.buttons["collection_share_confirm"].label, "分享原件（2）")
+
+        app.buttons["collection_share_close"].tap()
+        XCTAssertTrue(app.navigationBars["拔智齿"].waitForExistence(timeout: 4))
+        XCTAssertEqual(matchingPrefix(app, "collection_encounter_row_").count, 2, "分享与取消不改变事项内就诊与资料")
     }
 }

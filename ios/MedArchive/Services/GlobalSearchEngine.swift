@@ -147,10 +147,12 @@ enum GlobalSearchEngine {
     /// 支持「4月血常规」「血常规4月」「内分泌科血常规」连写自动拆成独立线索；纯科室或纯日期词保持原样
     nonisolated static func splitCompoundToken(_ token: String, depth: Int) -> [String] {
         guard depth < 3, token.count > 2 else { return [token] }
-        if let m = token.firstMatch(of: #/^((?:20\d{2}年\d{1,2}月(?:\d{1,2}[日号])?)|(?:20\d{2}[-/]\d{1,2}(?:[-/]\d{1,2})?)|(?:\d{1,2}月(?:\d{1,2}[日号])?))(.+)$/#) {
+        // 完整日期本身绝不拆分（防「4月18日」拆成「4月」+「18日」、「2026-04-18」拆成「2026-04」+「18」）
+        if datePrefixes(for: token) != nil { return [token] }
+        if let m = token.firstMatch(of: #/^((?:20\d{2}年\d{1,2}月(?:\d{1,2}[日号])?)|(?:20\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?)|(?:\d{1,2}月(?:\d{1,2}[日号])?))(.+)$/#) {
             let head = String(m.1)
             let rest = String(m.2).trimmingCharacters(in: .punctuationCharacters)
-            if !rest.isEmpty, datePrefixes(for: head) != nil {
+            if !rest.isEmpty, datePrefixes(for: head) != nil, datePrefixes(for: rest) == nil {
                 return [head] + splitCompoundToken(rest, depth: depth + 1)
             }
         }
@@ -160,7 +162,7 @@ enum GlobalSearchEngine {
                 return [dept] + splitCompoundToken(rest, depth: depth + 1)
             }
         }
-        if token.count > 3, let m = token.wholeMatch(of: #/^(.+)((?:20\d{2}年)?\d{1,2}月(?:\d{1,2}[日号])?)$/#) {
+        if token.count > 3, let m = token.wholeMatch(of: #/^(.+?)((?:20\d{2}年)?(?:1[0-2]|0?[1-9])月(?:(?:3[01]|[12]\d|0?[1-9])[日号])?)$/#) {
             let head = String(m.1)
             let tail = String(m.2)
             if !head.isEmpty, datePrefixes(for: tail) != nil, datePrefixes(for: head) == nil {
@@ -220,31 +222,42 @@ enum GlobalSearchEngine {
         return nil
     }
 
-    /// 归一化常见中文/数字时间写法：2026-03、2026年3月、3月、3月18日、2026-03-18、2026年
+    private nonisolated static func isValidDay(_ day: Int, month: Int) -> Bool {
+        let maxDays = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        guard (1...12).contains(month) else { return false }
+        return (1...maxDays[month - 1]).contains(day)
+    }
+
+    /// 归一化常见中文/数字时间写法：2026-03、2026年3月、3月、3月18日、2026-03-18、2026/03/18、2026年3月18日；非法月/日返回 nil
     nonisolated static func datePrefixes(for token: String) -> (year: String?, yearMonth: String?, fullDate: String?, month: String?)? {
         let t = token.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ".", with: "-")
         if let m = t.wholeMatch(of: #/^(20\d{2})年?(?:-(\d{1,2})月?(?:-(\d{1,2})日?)?)?$/#) {
             let year = String(m.1)
             guard let monRaw = m.2 else { return (year, nil, nil, nil) }
-            let mon = String(format: "%02d", Int(monRaw) ?? 0)
+            guard let monNum = Int(monRaw), (1...12).contains(monNum) else { return nil }
+            let mon = String(format: "%02d", monNum)
             let ym = "\(year)-\(mon)"
             guard let dayRaw = m.3 else { return (year, ym, nil, mon) }
-            let day = String(format: "%02d", Int(dayRaw) ?? 0)
+            guard let dayNum = Int(dayRaw), isValidDay(dayNum, month: monNum) else { return nil }
+            let day = String(format: "%02d", dayNum)
             return (year, ym, "\(ym)-\(day)", mon)
         }
         if let m = t.wholeMatch(of: #/^(20\d{2})年(\d{1,2})月(?:(\d{1,2})[日号])?$/#) {
             let year = String(m.1)
-            let mon = String(format: "%02d", Int(m.2) ?? 0)
+            guard let monNum = Int(m.2), (1...12).contains(monNum) else { return nil }
+            let mon = String(format: "%02d", monNum)
             let ym = "\(year)-\(mon)"
             guard let dayRaw = m.3 else { return (year, ym, nil, mon) }
-            let day = String(format: "%02d", Int(dayRaw) ?? 0)
+            guard let dayNum = Int(dayRaw), isValidDay(dayNum, month: monNum) else { return nil }
+            let day = String(format: "%02d", dayNum)
             return (year, ym, "\(ym)-\(day)", mon)
         }
         if let m = t.wholeMatch(of: #/^(\d{1,2})月(?:(\d{1,2})[日号])?$/#) {
             guard let monNum = Int(m.1), (1...12).contains(monNum) else { return nil }
             let mon = String(format: "%02d", monNum)
             if let dayRaw = m.2 {
-                let day = String(format: "%02d", Int(dayRaw) ?? 0)
+                guard let dayNum = Int(dayRaw), isValidDay(dayNum, month: monNum) else { return nil }
+                let day = String(format: "%02d", dayNum)
                 return (nil, nil, nil, "\(mon)-\(day)")
             }
             return (nil, nil, nil, mon)

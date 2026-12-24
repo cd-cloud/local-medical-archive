@@ -533,6 +533,12 @@ struct SavedFilesConfirmationSheet: View {
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
+    nonisolated static func primaryGroupButtonTitle(selectedCount: Int, totalCount: Int) -> String {
+        if selectedCount <= 0 { return "预览全部 \(totalCount) 份分组" }
+        if selectedCount < totalCount { return "仅整理所选 \(selectedCount) 份" }
+        return "整理这 \(totalCount) 份"
+    }
+
     private var bottomBar: some View {
         let attachIDs = effectiveSelectedIDs
         let conflict = Self.hasKnownConflict(eligibleDocs)
@@ -584,18 +590,22 @@ struct SavedFilesConfirmationSheet: View {
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
                             .accessibilityIdentifier("saved_confirm_done")
                     }
-                } else if conflict {
-                    // 多份且日期/医院混合：突出「按组整理」（只移动文件归属、不确认指标、可整体撤销）
+                } else {
+                    // 多份统一围绕「文件去向」做主按钮，核对指标固定为次级操作：
+                    // 0 勾选明示「预览全部 N 份分组」（只进预览不写入）；勾选部分「仅整理所选 K 份」；全选「整理这 N 份」
                     Button {
-                        guard !groupIDs.isEmpty else { return }
                         if let onGroupOrganize {
+                            guard !groupIDs.isEmpty else { return }
                             onGroupOrganize(groupIDs)
                         } else {
-                            onReview?(groupIDs)
+                            guard !attachIDs.isEmpty else { return }
+                            onReview?(attachIDs)
                         }
                     } label: {
-                        Text(groupIDs.count > 1 ? "按组整理（\(groupIDs.count) 份）" : "按组整理")
+                        Text(Self.primaryGroupButtonTitle(selectedCount: attachIDs.count, totalCount: eligibleDocs.count))
                             .font(.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
                             .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -604,20 +614,20 @@ struct SavedFilesConfirmationSheet: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("saved_group_organize")
 
-                    Text("按组添加只调整文件放在哪次就诊，不确认指标；提交后可整体撤销")
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("saved_group_organize_hint")
-
-                    if reviewIDs.isEmpty {
-                        Text("可能来自不同就诊，已默认全不选；可勾选后批量添加或核对，也可直接按组整理全部")
+                    if attachIDs.isEmpty {
+                        Text(conflict ? "已默认全不选：上方可预览全部（不写入），确认分组后才归档；核对或直接添加请先勾选" : "当前全不选：上方可预览全部（不写入）；只处理部分文件请先勾选")
                             .font(.caption2)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(conflict ? .orange : AppTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier("saved_attach_conflict_hint")
+                            .accessibilityIdentifier(conflict ? "saved_attach_conflict_hint" : "saved_attach_selection_hint")
+                    } else {
+                        Text("本次处理所选 \(attachIDs.count) 份：进分组预览确认后才添加，不确认指标、可撤销")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityIdentifier("saved_group_organize_hint")
                     }
 
                     HStack(spacing: 10) {
@@ -645,6 +655,8 @@ struct SavedFilesConfirmationSheet: View {
                             } label: {
                                 Text("核对指标")
                                     .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
                                     .frame(maxWidth: .infinity, minHeight: 40)
                                     .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(reviewIDs.isEmpty ? 0.15 : 0.35)))
@@ -662,60 +674,6 @@ struct SavedFilesConfirmationSheet: View {
                             .buttonStyle(.plain)
                             .foregroundStyle(AppTheme.secondary)
                             .frame(maxWidth: .infinity, minHeight: 40)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
-                            .accessibilityIdentifier("saved_confirm_done")
-                    }
-                } else {
-                    // 多份同日期同医院（非冲突）：保留核对整理主入口，全不选时禁用而不回退整批
-                    if let onReview {
-                        Button {
-                            guard !reviewIDs.isEmpty else { return }
-                            onReview(reviewIDs)
-                        } label: {
-                            Text(reviewIDs.count > 1 ? "核对并整理（\(reviewIDs.count) 份）" : "核对指标")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .background(reviewIDs.isEmpty ? AppTheme.line.opacity(0.45) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .foregroundStyle(reviewIDs.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(reviewIDs.isEmpty)
-                        .accessibilityIdentifier("saved_confirm_review")
-                    }
-                    if reviewIDs.isEmpty {
-                        Text("请先勾选要处理的文件（全不选不会动到整批）")
-                            .font(.caption2)
-                            .foregroundStyle(AppTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityIdentifier("saved_attach_selection_hint")
-                    }
-                    HStack(spacing: 10) {
-                        Button {
-                            guard !attachIDs.isEmpty else { return }
-                            onAttachToEncounter(attachIDs)
-                        } label: {
-                            Text(attachIDs.count > 1 ? "添加到就诊（\(attachIDs.count) 份）" : "添加到就诊")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity, minHeight: 42)
-                                .padding(.horizontal, 8)
-                                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(attachIDs.isEmpty ? 0.15 : 0.35)))
-                                .foregroundStyle(attachIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(attachIDs.isEmpty)
-                        .accessibilityIdentifier("saved_attach_encounter")
-
-                        Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(AppTheme.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 42)
                             .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
                             .accessibilityIdentifier("saved_confirm_done")

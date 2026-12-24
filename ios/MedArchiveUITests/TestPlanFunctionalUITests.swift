@@ -104,7 +104,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].exists, "纯成功页应提供可点原件缩略图")
         XCTAssertTrue(app.buttons["saved_attach_encounter"].exists)
         XCTAssertEqual(app.buttons["saved_attach_encounter"].label, "添加到就诊")
-        XCTAssertTrue(app.buttons["saved_confirm_review"].exists, "纯成功页应提供「核对并整理」主入口")
+        XCTAssertTrue(app.buttons["saved_confirm_review"].exists, "保存页应提供「核对指标」入口")
         XCTAssertFalse(app.buttons["saved_retry_failed"].exists, "纯成功批次不应显示失败重试入口")
         shot(app, "40-纯成功保存确认页")
 
@@ -1379,9 +1379,13 @@ final class TestPlanFunctionalUITests: XCTestCase {
     func testImportReviewConfirmUnifiesRenameImageCompareAndAutoArchive() {
         let app = launchWithArgs(["-UITestSeedPrefillAttach"])
         let reviewEntry = app.buttons["saved_confirm_review"]
-        XCTAssertTrue(reviewEntry.waitForExistence(timeout: 6), "纯成功导入页应直接提供核对并整理主按钮")
-        XCTAssertTrue(reviewEntry.label.contains("核对并整理"))
-        XCTAssertTrue(app.buttons["saved_attach_encounter"].exists, "不想核对直接添加到就诊仍保留为次要入口")
+        let groupPrimary = app.buttons["saved_group_organize"]
+        XCTAssertTrue(reviewEntry.waitForExistence(timeout: 6), "多份纯成功导入页保留「核对指标」次级入口")
+        XCTAssertEqual(reviewEntry.label, "核对指标", "核对指标固定为次级操作，不再占据主按钮改名")
+        XCTAssertTrue(reviewEntry.isEnabled, "非冲突多份默认已全选，核对指标可直接点击")
+        XCTAssertTrue(groupPrimary.exists && groupPrimary.label == "整理这 2 份", "多份主按钮统一围绕文件去向命名并写明份数，实际：\(groupPrimary.label)")
+        XCTAssertTrue(groupPrimary.frame.minY < reviewEntry.frame.minY, "文件去向主按钮在上方，核对指标在下方次级区")
+        XCTAssertTrue(app.buttons["saved_attach_encounter"].exists, "直接添加到就诊仍保留为次级入口")
         reviewEntry.tap()
 
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
