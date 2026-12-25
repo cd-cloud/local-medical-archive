@@ -76,9 +76,10 @@ interface DocumentDao {
     @Delete
     suspend fun delete(item: DocumentEntity)
 
-    @Query("UPDATE documents SET ocrText = :ocrText, ocrEngine = :engine, isReady = 1, recognitionError = NULL, candidatesJson = :candidatesJson, confirmedIndices = '', rejectedIndices = '', documentType = COALESCE(documentType, :docType), documentDate = COALESCE(documentDate, :dateMillis), hospital = COALESCE(hospital, :hospital), title = :title WHERE id = :docId")
+    @Query("UPDATE documents SET ocrText = :ocrText, ocrEngine = :engine, isReady = 1, recognitionError = NULL, candidatesJson = :candidatesJson, confirmedIndices = :confirmedIndices, rejectedIndices = :rejectedIndices, documentType = :docType, documentDate = :dateMillis, hospital = :hospital, title = :title WHERE id = :docId")
     suspend fun updateRecognitionSuccess(
         docId: String, ocrText: String, engine: String, candidatesJson: String,
+        confirmedIndices: List<Int>, rejectedIndices: List<Int>,
         docType: String?, dateMillis: Long?, hospital: String?, title: String
     ): Int
 
@@ -94,6 +95,12 @@ interface DocumentDao {
     @Query("UPDATE documents SET candidatesJson = :candidatesJson WHERE id = :docId")
     suspend fun updateCandidatesJson(docId: String, candidatesJson: String): Int
 
+    @Query("UPDATE documents SET title = :title WHERE id = :docId")
+    suspend fun updateTitle(docId: String, title: String): Int
+
+    @Query("UPDATE documents SET rejectedIndices = :rejected WHERE id = :docId")
+    suspend fun updateRejectedOnly(docId: String, rejected: List<Int>): Int
+
     @Query("UPDATE documents SET isReady = 1, recognitionError = NULL, candidatesJson = :candidatesJson WHERE id = :docId")
     suspend fun updateManualCandidateJson(docId: String, candidatesJson: String): Int
 
@@ -103,8 +110,14 @@ interface DocumentDao {
         documentType: String?, documentDate: Long?, hospital: String?, title: String
     ): Int
 
+    @Query("UPDATE documents SET candidatesJson = :candidatesJson, confirmedIndices = :confirmedIndices, rejectedIndices = :rejectedIndices, documentType = :documentType, documentDate = :documentDate, hospital = :hospital, title = :title WHERE id = :docId")
+    suspend fun updateConfirmFullState(
+        docId: String, candidatesJson: String, confirmedIndices: List<Int>, rejectedIndices: List<Int>,
+        documentType: String?, documentDate: Long?, hospital: String?, title: String
+    ): Int
+
     @Query("UPDATE documents SET documentType = :kindRaw, userPickedType = 1, title = :title WHERE id = :docId")
-    suspend fun updatePickedKind(docId: String, kindRaw: String, title: String): Int
+    suspend fun updatePickedKind(docId: String, kindRaw: String?, title: String): Int
 
     @Query("UPDATE documents SET storedFileName = :stored, sha256 = :sha WHERE id = :docId")
     suspend fun updateStoredFileAndSha(docId: String, stored: String, sha: String): Int
@@ -145,6 +158,12 @@ interface ObservationDao {
     @Query("SELECT * FROM observations WHERE documentId = :docId")
     suspend fun forDocument(docId: String): List<ObservationEntity>
 
+    @Query("UPDATE observations SET memberId = :targetMemberId, encounterId = NULL WHERE documentId = :docId")
+    suspend fun reassignForDocument(docId: String, targetMemberId: String): Int
+
+    @Query("UPDATE observations SET documentId = NULL WHERE documentId = :docId")
+    suspend fun unlinkForDocument(docId: String): Int
+
     @Query("SELECT * FROM observations WHERE memberId = :memberId")
     suspend fun forMember(memberId: String): List<ObservationEntity>
 
@@ -169,6 +188,12 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses WHERE documentId = :docId")
     suspend fun forDocument(docId: String): List<ExpenseEntity>
 
+    @Query("UPDATE expenses SET memberId = :targetMemberId, encounterId = NULL WHERE documentId = :docId")
+    suspend fun reassignForDocument(docId: String, targetMemberId: String): Int
+
+    @Query("UPDATE expenses SET documentId = NULL WHERE documentId = :docId")
+    suspend fun unlinkForDocument(docId: String): Int
+
     @Query("SELECT * FROM expenses WHERE id = :id")
     suspend fun byId(id: String): ExpenseEntity?
 
@@ -189,6 +214,12 @@ interface MedicationDao {
 
     @Query("SELECT * FROM medications WHERE documentId = :docId")
     suspend fun forDocument(docId: String): List<MedicationEntity>
+
+    @Query("UPDATE medications SET memberId = :targetMemberId, encounterId = NULL WHERE documentId = :docId")
+    suspend fun reassignForDocument(docId: String, targetMemberId: String): Int
+
+    @Query("UPDATE medications SET documentId = NULL WHERE documentId = :docId")
+    suspend fun unlinkForDocument(docId: String): Int
 
     @Query("SELECT * FROM medications WHERE id = :id")
     suspend fun byId(id: String): MedicationEntity?

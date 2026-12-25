@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
+import com.cdcloud.medarchive.ui.AppAlertDialog as AlertDialog
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,12 +43,14 @@ import com.cdcloud.medarchive.capture.ScanActivity
 import com.cdcloud.medarchive.data.ArchiveRepository
 import com.cdcloud.medarchive.ui.*
 import com.cdcloud.medarchive.ui.screens.*
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private val incomingReviewIds = mutableStateOf<List<String>>(emptyList())
     private val incomingBackupUri = mutableStateOf<Uri?>(null)
     private val incomingPendingShareTick = mutableIntStateOf(0)
+    private val incomingShowResultTick = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,6 +58,7 @@ class MainActivity : FragmentActivity() {
             incomingReviewIds.value = intent?.getStringArrayListExtra(EXTRA_REVIEW_DOC_IDS)?.toList().orEmpty()
             if (intent?.action == Intent.ACTION_VIEW) incomingBackupUri.value = intent.data
             if (intent?.getBooleanExtra(EXTRA_IMPORT_PENDING_SHARE, false) == true) incomingPendingShareTick.intValue++
+            if (intent?.getBooleanExtra(EXTRA_SHOW_INGEST_RESULT, false) == true) incomingShowResultTick.intValue++
         }
         enableEdgeToEdge()
         setContent {
@@ -62,11 +66,13 @@ class MainActivity : FragmentActivity() {
                 val ids by incomingReviewIds
                 val backupUri by incomingBackupUri
                 val shareTick by incomingPendingShareTick
+                val resultTick by incomingShowResultTick
                 RootHost(
                     onNewIntentIds = ids,
                     incomingBackupUri = backupUri,
                     onBackupUriHandled = { incomingBackupUri.value = null },
-                    pendingShareTick = shareTick
+                    pendingShareTick = shareTick,
+                    showResultTick = resultTick
                 )
             }
         }
@@ -81,6 +87,10 @@ class MainActivity : FragmentActivity() {
         if (intent.getBooleanExtra(EXTRA_IMPORT_PENDING_SHARE, false)) {
             intent.removeExtra(EXTRA_IMPORT_PENDING_SHARE)
             incomingPendingShareTick.intValue++
+        }
+        if (intent.getBooleanExtra(EXTRA_SHOW_INGEST_RESULT, false)) {
+            intent.removeExtra(EXTRA_SHOW_INGEST_RESULT)
+            incomingShowResultTick.intValue++
         }
     }
 
@@ -101,7 +111,8 @@ private fun RootHost(
     onNewIntentIds: List<String>,
     incomingBackupUri: Uri? = null,
     onBackupUriHandled: () -> Unit = {},
-    pendingShareTick: Int = 0
+    pendingShareTick: Int = 0,
+    showResultTick: Int = 0
 ) {
     val vm: MainViewModel = viewModel()
     val context = LocalContext.current
@@ -113,7 +124,6 @@ private fun RootHost(
     val seedReady by vm.seedReady.collectAsStateWithLifecycle()
     val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
     val isLocked by vm.lockManager.isLocked.collectAsStateWithLifecycle()
-    val toast by vm.toastMessage.collectAsStateWithLifecycle()
     val reviewIds by vm.reviewDocIds.collectAsStateWithLifecycle()
     val documents by vm.documents.collectAsStateWithLifecycle()
     val encounters by vm.encounters.collectAsStateWithLifecycle()
@@ -133,13 +143,13 @@ private fun RootHost(
     }
     var backStack by rememberSaveable(stateSaver = navStackSaver) { mutableStateOf<List<NavEntry>>(emptyList()) }
     val currentEntry = backStack.lastOrNull()
-    var showCapture by remember { mutableStateOf(false) }
-    var showManualVisit by remember { mutableStateOf(false) }
-    var showManualObs by remember { mutableStateOf(false) }
+    var showCapture by rememberSaveable { mutableStateOf(false) }
+    var showManualVisit by rememberSaveable { mutableStateOf(false) }
+    var showManualObs by rememberSaveable { mutableStateOf(false) }
     var showBatchList by remember { mutableStateOf(false) }
     val pendingBatches by vm.pendingShareBatches.collectAsStateWithLifecycle()
     val ingestResult by vm.currentIngestResult.collectAsStateWithLifecycle()
-    var viewerBatch by remember { mutableStateOf<List<String>>(emptyList()) }
+    var viewerBatch by rememberSaveable { mutableStateOf<ArrayList<String>>(arrayListOf()) }
     var restoreSourceUri by remember { mutableStateOf<Uri?>(null) }
     var restorePassword by remember { mutableStateOf("") }
 
@@ -182,6 +192,8 @@ private fun RootHost(
         )
     }
     var rootPicker by rememberSaveable(stateSaver = rootPickerSaver) { mutableStateOf<RootPickerRequest?>(null) }
+    var reviewSubsetIds by remember { mutableStateOf<List<String>?>(null) }
+    var reviewSubsetMemberId by remember { mutableStateOf<String?>(null) }
     var rootBatchIds by rememberSaveable(stateSaver = rootBatchIdsSaver) { mutableStateOf<List<String>?>(null) }
     var rootBatchIngestReport by remember { mutableStateOf<com.cdcloud.medarchive.data.IngestBatchResult?>(null) }
 
@@ -189,8 +201,12 @@ private fun RootHost(
         backStack = backStack + NavEntry(page, id)
     }
     fun openViewer(docId: String, batch: List<String> = emptyList()) {
-        viewerBatch = batch
+        viewerBatch = ArrayList(batch)
         navigate(SubPage.VIEWER, docId)
+    }
+    fun openEncounterDedup(encId: String) {
+        val existingIdx = backStack.indexOfLast { it.page == SubPage.ENCOUNTER && it.id == encId }
+        backStack = if (existingIdx >= 0) backStack.take(existingIdx + 1) else backStack + NavEntry(SubPage.ENCOUNTER, encId)
     }
     fun navigateBack() {
         if (backStack.isNotEmpty()) backStack = backStack.dropLast(1)
@@ -211,11 +227,12 @@ private fun RootHost(
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(toast) {
-        toast?.let {
-            snackbarHostState.showSnackbar(it)
-            vm.consumeToast()
-        }
+    val feedbackBus = remember(snackbarHostState) { com.cdcloud.medarchive.ui.FeedbackBus(snackbarHostState) }
+    LaunchedEffect(Unit) {
+        launch { vm.toastEvents.collectLatest { msg -> feedbackBus.show(message = msg) } }
+    }
+    LaunchedEffect(showResultTick) {
+        if (showResultTick > 0) goHome(0)
     }
 
     var lastHandledIntentIds by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -234,16 +251,6 @@ private fun RootHost(
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
         onDispose {}
-    }
-
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) vm.lockManager.onBackground()
-            if (event == Lifecycle.Event.ON_START && !vm.lockManager.isLocked.value) vm.refreshPendingShares()
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
     LaunchedEffect(isLocked, lockEnabled) {
@@ -273,7 +280,7 @@ private fun RootHost(
         if (res.resultCode == android.app.Activity.RESULT_OK && !paths.isNullOrEmpty()) vm.importScannedPages(paths, req)
     }
 
-    // 打开选择器前固化不可变目标请求；启动失败、锁屏或切换归属环境时清除，绝不复用到下一次导入
+    // 打开选择器前固化不可变目标请求；锁屏期间保留该目标（内含已固化的 memberId，不随切成员串号），解锁后仍能正常入库
     fun launchCaptureSource(source: String, memberId: String, encounterId: String?) {
         if (members.none { it.id == memberId }) {
             attachRequest = null
@@ -294,19 +301,14 @@ private fun RootHost(
     }
 
     LaunchedEffect(isLocked) {
-        if (isLocked) attachRequest = null
+        if (isLocked) restorePassword = ""
     }
 
-    // 归属变更 Snackbar（带撤销）：SharedFlow 无重放，旋转后不会重复弹出
     LaunchedEffect(Unit) {
         vm.attachEvents.collect { ev ->
             when (ev) {
                 is AttachUiEvent.Snackbar -> {
-                    val r = snackbarHostState.showSnackbar(
-                        message = ev.message,
-                        actionLabel = ev.actionLabel,
-                        duration = SnackbarDuration.Long
-                    )
+                    val r = feedbackBus.show(message = ev.message, actionLabel = ev.actionLabel, duration = SnackbarDuration.Long)
                     if (r == SnackbarResult.ActionPerformed && ev.undoToken != null) {
                         vm.undoAttach(ev.undoToken)
                     }
@@ -315,13 +317,23 @@ private fun RootHost(
         }
     }
 
-    // 左上角返回与系统返回统一走来源栈：搜索→原件→回搜索，就诊→原件→回就诊
     BackHandler(enabled = !isLocked && reviewIds.isEmpty() && (backStack.isNotEmpty() || tab != 0)) {
         navigateBack()
     }
 
     // A-06：锁定状态下整棵业务页面与所有 Dialog / BottomSheet 一律不挂载，只渲染解锁页，杜绝独立窗口泄露病历
     if (isLocked && lockEnabled) {
+        var lockHint by remember { mutableStateOf<String?>(null) }
+        fun startUnlock() {
+            if (!vm.lockManager.canAuthenticate(activity)) {
+                lockHint = "当前设备未录入指纹或锁屏密码"
+                return
+            }
+            vm.lockManager.authenticate(activity) { ok ->
+                if (!ok) lockHint = vm.lockManager.lastAuthMessage
+            }
+        }
+        LaunchedEffect(Unit) { startUnlock() }
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -334,20 +346,23 @@ private fun RootHost(
                 Spacer(Modifier.height(8.dp))
                 Text("验证身份后查看家人病历", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(24.dp))
-                Button(onClick = {
-                    vm.lockManager.authenticate(activity) { ok ->
-                        if (!ok) scope.launch { snackbarHostState.showSnackbar("已取消验证") }
-                    }
-                }) { Text("解锁") }
+                Button(onClick = { lockHint = null; startUnlock() }, modifier = Modifier.height(48.dp)) { Text("解锁") }
+                lockHint?.let {
+                    Spacer(Modifier.height(12.dp))
+                    Text(it, color = Brand.abnormal, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                }
             }
         }
         return
     }
 
+    CompositionLocalProvider(com.cdcloud.medarchive.ui.LocalFeedbackBus provides feedbackBus) {
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        modifier = Modifier.imePadding(),
+        snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.navigationBarsPadding()) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (seedReady && members.isNotEmpty() && reviewIds.isEmpty()) {
+            if (seedReady && members.isNotEmpty() && reviewIds.isEmpty() && backStack.isEmpty()) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     NavigationBarItem(
                         selected = tab == 0, onClick = { goHome(0) },
@@ -392,7 +407,7 @@ private fun RootHost(
                     SubPage.INBOX -> InboxScreen(
                         vm = vm, onBack = { navigateBack() },
                         onOpenDoc = { openViewer(it) },
-                        onOpenEncounter = { encId -> navigate(SubPage.ENCOUNTER, encId) }
+                        onOpenEncounter = { encId -> openEncounterDedup(encId) }
                     )
                     SubPage.ALL_FILES -> AllFilesScreen(
                         vm = vm, onBack = { navigateBack() },
@@ -401,7 +416,7 @@ private fun RootHost(
                     SubPage.SEARCH -> GlobalSearchScreen(
                         vm = vm,
                         onBack = { navigateBack() },
-                        onOpenEncounter = { navigate(SubPage.ENCOUNTER, it) },
+                        onOpenEncounter = { encId -> openEncounterDedup(encId) },
                         onOpenDoc = { openViewer(it) },
                         onOpenIndicator = { navigate(SubPage.INDICATOR_DETAIL, it) }
                     )
@@ -421,12 +436,17 @@ private fun RootHost(
                         onSelectBatchDoc = { id ->
                             backStack = backStack.dropLast(1) + NavEntry(SubPage.VIEWER, id)
                         },
-                        onOpenEncounter = { encId -> navigate(SubPage.ENCOUNTER, encId) }
+                        onOpenEncounter = { encId -> openEncounterDedup(encId) }
                     )
-                    SubPage.INDICATOR_DETAIL -> IndicatorTrendScreen(
-                        vm = vm, indicatorId = currentEntry?.id,
-                        onBack = { navigateBack() }
-                    )
+                    SubPage.INDICATOR_DETAIL -> {
+                        val rawIndRoute = currentEntry?.id.orEmpty()
+                        val routeParts = rawIndRoute.split("|")
+                        IndicatorTrendScreen(
+                            vm = vm, indicatorId = routeParts.firstOrNull()?.takeIf { it.isNotBlank() },
+                            targetMemberId = routeParts.getOrNull(1)?.takeIf { it.isNotBlank() },
+                            onBack = { navigateBack() }
+                        )
+                    }
                     SubPage.CHECKUP -> CheckupComparisonScreen(vm = vm, onBack = { navigateBack() })
                     SubPage.EXPENSES -> ExpensesScreen(vm = vm, onBack = { navigateBack() }, onOpenDoc = { openViewer(it) })
                     SubPage.CONDITIONS -> ConditionsScreen(vm = vm, onBack = { navigateBack() }, onOpenEncounter = { navigate(SubPage.ENCOUNTER, it) })
@@ -438,9 +458,19 @@ private fun RootHost(
                             onRecordsSubChange = { recordsSub = it },
                             onOpenInbox = { navigate(SubPage.INBOX) },
                             onOpenAllFiles = { navigate(SubPage.ALL_FILES) },
-                            onOpenDoc = { navigate(SubPage.VIEWER, it) },
+                            onOpenDoc = { openViewer(it) },
                             onOpenEncounter = { navigate(SubPage.ENCOUNTER, it) },
-                            onOpenSearch = { navigate(SubPage.SEARCH) },
+                            onOpenSearch = {
+                                vm.searchMemberId.value = null
+                                vm.searchQuery.value = ""
+                                vm.searchYear.value = null
+                                vm.searchHospital.value = null
+                                vm.searchKindRaw.value = null
+                                vm.searchUnrecognizedOnly.value = false
+                                vm.searchScrollIndex = 0
+                                vm.searchScrollOffset = 0
+                                navigate(SubPage.SEARCH)
+                            },
                             onOpenIndicator = { navigate(SubPage.INDICATOR_DETAIL, it) },
                             onManualAddObs = { showManualObs = true },
                             onReview = { vm.enqueueReview(listOf(it)) },
@@ -505,12 +535,6 @@ private fun RootHost(
             // 首页等无预设目标导入成功卡：缩略图进原件，主按钮「添加到就诊」，次级「稍后整理」
             val successResult = ingestResult?.takeIf { !it.hasIssues && it.added.isNotEmpty() && it.targetEncounterId == null }
             if (successResult != null && !isLocked) {
-                val pickerOpen = rootPicker != null || rootBatchIds != null || showCapture || reviewIds.isNotEmpty()
-                LaunchedEffect(successResult, pickerOpen) {
-                    if (pickerOpen) return@LaunchedEffect
-                    kotlinx.coroutines.delay(15_000)
-                    if (vm.currentIngestResult.value === successResult) vm.dismissIngestResult()
-                }
                 val orderMap = successResult.added.withIndex().associate { it.value.first to it.index }
                 val batchDocs = documents.filter { d -> d.id in orderMap.keys }.sortedBy { orderMap[it.id] ?: Int.MAX_VALUE }
                 val unfiledBatch = batchDocs.filter { it.encounterId == null }
@@ -526,20 +550,30 @@ private fun RootHost(
                                     vm.dismissIngestResult(successResult)
                                     openViewer(d.id, batchDocs.map { it.id })
                                 }) {
-                                    DocThumbnail(vm.repo, d, size = 46.dp)
+                                    DocThumbnail(vm.repo, d, size = 44.dp)
                                 }
                             }
                             Column(Modifier.weight(1f)) {
-                                Text("已保存到${successResult.memberName}的档案", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                if (successResult.added.size > 1) {
-                                    Text("共 ${successResult.added.size} 份", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                Text("已保存到「${successResult.memberName}」的档案", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                                Text(
+                                    if (successResult.added.size > 1) "共 ${successResult.added.size} 份 · 指标核对与归档可稍后做" else "原件已存好，核对与归档可稍后做",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            IconButton(onClick = { vm.dismissIngestResult(successResult) }) {
-                                Icon(Icons.Default.Close, contentDescription = "稍后整理")
-                            }
+                            TextButton(onClick = { vm.dismissIngestResult(successResult) }) { Text("知道了", maxLines = 1) }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val firstDoc = batchDocs.firstOrNull()
+                                    if (firstDoc != null) {
+                                        vm.dismissIngestResult(successResult)
+                                        openViewer(firstDoc.id, batchDocs.map { it.id })
+                                    }
+                                },
+                                enabled = batchDocs.isNotEmpty(),
+                                modifier = Modifier.weight(1f).height(46.dp)
+                            ) { Text("查看原件", maxLines = 1) }
                             Button(
                                 onClick = {
                                     val ids = unfiledBatch.map { it.id }
@@ -554,11 +588,11 @@ private fun RootHost(
                                         rootBatchIngestReport = successResult
                                     }
                                 },
+                                enabled = unfiledBatch.isNotEmpty(),
                                 modifier = Modifier.weight(1f).height(46.dp)
                             ) {
-                                Text(if (unfiledBatch.size > 1) "添加到就诊（${unfiledBatch.size} 份）" else "添加到就诊")
+                                Text(if (unfiledBatch.size > 1) "添加到就诊（${unfiledBatch.size}）" else "添加到就诊", maxLines = 1)
                             }
-                            TextButton(onClick = { vm.dismissIngestResult(successResult) }) { Text("稍后整理") }
                         }
                     }
                 }
@@ -566,10 +600,13 @@ private fun RootHost(
         }
     }
 
+    var showWechatGuideInCapture by remember { mutableStateOf(false) }
     if (showCapture) {
         ModalBottomSheet(onDismissRequest = { showCapture = false }) {
             CaptureSheetContent(
                 memberName = currentMember?.displayName.orEmpty(),
+                memberOptions = members.map { m -> m.id to (m.displayName + if (m.isDemo) "（演示）" else "") },
+                onSelectMember = { mid -> vm.selectMember(mid) },
                 onScan = {
                     val mid = currentMember?.id
                     showCapture = false
@@ -585,16 +622,48 @@ private fun RootHost(
                     showCapture = false
                     if (mid != null) launchCaptureSource("files", mid, null)
                 },
-                onManualVisit = { showCapture = false; showManualVisit = true }
+                onManualVisit = { showCapture = false; showManualVisit = true },
+                onWechatGuide = { showCapture = false; showWechatGuideInCapture = true }
             )
         }
     }
+    if (showWechatGuideInCapture) {
+        WechatImportGuideDialog(onDismiss = { showWechatGuideInCapture = false })
+    }
 
     if (showManualVisit) {
-        ManualVisitDialog(onDismiss = { showManualVisit = false }, onSave = { d, h, dep, diag, sum, type ->
-            showManualVisit = false
-            vm.saveManualEncounter(d, h, dep, diag, sum, type)
-        })
+        val mid = currentMember?.id
+        val hospitalSugs = remember(encounters, mid) {
+            encounters.filter { it.memberId == mid }.sortedByDescending { it.createdAt }
+                .mapNotNull { it.hospital?.takeIf { h -> h.isNotBlank() } }.distinct().take(8)
+        }
+        val deptSugs = remember(encounters, mid) {
+            encounters.filter { it.memberId == mid }.sortedByDescending { it.createdAt }
+                .mapNotNull { it.department?.takeIf { d -> d.isNotBlank() } }.distinct().take(10)
+        }
+        ManualVisitDialog(
+            onDismiss = { showManualVisit = false },
+            title = "记一次就诊",
+            confirmLabel = "保存就诊",
+            memberName = currentMember?.displayName,
+            hospitalSuggestions = hospitalSugs,
+            departmentSuggestions = deptSugs,
+            asyncSave = { d, h, dep, diag, sum, type ->
+                val targetMid = mid
+                if (targetMid == null) Result.failure(IllegalArgumentException("请先选择家庭成员"))
+                else vm.createManualEncounterAwait(targetMid, d, h, dep, diag, sum, type)
+            },
+            onAsyncSaved = { encId ->
+                showManualVisit = false
+                tab = 0
+                if (encId.isNotEmpty()) openEncounterDedup(encId)
+            },
+            draftMemberId = mid,
+            externalDraft = vm.manualVisitDraft?.takeIf { it.memberId == mid },
+            onDraftChange = { vm.manualVisitDraft = it },
+            onDraftClear = { vm.manualVisitDraft = null },
+            onSave = { _, _, _, _, _, _ -> }
+        )
     }
 
     if (showManualObs) {
@@ -604,7 +673,26 @@ private fun RootHost(
     if (reviewIds.isNotEmpty()) {
         ReviewDialog(
             vm = vm, docIds = reviewIds, onClose = { vm.dismissReview() },
-            onOpenEncounter = { encId -> vm.dismissReview(); navigate(SubPage.ENCOUNTER, encId) }
+            onOpenEncounter = { encId -> vm.dismissReview(); openEncounterDedup(encId) },
+            onBatchAttachToEncounter = { mid, ids ->
+                reviewSubsetMemberId = mid
+                reviewSubsetIds = ids
+            }
+        )
+    }
+
+    reviewSubsetIds?.let { ids ->
+        PreAttachSubsetPickerDialog(
+            vm = vm, title = "调整要一起添加的文件", candidateDocIds = ids,
+            onDismiss = { reviewSubsetIds = null; reviewSubsetMemberId = null },
+            onConfirm = { chosen ->
+                val mid = reviewSubsetMemberId ?: documents.firstOrNull { it.id == chosen.firstOrNull() }?.memberId
+                reviewSubsetIds = null
+                reviewSubsetMemberId = null
+                if (mid != null && chosen.isNotEmpty()) {
+                    rootPicker = RootPickerRequest(java.util.UUID.randomUUID().toString(), mid, chosen, ingestToConsume = null, allowPrefill = true)
+                }
+            }
         )
     }
 
@@ -615,15 +703,16 @@ private fun RootHost(
     if (promptBatch != null && reviewIds.isEmpty() && realMembers.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { vm.dismissPendingBatchPrompt() },
-            title = { Text("保存到哪位家人的档案？") },
+            title = { Text("保存给哪位家人？") },
             text = {
-                Column {
-                    Text("这批分享资料共 ${promptBatch.fileCount} 份，请选择归属（暂不选择也可稍后在首页处理）：", style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(12.dp))
+                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("这批微信/外部分享资料共 ${promptBatch.fileCount} 份，请选择归属（只影响这一批，不改动当前首页家人）：", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
                     realMembers.forEach { m ->
-                        TextButton(onClick = { vm.assignPendingBatchTo(promptBatch.id, m.id) }, modifier = Modifier.fillMaxWidth()) {
-                            Text(m.displayName, modifier = Modifier.fillMaxWidth())
-                        }
+                        OutlinedButton(
+                            onClick = { vm.assignPendingBatchTo(promptBatch.id, m.id) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) { Text(m.displayName + (m.birthYear?.let { "（$it）" } ?: ""), style = MaterialTheme.typography.titleSmall) }
                     }
                 }
             },
@@ -642,7 +731,7 @@ private fun RootHost(
                         val timeStr = java.time.Instant.ofEpochMilli(batch.createdAtMillis).atZone(java.time.ZoneId.systemDefault())
                             .format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
                         Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("第 ${idx + 1} 批 · ${batch.fileCount} 份文件 · $timeStr", fontWeight = FontWeight.SemiBold)
                                 if (attempted) {
                                     Text("含暂无法读取的文件（已暂停自动重试）", style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
@@ -655,13 +744,15 @@ private fun RootHost(
                                     }
                                 }
                                 if (realMembers.size > 1) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        realMembers.forEach { m ->
-                                            OutlinedButton(onClick = {
+                                    Text("选择保存给谁：", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    realMembers.forEach { m ->
+                                        OutlinedButton(
+                                            onClick = {
                                                 vm.assignPendingBatchTo(batch.id, m.id)
                                                 if (pendingBatches.size <= 1) showBatchList = false
-                                            }) { Text("给${m.displayName}") }
-                                        }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) { Text("保存给「${m.displayName}」") }
                                     }
                                 }
                             }
@@ -677,6 +768,7 @@ private fun RootHost(
     val issueReport = ingestResult?.takeIf { it.hasIssues && reviewIds.isEmpty() && !isLocked }
     issueReport?.let { report ->
         var showAllItems by remember(report) { mutableStateOf(false) }
+        var moveConflictTarget by remember(report) { mutableStateOf<com.cdcloud.medarchive.data.IngestConflictItem?>(null) }
         val targetEncValid = report.targetEncounterId?.let { tid -> encounters.any { it.id == tid && it.memberId == report.memberId } } == true
         AlertDialog(
             onDismissRequest = { vm.dismissIngestResult(report) },
@@ -692,10 +784,10 @@ private fun RootHost(
                             Text("已添加到本次就诊 ${report.attachedCount} 份", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                         }
                         if (report.added.isNotEmpty()) {
-                            Text("新保存 ${report.added.size} 份（已在本成员的档案中）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("本次新保存 ${report.added.size} 份到档案（原件已存好）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         if (report.existing.isNotEmpty()) {
-                            Text("本成员已有：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("以下 ${report.existing.size} 份之前已导入过（未重复保存）：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             report.existing.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { (docId, name) ->
                                 val exDoc = documents.firstOrNull { it.id == docId }
                                 val displayName = if (exDoc != null && exDoc.title.isNotBlank() && exDoc.title != "新保存的单据") exDoc.title else name
@@ -709,7 +801,7 @@ private fun RootHost(
                                     }
                                     exDoc != null && exDoc.memberId == report.memberId && exDoc.encounterId == null && targetEncId != null && targetEncValid -> {
                                         Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                                            Text("· $displayName", style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                            Text("· $displayName（已在待整理）", style = MaterialTheme.typography.bodySmall, maxLines = 2)
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 TextButton(
                                                     onClick = {
@@ -720,7 +812,7 @@ private fun RootHost(
                                                                 detailScrollDocId = docId
                                                                 if (!(currentEntry?.page == SubPage.ENCOUNTER && currentEntry?.id == targetEncId)) {
                                                                     tab = 0
-                                                                    navigate(SubPage.ENCOUNTER, targetEncId)
+                                                                    openEncounterDedup(targetEncId)
                                                                 }
                                                             }
                                                         }
@@ -748,25 +840,29 @@ private fun RootHost(
                                         }
                                     }
                                     else -> {
-                                        TextButton(onClick = {
-                                            if (currentMember?.id != report.memberId) vm.selectMember(report.memberId)
-                                            vm.dismissIngestResult(report)
-                                            openViewer(docId)
-                                        }, contentPadding = PaddingValues(0.dp)) { Text("打开：$displayName", maxLines = 2) }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("· $displayName（已在待整理）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
+                                            TextButton(onClick = { vm.dismissIngestResult(report); openViewer(docId) }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("查看") }
+                                        }
                                     }
                                 }
                             }
                         }
                         if (report.conflicts.isNotEmpty()) {
-                            Text("其他家人档案已有（未重复保存）：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("其他家人档案已有同名文件（未保存到当前家人）：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             report.conflicts.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { item ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("· ${item.fileName}（在「${item.ownerName}」）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = {
-                                        vm.selectMember(item.ownerMemberId)
-                                        vm.dismissIngestResult(report)
-                                        openViewer(item.existingDocId)
-                                    }, contentPadding = PaddingValues(0.dp)) { Text("查看") }
+                                Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                    Text("· ${item.fileName}（原在「${item.ownerName}」）", style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = { vm.dismissIngestResult(report); openViewer(item.existingDocId) },
+                                            contentPadding = PaddingValues(horizontal = 4.dp)
+                                        ) { Text("查看原单据", style = MaterialTheme.typography.bodySmall) }
+                                        TextButton(
+                                            onClick = { moveConflictTarget = item },
+                                            contentPadding = PaddingValues(horizontal = 4.dp)
+                                        ) { Text("转到「${report.memberName}」", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                                    }
                                 }
                             }
                         }
@@ -802,7 +898,7 @@ private fun RootHost(
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("将已保存的 ${report.added.size} 份添加到就诊", maxLines = 2, textAlign = TextAlign.Center) }
+                            ) { Text("添加到就诊（新保存 ${report.added.size} 份）", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                         }
                         if (report.attachedCount > 0 && report.targetEncounterId != null) {
                             OutlinedButton(
@@ -816,17 +912,16 @@ private fun RootHost(
                                     )
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("撤销已添加的 ${report.attachedCount} 份") }
+                            ) { Text("撤销已添加的 ${report.attachedCount} 份", maxLines = 1) }
                         }
                         if (report.added.isNotEmpty()) {
                             OutlinedButton(
                                 onClick = {
-                                    if (currentMember?.id != report.memberId) vm.selectMember(report.memberId)
                                     vm.dismissIngestResult(report)
                                     vm.enqueueReview(report.added.map { it.first })
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("核对指标") }
+                            ) { Text("核对新保存的指标", maxLines = 1) }
                         }
                         if (report.failed.isNotEmpty()) {
                             OutlinedButton(
@@ -835,7 +930,7 @@ private fun RootHost(
                                     launchCaptureSource("files", report.memberId, if (targetEncValid) report.targetEncounterId else null)
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("重新选择文件") }
+                            ) { Text("重新选择文件", maxLines = 1) }
                         }
                         TextButton(onClick = { vm.dismissIngestResult(report) }, modifier = Modifier.fillMaxWidth()) { Text("完成") }
                     }
@@ -843,6 +938,25 @@ private fun RootHost(
             },
             confirmButton = {}
         )
+        moveConflictTarget?.let { item ->
+            AlertDialog(
+                onDismissRequest = { moveConflictTarget = null },
+                title = { Text("转到「${report.memberName}」？") },
+                text = { Text("这份单据将从「${item.ownerName}」的档案移出（原件照片与已确认指标保留），改放到「${report.memberName}」的待整理。确定转移吗？") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val t = item
+                        moveConflictTarget = null
+                        scope.launch {
+                            val r = vm.reassignDocumentMemberAwait(t.existingDocId, report.memberId)
+                            vm.dismissIngestResult(report)
+                            r.onSuccess { msg -> vm.toast(msg) }.onFailure { e -> vm.toast("转移未完成：${e.message ?: "请重试"}") }
+                        }
+                    }) { Text("确认转移") }
+                },
+                dismissButton = { TextButton(onClick = { moveConflictTarget = null }) { Text("取消") } }
+            )
+        }
     }
 
     rootBatchIds?.let { batchIds ->
@@ -883,7 +997,7 @@ private fun RootHost(
                     if (res.status != ArchiveRepository.AttachStatus.FAILED && res.encounterId.isNotEmpty()) {
                         if (!(currentEntry?.page == SubPage.ENCOUNTER && currentEntry?.id == res.encounterId)) {
                             tab = 0
-                            navigate(SubPage.ENCOUNTER, res.encounterId)
+                            openEncounterDedup(res.encounterId)
                         }
                     }
                 }
@@ -892,63 +1006,107 @@ private fun RootHost(
     }
 
     restoreSourceUri?.let { uri ->
-        AlertDialog(
-            onDismissRequest = { restoreSourceUri = null },
-            title = { Text("从备份恢复档案") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("将从备份包恢复家人档案与单据，不会覆盖本机已有原件。")
-                    OutlinedTextField(
-                        value = restorePassword, onValueChange = { restorePassword = it },
-                        label = { Text("备份密码（未加密可留空）") }, singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.importBackup(uri, restorePassword)
-                    restoreSourceUri = null
-                }) { Text("开始恢复") }
-            },
-            dismissButton = { TextButton(onClick = { restoreSourceUri = null }) { Text("取消") } }
-        )
+        key(uri) {
+            var restoring by remember { mutableStateOf(false) }
+            var restoreErr by remember { mutableStateOf<String?>(null) }
+            AlertDialog(
+                onDismissRequest = { if (!restoring) restoreSourceUri = null },
+                modifier = Modifier.imePadding(),
+                title = { Text("从备份恢复档案") },
+                text = {
+                    Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("安全合并：不会删除或覆盖本机已有的病历、原件和修改；同一备份重复恢复也不会重复添加。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PasswordTextField(
+                            label = "备份密码（未加密码可留空）",
+                            value = restorePassword, onValueChange = { restorePassword = it }, enabled = !restoring
+                        )
+                        restoreErr?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.abnormal) }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = !restoring,
+                        onClick = {
+                            if (restoring) return@Button
+                            restoring = true
+                            restoreErr = null
+                            scope.launch {
+                                val r = vm.importBackupAwait(uri, restorePassword)
+                                restoring = false
+                                r.onSuccess { msg ->
+                                    restoreSourceUri = null
+                                    vm.toast(msg)
+                                }.onFailure { restoreErr = it.message ?: "恢复失败，请检查密码或文件" }
+                            }
+                        }
+                    ) { Text(if (restoring) "正在恢复…" else "开始恢复") }
+                },
+                dismissButton = { TextButton(onClick = { restoreSourceUri = null }, enabled = !restoring) { Text("取消") } }
+            )
+        }
+    }
     }
 }
 
 @Composable
 private fun CaptureSheetContent(
     memberName: String,
+    memberOptions: List<Pair<String, String>>,
+    onSelectMember: (String) -> Unit,
     onScan: () -> Unit,
     onPhotos: () -> Unit,
     onFiles: () -> Unit,
-    onManualVisit: () -> Unit
+    onManualVisit: () -> Unit,
+    onWechatGuide: () -> Unit
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
-        Text("添加就诊或单据", style = MaterialTheme.typography.titleLarge)
+    var memberMenu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 18.dp)) {
+        Text("添加资料", style = MaterialTheme.typography.titleLarge)
         if (memberName.isNotEmpty()) {
-            Text("将保存到「$memberName」的本机档案", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.height(16.dp))
-        Button(onClick = onScan, modifier = Modifier.fillMaxWidth().height(64.dp), shape = MaterialTheme.shapes.large) {
-            Column(horizontalAlignment = Alignment.Start, modifier = Modifier.fillMaxWidth()) {
-                Text("拍照扫描单据", style = MaterialTheme.typography.titleMedium)
-                Text("支持连拍多页", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(8.dp))
+            Box {
+                OutlinedButton(
+                    onClick = { memberMenu = true },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Text(
+                        "保存给：$memberName ▾（点这里换人）",
+                        style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+                DropdownMenu(expanded = memberMenu, onDismissRequest = { memberMenu = false }) {
+                    memberOptions.forEach { (id, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { memberMenu = false; onSelectMember(id) })
+                    }
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            OutlinedButton(onClick = onPhotos, modifier = Modifier.weight(1f).height(50.dp)) { Text("从相册选图") }
-            OutlinedButton(onClick = onFiles, modifier = Modifier.weight(1f).height(50.dp)) { Text("导入 PDF / 文件") }
+        Button(onClick = onScan, modifier = Modifier.fillMaxWidth().height(64.dp), shape = MaterialTheme.shapes.large) {
+            Column(horizontalAlignment = Alignment.Start, modifier = Modifier.fillMaxWidth()) {
+                Text("拍照扫描单据", style = MaterialTheme.typography.titleMedium)
+                Text("纸质报告对着拍，支持连拍多页", style = MaterialTheme.typography.bodySmall)
+            }
         }
-        Spacer(Modifier.height(12.dp))
-        TextButton(onClick = onManualVisit, modifier = Modifier.fillMaxWidth()) { Text("记一次看病（没有单据也能记）") }
-        Text(
-            "也可在微信里点「用其他应用打开」直接导入",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center
-        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = onManualVisit, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = MaterialTheme.shapes.large) {
+            Column(horizontalAlignment = Alignment.Start, modifier = Modifier.fillMaxWidth()) {
+                Text("记一次就诊", style = MaterialTheme.typography.titleMedium)
+                Text("没有单据也能先记一句医嘱或复查安排", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = onPhotos, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+            Text("从相册选图", maxLines = 1, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        }
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick = onFiles, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+            Text("导入 PDF / 文件", maxLines = 1, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        }
+        TextButton(onClick = onWechatGuide, modifier = Modifier.fillMaxWidth()) {
+            Text("微信里的报告怎么存进来？查看图文步骤 ›", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+        }
     }
 }

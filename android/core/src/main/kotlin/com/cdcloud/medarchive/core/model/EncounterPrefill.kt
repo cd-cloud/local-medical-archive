@@ -67,7 +67,7 @@ data class EncounterPrefill(
                 val first = candidates.firstOrNull()
                 if (first != null && isPlausibleDate(first, referenceDate)) perDocDates.add(first)
             }
-            if (perDocDates.isEmpty() || perDocDates.toSet().size != 1) return null
+            if (perDocDates.isEmpty() || perDocDates.size != inputs.size || perDocDates.toSet().size != 1) return null
             return perDocDates[0]
         }
 
@@ -116,7 +116,7 @@ data class EncounterPrefill(
                     perDocNames.add(plausible.first())
                 }
             }
-            if (perDocNames.isEmpty()) return null
+            if (perDocNames.isEmpty() || perDocNames.size != inputs.size) return null
             val keys = perDocNames.map { normalizeHospitalKey(it) }.toSet()
             if (keys.size != 1) return null
             return perDocNames[0]

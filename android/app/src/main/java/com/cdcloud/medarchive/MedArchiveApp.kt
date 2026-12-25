@@ -35,6 +35,23 @@ class MedArchiveApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        var startedActivities = 0
+        registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+            override fun onActivityStarted(activity: android.app.Activity) {
+                val wasZero = startedActivities == 0
+                startedActivities++
+                if (wasZero) lockManager.onForeground()
+            }
+            override fun onActivityResumed(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivityStopped(activity: android.app.Activity) {
+                startedActivities = (startedActivities - 1).coerceAtLeast(0)
+                if (startedActivities == 0) lockManager.onBackground()
+            }
+        })
         appScope.launch(Dispatchers.IO) { repository.ensureSeedIndicators() }
     }
 

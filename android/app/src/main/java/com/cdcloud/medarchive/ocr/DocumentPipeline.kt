@@ -79,23 +79,30 @@ object DocumentPipeline {
         return bos.toByteArray()
     }
 
+    private fun isPdfBytes(bytes: ByteArray): Boolean =
+        bytes.size >= 5 && bytes[0] == '%'.code.toByte() && bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'D'.code.toByte() && bytes[3] == 'F'.code.toByte() && bytes[4] == '-'.code.toByte()
+
     fun readUriDownsampled(context: Context, uri: Uri, mime: String?): PreparedFile? {
-        if (mime == "application/pdf") {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-            val name = queryDisplayName(context, uri) ?: "导入报告.pdf"
-            return PreparedFile(bytes, name, "application/pdf")
-        }
         val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val name = queryDisplayName(context, uri) ?: "导入报告.pdf"
+        if (mime == "application/pdf" || isPdfBytes(raw) || name.endsWith(".pdf", ignoreCase = true)) {
+            val pdfName = if (name.endsWith(".pdf", ignoreCase = true)) name else name.substringBeforeLast('.') + ".pdf"
+            return PreparedFile(raw, pdfName, "application/pdf")
+        }
         val bmp = decodeDownsampled(raw) ?: return null
         val oriented = applyExif(raw, bmp)
-        val name = queryDisplayName(context, uri) ?: "相册照片.jpg"
-        return PreparedFile(toJpeg(oriented), name, "image/jpeg")
+        val imgName = queryDisplayName(context, uri) ?: "相册照片.jpg"
+        return PreparedFile(toJpeg(oriented), imgName, "image/jpeg")
     }
 
-    /** 读取已暂存到应用私有目录的分享文件（保留 EXIF 方向与白底） */
+    /** 读取已暂存到应用私有目录的分享文件（保留 EXIF 方向与白底；按文件头识别伪装成 octet-stream 的 PDF） */
     fun readStagedFileDownsampled(file: File, displayName: String, mime: String): PreparedFile? {
         val raw = runCatching { file.readBytes() }.getOrNull() ?: return null
-        if (mime == "application/pdf") return PreparedFile(raw, displayName, mime, sourcePaths = listOf(file.absolutePath))
+        if (mime == "application/pdf" || isPdfBytes(raw) || displayName.endsWith(".pdf", ignoreCase = true)) {
+            val pdfName = if (displayName.endsWith(".pdf", ignoreCase = true)) displayName else displayName.substringBeforeLast('.') + ".pdf"
+            return PreparedFile(raw, pdfName, "application/pdf", sourcePaths = listOf(file.absolutePath))
+        }
         val bmp = decodeDownsampled(raw) ?: return null
         return PreparedFile(toJpeg(applyExif(raw, bmp)), displayName, "image/jpeg", sourcePaths = listOf(file.absolutePath))
     }

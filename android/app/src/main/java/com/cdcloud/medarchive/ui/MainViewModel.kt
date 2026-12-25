@@ -30,12 +30,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val conditions: StateFlow<List<ConditionEntity>> = repo.conditions.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val selectedMemberId = MutableStateFlow(lockManager.selectedMemberId)
-    val toastMessage = MutableStateFlow<String?>(null)
+    val toastEvents = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 32)
     val reviewDocIds = MutableStateFlow<List<String>>(emptyList())
     val seedReady = MutableStateFlow(false)
     val documentsLoaded = MutableStateFlow(false)
 
-    // 搜索页状态放在 ViewModel：从原件/就诊返回时保留关键词、筛选与列表位置
+    // 搜索页状态放在 ViewModel：从原件/就诊返回时保留关键词、筛选与列表位置；搜索成员为页内局部状态不污染全局归属
+    val searchMemberId = MutableStateFlow<String?>(null)
     val searchQuery = MutableStateFlow("")
     val searchYear = MutableStateFlow<Int?>(null)
     val searchHospital = MutableStateFlow<String?>(null)
@@ -44,6 +45,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var searchScrollIndex = 0
     var searchScrollOffset = 0
     var lastSearchMemberId: String? = null
+    var searchAutoFocusDone = false
 
     // 入库结果（应用内导入 / 外部分享共用，排队展示）：全成功时轻提示，有重复/冲突/失败时展开明细
     val currentIngestResult: StateFlow<IngestBatchResult?> = application.ingestResults
@@ -156,7 +158,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val target = members.value.firstOrNull { it.id == memberId && !it.isDemo } ?: return
         val batch = pendingShareBatches.value.firstOrNull { it.id == batchId } ?: return
         promptShareBatchId.value = null
-        selectMember(target.id)
+        toast("正在保存到「${target.displayName}」的档案…")
         importPendingBatch(batch, target)
     }
 
@@ -212,8 +214,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun toast(msg: String) { toastMessage.value = msg }
-    fun consumeToast() { toastMessage.value = null }
+    fun toast(msg: String) { toastEvents.tryEmit(msg) }
+
+    data class ManualVisitDraft(
+        val memberId: String,
+        val scene: String, val visitSub: String, val hospital: String, val dept: String,
+        val summary: String, val diagnosis: String, val dateMillis: Long?, val showExtras: Boolean
+    )
+    var manualVisitDraft: ManualVisitDraft? = null
+
+    data class ManualObsDraft(
+        val key: String, val query: String, val value: String, val unit: String,
+        val low: String, val high: String, val dateMillis: Long?, val encounterId: String?
+    )
+    var manualObsDraft: ManualObsDraft? = null
 
     fun selectMember(id: String) {
         selectedMemberId.value = id
@@ -239,8 +253,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteMember(member: MemberEntity) {
         viewModelScope.launch {
-            repo.deleteMember(member)
-            toast("已删除成员「${member.displayName}」")
+            runCancellableCatching { repo.deleteMember(member) }
+                .onSuccess { toast("已删除成员「${member.displayName}」") }
+                .onFailure { toast(it.message ?: "删除成员失败，请稍后重试") }
         }
     }
 
@@ -252,19 +267,133 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun enqueueReview(ids: List<String>) {
-        if (ids.isEmpty()) return
-        // 始终绑定到单据实际所属成员，避免给妈妈存完后切到爸爸再点「核对指标」时界面显示成爸爸
-        val ownerId = documents.value.firstOrNull { it.id == ids.first() }?.memberId
-        if (ownerId != null && ownerId != selectedMemberId.value && members.value.any { it.id == ownerId }) {
-            selectMember(ownerId)
-        }
-        reviewDocIds.value = ids
+    /** 进程内核对会话队列：跨屏幕旋转与锁屏卸载保留剩余进度，分母 initialIds 固定避免处理中总数变大 */
+    data class ReviewQueue(
+        val sessionId: String,
+        val initialIds: List<String>,
+        val remainingIds: List<String>,
+        val originEncounterId: String? = null,
+        val attachCandidateIds: List<String> = emptyList(),
+        val confirmedIds: List<String> = emptyList(),
+        val skippedIds: List<String> = emptyList(),
+        val ignoredIds: List<String> = emptyList()
+    )
+
+    val reviewQueue = MutableStateFlow<ReviewQueue?>(null)
+
+    // 待整理搜索词与分组偏好跨页面往返保留
+    val inboxQuery = MutableStateFlow("")
+    val inboxGroupByReportDate = MutableStateFlow(false)
+    var inboxScrollIndex = 0
+    var inboxScrollOffset = 0
+
+    fun enqueueReview(ids: List<String>, originEncounterId: String? = null, attachCandidateIds: List<String>? = null) {
+        val distinct = ids.distinct()
+        if (distinct.isEmpty()) return
+        val attachIds = (attachCandidateIds ?: distinct).distinct()
+        // 核对页直接按单据自身 memberId 展示归属家人，不偷改全局选中家人，避免核对完回首页拍照存错人
+        reviewQueue.value = ReviewQueue(
+            sessionId = java.util.UUID.randomUUID().toString(),
+            initialIds = distinct, remainingIds = distinct, originEncounterId = originEncounterId,
+            attachCandidateIds = attachIds
+        )
+        reviewDocIds.value = distinct
     }
 
-    fun dismissReview() { reviewDocIds.value = emptyList() }
+    /** 在当前弹窗内开启新一轮（如追加刚识别完成或重看跳过项），分母随新一轮明确更新，原始批次候选保持不变 */
+    fun startReviewRound(ids: List<String>) {
+        val distinct = ids.distinct()
+        if (distinct.isEmpty()) return
+        val prev = reviewQueue.value
+        reviewQueue.value = ReviewQueue(
+            sessionId = java.util.UUID.randomUUID().toString(),
+            initialIds = distinct, remainingIds = distinct,
+            originEncounterId = prev?.originEncounterId,
+            attachCandidateIds = prev?.attachCandidateIds?.takeIf { it.isNotEmpty() } ?: distinct,
+            confirmedIds = emptyList(),
+            skippedIds = emptyList(),
+            ignoredIds = emptyList()
+        )
+        reviewDocIds.value = distinct
+    }
+
+    fun dequeueReviewCurrent(id: String, confirmed: Boolean = true) {
+        reviewQueue.update { q ->
+            if (q == null) null
+            else if (confirmed) q.copy(
+                remainingIds = q.remainingIds.filterNot { it == id },
+                confirmedIds = (q.confirmedIds + id).distinct(),
+                skippedIds = q.skippedIds.filterNot { it == id },
+                ignoredIds = q.ignoredIds.filterNot { it == id }
+            ) else q.copy(
+                remainingIds = q.remainingIds.filterNot { it == id },
+                skippedIds = (q.skippedIds + id).distinct(),
+                confirmedIds = q.confirmedIds.filterNot { it == id },
+                ignoredIds = q.ignoredIds.filterNot { it == id }
+            )
+        }
+    }
+
+    /** 纯队列前进（不改确认/跳过/忽略计数）：用于已无待确认候选或零候选单据翻到下一张 */
+    fun advanceReviewQueue(id: String) {
+        reviewQueue.update { q ->
+            if (q == null) q else q.copy(remainingIds = q.remainingIds.filterNot { it == id })
+        }
+    }
+
+    /** 忽略本张识别内容（保留原件）：单独计入 ignoredIds，绝不混进「本轮确认」计数 */
+    fun ignoreReviewCurrent(id: String) {
+        reviewQueue.update { q ->
+            if (q == null) null else q.copy(
+                remainingIds = q.remainingIds.filterNot { it == id },
+                ignoredIds = (q.ignoredIds + id).distinct(),
+                confirmedIds = q.confirmedIds.filterNot { it == id },
+                skippedIds = q.skippedIds.filterNot { it == id }
+            )
+        }
+    }
+
+    /** 静默剔除已删除或改放的剩余项，不改变分母与来源 */
+    fun pruneReviewRemaining(remaining: List<String>) {
+        reviewQueue.update { q -> if (q == null || q.remainingIds == remaining) q else q.copy(remainingIds = remaining) }
+    }
+
+    fun dismissReview() {
+        reviewDocIds.value = emptyList()
+        reviewQueue.value = null
+    }
+
+    /** 手动记就诊原子等待落库（不可取消保证返回真实新 ID），失败返回 Result.failure 供表单保留输入重试 */
+    suspend fun createManualEncounterAwait(
+        memberId: String, dateMillis: Long?, hospital: String, department: String,
+        diagnosis: String, summary: String, type: String
+    ): Result<String> = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        runCatching {
+            if (AppDatabase.get(application).memberDao().byId(memberId) == null) {
+                throw IllegalArgumentException("目标家庭成员已不存在，请重新选择")
+            }
+            val enc = repo.createManualEncounter(memberId, dateMillis, hospital, department, type, diagnosis, summary)
+            enc.id
+        }
+    }
 
     val busyMessage = MutableStateFlow<String?>(null)
+
+    suspend fun unlockPdfAwait(docId: String, password: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (busyMessage.value != null) return@withContext Result.failure(IllegalStateException("正在处理其他任务，请稍候"))
+        busyMessage.value = "正在解锁并识别 PDF…"
+        try {
+            return@withContext runCancellableCatching<Unit> {
+                val doc = documents.value.firstOrNull { it.id == docId } ?: throw IllegalArgumentException("单据不存在")
+                val bytes = withContext(Dispatchers.IO) { repo.originalFile(doc).readBytes() }
+                val (plain, result) = DocumentPipeline.unlockPdfBytes(bytes, password, getApplication())
+                repo.replaceOriginalBytes(docId, plain)
+                repo.saveRecognition(docId, result.first, result.second, null)
+            }
+        } finally {
+            busyMessage.value = null
+        }
+    }
 
     fun unlockPdf(docId: String, password: String) {
         if (busyMessage.value != null) { toast("正在处理其他任务，请稍候"); return }
@@ -353,6 +482,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             val bmp = DocumentPipeline.decodeDownsampled(file.readBytes(), 2800) ?: return@runCatching null
                             DocumentPipeline.PreparedFile(DocumentPipeline.toJpeg(bmp, 86), "扫描单据-${idx + 1}.jpg", "image/jpeg")
                         }.getOrNull()
+                        if (pf != null && file.parentFile == application.cacheDir && file.name.startsWith("scan_")) {
+                            runCatching { file.delete() }
+                        }
                         if (pf == null) failedNames.add("第 ${idx + 1} 张扫描件（读取失败）")
                         pf
                     }
@@ -447,12 +579,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setDocumentKind(docId: String, kind: com.cdcloud.medarchive.core.model.DocumentKind) {
+    fun setDocumentKind(docId: String, kind: com.cdcloud.medarchive.core.model.DocumentKind?) {
         viewModelScope.launch {
             repo.updateDocumentKind(docId, kind)
-            toast("已设为「${kind.label}」")
+                .onSuccess { toast("已设为「${kind?.label ?: "未分类"}」") }
+                .onFailure { toast(it.message ?: "修改类型失败") }
         }
     }
+
+    suspend fun updateDocumentMetaAwait(
+        docId: String, title: String, kind: com.cdcloud.medarchive.core.model.DocumentKind?,
+        dateMillis: Long?, hospital: String?
+    ): Result<Unit> = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        repo.updateDocumentMeta(docId, title, kind, dateMillis, hospital)
+            .onSuccess { toast("已保存单据信息") }
+            .onFailure { }
+    }
+
+    suspend fun reassignDocumentMemberAwait(docId: String, targetMemberId: String): Result<String> =
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            repo.reassignDocumentMember(docId, targetMemberId)
+        }
 
     fun saveManualEncounter(dateMillis: Long?, hospital: String, department: String, diagnosis: String, summary: String, type: String) {
         val mid = currentMember.value?.id ?: return
@@ -464,15 +611,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun addManualObservation(indicatorName: String, value: String, unit: String, low: String, high: String, dateMillis: Long, encounterId: String?) {
-        val mid = currentMember.value?.id ?: return
-        viewModelScope.launch {
-            runCancellableCatching {
-                val ind = repo.addManualObservation(mid, indicatorName, value, unit, low, high, dateMillis, encounterId)
-                toast("已记录「${ind.canonicalName}」")
-            }.onFailure { toast(it.message ?: "请检查输入") }
+    suspend fun addManualObservationAwait(
+        memberId: String, indicatorName: String, value: String, unit: String,
+        low: String, high: String, dateMillis: Long, encounterId: String?
+    ): Result<Unit> = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+        runCancellableCatching {
+            val ind = repo.addManualObservation(memberId, indicatorName, value, unit, low, high, dateMillis, encounterId)
+            toast("已记录「${ind.canonicalName}」到「${members.value.firstOrNull { it.id == memberId }?.displayName.orEmpty()}」")
         }
     }
+
+    suspend fun updateObservationAwait(id: String, value: String, unit: String, low: String, high: String, observedAtMillis: Long, encounterId: String?): Result<Unit> =
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            runCancellableCatching { repo.updateObservation(id, value, unit, low, high, observedAtMillis, encounterId); toast("已修改指标") }
+        }
+
+    suspend fun updateExpenseAwait(id: String, totalYuan: String, selfPayYuan: String, insuranceYuan: String, reimbursedYuan: String, status: String, dateMillis: Long?): Result<Unit> =
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            runCancellableCatching {
+                val total = MoneyParser.toCents(totalYuan) ?: throw IllegalArgumentException("请填写有效总金额")
+                fun optYuan(s: String): Long? = if (s.isBlank()) null else (MoneyParser.toCents(s) ?: throw IllegalArgumentException("金额请填写数字"))
+                val selfPay = optYuan(selfPayYuan)
+                val insurance = optYuan(insuranceYuan)
+                val reimbursed = optYuan(reimbursedYuan)
+                repo.updateExpense(id, total, selfPay, insurance, reimbursed, status, dateMillis)
+                toast("已更新费用与报销信息")
+            }
+        }
+
+    suspend fun updateMedicationAwait(id: String, name: String, dosage: String, frequency: String, duration: String, startMillis: Long?): Result<Unit> =
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            runCancellableCatching { repo.updateMedication(id, name, dosage, frequency, duration, startMillis); toast("已修改用药记录") }
+        }
+
+    suspend fun updateMemberAwait(member: MemberEntity, name: String, birthYearText: String, notes: String): Result<Unit> =
+        withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            runCancellableCatching {
+                val year = birthYearText.trim().toIntOrNull() ?: if (birthYearText.isBlank()) null else throw IllegalArgumentException("出生年份请填 4 位数字")
+                repo.updateMember(member.id, name, year, notes)
+                toast("已更新成员「${name.trim()}」")
+            }
+        }
 
     private fun runMemberAction(errorPrefix: String, action: suspend () -> Unit) {
         viewModelScope.launch {
@@ -556,6 +735,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 busyMessage.value = null
             }
+        }
+    }
+
+    suspend fun importBackupAwait(source: Uri, password: String): Result<String> = withContext(Dispatchers.IO) {
+        if (busyMessage.value != null) return@withContext Result.failure(IllegalStateException("正在处理其他任务，请稍候"))
+        busyMessage.value = "正在恢复备份，请勿退出…"
+        try {
+            runCancellableCatching {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(source)?.use { it.readBytes() }
+                } ?: throw IllegalArgumentException("无法读取备份文件")
+                val summary = repo.importBackup(bytes, password)
+                buildString {
+                    append("恢复完成：新合并 ${summary.importedDocs} 份单据（已有的重复文件自动跳过，未覆盖本机数据）")
+                    if (summary.warnings.isNotEmpty()) {
+                        append("。另有 ${summary.warnings.size} 处版本提示，原数据已保留")
+                    }
+                }
+            }
+        } finally {
+            busyMessage.value = null
         }
     }
 

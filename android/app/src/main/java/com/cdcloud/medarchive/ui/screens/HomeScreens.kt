@@ -6,13 +6,20 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
+import com.cdcloud.medarchive.ui.AppAlertDialog as AlertDialog
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -34,7 +41,12 @@ import kotlin.math.max
 import kotlin.math.min
 
 @Composable
-fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
+fun MemberSwitcherMenu(
+    vm: MainViewModel,
+    current: MemberEntity?,
+    onSelect: ((MemberEntity) -> Unit)? = null,
+    compact: Boolean = true
+) {
     val members by vm.members.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
     var showAdd by remember { mutableStateOf(false) }
@@ -45,14 +57,34 @@ fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
     Box {
         AssistChip(
             onClick = { expanded = true },
-            label = { Text(current?.displayName ?: "选择成员", maxLines = 1) },
-            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) }
+            label = {
+                Text(
+                    current?.displayName ?: "选择成员",
+                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            },
+            trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null) },
+            modifier = if (compact) Modifier.heightIn(min = 38.dp) else Modifier.heightIn(min = 48.dp)
         )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             members.forEach { m ->
                 DropdownMenuItem(
-                    text = { Text(m.displayName + (m.birthYear?.let { "（${it}）" } ?: "") + if (m.id == current?.id) " ✓" else "") },
-                    onClick = { vm.selectMember(m.id); expanded = false }
+                    leadingIcon = {
+                        if (m.id == current?.id) Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    },
+                    text = {
+                        Text(
+                            m.displayName + (m.birthYear?.let { "（${it}）" } ?: "") + if (m.isDemo) "（演示）" else "",
+                            fontWeight = if (m.id == current?.id) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (m.id == current?.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    onClick = {
+                        if (onSelect != null) onSelect(m) else vm.selectMember(m.id)
+                        expanded = false
+                    }
                 )
             }
             HorizontalDivider()
@@ -63,7 +95,6 @@ fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
                     migrateDemoDocs = true
                     scope.launch {
                         demoDocsToMigrate = vm.repo.countRealDocsInDemo()
-                        if (demoDocsToMigrate == 0) showAdd = true
                     }
                 })
             }
@@ -75,46 +106,54 @@ fun MemberSwitcherMenu(vm: MainViewModel, current: MemberEntity?) {
             })
         }
     }
-    if (exitDemoMode && !showAdd && demoDocsToMigrate > 0) {
+    if (exitDemoMode && !showAdd) {
         AlertDialog(
             onDismissRequest = { exitDemoMode = false; demoDocsToMigrate = 0 },
-            title = { Text("保留已导入的单据？") },
-            text = { Text("演示档案中有 $demoDocsToMigrate 份你导入的真实单据。退出演示时可一并迁入你的新档案（放在待整理中）。") },
+            title = { Text("退出演示，建立正式档案") },
+            text = { Text("你真实导入的单据（$demoDocsToMigrate 份）和手录的就诊、指标都会保留迁入新档案；系统虚构的演示内容不会带入，原件不会删除。继续后请输入你的称呼。") },
             confirmButton = {
-                TextButton(onClick = { migrateDemoDocs = true; demoDocsToMigrate = 0; showAdd = true }) { Text("保留并迁出") }
+                TextButton(onClick = { migrateDemoDocs = true; showAdd = true }) { Text("继续") }
             },
             dismissButton = {
-                TextButton(onClick = { migrateDemoDocs = false; demoDocsToMigrate = 0; showAdd = true }) { Text("不保留") }
+                TextButton(onClick = { exitDemoMode = false; demoDocsToMigrate = 0 }) { Text("取消") }
             }
         )
     }
     if (showAdd) {
-        var name by remember { mutableStateOf("") }
-        var birthYear by remember { mutableStateOf("") }
+        var name by rememberSaveable(exitDemoMode) { mutableStateOf("") }
+        var birthYear by rememberSaveable(exitDemoMode) { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text(if (exitDemoMode) "建立我的档案" else "添加家庭成员") },
+            onDismissRequest = { showAdd = false; exitDemoMode = false },
+            modifier = Modifier.imePadding(),
+            title = { Text(if (exitDemoMode) "建立自己的正式档案" else "添加家庭成员") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("称呼（如 爸爸、女儿）") }, singleLine = true)
+                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (exitDemoMode) {
+                        Text("输入你想使用的称呼（如 我本人、老伴）。你真实导入的单据和手录的就诊、指标都会迁入，虚构演示内容不带入。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("称呼（如 老伴、本人）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = birthYear,
                         onValueChange = { birthYear = it.filter { ch -> ch.isDigit() }.take(4) },
                         label = { Text("出生年份（可选，便于区分同名）") },
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val year = birthYear.toIntOrNull()
-                    if (name.isNotBlank()) {
-                        vm.createMember(name, birthYear = year, exitDemo = exitDemoMode, migrateDemoDocs = migrateDemoDocs)
-                        showAdd = false
-                        exitDemoMode = false
+                TextButton(
+                    enabled = name.isNotBlank(),
+                    onClick = {
+                        val year = birthYear.toIntOrNull()
+                        if (name.isNotBlank()) {
+                            vm.createMember(name, birthYear = year, exitDemo = exitDemoMode, migrateDemoDocs = true)
+                            showAdd = false
+                            exitDemoMode = false
+                        }
                     }
-                }) { Text("保存") }
+                ) { Text("保存") }
             },
             dismissButton = { TextButton(onClick = { showAdd = false; exitDemoMode = false }) { Text("取消") } }
         )
@@ -158,16 +197,16 @@ fun HomeTimelineScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                MemberSwitcherMenu(vm = vm, current = member)
+                MemberSwitcherMenu(vm = vm, current = member, compact = false)
                 Spacer(Modifier.width(8.dp))
                 if (member?.isDemo == true) {
-                    Text("虚构演示数据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    Text("虚构演示数据", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -197,9 +236,27 @@ fun HomeTimelineScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "有 $pendingShareBatchCount 批分享资料待选家人 ›",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary
                         )
+                    }
+                }
+            }
+        }
+        if (inboxDocs.isNotEmpty()) {
+            item {
+                Card(
+                    onClick = onOpenInbox,
+                    colors = CardDefaults.cardColors(containerColor = Brand.primarySoft),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Inbox, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("待整理 ${inboxDocs.size} 份 ›", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            Text("单据已存好，点这里核对指标或添加到就诊", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -215,57 +272,38 @@ fun HomeTimelineScreen(
                 }
             }
             items(memberDocs.take(3), key = { "recent_${it.id}" }) { doc ->
-                RecentDocCard(vm = vm, doc = doc, siblings = memberDocs, onOpen = { onOpenDoc(doc.id) }, onReview = { onReview(doc.id) })
+                RecentDocCard(vm = vm, doc = doc, siblings = memberDocs, onOpen = { onOpenDoc(doc.id) })
             }
         }
-        if (inboxDocs.isNotEmpty()) {
-            item {
-                Card(
-                    onClick = onOpenInbox,
-                    colors = CardDefaults.cardColors(containerColor = Brand.primarySoft),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Inbox, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("待整理 ${inboxDocs.size} 份 ›", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                            Text("单据已保存，可核对指标或添加到就诊", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        item {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                SegmentedButton(selected = recordsSub == 0, onClick = { onRecordsSubChange(0) }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) {
+                    Text("按次就诊")
+                }
+                SegmentedButton(selected = recordsSub == 1, onClick = { onRecordsSubChange(1) }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) {
+                    Text("指标趋势")
+                }
+            }
+        }
+        if (recordsSub == 1) {
+            indicatorsOverviewItems(stats = indStats, onOpenIndicator = onOpenIndicator, onManualAdd = onManualAddObs)
+        } else {
+            if (memberEncounters.isEmpty() && memberDocs.isEmpty()) {
+                item {
+                    Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("拍下第一张化验单", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(8.dp))
+                            Text("拍照、选图或导入 PDF，保存后随时可慢慢整理；也可切到上方「指标趋势」手动记指标", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            Spacer(Modifier.height(16.dp))
+                            Button(onClick = onAdd) { Text("拍第一张单据或传报告") }
                         }
                     }
                 }
-            }
-        }
-        if (memberEncounters.isEmpty() && memberDocs.isEmpty()) {
-            item {
-                Card(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("拍下第一张化验单", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        Text("拍照、选图或导入 PDF，保存后随时可慢慢整理", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(16.dp))
-                        Button(onClick = onAdd) { Text("拍第一张单据或传报告") }
-                    }
-                }
-            }
-        } else {
-            // 分段切换器始终位于同一列表固定位置，两个 tab 在同一个 LazyColumn 内切换，杜绝布局跳变
-            item {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    SegmentedButton(selected = recordsSub == 0, onClick = { onRecordsSubChange(0) }, shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)) {
-                        Text("按次就诊")
-                    }
-                    SegmentedButton(selected = recordsSub == 1, onClick = { onRecordsSubChange(1) }, shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)) {
-                        Text("指标趋势")
-                    }
-                }
-            }
-            if (recordsSub == 1) {
-                indicatorsOverviewItems(stats = indStats, onOpenIndicator = onOpenIndicator, onManualAdd = onManualAddObs)
             } else {
                 if (memberEncounters.isEmpty()) {
                     item {
-                        Text("还没有看病记录，可把上方「待整理」的文件添加到就诊，或点「新建就诊」。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("还没有就诊记录。可在上方「待整理」把文件放到就诊，或点底部「录入」→「记一次就诊」。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 val grouped = memberEncounters.groupBy { enc ->
@@ -284,10 +322,14 @@ fun HomeTimelineScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Badge { Text(encounterKindLabel(enc.encounterType)) }
+                                    Surface(shape = RoundedCornerShape(6.dp), color = Brand.primarySoft) {
+                                        Text(encounterKindLabel(enc.encounterType), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
                                     if (abnormal > 0) {
                                         Spacer(Modifier.width(6.dp))
-                                        Badge(containerColor = Brand.abnormal.copy(alpha = 0.12f), contentColor = Brand.abnormal) { Text("$abnormal 项异常") }
+                                        Surface(shape = RoundedCornerShape(6.dp), color = Brand.abnormal.copy(alpha = 0.12f)) {
+                                            Text("$abnormal 项异常", style = MaterialTheme.typography.labelSmall, color = Brand.abnormal, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                        }
                                     }
                                     Spacer(Modifier.weight(1f))
                                     if (encDocs > 0) Text("$encDocs 份单据", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -310,13 +352,10 @@ fun HomeTimelineScreen(
 }
 
 @Composable
-private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, siblings: List<DocumentEntity>, onOpen: () -> Unit, onReview: () -> Unit) {
+private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, siblings: List<DocumentEntity>, onOpen: () -> Unit) {
     val kind = com.cdcloud.medarchive.core.model.DocumentKind.fromRaw(doc.documentType)
     val kindLabel = kind?.label ?: "单据"
     val dateLabel = doc.documentDate?.let { ArchiveRepository.formatDate(it) } ?: "报告日期待补"
-    val reviewComplete = remember(doc.id, doc.candidatesJson, doc.confirmedIndices, doc.rejectedIndices, doc.isReady) {
-        vm.repo.isReviewComplete(doc)
-    }
     val searchable = remember(doc.id, doc.title, doc.hospital, doc.ocrText, doc.documentDate, doc.originalFilename) {
         com.cdcloud.medarchive.core.search.DocumentSearchEngine.SearchableDocument(
             id = doc.id, title = doc.title, hospital = doc.hospital, documentTypeLabel = kindLabel,
@@ -331,13 +370,17 @@ private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, siblings: List
     val saveTime = remember(doc.createdAt) {
         Instant.ofEpochMilli(doc.createdAt).atZone(ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
     }
-    val needsReview = doc.isReady && !reviewComplete && doc.encounterId == null
+    val hasCustomTitle = !com.cdcloud.medarchive.core.flow.DocumentMetaRules.isAutoGeneratedTitle(doc.title)
     Card(onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            DocThumbnail(vm.repo, doc, size = 48.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    listOfNotNull(kindLabel, doc.hospital?.takeIf { it.isNotBlank() }).joinToString(" · "),
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    if (hasCustomTitle) doc.title else listOfNotNull(kindLabel, doc.hospital?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     listOfNotNull(
@@ -345,14 +388,11 @@ private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, siblings: List
                         if (hasSimilar) "存于 $saveTime" else null,
                         if (!doc.isReady) "已存原件，识别未完成也可查看" else null
                     ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
                 if (discriminator != null) {
-                    Text(discriminator, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(discriminator, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-            }
-            if (needsReview) {
-                TextButton(onClick = onReview) { Text("核对") }
             }
         }
     }
@@ -363,20 +403,27 @@ private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, siblings: List
 fun AllFilesScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
-    val memberDocs = remember(docs, member) {
-        docs.filter { it.memberId == member?.id }.sortedByDescending { it.createdAt }
+    var sortByReportDate by rememberSaveable { mutableStateOf(false) }
+    val memberDocs = remember(docs, member, sortByReportDate) {
+        val base = docs.filter { it.memberId == member?.id }
+        if (sortByReportDate) base.sortedWith(compareByDescending<DocumentEntity> { it.documentDate ?: Long.MIN_VALUE }.thenByDescending { it.createdAt })
+        else base.sortedByDescending { it.createdAt }
     }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text("全部文件（${memberDocs.size}）") },
+            title = { Text("${member?.displayName ?: "当前家人"} · 全部文件（${memberDocs.size}）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } }
         )
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !sortByReportDate, onClick = { sortByReportDate = false }, label = { Text("按保存时间") })
+            FilterChip(selected = sortByReportDate, onClick = { sortByReportDate = true }, label = { Text("按报告日期") })
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (memberDocs.isEmpty()) {
                 item { Text("还没有保存文件", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             items(memberDocs, key = { it.id }) { doc ->
-                RecentDocCard(vm = vm, doc = doc, siblings = memberDocs, onOpen = { onOpenDoc(doc.id) }, onReview = { vm.enqueueReview(listOf(doc.id)) })
+                RecentDocCard(vm = vm, doc = doc, siblings = memberDocs, onOpen = { onOpenDoc(doc.id) })
             }
         }
     }
@@ -431,7 +478,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.indicatorsOverviewIte
         }
     }
     if (stats.active.isEmpty()) {
-        item { Text("还没有指标记录。拍一张化验单确认后自动绘制曲线，也可点上方手动记一项。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("还没有指标记录。拍化验单确认后会自动绘制趋势，也可点上方「+ 手动记一项」手动添加。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
     if (stats.abnormal.isNotEmpty()) {
         item { Text("需要关注（${stats.abnormal.size} 项异常）", style = MaterialTheme.typography.labelLarge, color = Brand.abnormal) }
@@ -468,13 +515,16 @@ private fun IndicatorRowCard(ind: IndicatorEntity, records: List<ObservationEnti
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun IndicatorTrendScreen(vm: MainViewModel, indicatorId: String?, onBack: () -> Unit) {
-    val member by vm.currentMember.collectAsStateWithLifecycle()
+fun IndicatorTrendScreen(vm: MainViewModel, indicatorId: String?, targetMemberId: String? = null, onBack: () -> Unit) {
+    val globalMember by vm.currentMember.collectAsStateWithLifecycle()
+    val allMembers by vm.members.collectAsStateWithLifecycle()
+    val scopeMemberId = targetMemberId ?: globalMember?.id
+    val ownerMember = allMembers.firstOrNull { it.id == scopeMemberId } ?: globalMember
     val indicators by vm.indicators.collectAsStateWithLifecycle()
     val observations by vm.observations.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
     val ind = indicators.firstOrNull { it.id == indicatorId } ?: return
-    val records = observations.filter { it.memberId == member?.id && it.indicatorId == ind.id }
+    val records = observations.filter { it.memberId == ownerMember?.id && it.indicatorId == ind.id }
     val numericPoints = records.filter { it.valueNumeric != null }
     val unit = records.lastOrNull()?.unit ?: ind.commonUnits.firstOrNull().orEmpty()
     val ref = records.lastOrNull { it.referenceLow != null || it.referenceHigh != null }
@@ -482,15 +532,15 @@ fun IndicatorTrendScreen(vm: MainViewModel, indicatorId: String?, onBack: () -> 
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text("${ind.canonicalName} 趋势") },
+            title = { Text("${ind.canonicalName} · ${ownerMember?.displayName ?: "当前家人"}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
-            actions = { TextButton(onClick = { showAdd = true }) { Text("记一项") } }
+            actions = { TextButton(onClick = { showAdd = true }) { Text("记一项", maxLines = 1) } }
         )
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("单位：${unit.ifEmpty { "无单位" }}（${records.size} 条）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("所属档案：${ownerMember?.displayName ?: "当前家人"} · 单位：${unit.ifEmpty { "无单位" }}（${records.size} 条）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.height(12.dp))
                         if (numericPoints.size >= 2) {
                             TrendChartCanvas(points = numericPoints, refLow = ref?.referenceLow, refHigh = ref?.referenceHigh, modifier = Modifier.fillMaxWidth().height(210.dp))
@@ -514,7 +564,7 @@ fun IndicatorTrendScreen(vm: MainViewModel, indicatorId: String?, onBack: () -> 
         }
     }
     if (showAdd) {
-        ManualObservationDialog(vm = vm, encounterId = null, preselectedIndicator = ind, onDismiss = { showAdd = false })
+        ManualObservationDialog(vm = vm, encounterId = null, preselectedIndicator = ind, targetMemberId = ownerMember?.id, onDismiss = { showAdd = false })
     }
     editingObs?.let { obs -> ObservationEditDialog(vm, obs, ind.canonicalName, onDismiss = { editingObs = null }) }
 }

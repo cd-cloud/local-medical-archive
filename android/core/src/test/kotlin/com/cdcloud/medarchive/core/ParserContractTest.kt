@@ -6,6 +6,7 @@ import com.cdcloud.medarchive.core.parser.ObservationAbnormality
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -89,5 +90,27 @@ class ParserContractTest {
             }
         }
         println("Android :core passed ${contract.cases.size} shared parser contract cases")
+    }
+
+    @Test
+    fun urineGluedQualitativeAndUnitlessCatalogNumbersAreExtracted() {
+        val text = "社区医院尿常规检验报告\n报告日期:2026-04-19\n尿蛋白阴性\n尿糖阴性\n酸碱度6.0"
+        val obs = MedicalTextParser().parse(text).filter { it.kind == CandidateKind.OBSERVATION }
+        assertEquals(3, obs.size)
+        assertEquals("尿蛋白", obs[0].name)
+        assertEquals("阴性", obs[0].valueText)
+        assertFalse(ObservationAbnormality.isAbnormal(obs[0].valueNumeric, obs[0].valueText, obs[0].referenceLow, obs[0].referenceHigh, obs[0].flag))
+        assertEquals("尿葡萄糖", obs[1].name)
+        assertEquals("阴性", obs[1].valueText)
+        assertEquals("尿酸碱度", obs[2].name)
+        assertEquals(6.0, obs[2].valueNumeric)
+        assertEquals(null, obs[2].unit)
+
+        val pos = MedicalTextParser().parse("某医院检验报告\n尿潜血阳性\n尿比重1.015").filter { it.kind == CandidateKind.OBSERVATION }
+        assertTrue(pos.any { it.name == "尿潜血" && it.valueText == "阳性" && ObservationAbnormality.isAbnormal(it.valueNumeric, it.valueText, it.referenceLow, it.referenceHigh, it.flag) })
+        assertTrue(pos.any { it.name == "尿比重" && it.valueNumeric == 1.015 })
+
+        val nonCatalog = MedicalTextParser().parse("门诊病历\n常规体检结果阴性").filter { it.kind == CandidateKind.OBSERVATION && it.name == "常规体检结果" }
+        assertTrue(nonCatalog.isEmpty())
     }
 }

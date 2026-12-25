@@ -87,6 +87,9 @@ class MedicalTextParser {
         private val qualLineRegex = rx(
             "([A-Za-z][A-Za-z0-9\\-]{1,10}\\s+(?!(?:未检出|检出|阴性|阳性|弱阳性|可疑阳性|正常|异常|微量|少许)(?:\\s|$|[（(]))[" + HAN + "]{2,14}|[" + HAN + "][" + HAN + "A-Za-z0-9\\-()（）]{1,16}(?:\\s*[A-Za-z][A-Za-z0-9\\-]{1,8})?|[A-Za-z][A-Za-z0-9\\-]{1,15})\\s*[:：]?\\s+(阴性(?:\\(\\-\\))?|阳性(?:\\(\\+\\))?|弱阳性|可疑阳性|未检出|检出|正常|异常|微量|少许|[+\\-]{1,4}|\\(\\-\\)|\\(\\+\\)|\\+\\-|[1-4]\\+)(?=\\s|$)(?:\\s+(阴性(?:\\(\\-\\))?|正常|未检出|\\(-\\)))?"
         )
+        private val gluedQualLineRegex = rx(
+            "(?:^|[\\s，,、;；:：])([" + HAN + "]{2,10})(阴性|阳性|弱阳性|可疑阳性|未检出|检出)$"
+        )
 
         private val totalPrimaryRegex by lazy { rx(rules.expensePatterns.totalPrimary ?: rules.expensePatterns.total) }
         private val totalRegex by lazy { rx(rules.expensePatterns.total) }
@@ -748,7 +751,9 @@ class MedicalTextParser {
         }
         val valueNum = valStr.replace(",", ".").toDoubleOrNull() ?: return null
         val hasRef = rp.low != null || rp.high != null
-        if (rp.unit == null && !hasRef) return null
+        val unitlessTailClean = rest.trim().let { it.isEmpty() || it.startsWith("参考") || it.startsWith("参比") }
+        val unitlessCatalogSeed = seed != null && seed.units.isEmpty() && unitlessTailClean
+        if (rp.unit == null && !hasRef && !unitlessCatalogSeed) return null
         if (docKind != DocumentKind.LAB_REPORT && !hasRef && seed == null) return null
 
         val canonicalName = seed?.canonical ?: cname
@@ -899,6 +904,23 @@ class MedicalTextParser {
             for (qm in qualLineRegex.findAll(line)) {
                 val cand = buildQualitativeObservation(qm, line, effectiveDocKind) ?: continue
                 if (seenLineKeys.add("qual|${cand.name ?: ""}|${cand.valueText ?: ""}")) out.add(cand)
+            }
+            val gqm = gluedQualLineRegex.find(line)
+            if (gqm != null) {
+                val rawName = gqm.groupValues[1]
+                val valText = gqm.groupValues[2]
+                val seed = matchIndicatorSeed(null, rawName)
+                if (seed != null && seed.units.isEmpty() && rawName !in nonLabAnatomyNames) {
+                    if (seenLineKeys.add("qual|${seed.canonical}|$valText")) {
+                        out.add(ParsedCandidate(
+                            kind = CandidateKind.OBSERVATION, provider = "swift_rules",
+                            name = seed.canonical, rawName = rawName,
+                            valueNumeric = null, valueText = valText, unit = null,
+                            referenceLow = null, referenceHigh = null, referenceText = null,
+                            loinc = seed.loinc, flag = null, snippet = line.take(120)
+                        ))
+                    }
+                }
             }
         }
 
