@@ -75,6 +75,7 @@ struct PortableBackup: Codable, Sendable {
         var collectionStatus: String? = nil
         var collectionNote: String? = nil
         var examItemsText: String? = nil
+        var examPairs: [ExamItemPair]? = nil
     }
 
     struct DocumentDTO: Codable, Sendable {

@@ -255,14 +255,12 @@ final class ExtremeTypographyThemeUITests: XCTestCase {
         firstCard.tap()
 
         let summaryButtons = [
-            byId(app, "encounter_add_result_button"),
             byId(app, "encounter_add_files_button"),
             byId(app, "encounter_add_expense_button"),
-            byId(app, "encounter_add_medication_button"),
         ]
         let editInfoBtn = byId(app, "encounter_edit_info_button")
-        XCTAssertTrue(summaryButtons[1].waitForExistence(timeout: 8), "就诊详情摘要卡「加文件」按钮应出现")
-        XCTAssertTrue(summaryButtons[0].waitForExistence(timeout: 5), "摘要卡按钮组应完整加载")
+        XCTAssertTrue(summaryButtons[0].waitForExistence(timeout: 8), "就诊详情摘要卡「加文件」按钮应出现")
+        XCTAssertTrue(summaryButtons[1].waitForExistence(timeout: 5), "摘要卡「记费用」按钮应出现")
         if !summaryButtons[0].isHittable { _ = ensureHittable(summaryButtons[0], app, maxSwipes: 5) }
         for (idx, b) in summaryButtons.enumerated() {
             XCTAssertTrue(b.exists, "摘要卡按钮 \(idx) 应存在")
@@ -274,7 +272,7 @@ final class ExtremeTypographyThemeUITests: XCTestCase {
         }
         for i in summaryButtons.indices {
             for j in summaryButtons.indices where j > i {
-                assertNonOverlapping(summaryButtons[i], summaryButtons[j], "摘要卡按钮\(i)与按钮\(j)（2×2 网格）")
+                assertNonOverlapping(summaryButtons[i], summaryButtons[j], "摘要卡按钮\(i)与按钮\(j)")
             }
         }
         // 「编辑信息」位于摘要卡顶部 header（在 4 按钮上方），先把列表回滚到顶部使其实例化

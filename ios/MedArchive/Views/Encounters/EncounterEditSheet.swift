@@ -23,7 +23,6 @@ struct EncounterEditSheet: View {
     @Query private var observations: [ObservationRecord]
     @Query(filter: #Predicate<ExpenseRecord> { $0.isConfirmed })
     private var confirmedExpenses: [ExpenseRecord]
-    @Query private var memberMedications: [MedicationRecord]
     @Query private var conditions: [ConditionTag]
     @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
     @Query private var collections: [CareCollection]
@@ -37,6 +36,7 @@ struct EncounterEditSheet: View {
     @State private var diagnosis = ""
     @State private var summary = ""
     @State private var examItems = ""
+    @State private var examPairs: [ExamItemPair] = []
     @State private var collectionID: UUID?
     @State private var keyboardBar = KeyboardSuggestionBarModel()
     @State private var extras = ManualEncounterExtras()
@@ -84,7 +84,6 @@ struct EncounterEditSheet: View {
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _documents = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
         _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid && $0.isConfirmed })
-        _memberMedications = Query(filter: #Predicate<MedicationRecord> { $0.isConfirmed && $0.member?.id == mid })
         _collections = Query(filter: #Predicate<CareCollection> { $0.member?.id == mid })
     }
 
@@ -106,6 +105,9 @@ struct EncounterEditSheet: View {
             Form {
                 kindSelectionSection
                 basicInfoSection
+                if kind == .exam {
+                    examPairsSection
+                }
 
                 if showsQuickExtras {
                     quickExtrasSection
@@ -169,6 +171,7 @@ struct EncounterEditSheet: View {
                     diagnosis = existing.diagnosisText ?? ""
                     summary = existing.summaryText ?? ""
                     examItems = existing.examItemsText ?? ""
+                    examPairs = kind == .exam ? existing.initialExamPairsForEditing() : []
                 }
                 hospitalHist = SmartSuggestionService.hospitalHistory(encounters: encounters, documents: documents, observations: observations)
                 deptHist = SmartSuggestionService.departmentHistory(encounters: encounters)
@@ -273,12 +276,14 @@ struct EncounterEditSheet: View {
 
     private var kindSelectionSection: some View {
         Section {
-            kindGroupPicker
-            kindSubPicker
+            VStack(spacing: 10) {
+                kindGroupPicker
+                kindSubPicker
+            }
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
         } header: {
             Text("类型")
-        } footer: {
-            Text(isExamGroup ? "只做化验、影像、胃镜等检查（未看门诊）或体检时选" : "看门诊、急诊或住院时选")
         }
     }
 
@@ -293,13 +298,14 @@ struct EncounterEditSheet: View {
         }
         .padding(4)
         .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .listRowSeparator(.hidden)
     }
 
     private func groupButton(title: String, icon: String, selected: Bool, identifier: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.subheadline.weight(selected ? .semibold : .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 9)
                 .background(selected ? AppTheme.primary : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -314,70 +320,42 @@ struct EncounterEditSheet: View {
     @ViewBuilder
     private var kindSubPicker: some View {
         if isExamGroup {
-            HStack(spacing: 10) {
-                examKindCard(kind: .exam, title: "医院检查检验", subtitle: "医院化验、影像、病理", icon: "cross.case", identifier: "encounter_kind_option_exam")
-                examKindCard(kind: .checkup, title: "体检中心", subtitle: "体检机构综合检查", icon: "heart.text.square", identifier: "encounter_kind_option_checkup")
+            HStack(spacing: 4) {
+                subKindButton(kind: .exam, title: "医院检查检验")
+                subKindButton(kind: .checkup, title: "体检中心")
             }
-            .padding(.vertical, 4)
+            .padding(4)
+            .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         } else {
-            HStack(spacing: 8) {
-                visitKindChip(kind: .outpatient, title: "门诊")
-                visitKindChip(kind: .emergency, title: "急诊")
-                visitKindChip(kind: .inpatient, title: "住院")
+            HStack(spacing: 4) {
+                subKindButton(kind: .outpatient, title: "门诊")
+                subKindButton(kind: .emergency, title: "急诊")
+                subKindButton(kind: .inpatient, title: "住院")
                 if kind == .other {
-                    visitKindChip(kind: .other, title: "其他")
+                    subKindButton(kind: .other, title: "其他")
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.vertical, 4)
+            .padding(4)
+            .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
-    private func examKindCard(kind target: EncounterKind, title: String, subtitle: String, icon: String, identifier: String) -> some View {
-        let selected = kind == target
-        return Button {
-            kind = target
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Image(systemName: icon)
-                    .font(.body)
-                    .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.ink)
-                Text(subtitle)
-                    .font(.caption2)
-                    .foregroundStyle(AppTheme.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
-            .padding(10)
-            .background(selected ? AppTheme.primarySoft : AppTheme.bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(selected ? AppTheme.primary : AppTheme.line.opacity(0.45), lineWidth: selected ? 1.5 : 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(identifier)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func visitKindChip(kind target: EncounterKind, title: String) -> some View {
+    private func subKindButton(kind target: EncounterKind, title: String) -> some View {
         let selected = kind == target
         return Button {
             kind = target
         } label: {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(selected ? AppTheme.primarySoft : AppTheme.bg, in: Capsule())
-                .overlay(Capsule().stroke(selected ? AppTheme.primary : AppTheme.line.opacity(0.4), lineWidth: 1))
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 9)
+                .background(selected ? AppTheme.primarySoft : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
-                .contentShape(Capsule())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("encounter_kind_option_\(target.rawValue)")
@@ -396,20 +374,67 @@ struct EncounterEditSheet: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("encounter_owner_row")
-            if existing != nil || defaultHasDate != nil {
-                Toggle("已知就诊日期", isOn: $hasDate)
-            }
-            if hasDate {
-                DatePicker("就诊日期", selection: $date, displayedComponents: .date)
+            HStack(spacing: 8) {
+                Text("就诊日期")
+                    .foregroundStyle(AppTheme.ink)
+                Spacer(minLength: 8)
+                if hasDate {
+                    DatePicker("就诊日期", selection: $date, displayedComponents: .date)
+                        .labelsHidden()
+                        .accessibilityIdentifier("encounter_date_picker")
+                } else {
+                    Text("日期未知")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+                Button(hasDate ? "设为未知" : "选日期") {
+                    hasDate.toggle()
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(AppTheme.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityIdentifier("encounter_date_unknown_toggle")
             }
             SmartSuggestField(placeholder: hospitalPlaceholder, text: $hospital, kind: .hospital, history: hospitalHist, barModel: keyboardBar)
-            if isExamGroup {
+            if kind == .checkup {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("体检类型")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                    PhraseChipsView(
+                        phrases: EncounterQuickPhrases.checkupType,
+                        isSelected: { examItems.trimmingCharacters(in: .whitespacesAndNewlines) == $0 },
+                        onTap: { examItems = EncounterQuickPhrases.singleSelectPhrase($0, in: examItems) },
+                        identifierPrefix: "checkup_type_chip"
+                    )
+                }
+                .padding(.vertical, 2)
                 SmartSuggestField(placeholder: "检查项目", text: $examItems, kind: .examItem, history: examItemsHist, barModel: keyboardBar, allowsMultiple: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("体检结果")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                    PhraseChipsView(
+                        phrases: EncounterQuickPhrases.checkupResult,
+                        isSelected: { diagnosis.trimmingCharacters(in: .whitespacesAndNewlines) == $0 },
+                        onTap: { diagnosis = EncounterQuickPhrases.singleSelectPhrase($0, in: diagnosis) },
+                        identifierPrefix: "checkup_result_chip"
+                    )
+                }
+                .padding(.vertical, 2)
                 SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar, allowsMultiple: true, axis: .vertical)
-            } else {
+            } else if !isExamGroup {
                 SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist, barModel: keyboardBar)
-                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar)
-                TextField("就诊摘要", text: $summary, axis: .vertical).lineLimit(2...5)
+                PhraseChipsView(
+                    phrases: EncounterQuickPhrases.carePhrases(kind: kind, department: department),
+                    isSelected: { EncounterQuickPhrases.hasPhrase($0, in: diagnosis) },
+                    onTap: { diagnosis = EncounterQuickPhrases.togglePhrase($0, in: diagnosis) },
+                    identifierPrefix: "care_phrase_chip"
+                )
+                .padding(.vertical, 2)
+                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar, allowsMultiple: true, axis: .vertical)
             }
             NavigationLink {
                 EncounterCollectionPickerPage(
@@ -431,17 +456,75 @@ struct EncounterEditSheet: View {
             .accessibilityIdentifier("encounter_collection_picker")
         } header: {
             Text("基础信息")
-        } footer: {
-            if submitTitle == "新建并添加" && (defaultDate != nil || defaultHospital != nil) {
-                Text("已按有把握的识别结果预填，可直接修改；其余可留空")
-            } else if isExamGroup {
-                Text("检查项目写做了什么（如胃镜、验血、CT），检查结果写结论，均可留空")
-            } else {
-                Text("诊断填病名，摘要记症状或医嘱；均可留空")
-            }
         }
     }
 
+
+    private var examPairsSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach($examPairs) { $pair in
+                    let pid = pair.id
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            SmartSuggestField(
+                                placeholder: "检查项目", text: $pair.item, kind: .examItem,
+                                history: examItemsHist, barModel: keyboardBar,
+                                accessibilityID: "exam_pair_item_\(pid.uuidString)"
+                            )
+                            Button {
+                                examPairs.removeAll { $0.id == pid }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.body)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("exam_pair_remove_\(pid.uuidString)")
+                            .accessibilityLabel("删除这一项")
+                        }
+                        SmartSuggestField(
+                            placeholder: "检查结果", text: $pair.result, kind: .condition,
+                            history: condHist, barModel: keyboardBar,
+                            accessibilityID: "exam_pair_result_\(pid.uuidString)"
+                        )
+                        PhraseChipsView(
+                            phrases: EncounterQuickPhrases.examResult,
+                            isSelected: { pair.result.trimmingCharacters(in: .whitespacesAndNewlines) == $0 },
+                            onTap: { phrase in
+                                if let idx = examPairs.firstIndex(where: { $0.id == pid }) {
+                                    examPairs[idx].result = EncounterQuickPhrases.singleSelectPhrase(phrase, in: examPairs[idx].result)
+                                }
+                            },
+                            identifierPrefix: "exam_result_chip_\(pid.uuidString)"
+                        )
+                    }
+                    .padding(10)
+                    .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+
+                Button {
+                    examPairs.append(ExamItemPair())
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus.circle.fill")
+                        Text("添加一项")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .foregroundStyle(AppTheme.primary)
+                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("exam_pair_add_button")
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text("检查项目与结果")
+        }
+    }
 
     private var selectedCollectionLabel: String {
         guard let collectionID,
@@ -459,7 +542,7 @@ struct EncounterEditSheet: View {
                     withAnimation(.easeInOut(duration: 0.15)) { extrasExpanded.toggle() }
                 } label: {
                     HStack {
-                        Label(extrasExpanded ? "收起费用和用药" : "展开费用和用药（可选）", systemImage: extrasExpanded ? "minus.circle" : "plus.circle")
+                        Label(extrasExpanded ? "收起费用" : "展开费用（可选）", systemImage: extrasExpanded ? "minus.circle" : "plus.circle")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(AppTheme.primary)
                         Spacer()
@@ -471,9 +554,8 @@ struct EncounterEditSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("encounter_expand_extras")
-            } footer: {
-                if !extrasExpanded { Text("费用与用药均可留空，也可稍后补充") }
             }
+            .listRowSeparator(.hidden)
             if extrasExpanded { extrasFieldsSection }
         } else {
             extrasFieldsSection
@@ -482,17 +564,7 @@ struct EncounterEditSheet: View {
 
     @ViewBuilder
     private var extrasFieldsSection: some View {
-        Section {
-            if let existing {
-                let expCount = memberExpenses.filter { $0.encounter?.id == existing.id }.count
-                let medCount = memberMedications.filter { $0.encounter?.id == existing.id }.count
-                if expCount > 0 || medCount > 0 {
-                    Text("已有费用 \(expCount) 笔、用药 \(medCount) 种，下方将新增记录")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                }
-            }
-
+        Section("费用") {
             TextField("总费用（元，如 86.50）", text: $extras.totalYuan)
                 .keyboardType(.decimalPad)
                 .accessibilityIdentifier("encounter_quick_expense_total")
@@ -512,44 +584,6 @@ struct EncounterEditSheet: View {
                     fieldError(error, identifier: "encounter_quick_expense_insurance_error")
                 }
             }
-
-            ForEach(Array($extras.medications.enumerated()), id: \.element.id) { idx, $med in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        TextField("药品名称（如 阿莫西林胶囊）", text: $med.name)
-                            .submitLabel(.done)
-                            .onSubmit { hideKeyboard() }
-                            .accessibilityIdentifier("encounter_quick_med_name_\(idx)")
-                        Button {
-                            extras.medications.removeAll { $0.id == med.id }
-                            extrasIssues.medicationErrors = [:]
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.tertiary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("移除这条用药")
-                    }
-                    TextField("用法用量（可选，如 每日2次 每次1粒）", text: $med.usage)
-                        .font(.caption)
-                        .submitLabel(.done)
-                        .onSubmit { hideKeyboard() }
-                    if let error = extrasIssues.medicationErrors[idx] {
-                        fieldError(error, identifier: "encounter_quick_med_error_\(idx)")
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            Button {
-                extras.medications.append(QuickMedicationInput())
-            } label: {
-                Label("添加一种用药", systemImage: "plus.circle")
-            }
-            .accessibilityIdentifier("encounter_quick_add_med")
-        } header: {
-            Text("费用与用药（可选）")
-        } footer: {
-            Text("可留空，保存后计入本次看病")
         }
     }
 
@@ -591,9 +625,14 @@ struct EncounterEditSheet: View {
             enc.hospital = hospital.isEmpty ? nil : hospital
             enc.department = isExamGroup ? nil : (department.isEmpty ? nil : department)
             enc.kind = kind
-            enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
+            if kind == .exam {
+                enc.applyExamPairs(examPairs)
+            } else {
+                enc.examPairs = []
+                enc.diagnosisText = diagnosis.isEmpty ? nil : diagnosis
+                enc.examItemsText = examItems.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            }
             enc.summaryText = summary.isEmpty ? nil : summary
-            enc.examItemsText = examItems.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             if let collectionID {
                 enc.collection = collections.first { $0.id == collectionID && $0.member?.id == member.id && !$0.isDeleted }
             } else {
@@ -729,14 +768,12 @@ struct EncounterCollectionPickerPage: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("collection_picker_new_button")
-            } footer: {
-                Text("同一件事的几趟就诊（如拔智齿复查）可放在一起；单次看病不用选")
             }
 
             if selectableCollections.isEmpty && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Section {
-                    Text("没有匹配的事项，可点上方「新建事项」创建")
-                        .font(.caption)
+                    Text("没有匹配的事项")
+                        .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
                 }
             }

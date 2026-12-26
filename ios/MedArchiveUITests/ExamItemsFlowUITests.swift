@@ -25,7 +25,7 @@ final class ExamItemsFlowUITests: XCTestCase {
         }
     }
 
-    func testCheckupFormHasExamItemsWithPinyinSuggestAndQuickEditKeepsResult() {
+    func testCheckupFormHasExamItemsWithPinyinSuggestAndEditInfoKeepsResult() {
         let app = XCUIApplication()
         app.launchArguments = [
             "-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-UITestDisableAnimations",
@@ -85,20 +85,21 @@ final class ExamItemsFlowUITests: XCTestCase {
         XCTAssertEqual(detailItems.label, "检查项目：胃镜肠镜")
         XCTAssertTrue(app.staticTexts["浅表性胃炎"].waitForExistence(timeout: 3), "检查结果应与检查项目分别展示")
 
-        // 「补充结果」速记页同时可改检查项目与检查结果，改项目不误伤结果
-        let resultBtn = app.buttons["encounter_add_result_button"]
-        XCTAssertTrue(resultBtn.waitForExistence(timeout: 3))
-        resultBtn.tap()
-        XCTAssertTrue(app.navigationBars["记录检查结果"].waitForExistence(timeout: 4))
-        let quickItems = app.textFields["quick_summary_exam_items_field"]
-        XCTAssertTrue(quickItems.waitForExistence(timeout: 3))
-        XCTAssertEqual(quickItems.value as? String, "胃镜肠镜", "速记页检查项目应预填已有值")
+        // 通过「编辑信息」改检查项目不误伤检查结果（「补充结果」速记入口已移除）
+        XCTAssertFalse(app.buttons["encounter_add_result_button"].exists, "详情页不再提供补充结果按钮")
+        let editInfoBtn = app.buttons["encounter_edit_info_button"]
+        XCTAssertTrue(editInfoBtn.waitForExistence(timeout: 4))
+        editInfoBtn.tap()
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 4))
+        let editItems = app.textFields["检查项目"]
+        XCTAssertTrue(editItems.waitForExistence(timeout: 3))
+        XCTAssertEqual(editItems.value as? String, "胃镜肠镜", "编辑页检查项目应预填已有值")
 
-        replaceText("肠镜", in: quickItems, app: app)
-        XCTAssertEqual(quickItems.value as? String, "肠镜")
+        replaceText("肠镜", in: editItems, app: app)
+        XCTAssertEqual(editItems.value as? String, "肠镜")
 
-        byId(app, "save_quick_summary").tap()
-        XCTAssertTrue(app.navigationBars["记录检查结果"].waitForNonExistence(timeout: 4))
+        app.buttons["save_encounter_nav"].tap()
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForNonExistence(timeout: 4))
         XCTAssertTrue(detailItems.waitForExistence(timeout: 3) && detailItems.label == "检查项目：肠镜")
         XCTAssertTrue(app.staticTexts["浅表性胃炎"].exists, "修改检查项目后原检查结果必须仍在")
 

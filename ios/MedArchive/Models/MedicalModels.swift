@@ -36,6 +36,7 @@ final class Encounter {
     var diagnosisText: String?
     var summaryText: String?
     var examItemsText: String? = nil
+    var examPairsData: Data? = nil
     var sourceType: String
     var createdAt: Date
     var collection: CareCollection? = nil
@@ -297,5 +298,46 @@ final class MedicationRecord {
         self.sourceType = sourceType
         self.isConfirmed = isConfirmed
         self.createdAt = Date()
+    }
+}
+
+
+extension Encounter {
+    var examPairs: [ExamItemPair] {
+        get {
+            guard let examPairsData,
+                  let decoded = try? JSONDecoder().decode([ExamItemPair].self, from: examPairsData) else {
+                return []
+            }
+            return decoded
+        }
+        set {
+            examPairsData = newValue.isEmpty ? nil : (try? JSONEncoder().encode(newValue))
+        }
+    }
+
+    func applyExamPairs(_ pairs: [ExamItemPair], syncLegacyText: Bool = true) {
+        var cleaned: [ExamItemPair] = []
+        for p in pairs {
+            let item = p.item.trimmingCharacters(in: .whitespacesAndNewlines)
+            let result = p.result.trimmingCharacters(in: .whitespacesAndNewlines)
+            if item.isEmpty && result.isEmpty { continue }
+            cleaned.append(ExamItemPair(id: p.id, item: item, result: result))
+        }
+        examPairs = cleaned
+        guard syncLegacyText else { return }
+        let items = cleaned.map(\.item).filter { !$0.isEmpty }
+        let results = cleaned.map(\.result).filter { !$0.isEmpty }
+        examItemsText = items.isEmpty ? nil : items.joined(separator: "、")
+        diagnosisText = results.isEmpty ? nil : results.joined(separator: "；")
+    }
+
+    func initialExamPairsForEditing() -> [ExamItemPair] {
+        let stored = examPairs
+        if !stored.isEmpty { return stored }
+        let items = (examItemsText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let results = (diagnosisText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if items.isEmpty && results.isEmpty { return [] }
+        return [ExamItemPair(item: items, result: results)]
     }
 }

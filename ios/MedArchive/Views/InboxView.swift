@@ -716,9 +716,27 @@ struct OrganizeSheet: View {
                     }
                 }
                 Section("这次看病的基本信息（已自动带出）") {
-                    Toggle("已知就诊日期", isOn: $hasDate)
-                    if hasDate {
-                        DatePicker("就诊日期", selection: $date, displayedComponents: .date)
+                    HStack(spacing: 8) {
+                        Text("就诊日期")
+                        Spacer(minLength: 8)
+                        if hasDate {
+                            DatePicker("就诊日期", selection: $date, displayedComponents: .date)
+                                .labelsHidden()
+                                .accessibilityIdentifier("encounter_date_picker")
+                        } else {
+                            Text("日期未知")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.secondary)
+                        }
+                        Button(hasDate ? "设为未知" : "选日期") {
+                            hasDate.toggle()
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .accessibilityIdentifier("encounter_date_unknown_toggle")
                     }
                     SmartSuggestField(placeholder: "医院", text: $hospital, kind: .hospital, history: hospitalHist)
                     SmartSuggestField(placeholder: "科室（可选）", text: $department, kind: .department, history: deptHist)

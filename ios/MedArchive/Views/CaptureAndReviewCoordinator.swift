@@ -74,7 +74,20 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var lastFileImporterMode: ActiveFileImporter = .documents
 
     @State private var pendingCaptureAction: PendingCaptureAction?
-    @State private var showManualEncounter = false
+    @State private var manualVisitInSheet = false
+    @State private var captureSheetDetent: PresentationDetent = .medium
+
+    private var captureContainerBinding: Binding<Bool> {
+        Binding(
+            get: { state.showCaptureSheet || manualVisitInSheet },
+            set: { newValue in
+                if !newValue {
+                    manualVisitInSheet = false
+                    state.showCaptureSheet = false
+                }
+            }
+        )
+    }
     @State private var showScanner = false
     @State private var showDemoImportBlockedAlert = false
     @State private var showPhotoPicker = false
@@ -142,10 +155,12 @@ struct CaptureAndReviewModifier: ViewModifier {
     private func applyCapturePickerModifiers<V: View>(on content: V) -> some View {
         @Bindable var state = state
         return content
-            .sheet(isPresented: $state.showCaptureSheet, onDismiss: {
+            .sheet(isPresented: captureContainerBinding, onDismiss: {
+                manualVisitInSheet = false
+                captureSheetDetent = .medium
                 guard let action = pendingCaptureAction else { return }
                 pendingCaptureAction = nil
-                // 等待录入面板完全收起后再拉起扫描/相册/文件选择器，避免真机转场期间 UIKit 丢弃新弹窗
+                // 等待录入面板完全收起后再拉起系统扫描/相册/文件选择器，避免真机转场期间 UIKit 丢弃新弹窗
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     switch action {
                     case .scan:
@@ -159,47 +174,59 @@ struct CaptureAndReviewModifier: ViewModifier {
                     case .pdf:
                         openFileImporter(.documents)
                     case .visit:
-                        showManualEncounter = true
+                        manualVisitInSheet = true
+                        captureSheetDetent = .large
+                        state.showCaptureSheet = true
                     }
                 }
             }) {
-                QuickCaptureSheet(
-                    memberName: currentMember?.displayName ?? "",
-                    onScan: {
-                        pendingCaptureAction = .scan
-                        state.showCaptureSheet = false
-                    },
-                    onPhotos: {
-                        pendingCaptureAction = .photos
-                        state.showCaptureSheet = false
-                    },
-                    onPDF: {
-                        pendingCaptureAction = .pdf
-                        state.showCaptureSheet = false
-                    },
-                    onManualVisit: {
-                        pendingCaptureAction = .visit
-                        state.showCaptureSheet = false
+                Group {
+                    if manualVisitInSheet, let member = currentMember {
+                        EncounterEditSheet(
+                            member: member,
+                            submitTitle: "保存就诊",
+                            onCancel: {
+                                manualVisitInSheet = false
+                                state.showCaptureSheet = false
+                            },
+                            onSavedEncounter: { enc in
+                                manualVisitInSheet = false
+                                AttachmentActions.openEncounter(
+                                    enc.id, memberID: enc.member?.id ?? member.id,
+                                    state: state,
+                                    dismissSheet: { state.showCaptureSheet = false },
+                                    delay: 0.35
+                                )
+                            },
+                            onDone: {
+                                manualVisitInSheet = false
+                                state.showCaptureSheet = false
+                            }
+                        )
+                    } else {
+                        QuickCaptureSheet(
+                            memberName: currentMember?.displayName ?? "",
+                            onScan: {
+                                pendingCaptureAction = .scan
+                                state.showCaptureSheet = false
+                            },
+                            onPhotos: {
+                                pendingCaptureAction = .photos
+                                state.showCaptureSheet = false
+                            },
+                            onPDF: {
+                                pendingCaptureAction = .pdf
+                                state.showCaptureSheet = false
+                            },
+                            onManualVisit: {
+                                manualVisitInSheet = true
+                                captureSheetDetent = .large
+                            }
+                        )
                     }
-                )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
-            .sheet(isPresented: $showManualEncounter) {
-                if let member = currentMember {
-                    EncounterEditSheet(
-                        member: member,
-                        submitTitle: "保存就诊",
-                        onCancel: { showManualEncounter = false },
-                        onSavedEncounter: { enc in
-                            AttachmentActions.openEncounter(
-                                enc.id, memberID: enc.member?.id ?? member.id,
-                                state: state, dismissSheet: { showManualEncounter = false }, delay: 0.3
-                            )
-                        },
-                        onDone: { showManualEncounter = false }
-                    )
                 }
+                .presentationDetents([.medium, .large], selection: $captureSheetDetent)
+                .presentationDragIndicator(.visible)
             }
             .sheet(isPresented: $showScanner, onDismiss: {
                 state.isScannerActive = false
@@ -419,7 +446,24 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
             .onChange(of: state.pendingSharedBatches) { _, _ in drainSharedBatchesIntoQueue() }
             .onChange(of: state.showCaptureSheet) { _, showing in
-                if showing { state.directReviewNextConfirmationBatch = false }
+                if !showing, !confirmationQueue.isEmpty {
+                    scheduleNextConfirmation(delay: 0.35)
+                }
+            }
+            .onChange(of: confirmationQueue.count) { _, count in
+                guard count > 0 else { return }
+                if state.showCaptureSheet, pendingCaptureAction == nil {
+                    state.showCaptureSheet = false
+                }
+                scheduleNextConfirmation(delay: 0.45)
+                scheduleNextConfirmation(delay: 1.0)
+            }
+            .onChange(of: state.reviewInboxOpenToken) { _, _ in
+                if state.showCaptureSheet, pendingCaptureAction == nil {
+                    state.showCaptureSheet = false
+                }
+                scheduleNextConfirmation(delay: 0.45)
+                scheduleNextConfirmation(delay: 1.0)
             }
             .onChange(of: state.quickAttachRequest) { _, _ in consumeQuickAttachRequestIfNeeded() }
             .onChange(of: state.selectedMemberID) { _, newID in
@@ -1256,7 +1300,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     private func presentNextConfirmationIfReady() {
         drainSharedBatchesIntoQueueWithoutScheduling()
         guard !lockService.isLocked, !showOnboarding, !state.showAddMember,
-              !state.showCaptureSheet, !showManualEncounter,
+              !state.showCaptureSheet, !manualVisitInSheet,
               !showScanner, !showPhotoPicker, activeFileImporter == nil,
               !showUnfiledPicker, quickAttachResult == nil, !isFinishingQuickAttach,
               quickAttachContext == nil,
@@ -1269,15 +1313,6 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
         if let ownerID = docs.first?.member?.id ?? next.memberID, ownerID != state.selectedMemberID {
             state.selectedMemberID = ownerID
-        }
-        // 微信分享扩展「打开 App 核对整理」直达模式：本批文件直接进统一核对页，跳过中间分流确认页
-        if state.directReviewNextConfirmationBatch {
-            state.directReviewNextConfirmationBatch = false
-            let unfiled = docs.filter { $0.encounter == nil && !$0.isDeleted }
-            if !unfiled.isEmpty {
-                openBatchReview(unfiled)
-                return
-            }
         }
         savedConfirmation = ActiveConfirmation(batch: next, docs: docs)
     }

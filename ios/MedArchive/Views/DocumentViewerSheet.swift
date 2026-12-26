@@ -1,8 +1,8 @@
 import SwiftData
 import SwiftUI
 
-/// 已归档单据的全屏原件查看器：左右滑动切换同批单据、按原文件名一键分享给医生/家人，
-/// 右上角「核对 / 编辑」按需进入结构化表单，不再让只想看原图的用户先穿过编辑页。
+/// 全屏原件查看器：默认大图铺满看原件，向上轻滑原图（或点底部小胶囊）直接进入核对页；
+/// 左右滑动切换同批单据，顶栏只留关闭/分享/更多菜单，不打断阅读。
 struct DocumentViewerSheet: View {
     let docs: [MedicalDocument]
     let initialIndex: Int
@@ -33,45 +33,41 @@ struct DocumentViewerSheet: View {
         docs.indices.contains(index) ? docs[index] : docs.first
     }
 
-    private var reviewStatusNotice: String? {
-        guard let doc = currentDoc else { return nil }
-        if !doc.isReady && doc.recognitionError == nil {
-            return "原件已保存 · 后台识别中，可直接阅读或分享"
-        }
-        if doc.recognitionError != nil {
-            return "原件已保存 · 未识别出文字，可直接阅读或分享"
-        }
-        let snapshot = ArchiveRepository.decodeSnapshot(of: doc)
-        let hasPending = snapshot.items.indices.contains {
-            !snapshot.confirmedIndices.contains($0) && !snapshot.rejectedIndices.contains($0)
-        }
-        return hasPending ? "原件已保存 · 识别内容待核对" : nil
+    private func openReview(for doc: MedicalDocument) {
+        guard let onEdit else { return }
+        onEdit(doc)
+        dismiss()
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
+            TabView(selection: $index) {
+                ForEach(Array(docs.enumerated()), id: \.element.id) { idx, doc in
+                    DocumentOriginalPage(
+                        doc: doc,
+                        onSwipeUpReview: onEdit == nil ? nil : { openReview(for: doc) }
+                    )
+                    .tag(idx)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .background(AppTheme.bg)
+            .overlay(alignment: .top) {
                 if docs.count > 1 {
-                    Text("第 \(index + 1) / \(docs.count) 份 · 左右滑动切换")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                        .padding(.vertical, 6)
-                }
-                if let notice = reviewStatusNotice {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                        .frame(maxWidth: .infinity)
+                    Text("\(index + 1) / \(docs.count)")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.ink)
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(AppTheme.primarySoft)
+                        .background(AppTheme.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(AppTheme.line, lineWidth: 1))
+                        .accessibilityLabel("第 \(index + 1) / \(docs.count) 份 · 左右滑动切换")
+                        .dynamicTypeSize(...DynamicTypeSize.large)
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
                 }
-                TabView(selection: $index) {
-                    ForEach(Array(docs.enumerated()), id: \.element.id) { idx, doc in
-                        DocumentOriginalPage(doc: doc)
-                            .tag(idx)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
             }
             .background(AppTheme.bg.ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -92,6 +88,9 @@ struct DocumentViewerSheet: View {
                     enc.id, highlightDocIDs: receipt.addedDocumentIDs, memberID: receipt.memberID, state: state, delay: 0.35
                 )
             }
+            .modifier(ViewerReviewAccessibilityModifier(action: currentDoc.flatMap { doc in
+                onEdit.map { _ in { openReview(for: doc) } }
+            }))
             .navigationTitle(currentDoc.map { DocumentDisplayNaming.title(for: $0) } ?? "单据原件")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -110,14 +109,6 @@ struct DocumentViewerSheet: View {
                         .accessibilityLabel(isPreparingShare ? "正在准备分享" : "分享原件")
                         .accessibilityIdentifier("share_original_doc")
 
-                        if let onEdit {
-                            Button("核对") {
-                                onEdit(doc)
-                                dismiss()
-                            }
-                            .accessibilityIdentifier("review_from_viewer")
-                        }
-
                         Button {
                             showViewerActionsSheet = true
                         } label: {
@@ -125,7 +116,7 @@ struct DocumentViewerSheet: View {
                         }
                         .buttonStyle(.plain)
                         .frame(minWidth: 44, minHeight: 44)
-                        .accessibilityLabel("核对或编辑")
+                        .accessibilityLabel("更多操作")
                         .accessibilityIdentifier("edit_from_viewer")
                     }
                 }
@@ -156,20 +147,19 @@ struct DocumentViewerSheet: View {
     }
 
     private func viewerActionsSheet(onEdit: ((MedicalDocument) -> Void)?) -> OptionListSheet {
-        guard let doc = currentDoc else { return OptionListSheet(title: "核对或编辑", items: []) }
+        guard let doc = currentDoc else { return OptionListSheet(title: "单据操作", items: []) }
         var items = [
             OptionListItem(id: "meta", title: "修改名称 / 日期 / 医院 / 类型", icon: "pencil",
                            dismissFirst: true, action: { self.showMetaEdit = true })
         ]
-        if let onEdit {
+        if onEdit != nil {
             items.append(OptionListItem(id: "review", title: "核对识别内容（指标 / 费用等）", icon: "checklist",
                                         dismissFirst: true,
                                         action: {
-                                            onEdit(doc)
-                                            self.dismiss()
+                                            self.openReview(for: doc)
                                         }))
         }
-        return OptionListSheet(title: "核对或编辑", items: items)
+        return OptionListSheet(title: "单据操作", items: items)
     }
 
     @ViewBuilder
@@ -444,8 +434,21 @@ struct DocumentMetaEditSheet: View {
     }
 }
 
+private struct ViewerReviewAccessibilityModifier: ViewModifier {
+    let action: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let action {
+            content.accessibilityAction(named: "核对识别内容", action)
+        } else {
+            content
+        }
+    }
+}
+
 private struct DocumentOriginalPage: View {
     let doc: MedicalDocument
+    var onSwipeUpReview: (() -> Void)? = nil
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -459,6 +462,10 @@ private struct DocumentOriginalPage: View {
     @State private var unlockPassword = ""
     @State private var isUnlocking = false
     @State private var unlockError: String?
+
+    private var isAccessibilityLayout: Bool {
+        effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -504,6 +511,7 @@ private struct DocumentOriginalPage: View {
                     }
                     .padding(24)
                     .frame(maxWidth: 360)
+                    .padding(12)
                 } else if loaded {
                     DocumentPreview(
                         data: data, mimeType: doc.mimeType,
@@ -511,13 +519,15 @@ private struct DocumentOriginalPage: View {
                         currentPDFPage: $pdfPage,
                         onPDFPageCount: { pdfPageCount = $0 },
                         overrideImage: rotatedImage,
-                        cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-viewer"
+                        cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-viewer",
+                        longImageFitWidth: true,
+                        cornerRadius: 0,
+                        onSwipeUpReview: onSwipeUpReview
                     )
                 } else {
                     ProgressView("正在加载原件…")
                 }
             }
-            .padding(12)
 
             if loaded, !isLockedPDF, doc.mimeType == "application/pdf", pdfPageCount > 1 {
                 HStack(spacing: 14) {
@@ -528,8 +538,8 @@ private struct DocumentOriginalPage: View {
                             .font(.subheadline.weight(.semibold))
                             .dynamicTypeSize(.large)
                             .frame(
-                                minWidth: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28,
-                                minHeight: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28
+                                minWidth: isAccessibilityLayout ? 44 : 28,
+                                minHeight: isAccessibilityLayout ? 44 : 28
                             )
                     }
                     .disabled(pdfPage <= 1)
@@ -548,8 +558,8 @@ private struct DocumentOriginalPage: View {
                             .font(.subheadline.weight(.semibold))
                             .dynamicTypeSize(.large)
                             .frame(
-                                minWidth: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28,
-                                minHeight: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28
+                                minWidth: isAccessibilityLayout ? 44 : 28,
+                                minHeight: isAccessibilityLayout ? 44 : 28
                             )
                     }
                     .disabled(pdfPage >= pdfPageCount)
@@ -558,25 +568,61 @@ private struct DocumentOriginalPage: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .padding(.bottom, 22)
-            } else if loaded, doc.mimeType.hasPrefix("image/") {
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(AppTheme.line, lineWidth: 1)
+                )
+                .dynamicTypeSize(...DynamicTypeSize.large)
+                .padding(.bottom, onSwipeUpReview != nil ? (isAccessibilityLayout ? 60 : 48) : 12)
+            }
+
+            if let onSwipeUpReview, !isLockedPDF {
+                Button(action: onSwipeUpReview) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.up")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(AppTheme.primary)
+                            .accessibilityHidden(true)
+                        Text("上滑核对")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.ink)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: isAccessibilityLayout ? 44 : 32)
+                    .background(AppTheme.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(AppTheme.line, lineWidth: 1))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .dynamicTypeSize(...DynamicTypeSize.large)
+                .accessibilityLabel("上滑核对")
+                .accessibilityHint("向上轻扫原图或点按此按钮进入核对")
+                .accessibilityIdentifier("viewer_swipe_up_review")
+                .padding(.bottom, 10)
+            }
+
+            if loaded, !isLockedPDF, doc.mimeType.hasPrefix("image/") {
                 HStack {
                     Spacer()
                     Button {
                         rotateCurrentImage()
                     } label: {
-                        Label("旋转", systemImage: "rotate.right")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(.ultraThinMaterial, in: Capsule())
+                        Image(systemName: "rotate.right")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppTheme.primary)
+                            .frame(width: isAccessibilityLayout ? 44 : 34, height: isAccessibilityLayout ? 44 : 34)
+                            .background(AppTheme.surface, in: Circle())
+                            .overlay(Circle().strokeBorder(AppTheme.line, lineWidth: 1))
+                            .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .disabled(isRotating)
+                    .accessibilityLabel("旋转原图")
                     .accessibilityIdentifier("rotate_original_image")
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 9)
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 22)
+                .allowsHitTesting(true)
             }
         }
         .task(id: "\(doc.id.uuidString)-\(doc.storedFileName)") {

@@ -20,7 +20,23 @@ struct HomeView: View {
 
     private enum BrowseMode { case byVisit, byCollection }
     @State private var browseMode: BrowseMode = .byVisit
+    @State private var feedViewportHeight: CGFloat = 600
     @State private var showNewCollection = false
+
+    private var browseModeBinding: Binding<BrowseMode> {
+        Binding(
+            get: { browseMode },
+            set: { newValue in
+                guard newValue != browseMode else { return }
+                var transaction = Transaction()
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    browseMode = newValue
+                }
+            }
+        )
+    }
     @State private var showManualEncounter = false
     @State private var viewerRequest: DocumentViewerRequest?
     @State private var pendingViewerEditDoc: MedicalDocument?
@@ -349,72 +365,83 @@ struct HomeView: View {
                         recentSavedSection(docs: recentDocs)
                     }
 
-                    HStack {
-                        Text(browseMode == .byVisit ? "按次就诊" : "就医事项")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(AppTheme.secondary)
-                        Spacer(minLength: 8)
-                        if browseMode == .byCollection {
-                            Button {
-                                guard state.guardWritableArchive() else { return }
-                                showNewCollection = true
-                            } label: {
-                                Label("新建事项", systemImage: "plus")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(AppTheme.primary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("home_new_collection_button")
-                        }
-                    }
-                    .padding(.leading, 4)
-                    .padding(.top, 4)
-
-                    Picker("浏览方式", selection: $browseMode) {
+                    Picker("浏览方式", selection: browseModeBinding) {
                         Text("按次").tag(BrowseMode.byVisit)
                         Text("按事项").tag(BrowseMode.byCollection)
                     }
                     .pickerStyle(.segmented)
                     .accessibilityIdentifier("home_browse_mode_picker")
 
-                    if browseMode == .byCollection {
-                        CollectionListContent(collections: memberCollections)
-                    } else if memberEncounters.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "lock.shield")
-                                .foregroundStyle(AppTheme.primary)
-                            Text("原件已存好，点上方即可查看或转发给医生。")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.secondary)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .appCardBackground(cornerRadius: 14)
-                    } else {
-                        ForEach(groupedByYear, id: \.year) { group in
+                    Group {
+                        if browseMode == .byCollection {
                             VStack(alignment: .leading, spacing: 10) {
-                                Text(group.year)
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(AppTheme.secondary)
-                                    .padding(.leading, 4)
-                                    .padding(.top, 4)
-
-                                ForEach(group.items, id: \.id) { enc in
-                                    NavigationLink(value: RecordsDestination.encounter(enc.id)) {
-                                        encounterCard(enc, abnormalCount: abnormalCounts[enc.id] ?? 0)
+                                HStack {
+                                    Text("事项（\(memberCollections.filter { !$0.isDeleted }.count)）")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .padding(.leading, 4)
+                                    Spacer(minLength: 8)
+                                    Button {
+                                        guard state.guardWritableArchive() else { return }
+                                        showNewCollection = true
+                                    } label: {
+                                        Label("新建事项", systemImage: "plus")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(AppTheme.primary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(AppTheme.primarySoft, in: Capsule())
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityIdentifier("home_encounter_card_\(enc.id.uuidString)")
+                                    .accessibilityIdentifier("home_new_collection_button")
+                                }
+                                CollectionListContent(collections: memberCollections)
+                            }
+                            .transition(.identity)
+                        } else if memberEncounters.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "lock.shield")
+                                    .foregroundStyle(AppTheme.primary)
+                                Text("暂未归入就诊")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.secondary)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .appCardBackground(cornerRadius: 14)
+                            .transition(.identity)
+                        } else {
+                            VStack(alignment: .leading, spacing: 14) {
+                                ForEach(groupedByYear, id: \.year) { group in
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        Text(group.year)
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .padding(.leading, 4)
+                                            .padding(.top, 4)
+
+                                        ForEach(group.items, id: \.id) { enc in
+                                            NavigationLink(value: RecordsDestination.encounter(enc.id)) {
+                                                encounterCard(enc, abnormalCount: abnormalCounts[enc.id] ?? 0)
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityIdentifier("home_encounter_card_\(enc.id.uuidString)")
+                                        }
+                                    }
                                 }
                             }
+                            .transition(.identity)
                         }
                     }
+                    .animation(nil, value: browseMode)
+                    .frame(maxWidth: .infinity, minHeight: max(280, feedViewportHeight), alignment: .top)
                 }
             }
             .padding(.horizontal, 16)
             .padding(.top, 6)
             .padding(.bottom, 24)
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { feedViewportHeight = $0 })
     }
 
     private func recentSavedSection(docs: [MedicalDocument]) -> some View {

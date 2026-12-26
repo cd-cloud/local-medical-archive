@@ -611,6 +611,9 @@ struct ArchiveRepository {
             if target.examItemsText?.isEmpty != false, let srcItems = source.examItemsText, !srcItems.isEmpty {
                 target.examItemsText = srcItems
             }
+            if target.examPairs.isEmpty, !source.examPairs.isEmpty {
+                target.examPairs = source.examPairs
+            }
             let tags = try context.fetch(FetchDescriptor<ConditionTag>())
             for tag in tags where tag.encounterIDs.contains(sourceID) {
                 tag.encounterIDs.removeAll { $0 == sourceID }

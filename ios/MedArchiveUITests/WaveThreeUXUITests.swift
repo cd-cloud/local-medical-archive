@@ -49,12 +49,31 @@ final class WaveThreeUXUITests: XCTestCase {
         XCTAssertTrue(owner.label.contains("妈妈"), "归属行应显示当前成员名，实际 \(owner.label)")
 
         byId(app, "encounter_group_exam").tap()
-        let itemsField = app.textFields["检查项目"]
-        XCTAssertTrue(itemsField.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.textFields["检查结果"].exists)
+        let addPairBtn = app.buttons["exam_pair_add_button"]
+        XCTAssertTrue(addPairBtn.waitForExistence(timeout: 3), "医院检查检验应提供添加一对配对按钮")
+        XCTAssertFalse(app.textFields["检查项目"].exists, "配对列表默认不预置空行，点加号才出现")
+        addPairBtn.tap()
+
+        let pairItem = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "exam_pair_item_")).firstMatch
+        XCTAssertTrue(pairItem.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "exam_pair_result_")).firstMatch.exists)
         XCTAssertFalse(app.textFields["科室"].exists, "检查检验不显示科室输入框")
         XCTAssertTrue(app.textFields["医院或检查机构"].exists)
 
+        pairItem.tap()
+        pairItem.typeText("wj")
+        let sugPair = byId(app, "suggest_examItem_胃镜")
+        XCTAssertTrue(sugPair.waitForExistence(timeout: 4))
+        for _ in 0..<10 where !sugPair.isHittable { usleep(200_000) }
+        sugPair.tap()
+        usleep(400_000)
+        XCTAssertEqual(pairItem.value as? String, "胃镜")
+        dismissKb(app)
+
+        // 体检中心胶囊模式下保留多值尾段联想
+        byId(app, "encounter_kind_option_checkup").tap()
+        let itemsField = app.textFields["检查项目"]
+        XCTAssertTrue(itemsField.waitForExistence(timeout: 3))
         itemsField.tap()
         itemsField.typeText("wj")
         let sug1 = byId(app, "suggest_examItem_胃镜")
@@ -95,28 +114,29 @@ final class WaveThreeUXUITests: XCTestCase {
         XCTAssertTrue(row.label.contains("点击查看原图"), "文件行副标题应可见「点击查看原图」，实际 \(row.label)")
     }
 
-    func testExamDetailQuickSummaryHasExamItemsAndResultLabels() {
+    func testExamDetailEditInfoHasExamItemsAndResultLabels() {
         let app = launch(["-UITestSeedCollectionsBase"])
         openByVisitCard(app, date: "2026-12-12", keyword: "慈铭体检中心")
-        let itemsField = byId(app, "quick_summary_exam_items_field")
-        let resultBtn = byId(app, "encounter_add_result_button")
-        XCTAssertTrue(resultBtn.waitForExistence(timeout: 4))
-        resultBtn.tap()
-        XCTAssertTrue(app.navigationBars["记录检查结果"].waitForExistence(timeout: 4))
+        let editBtn = app.buttons["encounter_edit_info_button"]
+        XCTAssertTrue(editBtn.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["encounter_add_result_button"].exists, "不再显示补充结果按钮")
+        editBtn.tap()
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 4))
+        let itemsField = app.textFields["检查项目"]
         XCTAssertTrue(itemsField.waitForExistence(timeout: 3))
-        XCTAssertTrue(byId(app, "quick_summary_result_field").exists)
+        XCTAssertTrue(app.textFields["检查结果"].exists)
 
         itemsField.tap()
         itemsField.typeText("胃")
         let sug = byId(app, "suggest_examItem_胃镜")
-        XCTAssertTrue(sug.waitForExistence(timeout: 3), "速记页检查项目也应有键盘栏联想")
+        XCTAssertTrue(sug.waitForExistence(timeout: 3), "编辑信息页检查项目也应有键盘栏联想")
         for _ in 0..<10 where !sug.isHittable { usleep(200_000) }
         sug.tap()
         usleep(400_000)
         XCTAssertEqual(itemsField.value as? String, "胃镜")
 
-        byId(app, "save_quick_summary").tap()
-        XCTAssertTrue(app.navigationBars["记录检查结果"].waitForNonExistence(timeout: 4))
+        byId(app, "save_encounter_nav").tap()
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForNonExistence(timeout: 4))
         let detailItems = byId(app, "encounter_exam_items_text")
         XCTAssertTrue(detailItems.waitForExistence(timeout: 3))
         XCTAssertEqual(detailItems.label, "检查项目：胃镜")
@@ -157,14 +177,14 @@ final class WaveThreeUXUITests: XCTestCase {
         let app = launch(["-UITestSeedCollectionsBase"])
         // 先把 12-12 体检就诊补上检查项目，再归入新建事项验证关联搜索
         openByVisitCard(app, date: "2026-12-12", keyword: "慈铭体检中心")
-        byId(app, "encounter_add_result_button").tap()
-        let quickItems = byId(app, "quick_summary_exam_items_field")
-        XCTAssertTrue(quickItems.waitForExistence(timeout: 4))
-        quickItems.tap()
-        quickItems.typeText("胃镜")
+        app.buttons["encounter_edit_info_button"].tap()
+        let editItemsField = app.textFields["检查项目"]
+        XCTAssertTrue(editItemsField.waitForExistence(timeout: 4))
+        editItemsField.tap()
+        editItemsField.typeText("胃镜")
         dismissKb(app)
-        byId(app, "save_quick_summary").tap()
-        XCTAssertTrue(app.navigationBars["记录检查结果"].waitForNonExistence(timeout: 4))
+        byId(app, "save_encounter_nav").tap()
+        XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForNonExistence(timeout: 4))
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
         tapSegment(app, "按事项")
@@ -240,6 +260,105 @@ final class WaveThreeUXUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
         app.buttons["取消"].tap()
         XCTAssertTrue(app.navigationBars["修改单据信息"].waitForNonExistence(timeout: 3))
+    }
+
+    func testQuickPhraseChipsPairEditingAndCheckupChipsFlow() {
+        let app = launch([])
+        XCTAssertTrue(app.buttons["创建并开始使用"].waitForExistence(timeout: 8))
+        app.buttons["本人"].tap()
+        app.buttons["创建并开始使用"].tap()
+        XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 6))
+
+        func bringIntoView(_ el: XCUIElement, maxDown: Int = 6) -> Bool {
+            for _ in 0..<maxDown where !(el.exists && el.isHittable) { app.swipeUp(); usleep(180_000) }
+            for _ in 0..<maxDown where !(el.exists && el.isHittable) { app.swipeDown(); usleep(180_000) }
+            return el.exists && el.isHittable
+        }
+
+        // 1. 门诊：合并为一个诊断框，通用短语胶囊 + 科室微调胶囊
+        app.buttons["empty_manual_visit"].tap()
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 4))
+        let diagField = app.textFields["诊断"]
+        XCTAssertTrue(diagField.exists)
+        XCTAssertFalse(app.textFields["就诊摘要"].exists)
+
+        let needFollow = app.buttons["需复诊"]
+        XCTAssertTrue(bringIntoView(needFollow))
+        needFollow.tap()
+        let takeMed = app.buttons["吃药"]
+        XCTAssertTrue(bringIntoView(takeMed))
+        takeMed.tap()
+        XCTAssertEqual(diagField.value as? String, "需复诊、吃药")
+        _ = bringIntoView(needFollow)
+        needFollow.tap()
+        XCTAssertEqual(diagField.value as? String, "吃药")
+        dismissKb(app)
+
+        let deptField = app.textFields["科室"]
+        XCTAssertTrue(bringIntoView(deptField))
+        deptField.tap()
+        deptField.typeText("内分泌")
+        dismissKb(app)
+        let sugarChip = app.buttons["血糖偏高"]
+        XCTAssertTrue(bringIntoView(sugarChip), "科室填内分泌后应出现科室微调胶囊「血糖偏高」")
+        sugarChip.tap()
+        dismissKb(app)
+        let diagVal = diagField.value as? String ?? ""
+        XCTAssertTrue(diagVal.contains("吃药") && diagVal.contains("血糖偏高"), "实际诊断框内容：\(diagVal)")
+
+        let shot1 = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot1.name = "quick-outpatient-chips"; shot1.lifetime = .keepAlways; add(shot1)
+        app.buttons["save_encounter_nav"].tap()
+        XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "吃药", "血糖偏高")).firstMatch.waitForExistence(timeout: 4))
+
+        // 返回首页新建第二次：检查检验配对加/删/结果胶囊 + 体检中心快捷胶囊模式
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 4))
+        app.buttons["tab_add"].tap()
+        XCTAssertTrue(app.buttons["add_manual_visit"].waitForExistence(timeout: 4))
+        app.buttons["add_manual_visit"].tap()
+        XCTAssertTrue(app.navigationBars["添加就诊"].waitForExistence(timeout: 4))
+
+        app.buttons["encounter_group_exam"].tap()
+        XCTAssertFalse(app.textFields["检查项目"].exists)
+        let addPair = app.buttons["exam_pair_add_button"]
+        XCTAssertTrue(bringIntoView(addPair))
+        addPair.tap()
+        usleep(250_000)
+        XCTAssertTrue(bringIntoView(addPair))
+        addPair.tap()
+        XCTAssertEqual(app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "exam_pair_item_")).count, 2, "点两次加号应新增两对")
+        let removeBtns = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "exam_pair_remove_"))
+        removeBtns.element(boundBy: 0).tap()
+        XCTAssertEqual(app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "exam_pair_item_")).count, 1, "删除一对后剩下一对")
+
+        let normalChip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "exam_result_chip_", "正常")).firstMatch
+        XCTAssertTrue(bringIntoView(normalChip), "配对卡片内应提供结果快捷胶囊")
+        normalChip.tap()
+        let pairResult = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "exam_pair_result_")).firstMatch
+        XCTAssertEqual(pairResult.value as? String, "正常")
+        let shot2 = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot2.name = "quick-exam-pair-chips"; shot2.lifetime = .keepAlways; add(shot2)
+
+        let checkupOption = byId(app, "encounter_kind_option_checkup")
+        XCTAssertTrue(bringIntoView(checkupOption))
+        checkupOption.tap()
+        let checkupTypeChip = byId(app, "checkup_type_chip_妇科体检")
+        XCTAssertTrue(bringIntoView(checkupTypeChip))
+        checkupTypeChip.tap()
+        XCTAssertEqual(app.textFields["检查项目"].value as? String, "妇科体检")
+        let checkupResultChip = byId(app, "checkup_result_chip_正常")
+        XCTAssertTrue(bringIntoView(checkupResultChip))
+        checkupResultChip.tap()
+        XCTAssertEqual(app.textFields["检查结果"].value as? String, "正常")
+        dismissKb(app)
+        let shot3 = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot3.name = "quick-checkup-chips"; shot3.lifetime = .keepAlways; add(shot3)
+        app.buttons["save_encounter_nav"].tap()
+        XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["检查项目：妇科体检"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["正常"].exists)
     }
 
     private func tapSegment(_ app: XCUIApplication, _ label: String) {

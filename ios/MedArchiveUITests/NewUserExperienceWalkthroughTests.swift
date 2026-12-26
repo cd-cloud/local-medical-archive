@@ -285,7 +285,8 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
 
         let shareBtn = app.buttons["share_original_doc"]
         XCTAssertTrue(shareBtn.waitForExistence(timeout: 4), "最近保存点按应一步直达全屏原件并保留分享按钮")
-        XCTAssertTrue(app.buttons["review_from_viewer"].exists, "阅读器工具栏应保留「核对」入口")
+        XCTAssertFalse(app.buttons["review_from_viewer"].exists, "阅读器顶栏不再放核对文字按钮")
+        XCTAssertTrue(app.buttons["viewer_swipe_up_review"].exists, "阅读器应提供上滑核对入口")
         XCTAssertFalse(app.buttons["confirm_review_button"].exists, "只想看原件时不应强迫进入核对表单")
         shot(app, "35-最近保存直达原件")
         app.buttons["close_document_viewer"].tap()

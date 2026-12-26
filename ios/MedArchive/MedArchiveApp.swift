@@ -296,6 +296,36 @@ struct MedArchiveApp: App {
             seedSameDayTwoDepts(ctx: ctx, repo: repo, appState: appState)
         } else if args.contains("-UITestSeedCollectionsBase") {
             seedCollectionsBase(ctx: ctx, repo: repo, appState: appState, tinyImageData: tinyImageData)
+        } else if args.contains("-UITestSeedViewerPdfLong") {
+            seedViewerPdfLong(ctx: ctx, repo: repo, appState: appState)
+        } else if args.contains("-UITestSimulateWeChatShareDrop") {
+            let mom = FamilyMember(displayName: "妈妈")
+            ctx.insert(mom)
+            try? ctx.save()
+            appState.selectedMemberID = mom.id
+            let pdfData = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 320, height: 480)).pdfData { _ in
+                UIColor.white.setFill()
+                UIRectFill(CGRect(x: 0, y: 0, width: 320, height: 480))
+                ("传染四项检验报告" as NSString).draw(at: CGPoint(x: 24, y: 32), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 20), .foregroundColor: UIColor.black])
+                ("北京大学人民医院  2026-12-20" as NSString).draw(at: CGPoint(x: 24, y: 72), withAttributes: [.font: UIFont.systemFont(ofSize: 14), .foregroundColor: UIColor.black])
+            }
+            if let inboxDir = SharedInboxService.defaultInboxDirectory {
+                let uid = UUID().uuidString
+                let meta: [String: Any] = [
+                    "id": uid, "originalFileName": "微信分享传染四项.pdf", "mimeType": "application/pdf",
+                    "createdAt": ISO8601DateFormatter().string(from: Date()), "seq": 0,
+                ]
+                if let metaData = try? JSONSerialization.data(withJSONObject: meta) {
+                    try? FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
+                    try? pdfData.write(to: inboxDir.appendingPathComponent("\(uid).bin"), options: [.atomic])
+                    try? metaData.write(to: inboxDir.appendingPathComponent("\(uid).json"), options: [.atomic])
+                }
+            }
+            SharedInboxService.processPendingOnForeground(context: ctx) { docs in
+                let batch = SharedInboxService.currentBatch(savedDocs: docs, fallbackMember: mom)
+                appState.pendingSharedBatches.append(batch)
+            }
+            appState.reviewInboxOpenToken &+= 1
         }
     }
 
@@ -529,6 +559,64 @@ struct MedArchiveApp: App {
         appState.selectedMemberID = mom.id
         appState.selectedTab = .records
         appState.recordsPath = [.encounter(enc.id)]
+    }
+
+    @MainActor
+    private static func seedViewerPdfLong(ctx: ModelContext, repo: ArchiveRepository, appState: AppState) {
+        let mom = FamilyMember(displayName: "妈妈")
+        ctx.insert(mom)
+        let enc = Encounter(member: mom, encounterDate: Date(), hospital: "慈铭体检中心", department: "呼吸科", kind: .exam)
+        ctx.insert(enc)
+
+        let pdfBounds = CGRect(x: 0, y: 0, width: 420, height: 600)
+        let pdfData = UIGraphicsPDFRenderer(bounds: pdfBounds).pdfData { rendererCtx in
+            for page in 1...3 {
+                rendererCtx.beginPage()
+                UIColor.white.setFill()
+                UIRectFill(pdfBounds)
+                ("第 \(page) 页 · 血常规报告" as NSString).draw(at: CGPoint(x: 30, y: 80), withAttributes: [
+                    .font: UIFont.boldSystemFont(ofSize: 26), .foregroundColor: UIColor.black,
+                ])
+                for row in 0..<12 {
+                    ("指标 \(row + 1)   数值 5.\(row)   参考 4.0-10.0" as NSString).draw(
+                        at: CGPoint(x: 30, y: 150 + CGFloat(row) * 32),
+                        withAttributes: [.font: UIFont.systemFont(ofSize: 16), .foregroundColor: UIColor.darkGray]
+                    )
+                }
+            }
+        }
+        if let pdfDoc = try? repo.ingest(data: pdfData, originalFileName: "三页检验报告.pdf", mimeType: "application/pdf", member: mom) {
+            pdfDoc.title = "三页检验报告"
+            pdfDoc.kind = .labReport
+            pdfDoc.isReady = true
+            pdfDoc.createdAt = Date().addingTimeInterval(-120)
+            pdfDoc.encounter = enc
+        }
+
+        let longSize = CGSize(width: 600, height: 2400)
+        let longData = UIGraphicsImageRenderer(size: longSize).pngData { _ in
+            UIColor.white.setFill()
+            UIRectFill(CGRect(origin: .zero, size: longSize))
+            for i in 0..<12 {
+                let y = CGFloat(i) * 200 + 30
+                UIColor(red: 0.18, green: 0.48, blue: 0.78, alpha: 1).setFill()
+                UIRectFill(CGRect(x: 40, y: y, width: 520, height: 60))
+                ("长图段落 \(i + 1)" as NSString).draw(at: CGPoint(x: 56, y: y + 14), withAttributes: [
+                    .font: UIFont.boldSystemFont(ofSize: 26), .foregroundColor: UIColor.white,
+                ])
+            }
+        }
+        if let longDoc = try? repo.ingest(data: longData, originalFileName: "超长截图报告.png", mimeType: "image/png", member: mom) {
+            longDoc.title = "超长截图报告"
+            longDoc.kind = .labReport
+            longDoc.isReady = true
+            longDoc.createdAt = Date()
+            longDoc.encounter = enc
+        }
+        try? ctx.save()
+        appState.selectedMemberID = mom.id
+        appState.selectedTab = .records
+        appState.recordsPath = []
     }
 
     @MainActor
@@ -908,12 +996,9 @@ struct MedArchiveApp: App {
                     case .document:
                         appState.pendingOpenDocumentURL = url
                     case .inboxReview:
-                        let autoReview = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                            .queryItems?.contains(where: { $0.name == "autoReview" && $0.value == "1" }) ?? false
                         appState.selectedTab = .records
                         appState.recordsSubTab = .encounters
-                        appState.recordsPath = [.inbox]
-                        appState.directReviewNextConfirmationBatch = autoReview
+                        appState.recordsPath = url.host?.lowercased() == "shared-inbox" ? [] : [.inbox]
                         appState.reviewInboxOpenToken &+= 1
                         if !lockService.isLocked { processSharedInboxIfUnlocked() }
                     case .unsupported:

@@ -79,7 +79,8 @@ struct BackupService {
                              sourceType: e.sourceType, createdAt: Self.iso.string(from: e.createdAt),
                              collectionId: e.collection?.id.uuidString, collectionName: e.collection?.name,
                              collectionStatus: e.collection.map { $0.isDone ? "done" : "active" },
-                             collectionNote: e.collection?.note, examItemsText: e.examItemsText)
+                             collectionNote: e.collection?.note, examItemsText: e.examItemsText,
+                             examPairs: e.examPairs.isEmpty ? nil : e.examPairs)
             },
             documents: documents.map { d in
                 // 统一走容错只读快照：即使老单据残留已下线候选类型，也导出有效候选与准确重映射的核对下标，绝不丢核对状态
@@ -487,6 +488,7 @@ struct BackupService {
                 if existing.diagnosisText?.isEmpty != false, let diag = dto.diagnosisText { existing.diagnosisText = diag }
                 if existing.summaryText?.isEmpty != false, let sum = dto.summaryText { existing.summaryText = sum }
                 if existing.examItemsText?.isEmpty != false, let ei = dto.examItemsText, !ei.isEmpty { existing.examItemsText = ei }
+                if existing.examPairs.isEmpty, let pairs = dto.examPairs, !pairs.isEmpty { existing.examPairs = pairs }
                 encMap[id] = existing
             } else {
                 let enc = Encounter(
@@ -495,6 +497,7 @@ struct BackupService {
                     kind: EncounterKind(rawValue: dto.encounterType) ?? .outpatient,
                     diagnosisText: dto.diagnosisText, summaryText: dto.summaryText, examItemsText: dto.examItemsText
                 )
+                if let pairs = dto.examPairs, !pairs.isEmpty { enc.examPairs = pairs }
                 enc.id = id
                 enc.sourceType = dto.sourceType
                 enc.createdAt = Self.parseDate(dto.createdAt) ?? Date()

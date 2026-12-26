@@ -394,28 +394,26 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
 
         XCTAssertFalse(app.buttons["就诊管理"].exists, "右上角圆钮菜单已取消，常用操作在摘要卡片内直出")
-        XCTAssertFalse(app.buttons["encounter_add_summary"].exists, "补充结果区已改为直出按钮，不再是弹出菜单")
-        XCTAssertTrue(app.buttons["encounter_add_result_button"].waitForExistence(timeout: 3))
-        for id in ["encounter_add_files_button", "encounter_edit_info_button", "encounter_add_expense_button", "encounter_add_medication_button"] {
+        XCTAssertFalse(app.buttons["encounter_add_summary"].exists)
+        XCTAssertFalse(app.buttons["encounter_add_result_button"].exists, "补充结果入口已按产品决定移除")
+        XCTAssertFalse(app.buttons["encounter_add_medication_button"].exists, "单独记用药入口已按产品决定移除")
+        for id in ["encounter_add_files_button", "encounter_edit_info_button", "encounter_add_expense_button"] {
             XCTAssertTrue(app.buttons[id].exists, "摘要卡片应有直出按钮：\(id)")
         }
         let editInfo = app.buttons["encounter_edit_info_button"]
         XCTAssertTrue(editInfo.isHittable, "编辑信息按钮无需展开菜单即可直接点击")
         editInfo.tap()
         XCTAssertTrue(app.navigationBars["编辑看病记录"].waitForExistence(timeout: 3))
-        let dateSwitch = app.switches["已知就诊日期"]
-        XCTAssertTrue(dateSwitch.waitForExistence(timeout: 3), "编辑已有就诊时必须保留双向日期开关")
-        XCTAssertEqual(dateSwitch.value as? String, "1")
-        let datePickerButton = app.buttons["日期选择器"]
-        XCTAssertTrue(datePickerButton.exists)
-        let dateToggleKnob = dateSwitch.switches.firstMatch.exists ? dateSwitch.switches.firstMatch : dateSwitch
-        dateToggleKnob.tap()
-        XCTAssertTrue(waitForSwitchValue(dateSwitch, "0"), "点击后开关必须真正关闭")
-        XCTAssertTrue(datePickerButton.waitForNonExistence(timeout: 4), "关闭开关后应能清空为未定日期")
-        XCTAssertTrue(dateSwitch.exists, "关闭后开关不得消失,用户应能反悔重新打开")
-        dateToggleKnob.tap()
-        XCTAssertTrue(waitForSwitchValue(dateSwitch, "1"), "再次点击后开关必须重新打开")
-        XCTAssertTrue(datePickerButton.waitForExistence(timeout: 4))
+        let dateToggleBtn = app.buttons["encounter_date_unknown_toggle"]
+        XCTAssertTrue(dateToggleBtn.waitForExistence(timeout: 3), "编辑已有就诊时日期行应提供日期未知切换")
+        let datePickerEl = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", "encounter_date_picker")).firstMatch
+        XCTAssertTrue(datePickerEl.exists, "编辑已有就诊默认显示日期选择器")
+        dateToggleBtn.tap()
+        XCTAssertTrue(datePickerEl.waitForNonExistence(timeout: 4), "设为日期未知后应隐藏日期选择器")
+        XCTAssertTrue(app.staticTexts["日期未知"].waitForExistence(timeout: 2))
+        XCTAssertTrue(dateToggleBtn.exists, "设为未知后切换按钮仍在，可反悔重新选日期")
+        dateToggleBtn.tap()
+        XCTAssertTrue(datePickerEl.waitForExistence(timeout: 4), "再次点击后恢复日期选择")
 
         let conditionMenu = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '关联疾病标签'")).firstMatch
         XCTAssertFalse(conditionMenu.exists, "疾病标签入口已下线，编辑就诊不再显示「关联疾病标签」")
@@ -734,7 +732,7 @@ final class MedArchiveUITests: XCTestCase {
                       "设置里载入示例档案后应直接切换到示例看病时间线")
     }
 
-    func testManualEncounterQuickExpenseAndMedicationAppearInSummaries() {
+    func testManualEncounterQuickExpenseAppearsInSummaries() {
         let app = launchApp()
         XCTAssertTrue(app.staticTexts["这份资料存给谁？"].waitForExistence(timeout: 4))
         app.buttons["本人"].tap()
@@ -799,20 +797,13 @@ final class MedArchiveUITests: XCTestCase {
         kbDone.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "点「收起键盘」后数字键盘必须收起")
         let addMed = app.buttons["encounter_quick_add_med"]
-        for _ in 0..<6 where !(addMed.exists && addMed.isHittable) { app.swipeUp() }
-        XCTAssertTrue(addMed.exists && addMed.isHittable)
-        addMed.tap()
-        let medName = app.textFields["encounter_quick_med_name_0"]
-        XCTAssertTrue(medName.waitForExistence(timeout: 2))
-        typeTextReliably("阿莫西林", into: medName)
-        if app.keyboards.firstMatch.exists, kbDone.waitForExistence(timeout: 2) { kbDone.tap() }
+        XCTAssertFalse(addMed.exists, "新建就诊表单不再提供手动添加用药入口")
         app.buttons["save_encounter_nav"].tap()
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
 
-        // 保存后直接落在新建就诊详情：露出「加文件」并立即看到刚记录的用药；返回后再核对「我的」年度费用
+        // 保存后直接落在新建就诊详情：露出「加文件」并立即看到刚记录的费用；返回后再核对「我的」年度费用
         XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["用药记录(1)"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["阿莫西林"].exists)
+        XCTAssertTrue(app.staticTexts["¥86.50"].waitForExistence(timeout: 4))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["tab_more"].waitForExistence(timeout: 3))
         app.buttons["tab_more"].tap()

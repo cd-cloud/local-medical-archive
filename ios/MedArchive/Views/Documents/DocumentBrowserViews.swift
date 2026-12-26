@@ -389,7 +389,7 @@ struct SavedFilesConfirmationSheet: View {
     }
 
     private var showsSelectionCard: Bool {
-        eligibleDocs.count > 1 || (!outcome.isPureSuccess && !eligibleDocs.isEmpty)
+        !eligibleDocs.isEmpty
     }
 
     private var effectiveSelectedIDs: [UUID] {
@@ -598,7 +598,7 @@ struct SavedFilesConfirmationSheet: View {
 
     private func titleBinding(for doc: MedicalDocument) -> Binding<String> {
         Binding(
-            get: { titleDrafts[doc.id] ?? DocumentDisplayNaming.title(for: doc) },
+            get: { dirtyTitleIDs.contains(doc.id) ? (titleDrafts[doc.id] ?? "") : DocumentDisplayNaming.title(for: doc) },
             set: { newVal in
                 titleDrafts[doc.id] = String(newVal.prefix(60))
                 dirtyTitleIDs.insert(doc.id)

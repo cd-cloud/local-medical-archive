@@ -216,6 +216,7 @@ struct EncounterAddFilesMenuSheet: View {
     let onPick: (QuickAttachEntry) -> Void
     let onCancel: () -> Void
 
+    @Environment(AppState.self) private var state
     @State private var showLibraryOptions = false
     @State private var showWeChatGuide = false
     @State private var pendingWeChatFiles = false
@@ -300,7 +301,17 @@ struct EncounterAddFilesMenuSheet: View {
                 WeChatImportGuideSheet(onPickSavedFiles: {
                     pendingWeChatFiles = true
                     showWeChatGuide = false
+                }, onReturnFromWeChat: {
+                    pendingWeChatFiles = false
+                    showWeChatGuide = false
+                    onCancel()
                 })
+            }
+            .onChange(of: state.pendingSharedBatches.count) { _, count in
+                if count > 0 {
+                    showWeChatGuide = false
+                    onCancel()
+                }
             }
         }
     }

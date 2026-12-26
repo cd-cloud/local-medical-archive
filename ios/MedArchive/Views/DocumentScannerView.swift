@@ -67,17 +67,44 @@ struct DocumentScannerView: UIViewControllerRepresentable {
     }
 }
 
+@MainActor private final class NonBlockingReviewPanGestureRecognizer: UIPanGestureRecognizer {
+    override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+    override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+}
+
+@MainActor private final class VerticalReviewPanDelegate: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        true
+    }
+}
+
+@MainActor private func pdfHasZoomedInnerScroll(_ view: UIView) -> Bool {
+    for sub in view.subviews {
+        if let sv = sub as? UIScrollView, sv.zoomScale > 1.05 { return true }
+        if pdfHasZoomedInnerScroll(sub) { return true }
+    }
+    return false
+}
+
 struct PDFKitView: UIViewRepresentable {
     let data: Data
     var paged: Bool = false
     var currentPage: Binding<Int>? = nil
     var onPageCount: ((Int) -> Void)? = nil
+    var onSwipeUpReview: (() -> Void)? = nil
 
     @MainActor final class Coordinator: NSObject {
         var loadedData: Data?
         var currentPage: Binding<Int>?
         var onPageCount: ((Int) -> Void)?
+        var onSwipeUpReview: (() -> Void)?
         weak var pdfView: PDFView?
+        private weak var swipePan: UIPanGestureRecognizer?
+        private let swipeDelegate = VerticalReviewPanDelegate()
+        private var maxTouches = 0
 
         func bind(_ view: PDFView) {
             NotificationCenter.default.removeObserver(self, name: .PDFViewPageChanged, object: pdfView)
@@ -85,6 +112,47 @@ struct PDFKitView: UIViewRepresentable {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(handlePageChanged(_:)), name: .PDFViewPageChanged, object: view
             )
+        }
+
+        func updateSwipePan(on view: PDFView) {
+            if let swipePan {
+                if onSwipeUpReview == nil {
+                    view.removeGestureRecognizer(swipePan)
+                    self.swipePan = nil
+                }
+                return
+            }
+            guard onSwipeUpReview != nil else { return }
+            let pan = NonBlockingReviewPanGestureRecognizer(target: self, action: #selector(handleSwipePan(_:)))
+            pan.cancelsTouchesInView = false
+            pan.delaysTouchesBegan = false
+            pan.delaysTouchesEnded = false
+            pan.delegate = swipeDelegate
+            view.addGestureRecognizer(pan)
+            swipePan = pan
+        }
+
+        @objc private func handleSwipePan(_ pan: UIPanGestureRecognizer) {
+            switch pan.state {
+            case .began:
+                maxTouches = max(1, pan.numberOfTouches)
+            case .changed:
+                maxTouches = max(maxTouches, pan.numberOfTouches)
+            case .ended:
+                maxTouches = max(maxTouches, pan.numberOfTouches)
+                guard let view = pdfView else { return }
+                let t = pan.translation(in: view)
+                let v = pan.velocity(in: view)
+                let zoomed = (view.minScaleFactor > 0 && view.scaleFactor > view.minScaleFactor * 1.05)
+                    || pdfHasZoomedInnerScroll(view)
+                let trigger = ViewerReviewSwipe.shouldTriggerPDF(
+                    translation: t, velocity: v, maxTouches: maxTouches, isZoomed: zoomed
+                )
+                maxTouches = 0
+                if trigger { onSwipeUpReview?() }
+            default:
+                maxTouches = 0
+            }
         }
 
         @objc private func handlePageChanged(_ notification: Notification) {
@@ -113,7 +181,9 @@ struct PDFKitView: UIViewRepresentable {
         context.coordinator.loadedData = data
         context.coordinator.currentPage = currentPage
         context.coordinator.onPageCount = onPageCount
+        context.coordinator.onSwipeUpReview = onSwipeUpReview
         context.coordinator.bind(view)
+        context.coordinator.updateSwipePan(on: view)
         if let count = doc?.pageCount {
             DispatchQueue.main.async { onPageCount?(count) }
         }
@@ -123,6 +193,8 @@ struct PDFKitView: UIViewRepresentable {
     func updateUIView(_ uiView: PDFView, context: Context) {
         context.coordinator.currentPage = currentPage
         context.coordinator.onPageCount = onPageCount
+        context.coordinator.onSwipeUpReview = onSwipeUpReview
+        context.coordinator.updateSwipePan(on: uiView)
         // 直接比较原始 Data，避免每次 SwiftUI 刷新都在主线程调 dataRepresentation() 重序列化整份 PDF
         if context.coordinator.loadedData != data {
             let doc = PDFDocument(data: data)
@@ -161,6 +233,7 @@ extension UIImage {
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
     var fitWidth: Bool = false
+    var onSwipeUpReview: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
@@ -186,15 +259,18 @@ struct ZoomableImageView: UIViewRepresentable {
             imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ])
         context.coordinator.imageView = imageView
+        context.coordinator.onSwipeUpReview = onSwipeUpReview
         context.coordinator.applyHeightConstraint(on: scroll, fitWidth: fitWidth, image: image)
 
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         scroll.addGestureRecognizer(doubleTap)
+        scroll.panGestureRecognizer.addTarget(context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         return scroll
     }
 
     func updateUIView(_ uiView: UIScrollView, context: Context) {
+        context.coordinator.onSwipeUpReview = onSwipeUpReview
         let imageChanged = context.coordinator.imageView?.image !== image
         let modeChanged = context.coordinator.fitWidth != fitWidth
         if imageChanged {
@@ -209,13 +285,44 @@ struct ZoomableImageView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(fitWidth: fitWidth) }
 
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    @MainActor final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var imageView: UIImageView?
         var fitWidth: Bool
+        var onSwipeUpReview: (() -> Void)?
         private var heightConstraint: NSLayoutConstraint?
+        private var maxTouches = 0
 
         init(fitWidth: Bool) {
             self.fitWidth = fitWidth
+        }
+
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            switch pan.state {
+            case .began:
+                maxTouches = max(1, pan.numberOfTouches)
+            case .changed:
+                maxTouches = max(maxTouches, pan.numberOfTouches)
+            case .ended:
+                maxTouches = max(maxTouches, pan.numberOfTouches)
+                guard let scroll = pan.view as? UIScrollView else { return }
+                let t = pan.translation(in: scroll)
+                let v = pan.velocity(in: scroll)
+                let trigger = ViewerReviewSwipe.shouldTrigger(
+                    translation: t,
+                    velocity: v,
+                    maxTouches: maxTouches,
+                    zoomScale: scroll.zoomScale,
+                    contentOffsetY: scroll.contentOffset.y,
+                    contentHeight: scroll.contentSize.height,
+                    viewportHeight: scroll.bounds.height,
+                    topInset: scroll.contentInset.top,
+                    bottomInset: scroll.contentInset.bottom
+                )
+                maxTouches = 0
+                if trigger { onSwipeUpReview?() }
+            default:
+                maxTouches = 0
+            }
         }
 
         func applyHeightConstraint(on scroll: UIScrollView, fitWidth: Bool, image: UIImage) {
@@ -259,6 +366,8 @@ struct DocumentPreview: View {
     var cacheKey: String = ""
     var maxPreviewPixelSize: Int = 2200
     var longImageFitWidth: Bool = false
+    var cornerRadius: CGFloat = 12
+    var onSwipeUpReview: (() -> Void)? = nil
     var onLongImageDetected: ((Bool) -> Void)? = nil
 
     @State private var loadedKey: String?
@@ -326,11 +435,11 @@ struct DocumentPreview: View {
                             description: Text("请先输入打开密码解锁后查看")
                         )
                     } else {
-                        PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount)
+                        PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount, onSwipeUpReview: onSwipeUpReview)
                     }
                 } else if let image = overrideImage ?? (loadedKey == key ? decodedImage : nil) {
                     let isLong = image.size.width > 0 && (image.size.height / image.size.width) > 1.9
-                    ZoomableImageView(image: image, fitWidth: longImageFitWidth && isLong)
+                    ZoomableImageView(image: image, fitWidth: longImageFitWidth && isLong, onSwipeUpReview: onSwipeUpReview)
                 } else if loadedKey == key && decodeFailed {
                     ContentUnavailableView("暂不支持预览此格式", systemImage: "doc.questionmark")
                 } else {
@@ -342,7 +451,7 @@ struct DocumentPreview: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.bg)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: key) {
             guard let data else {
                 loadedKey = key

@@ -109,9 +109,8 @@ final class AppState {
     }
     var autoReviewDocID: UUID?
     var pendingReviewBatchIDs: [UUID] = []
-    /// 外部 scheme（如微信分享扩展「打开 App 核对整理」）请求打开待整理/直达核对的信号
+    /// 外部 scheme 或微信指引「发好了回到档案」发出的接力信号：协调器收起遮挡的录入面板并弹出保存确认页
     var reviewInboxOpenToken = 0
-    var directReviewNextConfirmationBatch = false
     /// 外部分享产生的独立批次结果队列：每批快照在投递箱入库后立即捕获，按先进先出依次展示，绝不覆盖或丢弃
     var pendingSharedBatches: [PendingImportBatch] = []
     var pendingBackupURL: URL?

@@ -34,18 +34,12 @@ struct CollectionListContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if ordered.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("把同一件事的几次看病放在一起", systemImage: "folder")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(AppTheme.ink)
-                    Text("比如「拔智齿」「体检异常复查」：每次日期和单据各自保留，翻看时又能按一条线看。点上方「新建事项」按钮开始。")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .appCardBackground(cornerRadius: 14)
+                Label("暂无就医事项", systemImage: "folder")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .appCardBackground(cornerRadius: 14)
             } else {
                 ForEach(ordered, id: \.id) { coll in
                     NavigationLink(value: RecordsDestination.collection(coll.id)) {

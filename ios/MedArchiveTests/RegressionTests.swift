@@ -3916,6 +3916,7 @@ struct RegressionTests {
 
     @Test func openURLRoutingHandlesCustomSchemeAndKeepsFileRouting() throws {
         #expect(OpenURLRouting.target(for: URL(string: "lmaarchive://shared-inbox?autoReview=1")!) == .inboxReview)
+        #expect(OpenURLRouting.target(for: URL(string: "lmaarchive://shared-inbox")!) == .inboxReview)
         #expect(OpenURLRouting.target(for: URL(string: "lmaarchive://open-inbox")!) == .inboxReview)
         #expect(OpenURLRouting.target(for: URL(fileURLWithPath: "/tmp/report.pdf")) == .document)
         #expect(OpenURLRouting.target(for: URL(fileURLWithPath: "/tmp/backup.lma-backup")) == .backup)

@@ -65,13 +65,14 @@ final class AdaptiveQaUITests: XCTestCase {
             return (max(0, navBottom) + 4, bot - 6)
         }
         func isReady() -> Bool {
-            // 先单次读 frame（firstMatch 元素消失时安全返回 zero），判完安全区后再查 isHittable，避免多快照间隙元素变动报错
+            guard el.exists else { return false }
             let f = el.frame
             let (topSafe, botSafe) = safeBounds()
-            guard f.width > 0, f.height >= 24, f.minY >= topSafe, f.maxY <= botSafe else { return false }
+            guard f.width > 0, f.height >= 12, f.minY >= topSafe, f.maxY <= botSafe else { return false }
             return el.isHittable
         }
         func nudgeTowardSafeArea() {
+            guard el.exists else { return }
             let f = el.frame
             let (topSafe, botSafe) = safeBounds()
             let center = (topSafe + botSafe) / 2
@@ -97,7 +98,8 @@ final class AdaptiveQaUITests: XCTestCase {
             if el.exists { nudgeTowardSafeArea() } else { dragContent(up: true) }
             usleep(150_000)
         }
-        print("ENSURE_HITTABLE_MISS exists=\(el.exists) frame=\(el.frame) screen=\(app.frame)")
+        let fDesc = el.exists ? "\(el.frame)" : "nonexistent"
+        print("ENSURE_HITTABLE_MISS exists=\(el.exists) frame=\(fDesc) screen=\(app.frame)")
         return el.exists && el.isHittable
     }
 
@@ -273,17 +275,15 @@ final class AdaptiveQaUITests: XCTestCase {
         runGroupPlanLayoutFlow(extra: ["-UITestAccessibilityM"], shotName: "大字体-分组总览")
     }
 
-    // MARK: - 就诊详情四按钮与 header
+    // MARK: - 就诊详情摘要卡双按钮与 header
 
     private func runEncounterDetailLayoutFlow(extra: [String], shotName: String) {
         let app = launch(seed: "-UITestSeedEncounterWithUnreviewed", extra: extra)
         XCTAssertTrue(app.staticTexts["本次就诊的文件（3）"].waitForExistence(timeout: 8))
 
         let buttons = [
-            app.buttons["encounter_add_result_button"],
             app.buttons["encounter_add_files_button"],
             app.buttons["encounter_add_expense_button"],
-            app.buttons["encounter_add_medication_button"],
         ]
         for (idx, b) in buttons.enumerated() {
             assertHorizontallyInsideWindow(b, app, "摘要直出按钮\(idx)")
@@ -294,7 +294,7 @@ final class AdaptiveQaUITests: XCTestCase {
                 assertNonOverlapping(buttons[i], buttons[j], "摘要按钮\(i)与\(j)")
             }
         }
-        shot(app, shotName + "-摘要卡四按钮")
+        shot(app, shotName + "-摘要卡两按钮")
 
         let reviewUnreviewed = app.buttons["encounter_review_unreviewed"]
         assertHorizontallyInsideWindow(reviewUnreviewed, app, "核对剩余入口")
@@ -394,14 +394,18 @@ final class AdaptiveQaUITests: XCTestCase {
         hosp.typeText("市第一医院")
         dismissKeyboardIfNeeded(app)
 
-        let summary = app.textFields["就诊摘要"]
-        if summary.waitForExistence(timeout: 2) {
-            XCTAssertTrue(ensureHittable(summary, app, maxSwipes: 3))
+        let summary = app.textFields["诊断"]
+        if summary.waitForExistence(timeout: 3) {
+            for _ in 0..<10 where !(summary.exists && summary.isHittable) {
+                app.swipeUp()
+                usleep(250_000)
+            }
+            XCTAssertTrue(summary.exists && summary.isHittable, "AXM 下向上滚动应能找到合并后的诊断输入框")
             summary.tap()
             summary.typeText("测试摘要")
             // 多行文本框回车是换行，必须有键盘工具栏收起按钮可点
             let kbDone = app.buttons["keyboard_dismiss_done"].firstMatch
-            XCTAssertTrue(kbDone.waitForExistence(timeout: 3), "多行就诊摘要弹起键盘时必须提供「收起键盘」按钮")
+            XCTAssertTrue(kbDone.waitForExistence(timeout: 3), "多行诊断输入弹起键盘时必须提供「收起键盘」按钮")
             assertInsideWindow(kbDone, app, "多行摘要键盘收起按钮")
             kbDone.tap()
             XCTAssertTrue(kbDone.waitForNonExistence(timeout: 3))

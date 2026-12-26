@@ -650,4 +650,24 @@ final class ScaleBackupAndUATUITests: XCTestCase {
         XCTAssertTrue(renamedRow.waitForExistence(timeout: 8), "改名后直接归档到就诊，详情文件列表应显示新名字")
     }
 
+    func testWeChatSharedInboxBatchLandsOnRenameArchiveSheetNotReview() {
+        let app = launch(extra: ["-UITestSimulateWeChatShareDrop"])
+        let doneBtn = byId(app, "saved_confirm_done")
+        XCTAssertTrue(doneBtn.waitForExistence(timeout: 12), "微信分享投递箱入库后应弹出保存确认页（saved_confirm_done）")
+        XCTAssertFalse(app.navigationBars["核对单据"].exists, "微信分享批次不应跳过保存确认页直接进核对页")
+        XCTAssertTrue(byId(app, "saved_attach_encounter").exists, "保存确认页应有「添加到就诊」主按钮")
+
+        let field = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@", "saved_title_field_")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "分享批次确认页应支持直接内联改名")
+        overwriteTextField(field, with: "微信分享四项单")
+        dismissKeyboardIfNeeded(app)
+        doneBtn.tap()
+
+        XCTAssertTrue(app.buttons["saved_confirm_done"].waitForNonExistence(timeout: 6), "点完成后保存确认页关闭")
+        XCTAssertFalse(app.navigationBars["核对单据"].exists, "完成后不应被推进核对页")
+        let renamed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "微信分享四项单")).firstMatch
+        XCTAssertTrue(renamed.waitForExistence(timeout: 8) || app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "微信分享四项单")).firstMatch.exists, "内联改名+完成后首页应显示新名称")
+        shot("wechat-share-inline-rename-done")
+    }
+
 }

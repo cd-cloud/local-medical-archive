@@ -330,7 +330,7 @@ final class CollectionFlowUITests: XCTestCase {
 
         tapSegment(app, "按事项")
         XCTAssertEqual(matchingPrefix(app, "collection_card_").count, 0, "爸爸的事项列表绝不能出现妈妈的「拔智齿」")
-        XCTAssertTrue(app.staticTexts["把同一件事的几次看病放在一起"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["暂无就医事项"].waitForExistence(timeout: 3))
 
         createCollectionViaUI(app, name: "爸爸年度体检")
         let dadCards = matchingPrefix(app, "collection_card_")
@@ -417,5 +417,35 @@ final class CollectionFlowUITests: XCTestCase {
         app.buttons["collection_share_close"].tap()
         XCTAssertTrue(app.navigationBars["拔智齿"].waitForExistence(timeout: 4))
         XCTAssertEqual(matchingPrefix(app, "collection_encounter_row_").count, 2, "分享与取消不改变事项内就诊与资料")
+    }
+
+    func testBrowseModeSwitchKeepsPickerAndHeaderStationary() {
+        let app = launchSeed()
+        let picker = byId(app, "home_browse_mode_picker")
+        let search = byId(app, "home_search_capsule")
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        XCTAssertTrue(search.exists)
+        if picker.frame.minY > search.frame.maxY + 160 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+            start.press(forDuration: 0.1, thenDragTo: end)
+            usleep(300_000)
+        }
+        XCTAssertTrue(picker.isHittable, "切换前切换器应在屏内可见可点，实际 frame=\(picker.frame)")
+        let y0 = picker.frame.minY
+        let sy0 = search.frame.minY
+
+        tapSegment(app, "按事项")
+        XCTAssertTrue(byId(app, "home_new_collection_button").waitForExistence(timeout: 4), "应切到按事项")
+        usleep(400_000)
+        XCTAssertTrue(picker.exists)
+        XCTAssertEqual(picker.frame.minY, y0, accuracy: 1.0, "切到按事项后切换器屏幕位置不得跳动")
+        XCTAssertEqual(search.frame.minY, sy0, accuracy: 1.0, "切到按事项后上方搜索框位置不得跳动")
+
+        tapSegment(app, "按次")
+        XCTAssertTrue(byId(app, "home_new_collection_button").waitForNonExistence(timeout: 4), "应切回按次")
+        usleep(400_000)
+        XCTAssertEqual(picker.frame.minY, y0, accuracy: 1.0, "切回按次后切换器屏幕位置不得跳动")
+        XCTAssertEqual(search.frame.minY, sy0, accuracy: 1.0, "切回按次后上方搜索框位置不得跳动")
     }
 }

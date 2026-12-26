@@ -261,13 +261,39 @@ struct NewExpenseSheet: View {
     @State private var reimbStatus: ReimbursementStatus = .notRequired
     @State private var validationError: String?
 
+    private func saveExpense() {
+        guard let enc = encounters.first(where: { $0.id == encounterID }),
+              let cents = MoneyParser.toCents(total) else {
+            validationError = "总费用格式不正确"
+            return
+        }
+        for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance), ("商保/二次报销", reimbursed)] {
+            if !raw.trimmingCharacters(in: .whitespaces).isEmpty, MoneyParser.toCents(raw) == nil {
+                validationError = "\(label)金额格式不正确"
+                return
+            }
+        }
+        validationError = nil
+        guard Persistence.update(context, {
+            context.insert(ExpenseRecord(
+                encounter: enc, expenseDate: enc.encounterDate,
+                totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
+                insurancePaidCents: MoneyParser.toCents(insurance),
+                reimbursedCents: MoneyParser.toCents(reimbursed),
+                status: reimbStatus
+            ))
+        }) else { return }
+        state.toastMessage = "费用已录入"
+        onDone()
+    }
+
     var body: some View {
         @Bindable var state = state
         NavigationStack {
             Form {
                 if encounters.isEmpty {
                     Section {
-                        Text("还没有就诊记录。请先点左上角「取消」，再点底部「+」里的「记一次就诊」新建一次后再记费用。")
+                        Text("请先新建一次就诊后再记费用")
                             .font(.subheadline)
                             .foregroundStyle(AppTheme.secondary)
                     }
@@ -295,38 +321,6 @@ struct NewExpenseSheet: View {
                                 .accessibilityIdentifier("new_expense_validation_error")
                         }
                     }
-                    Section {
-                        Button {
-                            guard let enc = encounters.first(where: { $0.id == encounterID }),
-                                  let cents = MoneyParser.toCents(total) else {
-                                validationError = "总费用格式不正确"
-                                return
-                            }
-                            for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance), ("商保/二次报销", reimbursed)] {
-                                if !raw.trimmingCharacters(in: .whitespaces).isEmpty, MoneyParser.toCents(raw) == nil {
-                                    validationError = "\(label)金额格式不正确"
-                                    return
-                                }
-                            }
-                            validationError = nil
-                            guard Persistence.update(context, {
-                                context.insert(ExpenseRecord(
-                                    encounter: enc, expenseDate: enc.encounterDate,
-                                    totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
-                                    insurancePaidCents: MoneyParser.toCents(insurance),
-                                    reimbursedCents: MoneyParser.toCents(reimbursed),
-                                    status: reimbStatus
-                                ))
-                            }) else { return }
-                            state.toastMessage = "费用已录入"
-                            onDone()
-                        } label: {
-                            Text("保存费用")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                        }
-                        .disabled(encounterID == nil || MoneyParser.toCents(total) == nil)
-                    }
                 }
             }
             .appListBackground()
@@ -339,9 +333,18 @@ struct NewExpenseSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                if !encounters.isEmpty {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("保存费用", action: saveExpense)
+                            .accessibilityIdentifier("save_new_expense_button")
+                            .disabled(encounterID == nil || MoneyParser.toCents(total) == nil)
+                    }
+                }
                 KeyboardBarToolbar.dismissItem()
             }
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 

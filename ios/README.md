@@ -387,7 +387,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - 2026-12-18 v0.2.68 本机验证（Xcode 27.2，iPhone 17 / iOS 27.2 模拟器，含 Fresh-eyes 复查修复后最终代码）：Swift Testing 单测共 182 项，181 通过、0 失败（1 项 `importsLiveDesktopExportedBackupWhenProvided` 为需外部桌面备份文件的可选测试默认跳过）；XCUITest 共 35 项单轮全部通过（35/35，0 跳过，覆盖 I2/I3/I4/I6/I7/I8、冲突核对不显示归档按钮、选择器预览不叠归属栏与既有流程回归；UI 测试统一使用仅 DEBUG 生效的 `-UITestDisableAnimations` 规避 iOS 27 模拟器 `AnimationKit` `animationsIdle` 偶发死锁）；I1 四源入库+磁盘重启重开与 I5 先归档后核对由真实 OCR/磁盘单测覆盖；`verify_ios_core.sh` 51/51 + 共享资源一致性校验通过；Release 真机目标编译（不签名，`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）通过（零 Swift 警告）；后端 Pytest 241 通过。真机微信连续分享、iCloud 未下载照片读取失败与真人计时可用性测试需在实体设备上另行验收。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
-### 2026-12-26 Tower 全面加固与量化验收批次（未提交、未推送）
+### 2026-12-26 Tower 全面加固与量化验收批次（已随 v0.2.84 / build 98 提交）
 
 - **产品核心改进（iOS）**：① 数据安全：删除就诊/单据改用保留指标/费用/用药的安全变体并回填 `ExpenseRecord.member`（备份新增可选 `expenses[].memberId`）；物理原件删除统一走 `Persistence.afterCommit` + `referencesStoredFile` 引用计数；外部「用其他应用打开」沙盒副本仅在整组入库/撞重确认后删除，杀进程残留冷启动恢复；加密 PDF 密码入口统一并支持会话内明文预览/撞重不反复要密码。② 动作词与流程统一：保存确认页离开按钮统一「完成」、多份主按钮统一「预览全部/所选 N 份分组」、分组预览导航标题「分组添加预览」、核对页左上角 `close_review`（暂不核对/关闭）且协调器呈现时禁止下拉误关弹窗、全 App 指引文案消除方位与按钮名错位；核对确认后补齐 `.conditionLink` 就诊关联同步。③ 流式加密备份 v2：逐文件分块流式写 ZIP 与 mmap 校验、碰库前逐件验原件 SHA-256、导入后自动续跑 pending OCR 并如实显示新增单据数（`importedDocumentCount`）；容器格式与 `lma-portable-v2` 原解码器双向兼容；空成员时恢复后自动聚焦到有单据的家人。④ 存储与备份卡：`MoreView` 新增 `storage_backup_card`（全库份数、后台 stat 原件字节占用、真实完成分享时间 `lma_last_backup_export_at`，取消分享不误报）。⑤ 极限大字与主题：修复 `.sheet` 测试字号被 hosting controller 重置导致的假绿（`effectiveDynamicTypeSize` + 各 sheet 根 `testForcedDynamicTypeSizeIfNeeded`），重做核对页大字紧凑布局防固定面板挤死列表；`primarySoft` 深色不透明、`secondary` 浅色加深、徽标文字高对比解耦（`badgeForeground`），`LaunchBackground`/`LaunchLoadingView` 与 `AppTheme.bg` 统一，浅深 8 屏像素与独立锁屏窗外观一致；`PrivacyOverlayWindowController` 在 `UIScene.willDeactivate` 同步盖屏防多任务快照泄露并防穿透点击；`AppLockService` 未设密码 fail-open 显式提示「应用锁已自动关闭」。
 - **本机模拟器实测门禁（Xcode 27.2 / iPhone 17 iOS 27.2 + iPhone SE 窄屏）**：
@@ -398,7 +398,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - 锁安全：应用锁 LAError/策略/乱序回调 9 项矩阵单测全过；纯后台隐私遮罩、锁屏按钮位置与防穿透、以及真 `LAContext` 系统密码弹窗「取消仍锁 + 密码 123456 回车解锁 + 关锁验证」XCUITest 全链路实测通过（模拟器环境）；
   - 量化 UAT（真实夹具 PDF/JPG 走线上导入与 Vision/PDFKit OCR 管道）：单份导入到保存确认 **2.08s**（预算 <10s），存后不等 OCR 搜到并打开原件 **6.28s**（预算 <20s，3 次点击），20 份混合单据导入出确认 **2.85s**、分组添加 **2 次点击 3.40s** 且撤销横幅与指标词找回成功；两年规模（5 成员/300 就诊/1500 单据）「医院+项目」搜到并开原件 **3.57s**、月份+项目搜索 **2.35s**（含输入耗时）；
   - **真清库恢复字节级闭环**：加密备份导出（流式）→ `simctl uninstall` 真清库 → 全新安装 → 密码恢复 → 全库摘要 diff：**1500/1500 原件磁盘 SHA-256 与记录一致且零缺失**，300 次就诊、300 笔费用、100 条用药、5 个事项归属全部精确一致；`verify_ios_core.sh` **51/51**、共享资源双端 `--check`、后端 Ruff 与 Pytest **242 通过**、`preflight.py` P0=0/P1=0。
-- **未在本机模拟器验证（NOT_VERIFIED，需实体设备）**：真实微信 App 内分享跳回链路端到端、真机摄像头连续拍 20 张画质/发热与 Face ID 硬件面容匹配、真机 iCloud 未下载文件网络读取。本轮工作区另有并行会话的 `docs/reviews/` 未跟踪评审文件，未修改也未暂存；按用户指令本轮未执行 commit / push。
+- **未在本机模拟器验证（NOT_VERIFIED，需实体设备）**：真实微信 App 内分享跳回链路端到端、真机摄像头连续拍 20 张画质/发热与 Face ID 硬件面容匹配、真机 iCloud 未下载文件网络读取。本批次与后续多轮体验修订统一随 v0.2.84（build 98）提交推送；并行会话的 `docs/reviews/` 评审文件未纳入。
 
 ### 2026-12-26 归档与命名优先、核对弱化批次（v0.2.83 / build 97）
 
@@ -414,6 +414,55 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - 干净卸载 App/runner、清理组容器样本目录后单次全量 UI `MedArchiveUITests`：`rc=0`，**124 项中 121 通过、0 失败、3 项宿主编排专属场景按设计跳过**（`PhaseB` 真清库恢复、`batch20`、`save10s`，其中 `PhaseA` 在全量内自包含通过）；
   - 新增内联改名端到端用例 `testSavedConfirmationInlineRenameThenDonePersistsWithoutReview`、`testSavedConfirmationInlineRenameThenAttachToNewEncounter` 均通过（改名→点完成→首页出现新名；改名→添加到新建就诊→详情出现新名）；AX5 `testAccessibility5ReviewAndPlanLayouts`（含去向文字宽度断言）与同日的 `testSameDayTwoDepartmentsDefaultsToCandidateInboxAndExplicitPicks` 修复后实测通过；
   - 宿主编排在同一最终二进制上带真实样本补跑其余 3 个场景 + PhaseA 导出，**4/4 全部 `rc=0` 通过**，至此 **124 个不同 UI 用例在最终二进制上全部执行且全部通过（0 失败）**：单份存好 **2.02s**（预算 <10s）、免核对按文件名搜到并打开原件 **6.45s**（预算 <20s）；20 份混合 PDF/JPG 导入出确认 **2.72s**、分组添加 **2 次点击 3.20s** 且搜索「糖化血红蛋白」找回成功；PhaseA 导出加密备份（32.8MB）→ 宿主 `simctl uninstall` 真清库重装 → PhaseB 密码恢复通过，恢复前后摘要按本地日历日期与成员姓名语义比对完全一致（1500/1500 原件磁盘 SHA-256 与记录一致、零缺失，300 就诊 / 300 费用 / 100 用药 / 5 事项全部一致）。
+
+### 2026-12-26 微信分享链路对齐「改名与归档」（已随 v0.2.84 / build 98 提交）
+
+- **统一入口体验**：微信分享扩展（`存入就诊档案`）保存后按钮改为「**打开 App 保存归档**」（标识保留 `share_open_app_review`），链接改为 `lmaarchive://shared-inbox`；移除了 `autoReview` 与 `AppState.directReviewNextConfirmationBatch` 跳过确认页直达核对的旧分支，微信分享批次与拍照/文件导入一样统一弹出保存确认页（内联改名、添加到就诊、分组预览、完成），核对入口保持底部小字；`shared-inbox` 拉起时导航栈回首页根，避免确认后落在空「待整理」列表。
+- **微信导入指引页精简与一键回程**：说明文案突出「只存在本机、不上传云端」；保留「打开微信去分享」（`wechat_guide_open_wechat`），新增「发好了，回到就诊档案」（`wechat_guide_back_to_app`）一键收起指引页和外层录入/就诊加文件面板并调度弹出待处理确认页；「从文件 App 选择」说明补充可一次多选不受一次 10 个限制。
+- **分享扩展界面文案同步弱化核对**：成功提示改为「已接收 N 份」+「回到 App 可直接改名字、添加就诊或分组归档，不用先核对指标。」（标识 `share_open_later` 等保持不变）。
+- **修复单份纯成功无内联改名框的漏改**：原先 `showsSelectionCard` 排除了单份纯成功（`eligibleDocs.count == 1 && outcome.isPureSuccess` 只渲染缩略图、不渲染名称输入框，但副标题写着「可直接改名」），现改为 `!eligibleDocs.isEmpty`，单份纯成功同样显示内联改名框与「看原件」预览行（下方纯成功缩略图条保留可对照原图）。
+- **自包含端到端回归**：新增 `-UITestSimulateWeChatShareDrop` DEBUG 种子（App 自造 PDF 按扩展 `.bin/.json` 格式写 `SharedInbox` 并走线上 `SharedInboxService.processPendingOnForeground`）与 `testWeChatSharedInboxBatchLandsOnRenameArchiveSheetNotReview`，锁定微信分享批次落在保存确认页（非核对页）、可直接改名、点完成后回首页显示新名（该用例首轮即抓出了上述单份纯成功缺改名框的真实问题，修复后通过）。
+- **本机实测**：Debug `build-for-testing` 0 Swift 警告；全量单测 `MedArchiveTests` **299 通过 / 0 失败 / 1 白名单跳过**（300 项，`rc=0`）；保存确认页与微信链路定向 UI **10/10 通过** + 批量归档 `BatchArchiveFlowUITests` **4/4 通过**（含新分享入库确认页、单份/多份内联改名、纯成功缩略图与连续分享批次队列、单份非纯成功无假勾选框、微信指引与一键回程）；`verify_ios_core.sh` **51/51** 通过；确认页与微信指引截图人工复核通过。
+
+### 2026-12-26 就诊表单与详情减负精简批次（已随 v0.2.84 / build 98 提交）
+
+- **类型选择卡统一分段**：`EncounterEditSheet` 类型卡改为单卡片行内上下两条同宽、同圆角、等高分段轨道（上层「医院就医/检查检验」实心主绿，下层「门诊/急诊/住院」或「医院检查检验/体检中心」浅绿软底等宽铺满），去掉左右不齐的零散胶囊与右侧留白，去掉「类型」「基础信息」「费用」区的灰色解释性 `footer`（保留红色字段校验错误与合并安全提示）。`EncounterCollectionPickerPage` 去掉解释脚注，「没有匹配的事项」精简显示。
+- **详情页摘要卡按钮收敛**：移除「补充结果/补充诊断」（`encounter_add_result_button`）与「记用药」（`encounter_add_medication_button`）单独入口及轻量速记页 `EncounterSummaryQuickEditSheet`（已删除文件），只保留并排两枚「加文件」（实心主绿）与「记费用」（软绿）；改检查项目/结果/诊断/摘要统一走标题右「编辑信息」；不再单独记录用药，既有/OCR 用药仍在 `用药记录` 区展示并点开编辑/删除，新建就诊扩展区也去掉手动加用药输入（仅保留费用扩展，`展开费用（可选）` / `收起费用`，标识 `encounter_expand_extras` 不变）。空列表提示精简为「暂无文件」「暂无已确认指标」（原标识保留）。
+- **录入费用弹窗改半屏适中高度**：`NewExpenseSheet` 固定 `.presentationDetents([.medium, .large])` 半屏起步并显示拖拽条，「保存费用」移到右上角 `.confirmationAction`（label 不变，标识 `save_new_expense_button`），不再底部大面积空白；空就诊提示精简为「请先新建一次就诊后再记费用」。
+- **就诊日期改行内「日期未知」切换**：去掉单独一栏 `已知就诊日期` Toggle；`就诊日期` 一行右侧内嵌 DatePicker（标识 `encounter_date_picker`）或「日期未知」文字 + 低调胶囊小按钮「设为未知 / 选日期」（标识 `encounter_date_unknown_toggle`），`OrganizeSheet` 同步采用该单行样式。
+  - 前一批门诊表单减负/按钮收敛/费用半屏/日期行内切换改动本机实测：Debug 0 Swift 警告、全量单测 299/300（1 白名单跳过）、20 项受影响 UI 用例单批全过（`rc=0`）、`ExamItemsFlow` 等类型卡 9 项回归全过。
+- **「按次 / 按事项」切换零闪跳**：切换器移到最近保存下方固定位置（上方不再有会变高度/增删按钮的标题行），「新建事项」入口移入切换器下方按事项内容区（`事项（N）` 行 + 胶囊按钮）；切换经无动画事务（`withTransaction` 关动画 + `.transition(.identity)` + `.animation(nil)`）防止列表插值闪烁；内容区按切换器下方至视口底部距离设最小高度，防止短事项列表引起 `ScrollView` 偏移回弹带动上方搜索/最近保存跳动。新增 `testBrowseModeSwitchKeepsPickerAndHeaderStationary` 回归锁定切换器与搜索框坐标切换前后不变。
+
+### 2026-12-26 快捷记录（短语胶囊/检查配对/体检胶囊）与 OCR 智能标题类型预填批次（已随 v0.2.84 / build 98 提交）
+
+- **按用户拍板的三种录入模式**（`EncounterEditSheet`）：
+  - **医院就医（门诊/急诊/住院）**：合并为一个「诊断」输入框（写 `diagnosisText`，不再单独显示「就诊摘要」输入行；老数据非空 `summaryText` 保留原值并在详情页继续展示）；上方提供通用快捷短语胶囊 `需复诊` `正常` `有异常` `吃药`（点选顿号多选组合、再点取消），并按科室/就诊类别自动附加短语（如内分泌多「血糖偏高/调降糖药」，心内科多「血压偏高」等，未匹配科室时急诊/住院补少量通用短语），胶囊用流式布局 `ChipsFlowLayout` 自适应换行。
+  - **医院检查检验（exam）**：改为「项目 + 结果」配对列表，新建默认 **0 对不预置空行**，点 `＋ 添加一项` 才加一对，每对有项目联想输入框、结果输入框、行内结果快捷胶囊（`正常` `有异常` `需复诊` `偏高` `偏低` `未见异常`）和 `×` 删除按钮；保存时配对存入 `Encounter.examPairsData`（可选列轻量迁移）并同步生成兼容 `examItemsText`/`diagnosisText` 供首页副标题与全局搜索召回；编辑老文本数据回退带出一对防丢字；详情页有配对时按「项目 → 结果」逐对展示，无配对老数据照旧展示原汇总文字。
+  - **体检中心（checkup）**：按快捷胶囊模式记录整体体检——「体检类型」胶囊（`入职体检` `常规体检` `妇科体检` `父母体检` `孕前体检`，单选切换填入，下方输入框可改可拼音联想）+「体检结果」胶囊（`正常` `有异常` `需复诊` 单选填入，下方输入框可改），不强制拆成具体检查项。
+- **OCR 预填文件名与文件类型（标题索引库 `DocumentTitleIndex`）**：此前 OCR 后台完成只写候选、不写主字段，导致单据一直「未分类」且标题是相机/微信乱码名。现在在 `applyOCRWritebackCandidates` 统一保守预填：
+  - **文件名**：**自带印刷标题优先**（前 10 行匹配标题词，剥除医院/机构前缀、跳过患者信息行，如「北京大学人民医院血常规检验报告单」→「血常规检验报告单」，「处方笺」→「处方笺」）；无自带标题时按通俗文件名索引库加权匹配（如「开药处方」「化验单」「CT检查」「胃镜检查」「缴费发票」「费用清单」「出院记录」等），且票据强信号抑制处方得分防缴费凭条误判处方；仅在标题仍是原始文件名或自动标题格式时更新，用户手动改过名绝不覆盖。
+  - **文件类型**：同步给出与文件名一致的 `DocumentKind` 预填，仅在当前未分类（`kind == nil`）且非用户主动清空时预填，已定类型绝不被重识别覆盖。
+  - **确认页实时跟随**：保存确认页未手动改过的名称框实时读取最新标题（弹窗期间完成的 OCR 预填自动填入名称框），手动改过的 dirty 行锁定不动。
+
+- **体验追加改进**：`QuickCaptureSheet` 点「记一次就诊」改为在同一容器 sheet 内原地切换为 `EncounterEditSheet`（不再先关面板再用固定延迟开第二个 sheet），消除大字/慢转场下偶发闪回首页的真实竞态；`HomeView`「按次/按事项」切换改为固定位置无动画瞬切 + 常量可视高度最小垫高防短列表回弹。
+- **最终源码验证汇总**（Xcode 27.2 / iPhone 17 iOS 27.2 模拟器）：
+  - 干净最终源码 `build-for-testing` 通过、**0 Swift 警告**；全量单测 `MedArchiveTests` **306 项：305 通过 / 0 失败 / 1 白名单跳过**（`importsLiveDesktopExportedBackupWhenProvided`）；
+  - 单次干净全量 UI（128 项）首轮跑出 **124 通过 / 3 个宿主编排按设计跳过 / 1 失败**——唯一失败 `testHomeAndIndicatorsBottomRowsScrollFullyAboveBottomBar` 抓出了本次防跳 `minHeight` 用随滚动变化的全局坐标导致的正反馈滚动拉长问题；改为只取 `ScrollView` 可视框常量高度后复跑该用例 + 切换防跳 + 成员隔离 + 1500 份规模浏览搜索 **4/4 通过（`rc=0`）**；
+  - 3 个宿主编排场景在最终代码带真实样本另跑 **3/3（连 PhaseA 共 4/4）`rc=0` 通过**：`save10s` 存好 **2.14s**、免核对按名找回原件 **6.95s**；`batch20` 导入确认 **3.24s**、2 次点击分组归档 **3.45s** 且搜「糖化血红蛋白」找回成功；PhaseA 导出加密备份 → 宿主真卸载重装 → PhaseB 密码恢复，语义级摘要严格比对 **1500/1500 原件 SHA-256 一致、零缺失**，300 就诊/300 费用/100 用药/5 事项全部一致。至此 **128 个不同 UI 用例在最终代码上全部通过验证（0 未解决失败）**；
+  - `verify_ios_core.sh`（含新增纯数据结构 `ExamItemPair.swift` 编译检查）**51/51** 通过，共享资源双端 `--check` 一致；门诊短语/配对/体检三组界面截图人工复核通过，用户桌面模拟器已覆盖更新并核图数据保留。
+- 以上几轮改动均已随 `v0.2.84 (98)` 统一提交推送。
+
+### 2026-12-26 原件查看器「默认大图 + 上滑进核对」批次（已随 v0.2.84 / build 98 提交）
+
+- **默认大图看原件**：去掉查看器顶部常驻「第 x / N 份」文字行与浅绿「原件已保存 · 识别内容待核对」提示条，去掉原图四周 12pt 内边距（圆角改 0），原图直接铺满中部全部可视区；多份翻页时页码以实底细描边小胶囊（显示紧凑 `x / N`，无障碍 label 保留原完整页码文案、不拦截触摸、不占布局高度）浮在原图顶部；长图（高宽比 >1.9）默认按宽铺满上下滑动阅读。右下「旋转」与「上滑核对」胶囊统一用实色 `AppTheme.surface` 底 + `AppTheme.line` 细描边（浅/深底与白图上都清晰成形），PDF 翻页条收在上方不挡阅读、不重叠。
+- **上滑进核对，去掉顶栏「核对」按钮**：移除顶栏 `review_from_viewer` 文字按钮，顶栏只剩关闭、分享和 `...`（更多操作）。向上轻扫原图（或点底部低调的「上滑核对」小胶囊 `viewer_swipe_up_review`）直接进入原 `DocumentReviewSheet` 核对页；`...` 菜单保留「修改名称 / 日期 / 医院 / 类型」与「核对识别内容（指标 / 费用等）」兜底，另提供 VoiceOver 自定义动作「核对识别内容」。
+- **手势不误伤阅读与翻页**：新增纯函数 `ViewerReviewSwipe.shouldTrigger` / `shouldTriggerPDF` 并在图片（`UIScrollView.panGestureRecognizer`）与 PDF（非阻塞 `NonBlockingReviewPanGestureRecognizer`：`canPrevent=false` / `canBePrevented=false` / `cancelsTouchesInView=false` + 同时识别 delegate，不实现 `gestureRecognizerShouldBegin` 拦截以免被提前查询毙掉，全部过滤放在 `.ended`）统一接入——严格单指（多指捏合缩放不触发）、垂直向上方向占优（左右横滑切换单据/翻 PDF 页不触发）、未放大状态触发（放大看细节时的单指拖动不触发；PDF 缩放同时递归检查内部 `UIScrollView.zoomScale`）、长图先正常上下滚动、滚到底再往上滑才进入核对。`PDFKitView.Coordinator.swipePan` 用 `weak` 避免 target 循环引用。`onEdit == nil` 的纯预览查看器不显示核对入口也不响应上滑。
+- **本机实测（最终干净源码与最终二进制，Xcode 27.2 / iPhone 17 iOS 27.2 模拟器 `LMA-UX-Review`）**：
+  - Debug `build-for-testing` 与 Release 真机严格编译（`CODE_SIGNING_ALLOWED=NO SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）均 `BUILD SUCCEEDED` 且 **0 Swift 警告**；`verify_ios_core.sh` **51/51**、共享资源 `--check` 通过。
+  - 单测（`ViewerReviewSwipeTests` 9 项 + `ThemeContrastTests` + `ArchitectureBaselineTests`）**31/31 通过（`rc=0`）**。
+  - 查看器相关 UI **20/20 个用例在最终二进制上全部实跑通过（0 失败、0 跳过）**：19 个自包含/搜索/隐私/元数据/改名/预览/新交互用例单次批次 `ui_rc=0`（其中 `save10s` 在该批内按设计跳过），随后 `save10s` 单独由宿主预置真实 PDF 样本执行 **通过（`rc=0`）**，冷启动到存好 **1.114s**（预算 10s）、免核对找回并打开原件 **6.293s**（预算 20s，3 次点击），样本目录用后已清理。
+  - 新增覆盖：`-UITestSeedViewerPdfLong` 自包含种子（3 页 PDF + 600×2400 长图）与 `testViewerPDFPagingAndLongImageScrollDoNotCollideWithSwipeReview`（PDF 页码条与上滑胶囊不重叠、点下一页与真实横向拖动翻页不进核对、PDF 真实上滑进核对、长图未到底上滑只滚动阅读、点胶囊随时进核对），以及 `testViewerLargeImageSwipeUpAndCapsuleAndMenuEnterReview`（真实上滑进图片核对、点胶囊进核对、`...` 菜单核对兜底、无顶栏核对按钮与灰色状态条、纯预览无核对入口断言）。期间自审并修复了 PDF `swipePan` 强引用循环泄漏与 `.ultraThinMaterial` 胶囊在灰底上几乎不可见两处问题；三类原图截图均人工核看通过，并已覆盖安装更新到用户桌面模拟器 `D33B46E9`（「妈妈」与既有数据保留完好，DeviceHub 已打开）。
+  - 本批次连同前述未提交批次统一以 `v0.2.84 (98)` 提交推送。
 
 ## 修复后的核心流程与验证
 

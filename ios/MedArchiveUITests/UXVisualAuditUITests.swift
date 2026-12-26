@@ -231,11 +231,6 @@ final class UXVisualAuditUITests: XCTestCase {
         tapIf(checkupCard, swipes: 4)
         if exam.navigationBars["体检"].waitForExistence(timeout: 3) {
             shot(exam, "44_encounter_detail_checkup")
-            tapIf(exam.buttons["encounter_add_result_button"], swipes: 2)
-            if exam.navigationBars["记录检查结果"].waitForExistence(timeout: 3) {
-                shot(exam, "45_quick_summary_exam_sheet")
-                tapIf(exam.buttons["取消"], swipes: 0)
-            }
         }
 
         let oralCard = exam.descendants(matching: .any)
@@ -414,7 +409,7 @@ final class UXVisualAuditUITests: XCTestCase {
         let failed = emptyApp.buttons.matching(NSPredicate(format: "label CONTAINS '识别失败原件B'")).firstMatch
         if failed.waitForExistence(timeout: 6) {
             tapIf(failed, swipes: 2)
-            tapIf(byId(emptyApp, "review_from_viewer"), swipes: 3)
+            tapIf(byId(emptyApp, "viewer_swipe_up_review"), swipes: 1)
             if emptyApp.navigationBars["核对单据"].waitForExistence(timeout: 4) {
                 tapIf(byId(emptyApp, "manualEntry"), swipes: 2)
                 let manualEntryBtn = emptyApp.buttons["查看原件后手动补录"].firstMatch

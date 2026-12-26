@@ -16,7 +16,6 @@ struct EncounterDetailView: View {
     @State private var showAddFilesMenu = false
     @State private var pendingQuickAttachEntry: QuickAttachEntry?
     @State private var showAddObs = false
-    @State private var showAddMed = false
     @State private var showAddExp = false
     @State private var editingMed: MedicationRecord?
     @State private var editingExp: ExpenseRecord?
@@ -28,7 +27,6 @@ struct EncounterDetailView: View {
     @State private var shareSelectedIDs = Set<UUID>()
     @State private var multiShareRequest: MultiShareRequest?
     @State private var renameDoc: MedicalDocument?
-    @State private var showQuickSummary = false
     @State private var kindBatchFilter: KindBatchFilter?
     @State private var highlightedDocIDs = Set<UUID>()
     @State private var highlightTask: Task<Void, Never>?
@@ -170,11 +168,6 @@ struct EncounterDetailView: View {
             .sheet(isPresented: $showAddExp) {
                 NewExpenseSheet(encounters: [encounter]) { showAddExp = false }
             }
-            .sheet(isPresented: $showAddMed) {
-                if let m = encounter.member {
-                    MedicationEditSheet(member: m, encounter: encounter, existing: nil) { showAddMed = false }
-                }
-            }
             .sheet(item: $editingMed) { med in
                 if let m = encounter.member {
                     MedicationEditSheet(member: m, encounter: encounter, existing: med) { editingMed = nil }
@@ -248,9 +241,6 @@ struct EncounterDetailView: View {
                 handleHighlightIfNeeded(state.documentHighlightRequest)
             }
         let s3 = s2
-            .sheet(isPresented: $showQuickSummary) {
-                EncounterSummaryQuickEditSheet(encounter: encounter) { showQuickSummary = false }
-            }
             .sheet(item: $renameDoc) { doc in
                 DocumentRenameSheet(doc: doc) { renameDoc = nil }
             }
@@ -296,21 +286,42 @@ struct EncounterDetailView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("encounter_summary_date_owner")
-            if let items = encounter.examItemsText, !items.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("检查项目：\(items)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("encounter_exam_items_text")
-            }
-            if let diag = encounter.diagnosisText, !diag.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(isExamGroup ? "检查结果" : "诊断")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                    Text(diag.medicalDiagnosisDisplay)
-                        .font(.subheadline.weight(.medium))
+            if !encounter.examPairs.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(encounter.examPairs, id: \.id) { pair in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(pair.item.isEmpty ? "检查项" : pair.item)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(AppTheme.ink)
+                            Spacer(minLength: 8)
+                            if !pair.result.isEmpty {
+                                Text(pair.result)
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.ink)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("encounter_exam_pair_\(pair.id.uuidString)")
+                    }
+                }
+            } else {
+                if let items = encounter.examItemsText, !items.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("检查项目：\(items)")
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(AppTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("encounter_exam_items_text")
+                }
+                if let diag = encounter.diagnosisText, !diag.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(isExamGroup ? "检查结果" : "诊断")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                        Text(diag.medicalDiagnosisDisplay)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                    }
                 }
             }
             if let sum = encounter.summaryText, !sum.isEmpty {
@@ -393,43 +404,14 @@ struct EncounterDetailView: View {
     }
 
     private var summaryActionButtons: some View {
-        Group {
-            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
-                VStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        quickResultButton
-                        addFilesDirectButton
-                    }
-                    HStack(spacing: 6) {
-                        expenseSummaryButton
-                        medicationSummaryButton
-                    }
-                }
-            } else {
-                HStack(spacing: 6) {
-                    quickResultButton
-                    addFilesDirectButton
-                    expenseSummaryButton
-                    medicationSummaryButton
-                }
-            }
-        }
-    }
-
-    private var quickResultButton: some View {
-        summaryTileButton(
-            title: isExamGroup ? "补充结果" : "补充诊断",
-            icon: "text.badge.plus",
-            identifier: "encounter_add_result_button",
-            prominent: true
-        ) {
-            guard state.guardWritableArchive() else { return }
-            showQuickSummary = true
+        HStack(spacing: 8) {
+            addFilesDirectButton
+            expenseSummaryButton
         }
     }
 
     private var addFilesDirectButton: some View {
-        summaryTileButton(title: "加文件", icon: "doc.badge.plus", identifier: "encounter_add_files_button", prominent: false) {
+        summaryTileButton(title: "加文件", icon: "doc.badge.plus", identifier: "encounter_add_files_button", prominent: true) {
             openAddFilesMenu()
         }
     }
@@ -438,13 +420,6 @@ struct EncounterDetailView: View {
         summaryTileButton(title: "记费用", icon: "yensign.circle", identifier: "encounter_add_expense_button", prominent: false) {
             guard state.guardWritableArchive() else { return }
             showAddExp = true
-        }
-    }
-
-    private var medicationSummaryButton: some View {
-        summaryTileButton(title: "记用药", icon: "pills", identifier: "encounter_add_medication_button", prominent: false) {
-            guard state.guardWritableArchive() else { return }
-            showAddMed = true
         }
     }
 
@@ -503,8 +478,8 @@ struct EncounterDetailView: View {
         let unreviewedDocs = sortedDocs.filter { !repo.isReviewComplete($0) }
         Section {
             if sortedDocs.isEmpty {
-                Text("暂无文件，点上方「加文件」添加")
-                    .font(.caption)
+                Text("暂无文件")
+                    .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                     .accessibilityIdentifier("encounter_empty_docs_hint")
             } else {
@@ -605,8 +580,8 @@ struct EncounterDetailView: View {
     private func observationsSection() -> some View {
         Section {
             if encObs.isEmpty {
-                Text("暂无已确认指标，可点「记指标」手动添加")
-                    .font(.caption)
+                Text("暂无已确认指标")
+                    .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                     .accessibilityIdentifier("encounter_empty_obs_hint")
             } else {

@@ -14,7 +14,7 @@ final class ShareViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = UIColor.systemGroupedBackground
         let acceptView = ShareAcceptView(
-            onOpenApp: { [weak self] in self?.openHostAppForReview() },
+            onOpenApp: { [weak self] in self?.openHostAppForOrganize() },
             onClose: { [weak self] in self?.complete() }
         )
         let hc = UIHostingController(rootView: acceptView)
@@ -263,9 +263,9 @@ final class ShareViewController: UIViewController {
         extensionContext?.completeRequest(returningItems: nil)
     }
 
-    /// 保存进共享投递箱后尝试一键拉起主 App 直达这批文件的核对页；系统若限制扩展拉起则正常关闭扩展，用户手动打开 App 也会看到核对入口
-    private func openHostAppForReview() {
-        guard let url = URL(string: "lmaarchive://shared-inbox?autoReview=1") else { complete(); return }
+    /// 保存进共享投递箱后尝试拉起主 App 直达保存确认页（内联改名与归档）；系统若限制扩展拉起则正常关闭扩展，用户手动打开 App 也会弹出确认页
+    private func openHostAppForOrganize() {
+        guard let url = URL(string: "lmaarchive://shared-inbox") else { complete(); return }
         extensionContext?.open(url, completionHandler: { [weak self] _ in
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(350))
@@ -313,13 +313,13 @@ struct ShareAcceptView: View {
                     ProgressView("正在保存到档案…")
                 case .saved(let count):
                     Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(sharePrimaryText)
-                    Text("已接收 \(count) 份，待核对整理").font(.title3.weight(.semibold))
-                    Text("打开 App 后会自动收进档案，并直接进入这批文件的核对命名与归档。")
+                    Text("已接收 \(count) 份").font(.title3.weight(.semibold))
+                    Text("回到 App 可直接改名字、添加就诊或分组归档，不用先核对指标。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
                 case .partial(let saved, let failed):
                     Image(systemName: "exclamationmark.circle.fill").font(.system(size: 52)).foregroundStyle(.orange)
                     Text("已存入 \(saved) 份，\(failed) 份未导入").font(.title3.weight(.semibold))
-                    Text("仅支持图片和 PDF 文件。已存入的文件打开 App 即可核对整理。")
+                    Text("仅支持图片和 PDF 文件。已存入的文件回到 App 可直接改名归档。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
                 case .failed(let msg):
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 48)).foregroundStyle(.orange)
@@ -345,7 +345,7 @@ struct ShareAcceptView: View {
     private var doneButton: some View {
         VStack(spacing: 10) {
             Button(action: onOpenApp) {
-                Text("打开 App 核对整理")
+                Text("打开 App 保存归档")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
@@ -363,7 +363,7 @@ struct ShareAcceptView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("share_open_later")
-            Text("若未自动跳转，手动打开「就诊档案」即可继续核对")
+            Text("若未自动跳转，手动打开「就诊档案」即可继续改名归档")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

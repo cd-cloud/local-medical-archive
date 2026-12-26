@@ -248,6 +248,10 @@ struct QuickCaptureSheet: View {
             WeChatImportGuideSheet(onPickSavedFiles: {
                 pendingWeChatFiles = true
                 showWeChatGuide = false
+            }, onReturnFromWeChat: {
+                pendingWeChatFiles = false
+                showWeChatGuide = false
+                dismiss()
             })
         }
     

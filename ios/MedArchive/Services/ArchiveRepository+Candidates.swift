@@ -64,6 +64,7 @@ extension ArchiveRepository {
         let snapshot = Self.decodeSnapshot(of: doc)
         guard !snapshot.items.isEmpty || !snapshot.confirmedIndices.isEmpty || !snapshot.rejectedIndices.isEmpty else {
             try saveCandidates(ocrCandidates, on: doc)
+            prefillKindAndTitleAfterOCR(ocrCandidates: ocrCandidates, on: doc)
             return
         }
         let previous = snapshot.items
@@ -107,6 +108,35 @@ extension ArchiveRepository {
             appendedOCR.append(cand)
         }
         try saveCandidates(preserved + appendedOCR, on: doc)
+        prefillKindAndTitleAfterOCR(ocrCandidates: ocrCandidates, on: doc)
+    }
+
+    /// OCR 写回后保守预填文件类型与文件名：只填未分类类型（不动用户改过的类型/主动清空标记）；
+    /// 文件名仅在仍为原始文件名或自动标题格式时更新，绝不覆盖用户手动改过的名称。
+    private func prefillKindAndTitleAfterOCR(ocrCandidates: [ParsedCandidate], on doc: MedicalDocument) {
+        let existingCands = candidates(of: doc)
+        let userClearedKind = existingCands.contains { $0.kind == .documentType && $0.provider == "user_cleared" }
+        let lockedKind = existingCands.first(where: { $0.kind == .documentType && AIService.isUserLockedCandidate($0) })
+            .flatMap { $0.documentType }.flatMap(DocumentKind.init(rawValue:))
+        let ocrKind = ocrCandidates.first(where: { $0.kind == .documentType && $0.provider != "user_cleared" })
+            .flatMap { $0.documentType }.flatMap(DocumentKind.init(rawValue:))
+
+        if doc.kind == nil && !userClearedKind {
+            if let lockedKind {
+                doc.kind = lockedKind
+            } else if let suggested = DocumentTitleIndex.suggest(ocrText: doc.ocrText ?? "", fallbackKind: ocrKind).kind {
+                doc.kind = suggested
+            } else if let ocrKind {
+                doc.kind = ocrKind
+            }
+        }
+
+        let suggestion = DocumentTitleIndex.suggest(ocrText: doc.ocrText ?? "", fallbackKind: doc.kind ?? ocrKind)
+        let stem = (doc.originalFileName as NSString).deletingPathExtension
+        let canAutoTitle = doc.title == stem || DocumentTitleIndex.isAutoTitleFormat(doc.title, hospital: doc.hospital)
+        if canAutoTitle, let title = suggestion.title, !title.isEmpty {
+            doc.title = title
+        }
     }
 
     /// 仅保存用户在界面上手动修改后的候选草稿,不改变已确认/已忽略语义（若旧数据含失效条目则在同一事务内重映射下标）
