@@ -214,7 +214,7 @@ final class AdaptiveQaUITests: XCTestCase {
 
         // 点击按组整理应顺利进入分组归档总览，证明主按钮在中等高度弹窗下也可真实命中
         organize.tap()
-        XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 6), "保存确认页按组整理按钮必须可点并打开分组归档总览")
+        XCTAssertTrue(app.navigationBars["分组添加预览"].waitForExistence(timeout: 6), "保存确认页按组整理按钮必须可点并打开分组归档总览")
     }
 
     // MARK: - 分组归档总览
@@ -223,7 +223,7 @@ final class AdaptiveQaUITests: XCTestCase {
         let app = launch(seed: "-UITestSeedMixedBatch20", extra: extra)
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 8))
         app.buttons["open_archive_plan_button"].tap()
-        XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["分组添加预览"].waitForExistence(timeout: 5))
 
         let confirm = app.buttons["confirm_cluster_plan_button"]
         let back = app.buttons["back_to_review_from_plan_button"]
@@ -421,7 +421,7 @@ final class AdaptiveQaUITests: XCTestCase {
         let app = launch(seed: "-UITestSeedMixedBatch20", extra: ["-UITestDarkMode"])
         // MixedBatch20 启动会打开核对页，先关闭核对回到首页
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 8))
-        let closeBtn = app.navigationBars["核对单据"].buttons["稍后整理"]
+        let closeBtn = app.navigationBars["核对单据"].buttons["close_review"]
         XCTAssertTrue(closeBtn.waitForExistence(timeout: 3), "核对页导航栏应有「稍后整理」退出按钮")
         closeBtn.tap()
         XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 5))

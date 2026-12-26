@@ -14,6 +14,7 @@ final class FamilyMember {
     @Relationship(deleteRule: .nullify, inverse: \MedicalDocument.member) var documents: [MedicalDocument] = []
     @Relationship(deleteRule: .cascade, inverse: \ObservationRecord.member) var observations: [ObservationRecord] = []
     @Relationship(deleteRule: .cascade, inverse: \MedicationRecord.member) var medications: [MedicationRecord] = []
+    @Relationship(deleteRule: .nullify, inverse: \ExpenseRecord.member) var expenses: [ExpenseRecord] = []
 
     init(displayName: String, birthYear: Int? = nil, notes: String? = nil) {
         self.id = UUID()
@@ -218,6 +219,7 @@ final class ObservationRecord {
 @Model
 final class ExpenseRecord {
     @Attribute(.unique) var id: UUID
+    var member: FamilyMember?
     var encounter: Encounter?
     var document: MedicalDocument?
     var expenseDate: Date?
@@ -239,8 +241,10 @@ final class ExpenseRecord {
     init(encounter: Encounter?, expenseDate: Date? = nil, totalCents: Int? = nil,
          selfPayCents: Int? = nil, insurancePaidCents: Int? = nil, reimbursedCents: Int? = nil,
          status: ReimbursementStatus = .notRequired, notes: String? = nil,
-         document: MedicalDocument? = nil, sourceType: String = "manual", isConfirmed: Bool = true) {
+         document: MedicalDocument? = nil, sourceType: String = "manual", isConfirmed: Bool = true,
+         member: FamilyMember? = nil) {
         self.id = UUID()
+        self.member = member ?? encounter?.member ?? document?.member
         self.encounter = encounter
         self.expenseDate = expenseDate
         self.totalCents = totalCents

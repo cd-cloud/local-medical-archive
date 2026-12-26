@@ -60,17 +60,20 @@ enum AttachmentActions {
         do {
             outcome = try Persistence.transaction(context) {
                 var detached: [UUID] = []
+                var skipped: [UUID] = []
                 var keptCreatedEncounter = false
                 var retainedTagNote = false
                 let repo = ArchiveRepository(context: context)
                 for r in receipts.reversed() {
                     let result = try repo.undoQuickAttachInCurrentContext(r)
                     for id in result.detachedDocumentIDs where !detached.contains(id) { detached.append(id) }
+                    for id in result.skippedDocumentIDs where !skipped.contains(id) { skipped.append(id) }
                     if result.keptCreatedEncounter { keptCreatedEncounter = true }
                     if result.retainedTagNote { retainedTagNote = true }
                 }
                 return AttachmentUndoResult(
-                    detachedDocumentIDs: detached, skippedDocumentIDs: [],
+                    detachedDocumentIDs: detached,
+                    skippedDocumentIDs: skipped.filter { id in !detached.contains(id) },
                     keptCreatedEncounter: keptCreatedEncounter, retainedTagNote: retainedTagNote
                 )
             }
@@ -81,8 +84,8 @@ enum AttachmentActions {
         var msg = outcome.detachedDocumentIDs.isEmpty
             ? "这些文件已不在原就诊，未改动现有归属"
             : "已移出 \(outcome.detachedDocumentIDs.count) 份文件，原件保留在待整理"
-        if outcome.keptCreatedEncounter, !outcome.detachedDocumentIDs.isEmpty { msg += "；新建的就诊已保留" }
-        if outcome.retainedTagNote, !outcome.detachedDocumentIDs.isEmpty { msg += "，疾病标签已保留" }
+        if !outcome.skippedDocumentIDs.isEmpty, !outcome.detachedDocumentIDs.isEmpty { msg += "；\(outcome.skippedDocumentIDs.count) 份已变动未撤回" }
+        if outcome.keptCreatedEncounter, !outcome.detachedDocumentIDs.isEmpty { msg += "；撤销不会删除新建的空就诊" }
         state.toastMessage = msg
         return outcome.detachedDocumentIDs.count
     }
@@ -122,8 +125,7 @@ enum AttachmentActions {
             } else {
                 msg = "已移出 \(result.detachedDocumentIDs.count) 份文件，原件保留在待整理"
             }
-            if result.keptCreatedEncounter { msg += "；新建的就诊已保留" }
-            if result.retainedTagNote { msg += "，疾病标签已保留" }
+            if result.keptCreatedEncounter, !result.detachedDocumentIDs.isEmpty { msg += "；撤销不会删除新建的空就诊" }
             state.toastMessage = msg
             return result
         } catch {
@@ -140,7 +142,7 @@ enum AttachmentActions {
         if completion.extraUndoReceipts.isEmpty == false {
             subParts.append("\(completion.allUndoReceipts.count) 次就诊")
         }
-        if completion.hasCreatedEncounter { subParts.append("新建就诊撤销后保留") }
+        if completion.hasCreatedEncounter { subParts.append("撤销不删新建空就诊") }
 
         if let receipt = completion.undoReceipt {
             let headline = "已添加 \(archivedCount) 份" + (leftover > 0 ? "，\(leftover) 份待整理" : "")
@@ -236,7 +238,7 @@ struct EncounterAddFilesMenuSheet: View {
                     .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                     VStack(spacing: 10) {
-                        menuButton(title: "拍照扫描", subtitle: "连续拍摄纸质报告，拍完直接放入本次就诊", icon: "doc.viewfinder", id: "encounter_add_scan") {
+                        menuButton(title: "拍照扫描", subtitle: "连续拍摄纸质报告，拍完添加到本次就诊", icon: "doc.viewfinder", id: "encounter_add_scan") {
                             onPick(.scan)
                         }
 
@@ -272,7 +274,7 @@ struct EncounterAddFilesMenuSheet: View {
                             showWeChatGuide = true
                         }
 
-                        menuButton(title: "从已存文件选择", subtitle: "把还没归入就诊的原件勾选添加进来", icon: "tray.full", id: "pick_saved_documents") {
+                        menuButton(title: "从已存文件选择", subtitle: "把还没放到就诊的原件勾选添加进来", icon: "tray.full", id: "pick_saved_documents") {
                             onPick(.savedDocuments)
                         }
                     }
@@ -466,7 +468,7 @@ struct UnfiledDocumentPicker: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(title).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink).lineLimit(1)
                         Text("\(dateText) · \(hospitalText)").font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
-                        Text(status).font(.caption2).foregroundStyle(doc.recognitionError != nil ? .orange : AppTheme.secondary)
+                        Text(status).font(.caption2).foregroundStyle(doc.recognitionError != nil ? AppTheme.warning : AppTheme.secondary)
                     }
                     Spacer(minLength: 4)
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -586,7 +588,7 @@ struct QuickAttachResultSheet: View {
     ForEach(payload.notices, id: \.self) { notice in
         Label(notice, systemImage: "info.circle.fill")
             .font(.caption)
-            .foregroundStyle(.orange)
+            .foregroundStyle(AppTheme.warning)
     }
 }
     }
@@ -700,7 +702,7 @@ struct QuickAttachResultSheet: View {
                 ForEach(Array(payload.failures.enumerated()), id: \.offset) { _, failure in
                     Text("\(failure.itemLabel)：\(failure.reason)")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(AppTheme.warning)
                 }
                 if let source = payload.retrySource {
                     Button("重试未保存项") { onRetry(source) }

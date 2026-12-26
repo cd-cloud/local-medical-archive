@@ -8,13 +8,18 @@ struct QuickCaptureSheet: View {
     let onPDF: () -> Void
     let onManualVisit: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showWeChatGuide = false
     @State private var pendingWeChatFiles = false
 
     var body: some View {
+        Group {
+
         ScrollView {
         VStack(spacing: 16) {
-            ZStack {
+            HStack(spacing: 8) {
+                Color.clear
+                    .frame(width: 44, height: 44)
                 VStack(spacing: 4) {
                     Text("添加就诊或单据")
                         .font(.headline)
@@ -24,93 +29,179 @@ struct QuickCaptureSheet: View {
                             .foregroundStyle(AppTheme.secondary)
                     }
                 }
-                HStack {
-                    Spacer()
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(AppTheme.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("关闭添加面板")
-                    .accessibilityIdentifier("close_capture_sheet")
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .dynamicTypeSize(.large)
+                        .foregroundStyle(AppTheme.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭添加面板")
+                .accessibilityIdentifier("close_capture_sheet")
             }
             .padding(.top, 14)
 
-            HStack(spacing: 12) {
-                Button(action: onScan) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Image(systemName: "doc.viewfinder.fill")
-                            .font(.title2)
-                        Text("拍照存文件")
-                            .font(.headline)
-                            .lineLimit(1)
-                        Text("拉直去阴影 · 支持连拍")
-                            .font(.caption2)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .opacity(0.9)
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                HStack(alignment: .top, spacing: 12) {
+                    Button(action: onScan) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(systemName: "doc.viewfinder.fill")
+                                .font(.title2)
+                                .dynamicTypeSize(.large)
+                            Text("拍照存文件")
+                                .font(.headline)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.8)
+                            Text("拉直去阴影 · 支持连拍")
+                                .font(.caption2)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.85)
+                                .opacity(0.9)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 14)
+                        .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 14)
-                    .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(AppTheme.onPrimary)
-                .accessibilityIdentifier("capture_scan_entry")
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.onPrimary)
+                    .accessibilityIdentifier("capture_scan_entry")
 
-                Button(action: onManualVisit) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Image(systemName: "calendar.badge.plus")
-                            .font(.title2)
-                        Text("记一次就诊")
-                            .font(.headline)
-                            .lineLimit(1)
-                        Text("门诊/检查/体检先记一句")
-                            .font(.caption2)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .opacity(0.9)
+                    Button(action: onManualVisit) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(systemName: "calendar.badge.plus")
+                                .font(.title2)
+                                .dynamicTypeSize(.large)
+                            Text("记一次就诊")
+                                .font(.headline)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.8)
+                            Text("门诊/检查/体检先记一句")
+                                .font(.caption2)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.85)
+                                .opacity(0.9)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 14)
+                        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AppTheme.primary.opacity(0.35), lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 14)
-                    .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AppTheme.primary.opacity(0.35), lineWidth: 1))
-                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityIdentifier("add_manual_visit")
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(AppTheme.primary)
-                .accessibilityIdentifier("add_manual_visit")
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 12) {
+                    Button(action: onScan) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(systemName: "doc.viewfinder.fill")
+                                .font(.title2)
+                            Text("拍照存文件")
+                                .font(.headline)
+                                .lineLimit(1)
+                            Text("拉直去阴影 · 支持连拍")
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .opacity(0.9)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                        .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.onPrimary)
+                    .accessibilityIdentifier("capture_scan_entry")
+
+                    Button(action: onManualVisit) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Image(systemName: "calendar.badge.plus")
+                                .font(.title2)
+                            Text("记一次就诊")
+                                .font(.headline)
+                                .lineLimit(1)
+                            Text("门诊/检查/体检先记一句")
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .opacity(0.9)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(AppTheme.primary.opacity(0.35), lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityIdentifier("add_manual_visit")
+                }
             }
 
-            HStack(spacing: 12) {
-                Button(action: onPhotos) {
-                    Label("从相册选图", systemImage: "photo.on.rectangle")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.ink)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
-                }
-                .buttonStyle(.plain)
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(spacing: 12) {
+                    Button(action: onPhotos) {
+                        Label("从相册选图", systemImage: "photo.on.rectangle")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(2)
+                            .foregroundStyle(AppTheme.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                    }
+                    .buttonStyle(.plain)
 
-                Button(action: onPDF) {
-                    Label("从文件导入", systemImage: "folder.fill")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.ink)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                    Button(action: onPDF) {
+                        Label("从文件导入", systemImage: "folder.fill")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(2)
+                            .foregroundStyle(AppTheme.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 12) {
+                    Button(action: onPhotos) {
+                        Label("从相册选图", systemImage: "photo.on.rectangle")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onPDF) {
+                        Label("从文件导入", systemImage: "folder.fill")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.5)))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             Button {
@@ -159,5 +250,8 @@ struct QuickCaptureSheet: View {
                 showWeChatGuide = false
             })
         }
+    
+        }
+        .testForcedDynamicTypeSizeIfNeeded()
     }
 }

@@ -256,14 +256,14 @@ struct EncounterDetailView: View {
             }
             .alert("删除这次就诊？", isPresented: $showDeleteConfirm) {
                 Button("删除就诊", role: .destructive) {
-                    guard Persistence.update(context, { try ArchiveRepository(context: context).deleteEncounter(encounter) }) else { return }
+                    guard Persistence.update(context, { try ArchiveRepository(context: context).deleteEncounterDetachingRecords(encounter) }) else { return }
                     AttachmentActions.registerNonReceiptChange(state: state)
-                    state.toastMessage = "就诊已删除，单据已回到待整理"
+                    state.toastMessage = "就诊记录已删除，单据已回到待整理，关联指标与费用已保留"
                     dismiss()
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("关联的 \(encounter.documents.count) 份单据会回到待整理单据，原件不会删除。")
+                Text(deleteEncounterMessage)
             }
         return s3
     }
@@ -276,7 +276,7 @@ struct EncounterDetailView: View {
     private func summarySection(placeLine: String) -> some View {
         Section {
             Group {
-                if dynamicTypeSize.isAccessibilitySize {
+                if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 4) {
                         dateLabelRow
                         Text("档案：\(encounter.member?.displayName ?? "家人")")
@@ -354,19 +354,22 @@ struct EncounterDetailView: View {
         } header: {
             HStack(spacing: 8) {
                 Text(placeLine.isEmpty ? "就诊信息" : placeLine)
-                    .lineLimit(1)
+                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                 Spacer(minLength: 8)
                 Button {
                     showEdit = true
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "pencil").font(.system(size: 11, weight: .medium))
-                        Text("编辑信息").font(.caption.weight(.medium))
+                        Text("编辑信息")
+                            .font(.caption.weight(.medium))
+                            .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 1 : nil)
                     }
                     .padding(.vertical, 4)
                     .padding(.leading, 6)
                     .contentShape(Rectangle())
                 }
+                .fixedSize(horizontal: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize, vertical: false)
                 .buttonStyle(.plain)
                 .foregroundStyle(AppTheme.primary)
                 .accessibilityIdentifier("encounter_edit_info_button")
@@ -391,7 +394,7 @@ struct EncounterDetailView: View {
 
     private var summaryActionButtons: some View {
         Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                 VStack(spacing: 8) {
                     HStack(spacing: 6) {
                         quickResultButton
@@ -452,7 +455,7 @@ struct EncounterDetailView: View {
                     .font(.system(size: 11, weight: .semibold))
                 Text(title)
                     .font(.caption.weight(.semibold))
-                    .lineLimit(1)
+                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                     .minimumScaleFactor(0.85)
             }
             .foregroundStyle(prominent ? AppTheme.onPrimary : AppTheme.primary)
@@ -462,6 +465,20 @@ struct EncounterDetailView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier)
+    }
+
+    private var deleteEncounterMessage: String {
+        let docCount = encounter.documents.count
+        let obsCount = encObs.count
+        let expCount = encExpenses.count
+        let medCount = encMeds.count
+        var s = "关联的 \(docCount) 份单据会回到待整理，原件不会删除"
+        if obsCount + expCount + medCount > 0 {
+            s += "；本次就诊下的 \(obsCount) 条指标、\(expCount) 笔费用、\(medCount) 种用药也会保留（改为未关联就诊，可在指标/费用页重新关联）。"
+        } else {
+            s += "。"
+        }
+        return s
     }
 
     private var deleteSection: some View {
@@ -514,33 +531,70 @@ struct EncounterDetailView: View {
                 }
             }
         } header: {
-            HStack {
-                Text(sortedDocs.isEmpty ? "本次就诊的文件" : "本次就诊的文件（\(sortedDocs.count)）")
-                    .textCase(nil)
-                Spacer(minLength: 8)
-                if isSelectingShareDocs {
-                    Button("取消") {
-                        isSelectingShareDocs = false
-                        shareSelectedIDs = []
+            Group {
+                if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(sortedDocs.isEmpty ? "本次就诊的文件" : "本次就诊的文件（\(sortedDocs.count)）")
+                            .textCase(nil)
+                            .lineLimit(2)
+                        HStack {
+                            if isSelectingShareDocs {
+                                Button("取消") {
+                                    isSelectingShareDocs = false
+                                    shareSelectedIDs = []
+                                }
+                                .font(.caption.weight(.medium))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(AppTheme.primary)
+                                .accessibilityIdentifier("encounter_share_select_cancel")
+                            } else if !unreviewedDocs.isEmpty {
+                                Button {
+                                    reviewUnreviewedSession = ReviewSession(docs: unreviewedDocs, isBatchImport: true)
+                                } label: {
+                                    Text("核对剩余 \(unreviewedDocs.count) 份")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(AppTheme.primary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(AppTheme.primarySoft, in: Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("encounter_review_unreviewed")
+                            }
+                            Spacer()
+                        }
                     }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.plain)
-                    .foregroundStyle(AppTheme.primary)
-                    .accessibilityIdentifier("encounter_share_select_cancel")
-                } else if !unreviewedDocs.isEmpty {
-                    Button {
-                        reviewUnreviewedSession = ReviewSession(docs: unreviewedDocs, isBatchImport: true)
-                    } label: {
-                        Text("核对剩余 \(unreviewedDocs.count) 份")
-                            .font(.caption.weight(.semibold))
+                } else {
+                    HStack {
+                        Text(sortedDocs.isEmpty ? "本次就诊的文件" : "本次就诊的文件（\(sortedDocs.count)）")
+                            .textCase(nil)
+                        Spacer(minLength: 8)
+                        if isSelectingShareDocs {
+                            Button("取消") {
+                                isSelectingShareDocs = false
+                                shareSelectedIDs = []
+                            }
+                            .font(.caption.weight(.medium))
+                            .buttonStyle(.plain)
                             .foregroundStyle(AppTheme.primary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(AppTheme.primarySoft, in: Capsule())
-                            .contentShape(Capsule())
+                            .accessibilityIdentifier("encounter_share_select_cancel")
+                        } else if !unreviewedDocs.isEmpty {
+                            Button {
+                                reviewUnreviewedSession = ReviewSession(docs: unreviewedDocs, isBatchImport: true)
+                            } label: {
+                                Text("核对剩余 \(unreviewedDocs.count) 份")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(AppTheme.primarySoft, in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("encounter_review_unreviewed")
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("encounter_review_unreviewed")
                 }
             }
             .textCase(nil)
@@ -650,11 +704,11 @@ struct EncounterDetailView: View {
                     }
                     VStack(alignment: .leading) {
                         Text("医保支付").font(.caption).foregroundStyle(.secondary)
-                        Text(MoneyParser.formatYuan(totals.insurancePaid)).font(.headline).foregroundStyle(.blue)
+                        Text(MoneyParser.formatYuan(totals.insurancePaid)).font(.headline).foregroundStyle(AppTheme.info)
                     }
                     VStack(alignment: .leading) {
                         Text("商保/二次报销").font(.caption).foregroundStyle(.secondary)
-                        Text(MoneyParser.formatYuan(totals.reimbursed)).font(.headline).foregroundStyle(.green)
+                        Text(MoneyParser.formatYuan(totals.reimbursed)).font(.headline).foregroundStyle(AppTheme.positive)
                     }
                 }
                 .contentShape(Rectangle())
@@ -815,7 +869,7 @@ struct EncounterDetailView: View {
         let allSelected = !orderedDocs.isEmpty && orderedDocs.allSatisfy { shareSelectedIDs.contains($0.id) }
         return VStack(spacing: 0) {
             Divider().opacity(0.5)
-            if dynamicTypeSize.isAccessibilitySize {
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                 shareBottomBarAccessibilityContent(orderedDocs: orderedDocs, allSelected: allSelected)
             } else {
                 shareBottomBarRegularContent(orderedDocs: orderedDocs, allSelected: allSelected)

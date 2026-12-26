@@ -93,7 +93,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         let app = launch(seedArgument: "-UITestSeedStitchedOutcome")
         let done = app.buttons["saved_confirm_done"]
         XCTAssertTrue(done.waitForExistence(timeout: 6))
-        XCTAssertEqual(done.label, "稍后整理")
+        XCTAssertEqual(done.label, "完成")
         XCTAssertTrue(app.staticTexts["已保存到妈妈的档案"].exists)
         XCTAssertTrue(app.staticTexts["3 张截图已自动拼接为长报告，原件已存好"].exists)
         XCTAssertTrue(app.buttons["saved_confirm_thumb_0"].exists, "纯成功页应提供可点原件缩略图")
@@ -149,7 +149,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         let confirm = app.buttons["confirm_review_button"]
         XCTAssertTrue(confirm.exists)
-        XCTAssertEqual(confirm.label, "确认本张指标并继续")
+        XCTAssertEqual(confirm.label, "保存并继续")
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 4 张"].waitForExistence(timeout: 5))
 
@@ -158,7 +158,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 4 / 4 张"].waitForExistence(timeout: 5))
-        XCTAssertEqual(confirm.label, "确认本张指标并完成", "最后一张主按钮提示保存并完成，实际：\(confirm.label)")
+        XCTAssertEqual(confirm.label, "保存并完成", "最后一张主按钮提示保存并完成，实际：\(confirm.label)")
         shot(app, "48-批量核对末张保存并完成")
         confirm.tap()
 
@@ -519,7 +519,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         let openPlan = app.buttons["open_archive_plan_button"]
         XCTAssertTrue(openPlan.waitForExistence(timeout: 3))
         openPlan.tap()
-        XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.navigationBars["分组添加预览"].waitForExistence(timeout: 4))
         let summaryText = app.staticTexts["archive_plan_summary_text"]
         XCTAssertTrue(summaryText.waitForExistence(timeout: 3))
         XCTAssertTrue(summaryText.label.contains("归入 2 次就诊"), "两个不同日期医院应分为两组新建，实际：\(summaryText.label)")
@@ -527,14 +527,14 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 4))
 
         let confirm = app.buttons["confirm_review_button"]
-        XCTAssertEqual(confirm.label, "确认本张指标并继续")
+        XCTAssertEqual(confirm.label, "保存并继续")
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 2 张"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["explicit_archive_button"].exists)
         let target2 = app.buttons["inline_archive_target"]
         XCTAssertTrue(target2.label.contains("2026-11-05") && target2.label.contains("中医院"),
                       "第 2 张去向应按自身线索而非粘滞第 1 张，实际：\(target2.label)")
-        XCTAssertEqual(confirm.label, "确认本张指标并完成")
+        XCTAssertEqual(confirm.label, "保存并完成")
         confirm.tap()
 
         // 两份分别进入各自的新建就诊：打开主目标就诊只看到 1 份文件，绝不混成一次看病
@@ -1426,7 +1426,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(reviewEntry.waitForExistence(timeout: 6), "多份纯成功导入页保留「核对指标」次级入口")
         XCTAssertEqual(reviewEntry.label, "核对指标", "核对指标固定为次级操作，不再占据主按钮改名")
         XCTAssertTrue(reviewEntry.isEnabled, "非冲突多份默认已全选，核对指标可直接点击")
-        XCTAssertTrue(groupPrimary.exists && groupPrimary.label == "整理这 2 份", "多份主按钮统一围绕文件去向命名并写明份数，实际：\(groupPrimary.label)")
+        XCTAssertTrue(groupPrimary.exists && groupPrimary.label == "预览这 2 份分组", "多份主按钮统一围绕文件去向命名并写明份数，实际：\(groupPrimary.label)")
         XCTAssertTrue(groupPrimary.frame.minY < reviewEntry.frame.minY, "文件去向主按钮在上方，核对指标在下方次级区")
         XCTAssertTrue(app.buttons["saved_attach_encounter"].exists, "直接添加到就诊仍保留为次级入口")
         reviewEntry.tap()
@@ -1463,10 +1463,10 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         // 主按钮连续确认：两张自动归入同一次新建就诊并打开详情，显示自定义名称与撤销横幅
         let primary = app.buttons["confirm_review_button"]
-        XCTAssertEqual(primary.label, "确认本张指标并继续")
+        XCTAssertEqual(primary.label, "保存并继续")
         primary.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 2 张"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["confirm_review_button"].label, "确认本张指标并完成")
+        XCTAssertEqual(app.buttons["confirm_review_button"].label, "保存并完成")
         shot(app, "flow-review-second-doc")
         app.buttons["confirm_review_button"].tap()
 

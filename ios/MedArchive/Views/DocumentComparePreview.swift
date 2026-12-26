@@ -16,6 +16,17 @@ struct DocumentThumbnail: View {
     @State private var image: UIImage?
     @State private var pdfPages = 0
 
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 48 * 1024 * 1024
+        return c
+    }()
+    private static let pageCountCache: NSCache<NSString, NSNumber> = {
+        let c = NSCache<NSString, NSNumber>()
+        c.countLimit = 300
+        return c
+    }()
+
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             ZStack {
@@ -42,6 +53,12 @@ struct DocumentThumbnail: View {
         }
         .clipped()
         .task(id: storedFileName) {
+            let key = storedFileName as NSString
+            if let cached = Self.imageCache.object(forKey: key) {
+                image = cached
+                pdfPages = Self.pageCountCache.object(forKey: key)?.intValue ?? 0
+                return
+            }
             let fileName = storedFileName
             let mime = mimeType
             if mime == "application/pdf" {
@@ -54,6 +71,11 @@ struct DocumentThumbnail: View {
                 if !Task.isCancelled, let rendered {
                     image = rendered.0
                     pdfPages = rendered.1
+                    if let thumb = rendered.0 {
+                        let cost = max(1, Int(thumb.size.width * thumb.size.height * 4))
+                        Self.imageCache.setObject(thumb, forKey: key, cost: cost)
+                        Self.pageCountCache.setObject(NSNumber(value: rendered.1), forKey: key)
+                    }
                 }
             } else if mime.hasPrefix("image/") {
                 let decoded: UIImage? = await Task.detached(priority: .utility) {
@@ -64,14 +86,17 @@ struct DocumentThumbnail: View {
                         kCGImageSourceCreateThumbnailWithTransform: true,
                         kCGImageSourceThumbnailMaxPixelSize: 180,
                     ]
-                    guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else {
-                        return UIImage(data: data)
-                    }
+                    guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
                     return UIImage(cgImage: cg)
                 }.value
                 if !Task.isCancelled {
                     image = decoded
                     pdfPages = 0
+                    if let decoded {
+                        let cost = max(1, Int(decoded.size.width * decoded.size.height * 4))
+                        Self.imageCache.setObject(decoded, forKey: key, cost: cost)
+                        Self.pageCountCache.setObject(NSNumber(value: 0), forKey: key)
+                    }
                 }
             } else {
                 image = nil
@@ -146,8 +171,9 @@ struct DocumentComparePreview: View {
             }
             .task(id: doc.id) {
                 let stored = doc.storedFileName
+                let docID = doc.id
                 let loaded = await Task.detached(priority: .userInitiated) {
-                    DocumentStore().data(for: stored)
+                    UnlockedPDFSessionStore.data(for: docID) ?? DocumentStore().data(for: stored)
                 }.value
                 guard !Task.isCancelled else { return }
                 originalData = loaded

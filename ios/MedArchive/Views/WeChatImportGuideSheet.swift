@@ -25,7 +25,7 @@ struct WeChatImportGuideSheet: View {
                         stepRow(2, "文件选「用其他应用打开」；图片点分享箭头或「分享」")
                         stepRow(3, "在列表里选「存入就诊档案」（部分位置显示为「就诊档案」）")
 
-                        Text("列表里没看到就往右滑点「更多」。微信一次最多分享 10 个文件，超过 10 个分两批分享即可；分享后会先存进待整理，可一次分组核对归档。")
+                        Text("列表里没看到就往右滑点「更多」。微信一次最多分享 10 个文件，超过 10 个分两批分享即可；分享后原件会先存进「待整理文件」，可直接按分组添加到就诊，也可稍后核对指标。")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -90,9 +90,11 @@ struct WeChatImportGuideSheet: View {
         HStack(alignment: .top, spacing: 10) {
             Text("\(number)")
                 .font(.caption.weight(.bold))
-                .foregroundStyle(AppTheme.onPrimary)
-                .frame(width: 22, height: 22)
-                .background(AppTheme.primary, in: Circle())
+                .foregroundStyle(AppTheme.primary)
+                .lineLimit(1)
+                .padding(4)
+                .frame(minWidth: 22, minHeight: 22)
+                .background(AppTheme.primarySoft, in: Circle())
             Text(text)
                 .font(.subheadline)
                 .foregroundStyle(AppTheme.ink)

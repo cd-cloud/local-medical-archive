@@ -98,9 +98,10 @@ struct DocumentRowCard: View {
         if let reportDate = doc.documentDate {
             datePart = "报告 \(reportDate.medicalDateString)"
         } else {
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "en_US_POSIX")
-            f.dateFormat = "MM-dd HH:mm"
+            let f = FormattersCache.date(key: "row_meta_mmdd") { f in
+                f.timeZone = .current
+                f.dateFormat = "MM-dd HH:mm"
+            }
             datePart = "报告日期待补 · 存于 \(f.string(from: doc.createdAt))"
         }
         return "\(hospital) · \(datePart)"
@@ -118,6 +119,9 @@ struct MemberDocumentsView: View {
     @State private var pendingViewerEditDoc: MedicalDocument?
     @State private var reviewDoc: MedicalDocument?
     @State private var docPendingDelete: MedicalDocument?
+    @State private var isSelectingShare = false
+    @State private var shareSelectedIDs = Set<UUID>()
+    @State private var multiShareRequest: MultiShareRequest?
 
     init(member: FamilyMember?) {
         self.member = member
@@ -132,6 +136,10 @@ struct MemberDocumentsView: View {
         .sorted { $0.createdAt > $1.createdAt }
     }
 
+    private var liveShareIDs: Set<UUID> {
+        shareSelectedIDs.intersection(Set(documents.map(\.id)))
+    }
+
     var body: some View {
         List {
             if documents.isEmpty {
@@ -144,31 +152,122 @@ struct MemberDocumentsView: View {
             } else {
                 Section {
                     ForEach(Array(documents.enumerated()), id: \.element.id) { idx, doc in
-                        Button {
-                            viewerRequest = DocumentViewerRequest(docs: documents, initialIndex: idx)
-                        } label: {
-                            DocumentRowCard(doc: doc)
-                        }
-                        .buttonStyle(.plain)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                docPendingDelete = doc
+                        if isSelectingShare {
+                            let selected = liveShareIDs.contains(doc.id)
+                            Button {
+                                if shareSelectedIDs.contains(doc.id) { shareSelectedIDs.remove(doc.id) }
+                                else { shareSelectedIDs.insert(doc.id) }
                             } label: {
-                                Label("删除", systemImage: "trash")
+                                HStack(spacing: 10) {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                                    DocumentRowCard(doc: doc, showsChevron: false)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("member_docs_share_row_\(doc.id.uuidString)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                        } else {
+                            Button {
+                                viewerRequest = DocumentViewerRequest(docs: documents, initialIndex: idx)
+                            } label: {
+                                DocumentRowCard(doc: doc)
+                            }
+                            .buttonStyle(.plain)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    docPendingDelete = doc
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
                         }
                     }
                 } header: {
-                    Text("共 \(documents.count) 份 · 按保存时间排列")
+                    Text(isSelectingShare ? "勾选要分享的文件（已选 \(liveShareIDs.count) 份）" : "共 \(documents.count) 份 · 按保存时间排列")
                 } footer: {
-                    Text("点按直接查看或分享原件；左滑删除会再次确认，避免误删。")
+                    Text(isSelectingShare ? "可把跨几次就诊的报告或发票一起勾选分享。" : "点按直接查看或分享原件；左滑删除会再次确认，避免误删。")
                         .font(.caption)
                 }
             }
         }
         .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
         .navigationTitle("\(member?.displayName ?? "")的全部文件")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if !documents.isEmpty {
+                    Button(isSelectingShare ? "取消" : "选择分享") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        isSelectingShare.toggle()
+                        shareSelectedIDs = []
+                    }
+                    .accessibilityIdentifier("member_docs_share_select_toggle")
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isSelectingShare, !documents.isEmpty {
+                let selCount = liveShareIDs.count
+                let allSelected = selCount == documents.count
+                VStack(spacing: 0) {
+                    Divider().opacity(0.5)
+                    HStack(spacing: 10) {
+                        Button(allSelected ? "取消全选" : "全选 \(documents.count) 份") {
+                            shareSelectedIDs = allSelected ? [] : Set(documents.map(\.id))
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.primary)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("member_docs_share_select_all")
+
+                        Text("已选 \(selCount) 份")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .accessibilityIdentifier("member_docs_share_selected_count")
+
+                        Spacer(minLength: 4)
+                        Button {
+                            let chosen = documents.filter { liveShareIDs.contains($0.id) }
+                            guard !chosen.isEmpty else { return }
+                            multiShareRequest = MultiShareRequest(docs: chosen)
+                        } label: {
+                            Text(selCount == 0 ? "分享原件" : "分享原件（\(selCount)）")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .foregroundStyle(selCount == 0 ? AppTheme.secondary : AppTheme.onPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(selCount == 0 ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(selCount == 0)
+                        .accessibilityIdentifier("member_docs_share_confirm")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(.bar)
+                }
+            }
+        }
+        .onChange(of: member?.id) { _, _ in
+            isSelectingShare = false
+            shareSelectedIDs = []
+            multiShareRequest = nil
+        }
+        .sheet(item: $multiShareRequest) { req in
+            ShareDocumentsConfirmSheet(
+                request: req,
+                memberName: member?.displayName ?? "家人",
+                onShareCompleted: {
+                    shareSelectedIDs = []
+                    isSelectingShare = false
+                }
+            )
+        }
         .sheet(item: $viewerRequest, onDismiss: {
             if let target = pendingViewerEditDoc {
                 pendingViewerEditDoc = nil
@@ -187,24 +286,26 @@ struct MemberDocumentsView: View {
             isPresented: Binding(get: { docPendingDelete != nil }, set: { if !$0 { docPendingDelete = nil } }),
             titleVisibility: .visible
         ) {
-            Button("删除原件与识别记录", role: .destructive) {
+            Button("删除原件", role: .destructive) {
                 guard let target = docPendingDelete, state.guardWritableArchive() else { return }
                 docPendingDelete = nil
-                if Persistence.update(context, { try ArchiveRepository(context: context).deleteDocument(target) }) {
-                    state.toastMessage = "已删除该文件"
+                if Persistence.update(context, { try ArchiveRepository(context: context).deleteDocumentKeepingConfirmed(target) }) {
+                    AttachmentActions.registerNonReceiptChange(state: state)
+                    state.toastMessage = "已删除该文件原件"
                 }
             }
             Button("取消", role: .cancel) { docPendingDelete = nil }
         } message: {
-            Text("删除后不可恢复；若已导出过加密备份，仍可从备份包找回。")
+            Text("原件将从本机永久删除（已导出的备份包不受影响）；已确认或手动补录的指标、费用、用药会保留，未确认的识别草稿一并清除。")
         }
     }
 }
-
-/// 保存即刻确认弹窗：纯成功只给「已保存到档案 + 可点缩略图 + 添加到就诊 + 稍后整理」；
+/// 保存即刻确认弹窗：纯成功只给「已保存到档案 + 可点缩略图 + 添加到就诊 + 完成」；
 /// 多份可勾选（日期/医院冲突默认不勾），混合/失败结果逐项如实交代并保留重试与归属纠正。
 struct SavedFilesConfirmationSheet: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.modelContext) private var context
+    @Environment(AppState.self) private var state
     let memberName: String
     let memberID: UUID?
     let savedDocs: [MedicalDocument]
@@ -224,6 +325,8 @@ struct SavedFilesConfirmationSheet: View {
     @State private var detent: PresentationDetent
     @State private var userTouchedSelection = false
     @State private var inlinePreviewRequest: DocumentViewerRequest?
+    @State private var titleDrafts: [UUID: String]
+    @State private var dirtyTitleIDs: Set<UUID> = []
 
     init(
         memberName: String, memberID: UUID?, savedDocs: [MedicalDocument], outcome: ImportOutcomeSummary,
@@ -252,6 +355,7 @@ struct SavedFilesConfirmationSheet: View {
         self.onRetry = onRetry
         let eligible = Self.eligibleUnfiledDocs(savedDocs: savedDocs, memberID: memberID)
         _selectedDocIDs = State(initialValue: Self.hasKnownConflict(eligible) ? [] : Set(eligible.map(\.id)))
+        _titleDrafts = State(initialValue: Dictionary(uniqueKeysWithValues: savedDocs.map { ($0.id, DocumentDisplayNaming.title(for: $0)) }))
         // 冲突/多份/含失败或重复的复杂结果直接以 .large 展开，避免 medium 半屏小窗把勾选与问题卡挤进窄滚动缝；单份纯成功保持轻量 .medium
         _detent = State(initialValue: Self.hasKnownConflict(eligible) || !outcome.isPureSuccess || eligible.count > 1 ? .large : .medium)
     }
@@ -300,7 +404,7 @@ struct SavedFilesConfirmationSheet: View {
         return "doc.on.doc.fill"
     }
     private var headerTint: Color {
-        if outcome.needsAttention { return .orange }
+        if outcome.needsAttention { return AppTheme.warning }
         return AppTheme.primary
     }
     private var headlineText: String {
@@ -311,7 +415,7 @@ struct SavedFilesConfirmationSheet: View {
             if outcome.savedStitchedSourceCount > 1 {
                 return "\(outcome.savedStitchedSourceCount) 张截图已自动拼接为长报告，原件已存好"
             }
-            return savedDocs.count > 1 ? "\(savedDocs.count) 份原件已存好，可点缩略图查看" : "原件已存好，可随时退出或添加到就诊"
+            return savedDocs.count > 1 ? "\(savedDocs.count) 份原件已存好，可直接改名或预览原件" : "原件已存好，可直接改名或添加到就诊"
         }
         if outcome.needsAttention {
             return savedDocs.isEmpty ? "请核对下方需要处理的项目。" : "已存好的文件已在档案中；请先处理下方未保存或归属冲突的项目。"
@@ -353,11 +457,13 @@ struct SavedFilesConfirmationSheet: View {
                 bottomBar
             }
             .background(AppTheme.bg)
-            .presentationDetents([.medium, .large], selection: $detent)
+            .toast(Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }))
+        .presentationDetents([.medium, .large], selection: $detent)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                KeyboardBarToolbar.dismissItem()
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { onDone() } label: {
+                    Button(action: handleDoneWithCommit) {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(AppTheme.secondary)
                     }
                     .accessibilityLabel("关闭")
@@ -365,7 +471,7 @@ struct SavedFilesConfirmationSheet: View {
                 }
             }
             .sheet(item: $inlinePreviewRequest) { req in
-                DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex)
+                DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex, showsEncounterBar: false)
             }
             .onChange(of: eligibleDocs.map(\.isReady)) { _, _ in
                 // OCR 后台完成后才得知候选日期/医院：用户尚未手动改勾选时重算默认选中，冲突批自动全不选保护
@@ -394,6 +500,9 @@ struct SavedFilesConfirmationSheet: View {
                     Text(pendingTransfer.impact.confirmationMessage)
                 }
             }
+            .onDisappear {
+                _ = commitTitleDrafts()
+            }
             .onAppear {
                 userTouchedSelection = false
                 selectedDocIDs = eligibleDocs.count == 1 || !Self.hasKnownConflict(eligibleDocs) ? Set(eligibleDocs.map(\.id)) : []
@@ -404,6 +513,7 @@ struct SavedFilesConfirmationSheet: View {
                 }
             }
         }
+        .testForcedDynamicTypeSizeIfNeeded()
     }
 
     @ViewBuilder
@@ -486,10 +596,47 @@ struct SavedFilesConfirmationSheet: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func titleBinding(for doc: MedicalDocument) -> Binding<String> {
+        Binding(
+            get: { titleDrafts[doc.id] ?? DocumentDisplayNaming.title(for: doc) },
+            set: { newVal in
+                titleDrafts[doc.id] = String(newVal.prefix(60))
+                dirtyTitleIDs.insert(doc.id)
+            }
+        )
+    }
+
+    @discardableResult
+    private func commitTitleDrafts() -> Bool {
+        guard !dirtyTitleIDs.isEmpty else { return true }
+        let dirtyIDs = dirtyTitleIDs
+        var allOK = true
+        let repo = ArchiveRepository(context: context)
+        for doc in savedDocs where dirtyIDs.contains(doc.id) && !doc.isDeleted {
+            let raw = (titleDrafts[doc.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else { continue }
+            do {
+                try Persistence.transaction(context) {
+                    try repo.renameDocument(doc, customTitle: raw)
+                }
+            } catch {
+                allOK = false
+                state.toastMessage = error.localizedDescription
+            }
+        }
+        if allOK { dirtyTitleIDs.subtract(dirtyIDs) }
+        return allOK
+    }
+
+    private func handleDoneWithCommit() {
+        _ = commitTitleDrafts()
+        onDone()
+    }
+
     private var selectionCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text(eligibleDocs.count == 1 ? "本次已保存的文件（点按可预览原件）" : (Self.hasKnownConflict(eligibleDocs) ? "检测到不同日期/医院，请勾选属于同一次就诊的文件" : "勾选要一起整理的文件"))
+                Text(eligibleDocs.count == 1 ? "可直接修改文件名，或点文件预览原件" : (Self.hasKnownConflict(eligibleDocs) ? "可直接改名；不同日期/医院请勾选同次就诊的文件" : "可直接改文件名，并勾选要一起归档的文件"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Self.hasKnownConflict(eligibleDocs) ? AppTheme.warning : AppTheme.secondary)
                     .lineLimit(2)
@@ -515,8 +662,8 @@ struct SavedFilesConfirmationSheet: View {
             ForEach(Array(eligibleDocs.enumerated()), id: \.element.id) { idx, doc in
                 let docID = doc.id
                 let selected = selectedDocIDs.contains(docID)
-                HStack(spacing: 8) {
-                    if eligibleDocs.count == 1 {
+                if eligibleDocs.count == 1 {
+                    VStack(alignment: .leading, spacing: 8) {
                         Button {
                             if let origIdx = savedDocs.firstIndex(where: { $0.id == docID }) {
                                 inlinePreviewRequest = DocumentViewerRequest(docs: savedDocs, initialIndex: origIdx)
@@ -526,58 +673,70 @@ struct SavedFilesConfirmationSheet: View {
                                 Image(systemName: "doc.text.fill")
                                     .font(.title3)
                                     .foregroundStyle(AppTheme.primary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(DocumentDisplayNaming.title(for: doc))
-                                        .font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink).lineLimit(1)
-                                    Text("\(Self.rowDateText(doc)) · \(Self.rowHospitalText(doc))")
-                                        .font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
-                                }
+                                Text("\(Self.rowDateText(doc)) · \(Self.rowHospitalText(doc))")
+                                    .font(.caption).foregroundStyle(AppTheme.secondary)
+                                Spacer(minLength: 4)
+                                Text("看原件")
+                                    .font(.caption).foregroundStyle(AppTheme.primary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("saved_single_file_preview_row")
-                    } else {
+
+                        TextField("给这份文件起个好认的名字", text: titleBinding(for: doc))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                            .submitLabel(.done)
+                            .onSubmit { _ = commitTitleDrafts() }
+                            .accessibilityIdentifier("saved_title_field_\(docID.uuidString)")
+                            .appInputField()
+                    }
+                    .padding(.vertical, 2)
+                } else {
+                    HStack(alignment: .center, spacing: 10) {
                         Button {
                             userTouchedSelection = true
                             if selected { selectedDocIDs.remove(docID) } else { selectedDocIDs.insert(docID) }
                         } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3)
-                                    .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
-                                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                                    .frame(width: 28, height: 36)
-                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                    .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(DocumentDisplayNaming.title(for: doc))
-                                        .font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink).lineLimit(1)
-                                    Text("\(Self.rowDateText(doc)) · \(Self.rowHospitalText(doc))")
-                                        .font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                                .frame(width: 32, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("saved_attach_select_\(docID.uuidString)")
                         .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
 
-                    if let origIdx = savedDocs.firstIndex(where: { $0.id == docID }) {
-                        Button("预览") { inlinePreviewRequest = DocumentViewerRequest(docs: savedDocs, initialIndex: origIdx) }
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.primary)
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
-                            .accessibilityIdentifier("saved_attach_preview_\(idx)")
+                        VStack(alignment: .leading, spacing: 4) {
+                            TextField("文件名称", text: titleBinding(for: doc))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(AppTheme.ink)
+                                .lineLimit(1)
+                                .submitLabel(.done)
+                                .onSubmit { _ = commitTitleDrafts() }
+                                .accessibilityIdentifier("saved_title_field_\(docID.uuidString)")
+                                .appInputField()
+                            Text("\(Self.rowDateText(doc)) · \(Self.rowHospitalText(doc))")
+                                .font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if let origIdx = savedDocs.firstIndex(where: { $0.id == docID }) {
+                            Button("预览") { inlinePreviewRequest = DocumentViewerRequest(docs: savedDocs, initialIndex: origIdx) }
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.primary)
+                                .buttonStyle(.plain)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                                .accessibilityIdentifier("saved_attach_preview_\(idx)")
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 2)
             }
         }
         .padding(12)
@@ -587,8 +746,8 @@ struct SavedFilesConfirmationSheet: View {
 
     nonisolated static func primaryGroupButtonTitle(selectedCount: Int, totalCount: Int) -> String {
         if selectedCount <= 0 { return "预览全部 \(totalCount) 份分组" }
-        if selectedCount < totalCount { return "仅整理所选 \(selectedCount) 份" }
-        return "整理这 \(totalCount) 份"
+        if selectedCount < totalCount { return "预览所选 \(selectedCount) 份分组" }
+        return "预览这 \(totalCount) 份分组"
     }
 
     private var bottomBar: some View {
@@ -600,52 +759,53 @@ struct SavedFilesConfirmationSheet: View {
         return VStack(spacing: 8) {
             if !eligibleDocs.isEmpty, (onReview != nil || onGroupOrganize != nil) {
                 if eligibleDocs.count == 1 {
-                    // 单份先存好：突出「添加到就诊」，关闭即稍后整理；核对指标为次级入口（原件预览详情内也可核对）
+                    // 主操作：归档到就诊；次操作：完成（当场改名已随动作落库）；核对指标弱化为底部小字入口
                     Button {
+                        _ = commitTitleDrafts()
                         guard !attachIDs.isEmpty else { return }
                         onAttachToEncounter(attachIDs)
                     } label: {
                         Text("添加到就诊")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .padding(.vertical, 13)
+                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .foregroundStyle(AppTheme.onPrimary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("saved_attach_encounter")
 
-                    HStack(spacing: 10) {
-                        if let onReview {
-                            Button {
-                                guard !reviewIDs.isEmpty else { return }
-                                onReview(reviewIDs)
-                            } label: {
-                                Text("核对指标")
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity, minHeight: 40)
-                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(0.35)))
-                                    .foregroundStyle(AppTheme.primary)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("saved_confirm_review")
-                        }
-                        Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
+                    Button(action: handleDoneWithCommit) {
+                        Text("完成")
                             .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(AppTheme.secondary)
+                            .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                             .frame(maxWidth: .infinity, minHeight: 40)
                             .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
-                            .accessibilityIdentifier("saved_confirm_done")
+                            .foregroundStyle(AppTheme.ink)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("saved_confirm_done")
+
+                    if let onReview {
+                        Button {
+                            _ = commitTitleDrafts()
+                            guard !reviewIDs.isEmpty else { return }
+                            onReview(reviewIDs)
+                        } label: {
+                            Text("核对指标")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                                .frame(minWidth: 120, minHeight: 32)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("saved_confirm_review")
                     }
                 } else {
-                    // 多份统一围绕「文件去向」做主按钮，核对指标固定为次级操作：
-                    // 0 勾选明示「预览全部 N 份分组」（只进预览不写入）；勾选部分「仅整理所选 K 份」；全选「整理这 N 份」
+                    // 多份主路径：先按分组归档（预览不写入）或直接添加到就诊；核对指标放到最下方弱化入口
                     Button {
+                        _ = commitTitleDrafts()
                         if let onGroupOrganize {
                             guard !groupIDs.isEmpty else { return }
                             onGroupOrganize(groupIDs)
@@ -656,25 +816,26 @@ struct SavedFilesConfirmationSheet: View {
                     } label: {
                         Text(Self.primaryGroupButtonTitle(selectedCount: attachIDs.count, totalCount: eligibleDocs.count))
                             .font(.headline)
-                            .lineLimit(1)
+                            .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
+                            .multilineTextAlignment(.center)
                             .minimumScaleFactor(0.85)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .padding(.vertical, 13)
+                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .foregroundStyle(AppTheme.onPrimary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("saved_group_organize")
 
                     if attachIDs.isEmpty {
-                        Text(conflict ? "已默认全不选：上方按钮只预览分组不写库；核对指标或直接添加请先勾选" : "当前未勾选：点上方按钮预览分组（不写库）；只处理部分请先勾选")
+                        Text(conflict ? "不同日期/医院已默认不勾选；点上方先预览分组，或直接勾选后「添加到就诊」" : "勾选要一起处理的文件；不勾选时点上方仍可预览全部分组")
                             .font(.caption2)
                             .foregroundStyle(conflict ? AppTheme.warning : AppTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityIdentifier(conflict ? "saved_attach_conflict_hint" : "saved_attach_selection_hint")
                     } else {
-                        Text("上方按钮只预览分组、确认后才写归属；直接「添加到就诊」会立即归入选中的 \(attachIDs.count) 份" + (attachIDs.count < eligibleDocs.count ? "，其余 \(eligibleDocs.count - attachIDs.count) 份留在待整理" : ""))
+                        Text("「预览分组」先看方案再添加；直接「添加到就诊」会把选中的 \(attachIDs.count) 份放进同一次就诊" + (attachIDs.count < eligibleDocs.count ? "，其余 \(eligibleDocs.count - attachIDs.count) 份留在待整理" : ""))
                             .font(.caption2)
                             .foregroundStyle(AppTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -691,73 +852,71 @@ struct SavedFilesConfirmationSheet: View {
                     }
 
                     let attachButton = Button {
+                        _ = commitTitleDrafts()
                         guard !attachIDs.isEmpty else { return }
                         onAttachToEncounter(attachIDs)
                     } label: {
                         Text(attachIDs.count > 1 ? "添加到就诊（\(attachIDs.count) 份）" : "添加到就诊")
                             .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
+                            .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                             .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 4)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(attachIDs.isEmpty ? 0.15 : 0.35)))
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .foregroundStyle(attachIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
                     }
                     .buttonStyle(.plain)
                     .disabled(attachIDs.isEmpty)
                     .accessibilityIdentifier("saved_attach_encounter")
 
-                    let reviewButton = Button {
+                    let doneButton = Button(action: handleDoneWithCommit) {
+                        Text("完成")
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
+                            .foregroundStyle(AppTheme.ink)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("saved_confirm_done")
+
+                    Group {
+                        if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                            VStack(spacing: 8) {
+                                attachButton
+                                doneButton
+                            }
+                        } else {
+                            HStack(spacing: 10) {
+                                attachButton
+                                doneButton
+                            }
+                        }
+                    }
+
+                    Button {
+                        _ = commitTitleDrafts()
                         guard !reviewIDs.isEmpty else { return }
                         onReview?(reviewIDs)
                     } label: {
                         Text("核对指标")
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .padding(.horizontal, 4)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.primary.opacity(reviewIDs.isEmpty ? 0.15 : 0.35)))
-                            .foregroundStyle(reviewIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 30)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(reviewIDs.isEmpty)
                     .accessibilityIdentifier("saved_confirm_review")
-
-                    let doneButton = Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
-                        .foregroundStyle(AppTheme.secondary)
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("saved_confirm_done")
-
-                    if dynamicTypeSize.isAccessibilitySize {
-                        attachButton
-                        HStack(spacing: 10) {
-                            reviewButton
-                            doneButton
-                        }
-                    } else {
-                        HStack(spacing: 8) {
-                            attachButton
-                            reviewButton
-                            doneButton
-                        }
-                    }
                 }
             } else if !eligibleDocs.isEmpty {
                 let ids = effectiveSelectedIDs
                 if ids.isEmpty {
                     Text(Self.hasKnownConflict(eligibleDocs) ? "可能来自不同就诊，请勾选要一起添加的文件" : "请先勾选要添加的文件")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Self.hasKnownConflict(eligibleDocs) ? Color.orange : AppTheme.secondary)
+                        .foregroundStyle(Self.hasKnownConflict(eligibleDocs) ? AppTheme.warning : AppTheme.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier(Self.hasKnownConflict(eligibleDocs) ? "saved_attach_conflict_hint" : "saved_attach_selection_hint")
                 }
@@ -776,14 +935,14 @@ struct SavedFilesConfirmationSheet: View {
                 .disabled(ids.isEmpty)
                 .accessibilityIdentifier("saved_attach_encounter")
 
-                Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
+                Button("完成", action: handleDoneWithCommit)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(AppTheme.secondary)
                     .frame(maxWidth: .infinity, minHeight: 36)
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("saved_confirm_done")
             } else {
-                Button(outcome.isPureSuccess ? "稍后整理" : "完成", action: onDone)
+                Button("完成", action: handleDoneWithCommit)
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)

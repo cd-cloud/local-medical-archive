@@ -141,12 +141,14 @@ extension DocumentReviewViewModel {
             let clues = clueDateAndHospital(for: targetDoc)
             let dateStr = clues.dateISO ?? "报告日期待补"
             let parts = [dateStr, clues.hospital].compactMap { $0 }
-            return "新建看病 · \(parts.joined(separator: " · "))"
+            return "新建就诊 · \(parts.joined(separator: " · "))"
         case .existingEncounter(let id):
-            guard let enc = encounters.first(where: { $0.id == id && !$0.isDeleted }) else { return "选择已有看病记录" }
-            return "加到：\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")"
+            guard let enc = encounters.first(where: { $0.id == id && !$0.isDeleted }) else { return "选择已有就诊" }
+            let dept = enc.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let deptSuffix = dept.map { " · \($0)" } ?? ""
+            return "加到：\(enc.encounterDate?.medicalDateString ?? "未定") · \(enc.hospital ?? "未知医院")\(deptSuffix)"
         case .leaveInInbox:
-            return ambiguousCandidates(for: targetDoc, encounters: encounters).isEmpty ? "先分开保存，稍后再整理" : "待选就诊 · 先留待整理"
+            return ambiguousCandidates(for: targetDoc, encounters: encounters).isEmpty ? "留在待整理" : "待选就诊 · 留在待整理"
         }
     }
 
@@ -166,18 +168,21 @@ extension DocumentReviewViewModel {
                 parts.append(dept)
                 return parts.joined(separator: " · ")
             }.joined(separator: " / ")
-            return "同日有 \(amb.count) 次可能对应的就诊（\(labels)），暂不替你选，点「保存到」选择"
+            return "同日有 \(amb.count) 次可能对应的就诊（\(labels)），暂不替你选，点「去向」选择"
         }
         let plan = buildClusterPlan(encounters: encounters)
         let currentChoice = choice(for: currentDoc, encounters: encounters)
         if !isChoiceExplicitlySet(for: currentDoc), case .existingEncounter = currentChoice {
-            return "已按日期和医院匹配到这次已有就诊，如需改请在「保存到」切换"
+            return "已按日期和医院匹配到这次已有就诊，如需改请点「去向」切换"
         }
         if plan.count > 1 {
-            return "本批不同日期/医院已自动分成 \(plan.count) 组，不会混进同一次看病；点右侧「分组归档」按组添加"
+            return "本批不同日期/医院已自动分成 \(plan.count) 组，不会混进同一次就诊；可点「分组添加」按组添加"
         }
         if case .leaveInInbox = currentChoice {
-            return "未识别到可靠报告日期，默认只保留当前核对状态并留在待整理，不会乱填今天"
+            if isChoiceExplicitlySet(for: currentDoc) {
+                return "你已选择这份留在待整理（不放入就诊）；点主按钮仍会确认本张指标，随后保留在待整理"
+            }
+            return "没有识别到可靠报告日期，默认先留在待整理（不会乱填今天）；点主按钮仍会确认本张指标并保留在待整理"
         }
         return nil
     }
@@ -457,6 +462,7 @@ extension DocumentReviewViewModel {
             keptInInboxDocIDs.insert(doc.id)
         }
 
+        _ = Persistence.update(context, { repo.syncConditionEncounterLinks(for: doc) })
         processedDocIDs.insert(doc.id)
         if let nextIdx = nextUnprocessedIndexAfterCurrent() {
             currentIndex = nextIdx

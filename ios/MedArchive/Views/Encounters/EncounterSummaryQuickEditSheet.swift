@@ -70,7 +70,7 @@ struct EncounterSummaryQuickEditSheet: View {
                 } header: {
                     Text(isExamGroup ? "检查项目与检查结果" : "诊断与摘要")
                 } footer: {
-                    Text(isExamGroup ? "改日期、机构或类型请点「编辑信息」" : "改日期、医院或类型请点「编辑信息」")
+                    Text(isExamGroup ? "改日期、机构或类型请先点左上角「取消」，再在详情页点「编辑信息」" : "改日期、医院或类型请先点左上角「取消」，再在详情页点「编辑信息」")
                 }
             }
             .appListBackground()

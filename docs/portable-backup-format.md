@@ -61,7 +61,7 @@ checksums.txt       # 外层每个文件的 SHA-256，不含自身
 | `indicators` | `{id, categoryName, canonicalName, aliases[], commonUnits[], loinc, isActive}` |
 | `observations` | `{id, memberId, encounterId, indicatorId, documentId, observedAt(ISO-8601), valueNumeric, valueText, unit, referenceLow, referenceHigh, referenceText, hospitalOrLab, sourceSnippet, sourceType, isConfirmed}` |
 | `actionItems` | `{id, memberId, encounterId, documentId, actionType, title, instructionsText, dueAt(YYYY-MM-DD), status(pending/done/cancelled), sourceSnippet, sourceType}` |
-| `expenses` | `{id, encounterId, documentId, expenseDate, totalAmountCents, selfPayAmountCents, insurancePaidAmountCents, reimbursedAmountCents, reimbursementStatus, notes, sourceType, isConfirmed}` |
+| `expenses` | `{id, encounterId, documentId, memberId?, expenseDate, totalAmountCents, selfPayAmountCents, insurancePaidAmountCents, reimbursedAmountCents, reimbursementStatus, notes, sourceType, isConfirmed}`（`memberId` 为可选字段：支持记录不依附单次就诊的家庭成员费用，恢复时写入该成员归属；缺省/老包按 `nil` 兼容并回退到就诊或单据成员，旧端按已知键读取自动忽略） |
 | `medications` | `{id, memberId, encounterId, documentId, drugName, dosage, frequency, durationText, startDate(YYYY-MM-DD), isActive, notes, sourceSnippet, sourceType, isConfirmed}` |
 
 旧版备份没有 `medications` 键时，iOS 与电脑端均按空数组兼容读取。新版电脑端（`c5e8a1b2d3f4` 迁移起）
@@ -73,7 +73,7 @@ checksums.txt       # 外层每个文件的 SHA-256，不含自身
 - **读写同边界容量策略**(v0.2.61 起 iOS 读写共用 `BackupArchiveLimits`):
   整包与 v2 `payload.enc` 上限 2 GiB(预留 4 MiB 给 ZIP 目录、清单与 AES-GCM 开销),
   单个原件上限 1 GiB,元数据 JSON/清单上限 64 MiB,条目数上限 5000;
-  导出前预估、生成后用同一读取目录规则复核,超限明确报错且不覆盖旧备份;
+  导出前预估、生成后用同一读取目录规则复核,超限明确报错且不覆盖旧备份;iOS 自本版起导出与导入内部采用流式处理（逐文件分块写 ZIP / mmap 读取、碰库前逐件校验原件 SHA-256），**容器字节格式（含 v2 加密包结构）与上述完全一致**，与原解码器双向兼容；
 - 实体按 `id` 幂等合并：合法 UUID 统一忽略十六进制大小写比较（iOS `UUID.uuidString` 为大写、桌面/Android 为小写），旧式非 UUID 标识原样保留；同一包内重复 ID 直接拒绝；指标与疾病字典按名称(忽略大小写)合并别名;
 - **家庭成员防误并(两阶段顺序无关)**：第一阶段先为包内所有精确 ID 匹配预留本地成员；第二阶段仅在未预留对象中评估「同名 + 出生年份不冲突 + 共享相同 `sha256` 原件」候选，且仅当 1:1 唯一匹配时才配对；多名成员争用同一本地成员时全部保持独立并返回冲突警告，导入结果与成员排列顺序无关;
 - **就诊防误并**：同样先预留精确 ID（若本地同 ID 就诊已属其他成员立即中止导入），再仅在存在同哈希原件关联时与同成员、同日、同院、同科的未预留本地就诊 1:1 配对;

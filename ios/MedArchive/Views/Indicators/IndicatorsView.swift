@@ -7,6 +7,7 @@ struct IndicatorsView: View {
     @State private var initialIndicatorID: UUID?
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query(sort: \IndicatorDefinition.canonicalName) private var indicators: [IndicatorDefinition]
     @Query private var allObservations: [ObservationRecord]
     @State private var showEntry = false
@@ -193,7 +194,7 @@ struct IndicatorsView: View {
                                         .padding(.vertical, 10)
                                         .padding(.horizontal, 12)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(AppTheme.primarySoft.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                                        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10))
                                     } else {
                                         IndicatorUnitChart(unit: group.unit, points: group.points)
                                     }
@@ -353,28 +354,56 @@ struct IndicatorsView: View {
             state.selectedIndicatorID = ind.id
             withAnimation { showChartDetail = true }
         } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(ind.canonicalName)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(abnormal ? AppTheme.abnormal : AppTheme.ink)
-                    Text("\(ind.categoryName) · \(records.count) 次记录\(latest.map { " · 最近 \($0.observedAt.medicalDateString)" } ?? "")")
-                        .font(.caption2)
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(ind.canonicalName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(abnormal ? AppTheme.abnormal : AppTheme.ink)
+                        Text("\(ind.categoryName) · \(records.count) 次记录\(latest.map { " · 最近 \($0.observedAt.medicalDateString)" } ?? "")")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack {
+                        if let latest {
+                            Text("\(latest.valueText ?? latest.valueNumeric?.cleanNumberString ?? "") \(latest.unit ?? "")\(status.suffix)")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(status.tint)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                }
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+            } else {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(ind.canonicalName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(abnormal ? AppTheme.abnormal : AppTheme.ink)
+                        Text("\(ind.categoryName) · \(records.count) 次记录\(latest.map { " · 最近 \($0.observedAt.medicalDateString)" } ?? "")")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    if let latest {
+                        Text("\(latest.valueText ?? latest.valueNumeric?.cleanNumberString ?? "") \(latest.unit ?? "")\(status.suffix)")
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(status.tint)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
-                Spacer(minLength: 4)
-                if let latest {
-                    Text("\(latest.valueText ?? latest.valueNumeric?.cleanNumberString ?? "") \(latest.unit ?? "")\(status.suffix)")
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(status.tint)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -384,17 +413,35 @@ struct IndicatorsView: View {
         return Button {
             editingObs = p
         } label: {
-            HStack {
-                Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
-                Spacer()
-                Text("\(p.valueText ?? p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")\(status.suffix)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(status.tint)
-                Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.primary)
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.primary)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(p.valueText ?? p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")\(status.suffix)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(status.tint)
+                        Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .foregroundStyle(AppTheme.ink)
+                .padding(.vertical, 4)
+            } else {
+                HStack {
+                    Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
+                    Spacer()
+                    Text("\(p.valueText ?? p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")\(status.suffix)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(status.tint)
+                    Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.primary)
+                }
+                .foregroundStyle(AppTheme.ink)
+                .padding(.vertical, 4)
             }
-            .foregroundStyle(AppTheme.ink)
-            .padding(.vertical, 4)
         }
         .buttonStyle(.plain)
         .accessibilityHint("查看原始单据、对应就诊和编辑记录")
@@ -416,7 +463,7 @@ struct IndicatorsView: View {
             switch self {
             case .normal: AppTheme.ink
             case .high, .text: AppTheme.abnormal
-            case .low: .orange
+            case .low: AppTheme.warning
             }
         }
     }

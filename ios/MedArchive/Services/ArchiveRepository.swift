@@ -14,7 +14,7 @@ enum RepositoryError: Error, LocalizedError {
         case .invalidAmount(let raw): "金额格式不正确:\(raw)"
         case .invalidInput(let message): message
         case .missingValue: "数值与文本结果至少需要一个"
-        case .duplicateDocument: "相同内容的原件已存在(单一原件库)"
+        case .duplicateDocument: "相同内容的原件已存在"
         }
     }
 }
@@ -215,6 +215,14 @@ struct ArchiveRepository {
         return (try? context.fetch(descriptor))?.first
     }
 
+    /// 按物理存储文件名做引用计数（比按 sha256 字段计数更准确：内容寻址文件名与文件一一对应）
+    func referencesStoredFile(_ storedName: String) -> Bool {
+        let target = storedName
+        return ((try? context.fetchCount(FetchDescriptor<MedicalDocument>(
+            predicate: #Predicate { $0.storedFileName == target }
+        ))) ?? 0) > 0
+    }
+
     func ingest(data: Data, originalFileName: String, mimeType: String, member: FamilyMember) throws -> MedicalDocument {
         let (storedName, digest) = try store.save(data: data, originalFileName: originalFileName)
         if findDocumentBySHA256(digest) != nil {
@@ -231,7 +239,7 @@ struct ArchiveRepository {
                 return doc
             }
         } catch {
-            if findDocumentBySHA256(digest) == nil {
+            if !referencesStoredFile(storedName) {
                 store.delete(storedFileName: storedName)
             }
             throw error
@@ -241,7 +249,6 @@ struct ArchiveRepository {
     /// 删除单据：未归档（未关联就诊）的指标/费用/用药一并删除，避免失去单据来源后成为按成员过滤的孤儿记录；
     /// 已归档到就诊的记录保留，仅解除与已删单据的关联。
     func deleteDocument(_ doc: MedicalDocument) throws {
-        let digest = doc.sha256
         let stored = doc.storedFileName
         let docID = doc.id
         try Persistence.transaction(context) {
@@ -262,7 +269,50 @@ struct ArchiveRepository {
         }
         let store = self.store
         Persistence.afterCommit(context) {
-            if ArchiveRepository(context: context, store: store).findDocumentBySHA256(digest) == nil {
+            if !ArchiveRepository(context: context, store: store).referencesStoredFile(stored) {
+                store.delete(storedFileName: stored)
+            }
+        }
+    }
+
+    /// UI 删除单据的安全变体：只清除「未确认且非用户手输」的未关联 OCR 草稿记录；
+    /// 用户已确认或手动补录的指标/费用/用药一律保留（解绑 document、回填费用 member 归属避免隐形孤儿）。
+    func deleteDocumentKeepingConfirmed(_ doc: MedicalDocument) throws {
+        let stored = doc.storedFileName
+        let docID = doc.id
+        let owner = doc.member
+        try Persistence.transaction(context) {
+            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in tags where tag.documentIDs.contains(docID) {
+                tag.documentIDs.removeAll { $0 == docID }
+            }
+            for obs in try observations(forDocumentID: docID) {
+                if obs.encounter == nil && !obs.isConfirmed && !ObservationValueParser.isUserAssertedProvider(obs.sourceType) {
+                    context.delete(obs)
+                } else {
+                    obs.document = nil
+                }
+            }
+            for exp in try expenses(forDocumentID: docID) {
+                if exp.member == nil { exp.member = exp.encounter?.member ?? owner }
+                if exp.encounter == nil && !exp.isConfirmed && !ObservationValueParser.isUserAssertedProvider(exp.sourceType) {
+                    context.delete(exp)
+                } else {
+                    exp.document = nil
+                }
+            }
+            for med in try medications(forDocumentID: docID) {
+                if med.encounter == nil && !med.isConfirmed && !ObservationValueParser.isUserAssertedProvider(med.sourceType) {
+                    context.delete(med)
+                } else {
+                    med.document = nil
+                }
+            }
+            context.delete(doc)
+        }
+        let store = self.store
+        Persistence.afterCommit(context) {
+            if !ArchiveRepository(context: context, store: store).referencesStoredFile(stored) {
                 store.delete(storedFileName: stored)
             }
         }
@@ -303,7 +353,6 @@ struct ArchiveRepository {
         let oldTargetStored = target.storedFileName
         let oldTargetMime = target.mimeType
         let oldTargetOriginalName = target.originalFileName
-        let sourceDigest = source.sha256
         let sourceStored = source.storedFileName
         let sourceID = source.id
 
@@ -436,10 +485,10 @@ struct ArchiveRepository {
         let store = self.store
         Persistence.afterCommit(context) {
             let repo = ArchiveRepository(context: context, store: store)
-            if repo.findDocumentBySHA256(sourceDigest) == nil {
+            if !repo.referencesStoredFile(sourceStored) {
                 store.delete(storedFileName: sourceStored)
             }
-            if oldTargetDigest != newDigest, repo.findDocumentBySHA256(oldTargetDigest) == nil {
+            if !repo.referencesStoredFile(oldTargetStored) {
                 store.delete(storedFileName: oldTargetStored)
             }
         }
@@ -468,6 +517,33 @@ struct ArchiveRepository {
         }
     }
 
+    /// UI 删除就诊的安全变体：单据回待整理、原件保留；所有关联指标/费用/用药保留记录值与确认状态，
+    /// 仅解除就诊关联（费用先回填 member 归属保证在「费用与报销」页依然可见可重新关联），绝不静默删除手工数据。
+    func deleteEncounterDetachingRecords(_ encounter: Encounter) throws {
+        let encID = encounter.id
+        let owner = encounter.member
+        try Persistence.transaction(context) {
+            for doc in encounter.documents { doc.encounter = nil }
+            for obs in try observations(forEncounterID: encID) {
+                if obs.member == nil { obs.member = owner }
+                obs.encounter = nil
+            }
+            for exp in try expenses(forEncounterID: encID) {
+                if exp.member == nil { exp.member = exp.document?.member ?? owner }
+                exp.encounter = nil
+            }
+            for med in try medications(forEncounterID: encID) {
+                if med.member == nil { med.member = owner }
+                med.encounter = nil
+            }
+            let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+            for tag in tags where tag.encounterIDs.contains(encID) {
+                tag.encounterIDs.removeAll { $0 == encID }
+            }
+            context.delete(encounter)
+        }
+    }
+
     /// 删除家庭成员并级联清理其单据、就诊、指标、费用与用药(单一原件库中仍被引用的原件保留)
     func deleteMember(_ member: FamilyMember) throws {
         let originals = member.documents.map { ($0.sha256, $0.storedFileName) }
@@ -479,7 +555,8 @@ struct ArchiveRepository {
                 context.delete(obs)
             }
             let allExp = try context.fetch(FetchDescriptor<ExpenseRecord>())
-            for exp in allExp where exp.encounter.map({ encIDs.contains($0.id) }) == true
+            for exp in allExp where exp.member?.id == member.id
+                || exp.encounter.map({ encIDs.contains($0.id) }) == true
                 || exp.document.map({ docIDs.contains($0.id) }) == true {
                 context.delete(exp)
             }
@@ -503,7 +580,7 @@ struct ArchiveRepository {
         let store = self.store
         Persistence.afterCommit(context) {
             let repo = ArchiveRepository(context: context, store: store)
-            for (digest, stored) in originals where repo.findDocumentBySHA256(digest) == nil {
+            for (_, stored) in originals where !repo.referencesStoredFile(stored) {
                 store.delete(storedFileName: stored)
             }
         }

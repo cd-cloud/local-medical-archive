@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    #if DEBUG
+    @State private var dumpSummaryDone = false
+    #endif
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @State private var showClearDemoConfirm = false
 
@@ -74,6 +77,33 @@ struct SettingsView: View {
             } footer: {
                 Text("仅作个人病历整理，不做诊断或用药建议。数据仅存本机，卸载会删除，请定期备份。")
             }
+
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-UITestEnableDebugBridges") {
+                Section("自动化测试工具（仅调试版）") {
+                    Button(dumpSummaryDone ? "导出测试库摘要（已完成）" : "导出测试库摘要") {
+                        let args = ProcessInfo.processInfo.arguments
+                        var tag = "A"
+                        if let idx = args.firstIndex(of: "-UITestDumpSummaryTag"), args.indices.contains(idx + 1) {
+                            tag = args[idx + 1]
+                        }
+                        do {
+                            _ = try UITestSummaryDumper.writeSummary(context: context, tag: tag)
+                            dumpSummaryDone = true
+                        } catch {
+                            state.toastMessage = "摘要导出失败：\(error.localizedDescription)"
+                        }
+                    }
+                    .accessibilityIdentifier("uitest_dump_summary_button")
+                    if dumpSummaryDone {
+                        Text("摘要已导出到共享目录")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .accessibilityIdentifier("uitest_dump_summary_done")
+                    }
+                }
+            }
+            #endif
         }
         .appListBackground()
         .navigationTitle("设置")

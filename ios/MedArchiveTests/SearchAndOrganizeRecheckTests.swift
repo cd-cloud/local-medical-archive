@@ -100,8 +100,8 @@ struct SearchAndOrganizeRecheckTests {
 
     @Test func savedConfirmationGroupPrimaryTitlesAreExplicitAndStable() {
         #expect(SavedFilesConfirmationSheet.primaryGroupButtonTitle(selectedCount: 0, totalCount: 6) == "预览全部 6 份分组")
-        #expect(SavedFilesConfirmationSheet.primaryGroupButtonTitle(selectedCount: 2, totalCount: 6) == "仅整理所选 2 份")
-        #expect(SavedFilesConfirmationSheet.primaryGroupButtonTitle(selectedCount: 1, totalCount: 2) == "仅整理所选 1 份")
-        #expect(SavedFilesConfirmationSheet.primaryGroupButtonTitle(selectedCount: 6, totalCount: 6) == "整理这 6 份")
+        #expect(SavedFilesConfirmationSheet.primaryGroupButtonTitle(selectedCount: 2, totalCount: 6) == "预览所选 2 份分组")
+        #expect(SavedFilesConfirmationSheet.primaryGroupButtonTitle(selectedCount: 1, totalCount: 2) == "预览所选 1 份分组")
+        #expect(SavedFilesConfirmationSheet.primaryGroupButtonTitle(selectedCount: 6, totalCount: 6) == "预览这 6 份分组")
     }
 }

@@ -20,11 +20,11 @@ enum InboxDisplayLogic {
     }
 
     static func addedTimeText(for date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = Calendar(identifier: .gregorian)
-        f.timeZone = calendar.timeZone
-        f.dateFormat = "HH:mm"
+        let f = FormattersCache.date(key: "inbox_hm_" + calendar.timeZone.identifier) { f in
+            f.calendar = Calendar(identifier: .gregorian)
+            f.timeZone = calendar.timeZone
+            f.dateFormat = "HH:mm"
+        }
         let hm = f.string(from: date)
         let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
         if calendar.isDate(date, inSameDayAs: now) { return "今天 \(hm) 添加" }
@@ -39,6 +39,7 @@ enum InboxDisplayLogic {
 /// 待整理单据列表：卡片展示报告日期·医院与添加时间（不展示无意义的「未分类」标签），支持关键词搜索、按报告日期/添加时间分组、
 /// 「全部核对」连续整理、「批量添加」勾选添加就诊、「同组一起选」与「核对所选」。
 struct InboxView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private struct InboxSection: Identifiable {
         let id: String
         let title: String
@@ -132,7 +133,8 @@ struct InboxView: View {
         let repo = ArchiveRepository(context: context)
         let unreviewed = visible.filter { !repo.isReviewComplete($0) }
         let actionable = unreviewed.filter { $0.isReady || $0.recognitionError != nil }
-        return actionable.isEmpty ? (unreviewed.isEmpty ? visible : unreviewed) : actionable
+        // 纯「识别中」未完成项不强行拉进无法确认指标的核对页（可在核对页手动补录，或等识别完成/失败后再核对）
+        return actionable.isEmpty ? (unreviewed.isEmpty ? visible : []) : actionable
     }
 
     private var outsideSimilarCount: Int {
@@ -239,6 +241,7 @@ struct InboxView: View {
         }
         .sheet(item: $reviewSession) { session in
             DocumentReviewSheet(session: session)
+                .interactiveDismissDisabled(true)
         }
         .attachToEncounterFlow(request: $attachRequest) { enc, receipt in
             isSelecting = false
@@ -249,40 +252,91 @@ struct InboxView: View {
 
     @ViewBuilder
     private var topActionBar: some View {
+        let selectAllButton = Button(outsideSelectedCount > 0 ? "清空已选" : (allSelected ? "取消全选" : "全选当前 \(visibleInboxDocs.count) 份")) {
+            if outsideSelectedCount > 0 {
+                selectedIDs = []
+                return
+            }
+            let visibleIDs = Set(visibleInboxDocs.map(\.id))
+            if allSelected {
+                selectedIDs.subtract(visibleIDs)
+            } else {
+                selectedIDs.formUnion(visibleIDs)
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(AppTheme.primary)
+        .buttonStyle(.plain)
+        .lineLimit(1)
+        .accessibilityIdentifier("inbox_select_all_toggle")
+
+        let similarButton = Button("同组一起选") {
+            selectedIDs.formUnion(ReviewArchivePlanner.similarSelectionIDs(selectedIDs: liveSelectedIDs, in: visibleInboxDocs))
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(liveSelectedIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
+        .buttonStyle(.plain)
+        .lineLimit(1)
+        .disabled(liveSelectedIDs.isEmpty)
+        .accessibilityIdentifier("inbox_select_similar")
+
+        let countLabel = Text(outsideSelectedCount > 0 ? "已选 \(liveSelectedIDs.count) 份（含筛选外 \(outsideSelectedCount)）" : "已选 \(liveSelectedIDs.count) 份")
+            .font(.subheadline)
+            .foregroundStyle(AppTheme.secondary)
+            .accessibilityIdentifier("inbox_selected_count")
+
+        let reviewTargets = reviewAllTargets
+        let reviewAllButton = Button {
+            startReviewAll()
+        } label: {
+            Label(searchTokens.isEmpty ? "核对指标" : "核对结果中的 \(reviewTargets.count) 份", systemImage: "checklist")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.line.opacity(0.7), lineWidth: 1))
+                .foregroundStyle(AppTheme.secondary)
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(reviewTargets.isEmpty)
+        .accessibilityIdentifier("inbox_review_all")
+
+        let batchSelectButton = Button {
+            enterSelectionMode()
+        } label: {
+            Label("批量选文件", systemImage: "square.on.square")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .foregroundStyle(AppTheme.onPrimary)
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("inbox_batch_select_enter")
+
         if isSelecting {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 14) {
-                    Button(outsideSelectedCount > 0 ? "清空已选" : (allSelected ? "取消全选" : "全选当前 \(visibleInboxDocs.count) 份")) {
-                        if outsideSelectedCount > 0 {
-                            selectedIDs = []
-                            return
+                if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 16) {
+                            selectAllButton
+                            Spacer(minLength: 4)
+                            similarButton
                         }
-                        let visibleIDs = Set(visibleInboxDocs.map(\.id))
-                        if allSelected {
-                            selectedIDs.subtract(visibleIDs)
-                        } else {
-                            selectedIDs.formUnion(visibleIDs)
-                        }
+                        countLabel
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(AppTheme.primary)
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("inbox_select_all_toggle")
-
-                    Button("同组一起选") {
-                        selectedIDs.formUnion(ReviewArchivePlanner.similarSelectionIDs(selectedIDs: liveSelectedIDs, in: visibleInboxDocs))
+                } else {
+                    HStack(spacing: 14) {
+                        selectAllButton
+                        similarButton
+                        Spacer(minLength: 4)
+                        countLabel
                     }
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(liveSelectedIDs.isEmpty ? AppTheme.secondary : AppTheme.primary)
-                    .buttonStyle(.plain)
-                    .disabled(liveSelectedIDs.isEmpty)
-                    .accessibilityIdentifier("inbox_select_similar")
-
-                    Spacer(minLength: 4)
-                    Text(outsideSelectedCount > 0 ? "已选 \(liveSelectedIDs.count) 份（含筛选外 \(outsideSelectedCount)）" : "已选 \(liveSelectedIDs.count) 份")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.secondary)
-                        .accessibilityIdentifier("inbox_selected_count")
                 }
                 if outsideSimilarCount > 0 {
                     Button("筛选外还有 \(outsideSimilarCount) 份同组文件，点此一并选中") {
@@ -297,39 +351,16 @@ struct InboxView: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 4)
         } else {
-            HStack(spacing: 10) {
-                let reviewTargets = reviewAllTargets
-                Button {
-                    startReviewAll()
-                } label: {
-                    Label(searchTokens.isEmpty ? "核对并整理" : "核对结果中的 \(reviewTargets.count) 份", systemImage: "checklist")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(reviewTargets.isEmpty ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .foregroundStyle(reviewTargets.isEmpty ? AppTheme.secondary : AppTheme.onPrimary)
-                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(spacing: 10) {
+                    reviewAllButton
+                    batchSelectButton
                 }
-                .buttonStyle(.plain)
-                .disabled(reviewTargets.isEmpty)
-                .accessibilityIdentifier("inbox_review_all")
-
-                Button {
-                    enterSelectionMode()
-                } label: {
-                    Label("批量添加", systemImage: "square.on.square")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.primary.opacity(0.35), lineWidth: 1))
-                        .foregroundStyle(AppTheme.primary)
-                        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
+                HStack(spacing: 10) {
+                    reviewAllButton
+                    batchSelectButton
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("inbox_batch_select_enter")
             }
         }
     }
@@ -387,44 +418,56 @@ struct InboxView: View {
 
     private var selectionBottomBar: some View {
         let count = liveSelectedIDs.count
+        let reviewSelectedButton = Button {
+            startReviewSelected()
+        } label: {
+            Text("核对所选（\(count)）")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.primary)
+                .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(count == 0 ? AppTheme.line.opacity(0.3) : AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(count == 0)
+        .accessibilityIdentifier("inbox_review_selected")
+
+        let attachButton = Button {
+            startBatchAttach()
+        } label: {
+            Text("添加到就诊（\(count)）")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(count == 0 ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.onPrimary)
+        }
+        .buttonStyle(.plain)
+        .disabled(count == 0)
+        .accessibilityIdentifier("inbox_batch_attach_confirm")
+
         return VStack(spacing: 0) {
             Divider().opacity(0.5)
-            HStack(spacing: 10) {
-                Button {
-                    startReviewSelected()
-                } label: {
-                    Text("核对所选（\(count)）")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(count == 0 ? AppTheme.line.opacity(0.3) : AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Group {
+                if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                    VStack(spacing: 8) {
+                        reviewSelectedButton
+                        attachButton
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        reviewSelectedButton
+                        attachButton
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(count == 0)
-                .accessibilityIdentifier("inbox_review_selected")
-
-                Button {
-                    startBatchAttach()
-                } label: {
-                    Text("添加到就诊（\(count)）")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(count == 0 ? AppTheme.line.opacity(0.4) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .foregroundStyle(count == 0 ? AppTheme.secondary : AppTheme.onPrimary)
-                }
-                .buttonStyle(.plain)
-                .disabled(count == 0)
-                .accessibilityIdentifier("inbox_batch_attach_confirm")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(.bar)
+            .background(AppTheme.surface)
         }
     }
 
@@ -461,19 +504,28 @@ struct InboxView: View {
                 Text(DocumentDisplayNaming.title(for: doc))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(AppTheme.ink)
-                    .lineLimit(1)
+                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                 Text(clueLine)
                     .font(.caption)
-                    .foregroundStyle(dateISO != nil || hospital != nil ? AppTheme.ink.opacity(0.78) : AppTheme.secondary)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(statusText(for: doc, reviewed: reviewed))
-                        .font(.caption2)
-                        .foregroundStyle(reviewed ? AppTheme.primary : AppTheme.warning)
-                    Text(InboxDisplayLogic.addedTimeText(for: doc.createdAt))
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.secondary)
-                        .accessibilityIdentifier("inbox_added_time_\(doc.id.uuidString)")
+                    .foregroundStyle(dateISO != nil || hospital != nil ? AppTheme.ink : AppTheme.secondary)
+                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
+                let statusLabel = Text(statusText(for: doc, reviewed: reviewed))
+                    .font(.caption2)
+                    .foregroundStyle(reviewed ? AppTheme.primary : AppTheme.secondary)
+                let addedLabel = Text(InboxDisplayLogic.addedTimeText(for: doc.createdAt))
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+                    .accessibilityIdentifier("inbox_added_time_\(doc.id.uuidString)")
+                if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        statusLabel
+                        addedLabel
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        statusLabel
+                        addedLabel
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -526,11 +578,18 @@ struct InboxView: View {
                     guard AttachmentActions.canAttach(member: member, state: state) else { return }
                     attachRequest = AttachDocumentsRequest(memberID: member!.id, documentIDs: [doc.id])
                 } label: {
-                    Image(systemName: "tray.and.arrow.down")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.primary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 4) {
+                        Image(systemName: "tray.and.arrow.down")
+                            .font(.caption.weight(.semibold))
+                        Text("加就诊")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(AppTheme.primary)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 72, minHeight: 36)
+                    .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("添加到就诊")

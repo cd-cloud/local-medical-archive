@@ -327,18 +327,49 @@ enum MoneyParser {
         return NSDecimalNumber(decimal: rounded).intValue
     }
 
+}
+
+/// 线程本地格式器缓存：避免每行/每次搜索为上千条数据反复创建 DateFormatter / NumberFormatter（线程安全、无锁）
+enum FormattersCache {
+    static func date(key: String, configure: (DateFormatter) -> Void) -> DateFormatter {
+        let fullKey = "lma_fmt_date_" + key
+        let dict = Thread.current.threadDictionary
+        let formatter: DateFormatter
+        if let cached = dict[fullKey] as? DateFormatter {
+            formatter = cached
+        } else {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            dict[fullKey] = f
+            formatter = f
+        }
+        configure(formatter)
+        return formatter
+    }
+
+    static func yuanFormatter() -> NumberFormatter {
+        let key = "lma_fmt_yuan_decimal"
+        let dict = Thread.current.threadDictionary
+        if let cached = dict[key] as? NumberFormatter { return cached }
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.numberStyle = .decimal
+        f.usesGroupingSeparator = false
+        f.minimumFractionDigits = 2
+        f.maximumFractionDigits = 2
+        dict[key] = f
+        return f
+    }
+}
+
+extension MoneyParser {
     /// Decimal totals also cover historical values near Int.max without trapping on addition.
     static func sumCents(_ amounts: [Int?]) -> Decimal {
         amounts.reduce(Decimal.zero) { $0 + Decimal($1 ?? 0) }
     }
 
     static func formatYuan(_ cents: Decimal) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = false
-        formatter.minimumFractionDigits = 2
-        formatter.maximumFractionDigits = 2
+        let formatter = FormattersCache.yuanFormatter()
         return "¥" + (formatter.string(from: NSDecimalNumber(decimal: cents / 100)) ?? "—")
     }
 

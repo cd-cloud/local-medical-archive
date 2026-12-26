@@ -10,10 +10,10 @@ struct ExternalAIHandoffGuideView: View {
                     .font(.subheadline)
             }
             Section("使用步骤") {
-                Label("返回上一页，进入「AI 批量整理旧病历」，选择一次看病记录", systemImage: "1.circle")
-                Label("点该记录下方的「用 AI 整理」，核对打码后的文字并点「复制提示词」", systemImage: "2.circle")
-                Label("切换到手机里的 AI App 粘贴并发送，复制它的完整回复", systemImage: "3.circle")
-                Label("回到就诊档案点「粘贴并导入」，核对提取结果后点「采用并写入」", systemImage: "4.circle")
+                Label("点左上角「返回」回到 AI 设置页，再点「AI 批量整理旧病历」进入「AI 批量整理」页", systemImage: "1.circle")
+                Label("点想整理的就诊下方的「用 AI 整理」，先打开「我已核对，允许复制或分享以上内容」开关，再点「确认并复制」", systemImage: "2.circle")
+                Label("切换到手机里的 AI App 粘贴并发送，等它回复后复制完整回复内容", systemImage: "3.circle")
+                Label("切回本 App 回到弹窗，点「粘贴」（或「或点这里从剪贴板读取」）；弹窗关闭后回到「AI 批量整理」页，在「待确认草稿」区点「采用并写入」", systemImage: "4.circle")
             }
             .font(.subheadline)
             Section {
@@ -39,18 +39,23 @@ struct PrivacyAndAlertsSettingsView: View {
                     get: { lockService.isEnabled },
                     set: { newVal in
                         if !lockService.setEnabled(newVal), newVal {
-                            state.toastMessage = "设备未设置锁屏密码，请先在系统设置中开启密码与面容 ID"
+                            state.toastMessage = lockService.availabilityMessage ?? "无法开启隐私锁"
                         }
                     }
                 ))
-                if let msg = lockService.availabilityMessage {
+                if let notice = lockService.noticeMessage {
+                    Text(notice)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.warning)
+                }
+                if let msg = lockService.availabilityMessage, lockService.noticeMessage == nil {
                     Text(msg)
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(AppTheme.warning)
                 }
                 Link("打开系统权限设置", destination: URL(string: UIApplication.openSettingsURLString)!)
             } footer: {
-                Text("资料默认仅存本机并随锁屏加密，无广告或统计 SDK，不申请通知或完整相册权限；用外部 AI 时只发你确认的脱敏文字。")
+                Text("开启后，App 冷启动或离开前台进入后台再切回时需验证面容 ID / 锁屏密码（切入后台瞬间即锁定）。即使未开启密码锁，切到后台或多任务时也会自动盖上防偷窥遮罩，回到前台后自动消失、无需验证。资料默认仅存本机并随锁屏加密，无广告或统计 SDK，不申请通知或完整相册权限；用外部 AI 时只发你确认的脱敏文字。")
             }
         }
         .appListBackground()
@@ -77,6 +82,9 @@ struct BackupSettingsView: View {
     @State private var showPlaintextWarning = false
     @State private var isExporting = false
     @State private var isImporting = false
+    #if DEBUG
+    @State private var debugGroupExportDone = false
+    #endif
 
     private var isBusy: Bool { isExporting || isImporting }
 
@@ -163,6 +171,24 @@ struct BackupSettingsView: View {
             } footer: {
                 Text("导出后选「存储到文件」可存 iCloud；请牢记密码（遗失无法解密）。换新机点开备份包即可自动去重恢复，不覆盖现有记录。")
             }
+
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-UITestEnableDebugBridges") {
+                Section("自动化测试桥（仅调试版）") {
+                    Button(debugGroupExportDone ? "导出加密备份到共享目录（已完成）" : "导出加密备份到共享目录") {
+                        performDebugExportToGroup()
+                    }
+                    .accessibilityIdentifier("uitest_export_to_group_button")
+                    .disabled(isBusy)
+                    if debugGroupExportDone {
+                        Text("加密备份包已写入共享目录")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .accessibilityIdentifier("uitest_backup_exported_marker")
+                    }
+                }
+            }
+            #endif
         }
         .appListBackground()
         .scrollDismissesKeyboard(.interactively)
@@ -203,7 +229,7 @@ struct BackupSettingsView: View {
             guard case .success(let url) = result else { return }
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { return }
+            guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else { return }
             if BackupService.needsPassword(for: data) {
                 pendingImportData = data
                 importPassword = ""
@@ -221,6 +247,34 @@ struct BackupSettingsView: View {
             }
         }
     }
+
+    #if DEBUG
+    private func performDebugExportToGroup() {
+        guard !isBusy else { return }
+        isExporting = true
+        let password = backupPassword
+        Task { @MainActor in
+            defer { isExporting = false }
+            do {
+                let tempURL = try await BackupService(context: context).exportBackup(password: password)
+                defer { try? FileManager.default.removeItem(at: tempURL) }
+                guard let groupRoot = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfig.appGroupID) else {
+                    state.toastMessage = "App Group 不可用"
+                    return
+                }
+                let dir = groupRoot.appendingPathComponent("UITestBackups", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dst = dir.appendingPathComponent("exported_backup.lma-backup")
+                if FileManager.default.fileExists(atPath: dst.path) { try FileManager.default.removeItem(at: dst) }
+                try FileManager.default.copyItem(at: tempURL, to: dst)
+                debugGroupExportDone = true
+                print("[DEBUG-EXPORT] wrote group backup \(dst.path)")
+            } catch {
+                state.toastMessage = "导出失败：\(error.localizedDescription)"
+            }
+        }
+    }
+    #endif
 
     private func performExport() {
         guard !isBusy else { return }
@@ -260,7 +314,11 @@ struct BackupSettingsView: View {
                 if !notices.isEmpty {
                     PersistenceErrors.shared.message = notices.joined(separator: "\n")
                 }
-                state.toastMessage = "备份导入完成，新增 \(report.importedCount) 条记录"
+                DocumentIngestService.resumePending(context: context)
+                BackupService.focusMemberWithRestoredDocumentsIfNeeded(context: context, state: state)
+                state.toastMessage = (report.importedDocumentCount == 0 && report.importedCount == 0)
+                    ? "备份已核对：本机已有相同档案，无新增记录"
+                    : "备份导入完成：新增 \(report.importedDocumentCount) 份单据、\(report.importedCount) 条记录"
             } catch {
                 state.toastMessage = error.localizedDescription
             }

@@ -39,13 +39,16 @@ struct DeepQATests {
     private func tinyPNG(_ tag: String) -> Data {
         var h: UInt64 = 1469598103934665603
         for b in tag.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
-        return UIGraphicsImageRenderer(size: CGSize(width: 64, height: 80)).image { _ in
+        var png = UIGraphicsImageRenderer(size: CGSize(width: 64, height: 80)).image { _ in
             UIColor.white.setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 64, height: 80))
             for bit in 0..<24 where (h >> UInt64(bit)) & 1 == 1 {
                 UIColor(red: CGFloat((bit * 37) % 255) / 255.0, green: 0.2, blue: 0.4, alpha: 1).setFill()
                 UIRectFill(CGRect(x: 4 + (bit % 6) * 9, y: 8 + (bit / 6) * 16, width: 8, height: 12))
             }
         }.pngData()!
+        // 仅画低 24 位在 1200 张批量 fuzz 下存在 ~4.3% 生日碰撞导致 sha256 撞重：尾部附全量 64 位哈希保证字节唯一且不影响解码显示
+        withUnsafeBytes(of: h.bigEndian) { png.append(contentsOf: $0) }
+        return png
     }
 
     @Test func reviewDraftTitleThenMetaSheetSaveMustNotBeOverwrittenByStaleDraft() throws {

@@ -15,6 +15,8 @@ struct DocumentViewerSheet: View {
     @State private var shareURL: URL?
     @State private var shareTempDir: URL?
     @State private var shareTask: Task<Void, Never>?
+    @State private var isPreparingShare = false
+
     @State private var showMetaEdit = false
     @State private var showViewerActionsSheet = false
     @State private var attachRequest: AttachDocumentsRequest?
@@ -61,7 +63,7 @@ struct DocumentViewerSheet: View {
                         .foregroundStyle(AppTheme.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
-                        .background(AppTheme.primarySoft.opacity(0.45))
+                        .background(AppTheme.primarySoft)
                 }
                 TabView(selection: $index) {
                     ForEach(Array(docs.enumerated()), id: \.element.id) { idx, doc in
@@ -102,9 +104,10 @@ struct DocumentViewerSheet: View {
                         Button {
                             prepareShare(for: doc)
                         } label: {
-                            Image(systemName: "square.and.arrow.up")
+                            if isPreparingShare { ProgressView().controlSize(.small) } else { Image(systemName: "square.and.arrow.up") }
                         }
-                        .accessibilityLabel("分享原件")
+                        .disabled(isPreparingShare)
+                        .accessibilityLabel(isPreparingShare ? "正在准备分享" : "分享原件")
                         .accessibilityIdentifier("share_original_doc")
 
                         if let onEdit {
@@ -141,12 +144,15 @@ struct DocumentViewerSheet: View {
                     DocumentMetaEditSheet(doc: doc) { showMetaEdit = false }
                 }
             }
+            .toast(Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }))
             .onDisappear {
                 shareTask?.cancel()
                 shareTask = nil
+                isPreparingShare = false
                 cleanupShareTempFile()
             }
         }
+        .testForcedDynamicTypeSizeIfNeeded()
     }
 
     private func viewerActionsSheet(onEdit: ((MedicalDocument) -> Void)?) -> OptionListSheet {
@@ -183,7 +189,7 @@ struct DocumentViewerSheet: View {
             .accessibilityIdentifier("viewer_attach_encounter")
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
-            .background(.bar)
+            .background(AppTheme.surface)
         } else if let enc = doc.encounter {
             let parts = [
                 "所属就诊",
@@ -216,22 +222,26 @@ struct DocumentViewerSheet: View {
             .buttonStyle(.plain)
             .accessibilityLabel(parts.joined(separator: " · "))
             .accessibilityIdentifier("viewer_open_encounter")
-            .background(.bar)
+            .background(AppTheme.surface)
         }
     }
 
     /// 复制到独立临时子目录并恢复可读原文件名，避免把 `<sha256>.jpg` 直接发给医生或微信好友；
     /// 分享面板关闭后立即删除临时明文副本；若复制期间查看器已关闭则直接丢弃并清理，不弹过期面板。
     private func prepareShare(for doc: MedicalDocument) {
-        shareTask?.cancel()
+        guard !isPreparingShare else { return }
+        isPreparingShare = true
         cleanupShareTempFile()
+        let docID = doc.id
         let stored = doc.storedFileName
         let base = ShareFileNaming.sanitizedBaseName(DocumentDisplayNaming.title(for: doc))
         let ext = ShareFileNaming.fileExtension(storedFileName: doc.storedFileName, originalFileName: doc.originalFileName, mimeType: doc.mimeType)
         let fileName = ext.isEmpty ? base : "\(base).\(ext)"
         shareTask = Task { @MainActor in
+            defer { isPreparingShare = false }
             let copied = await Task.detached(priority: .userInitiated) { () -> (fileURL: URL, directory: URL)? in
-                guard let data = DocumentStore().data(for: stored) else { return nil }
+                let data = UnlockedPDFSessionStore.data(for: docID) ?? DocumentStore().data(for: stored)
+                guard let data else { return nil }
                 guard !Task.isCancelled else { return nil }
                 return try? ShareTempFileStore.write(data: data, fileName: fileName)
             }.value
@@ -438,6 +448,7 @@ private struct DocumentOriginalPage: View {
     let doc: MedicalDocument
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var data: Data?
     @State private var loaded = false
     @State private var pdfPage = 1
@@ -515,7 +526,11 @@ private struct DocumentOriginalPage: View {
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.subheadline.weight(.semibold))
-                            .frame(width: 28, height: 28)
+                            .dynamicTypeSize(.large)
+                            .frame(
+                                minWidth: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28,
+                                minHeight: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28
+                            )
                     }
                     .disabled(pdfPage <= 1)
                     .accessibilityLabel("上一页")
@@ -523,6 +538,7 @@ private struct DocumentOriginalPage: View {
                     Text("第 \(pdfPage) / \(pdfPageCount) 页 · 左右滑翻页")
                         .font(.caption.weight(.medium))
                         .monospacedDigit()
+                        .lineLimit(1)
                         .accessibilityIdentifier("pdf_page_indicator")
 
                     Button {
@@ -530,14 +546,18 @@ private struct DocumentOriginalPage: View {
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.subheadline.weight(.semibold))
-                            .frame(width: 28, height: 28)
+                            .dynamicTypeSize(.large)
+                            .frame(
+                                minWidth: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28,
+                                minHeight: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28
+                            )
                     }
                     .disabled(pdfPage >= pdfPageCount)
                     .accessibilityLabel("下一页")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .padding(.bottom, 22)
             } else if loaded, doc.mimeType.hasPrefix("image/") {
                 HStack {
@@ -560,9 +580,13 @@ private struct DocumentOriginalPage: View {
             }
         }
         .task(id: "\(doc.id.uuidString)-\(doc.storedFileName)") {
+            let docID = doc.id
             let stored = doc.storedFileName
             let mime = doc.mimeType
             let result = await Task.detached(priority: .userInitiated) { () -> (Data?, Bool) in
+                if mime == "application/pdf", let cached = UnlockedPDFSessionStore.data(for: docID) {
+                    return (cached, false)
+                }
                 let loaded = DocumentStore().data(for: stored)
                 let locked = mime == "application/pdf" && loaded.map { OCRService.isLockedPDF(data: $0) } == true
                 return (loaded, locked)

@@ -300,7 +300,7 @@ struct CheckupComparisonView: View {
             if row.hasUnitMismatch {
                 Label("两次单位不同，未直接比较数值涨跌，请对照各自参考范围", systemImage: "exclamationmark.triangle")
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(AppTheme.warning)
             }
         }
         .padding(.vertical, 5)

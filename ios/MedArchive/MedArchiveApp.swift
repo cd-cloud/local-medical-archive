@@ -41,6 +41,11 @@ struct MedArchiveApp: App {
         if ProcessInfo.processInfo.arguments.contains("-UITestSeedSharedInbox") {
             Self.seedTestSharedInboxFileIfNeeded()
         }
+        if ProcessInfo.processInfo.arguments.contains("-UITestSeedTwoYearArchive") {
+            if let seededMemberID = UITestScaleSeeder.seedTwoYearArchiveIfNeeded(context: container.mainContext) {
+                initialState.selectedMemberID = seededMemberID
+            }
+        }
         Self.seedUITestScenarioIfNeeded(container: container, appState: initialState)
         #endif
     }
@@ -797,20 +802,42 @@ struct MedArchiveApp: App {
 
     private var forcedColorSchemeForUITest: ColorScheme? {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-UITestDarkMode") { return .dark }
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-UITestDarkMode") { return .dark }
+        if args.contains("-UITestLightMode") { return .light }
         #endif
         return nil
     }
+
+    private static let dynamicTypeSizesByName: [String: DynamicTypeSize] = [
+        "xSmall": .xSmall, "small": .small, "medium": .medium, "large": .large,
+        "xLarge": .xLarge, "xxLarge": .xxLarge, "xxxLarge": .xxxLarge,
+        "accessibility1": .accessibility1, "accessibility2": .accessibility2, "accessibility3": .accessibility3,
+        "accessibility4": .accessibility4, "accessibility5": .accessibility5,
+    ]
 
     private var forcedDynamicTypeSizeForUITest: DynamicTypeSize? {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-UITestAccessibilityM") { return DynamicTypeSize.accessibility1 }
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-UITestAccessibilityM") { return DynamicTypeSize.accessibility1 }
+        if let idx = args.firstIndex(of: "-UITestDynamicTypeRaw"), args.indices.contains(idx + 1),
+           let size = Self.dynamicTypeSizesByName[args[idx + 1]] {
+            return size
+        }
+        if let inline = args.first(where: { $0.hasPrefix("-UITestDynamicTypeRaw=") }) {
+            let key = String(inline.dropFirst("-UITestDynamicTypeRaw=".count))
+            return Self.dynamicTypeSizesByName[key]
+        }
         #endif
         return nil
     }
 
+    private var appSceneContent: some View {
+        sceneContentBase.preferredColorScheme(forcedColorSchemeForUITest)
+    }
+
     @ViewBuilder
-    private var rootTabContentWithTypeSize: some View {
+    private var rootTabContentWithForcedTypeSize: some View {
         if let size = forcedDynamicTypeSizeForUITest {
             RootTabView().dynamicTypeSize(size)
         } else {
@@ -818,9 +845,20 @@ struct MedArchiveApp: App {
         }
     }
 
-    private var appSceneContent: some View {
-        rootTabContentWithTypeSize
-                .preferredColorScheme(forcedColorSchemeForUITest)
+    @ViewBuilder
+    private var launchOverlayContent: some View {
+        let view = LaunchLoadingView(isReady: isSeedReady, minimumDuration: launchMinimumDuration) {
+            withAnimation(.easeOut(duration: 0.3)) { isLaunching = false }
+        }
+        if let size = forcedDynamicTypeSizeForUITest {
+            view.dynamicTypeSize(size)
+        } else {
+            view
+        }
+    }
+
+    private var sceneContentBase: some View {
+        rootTabContentWithForcedTypeSize
                 .modelContainer(container)
                 .environment(lockService)
                 .environment(appState)
@@ -849,6 +887,11 @@ struct MedArchiveApp: App {
                     if !locked {
                         DocumentIngestService.resumePending(context: container.mainContext)
                         processSharedInboxIfUnlocked()
+                    }
+                }
+                .onChange(of: lockService.noticeMessage) { _, notice in
+                    if let notice {
+                        appState.toastMessage = notice
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
@@ -894,20 +937,15 @@ struct MedArchiveApp: App {
                         isLocked: lockService.isLocked && !isLaunching,
                         showShield: shouldShowPrivacyShield,
                         isSceneActive: scenePhase == .active,
-                        lockService: lockService
+                        lockService: lockService,
+                        forcedColorScheme: forcedColorSchemeForUITest,
+                        forcedDynamicTypeSize: forcedDynamicTypeSizeForUITest
                     )
                 )
                 .overlay {
                     if isLaunching {
-                        LaunchLoadingView(
-                            isReady: isSeedReady,
-                            minimumDuration: launchMinimumDuration
-                        ) {
-                            withAnimation(.easeOut(duration: 0.3)) {
-                                isLaunching = false
-                            }
-                        }
-                        .transition(.opacity)
+                        launchOverlayContent
+                            .transition(.opacity)
                     }
                 }
     }

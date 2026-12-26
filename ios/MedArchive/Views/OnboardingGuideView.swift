@@ -200,7 +200,7 @@ struct OnboardingIntroPager: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.primary.opacity(0.28)))
         }
         .padding(8)
-        .background(AppTheme.primarySoft.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var captureGuidePage: some View {
@@ -219,21 +219,21 @@ struct OnboardingIntroPager: View {
                     )
                     guideStep(
                         number: "2", icon: "calendar.badge.plus",
-                        title: "放到那次看病",
+                        title: "归到对应就诊",
                         detail: "拍完可直接加到已有就诊，也可稍后在待整理或最近保存里添加"
                     )
                     guideStep(
                         number: "3", icon: "checkmark.circle.fill",
                         title: "需要时再核对指标",
-                        detail: "核对只确认指标数值，不会自动新建或搬移就诊"
+                        detail: "核对会确认识别出的指标数值，并按底部去向归到就诊；只想先存原件就选「留在待整理」"
                     )
                 }
                 .padding(.horizontal, 24)
 
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "lightbulb.fill")
-                        .foregroundStyle(.orange)
-                    Text("微信里的报告：点「转发 → 其他应用打开 → 就诊档案」即可直接导入")
+                        .foregroundStyle(AppTheme.warning)
+                    Text("微信里的报告：点「… → 分享 / 用其他应用打开 → 就诊档案」即可导入")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
@@ -289,7 +289,7 @@ struct AppGuideView: View {
                 Section("日常使用三步走") {
                     guideRow("1. 拍照或导入", "点底部「+」拍照扫描、相册选图或「从文件导入」。微信文件可在「分享 → 更多」选「存入就诊档案」，或「用其他应用打开 → 就诊档案」。存好即可退出。")
                     guideRow("2. 随时找到原件", "在首页「最近保存 / 全部文件」直接翻看，或点搜索框输入「3月 市一医院 血常规」等多条线索组合查找，点结果直接看原件并一键分享。")
-                    guideRow("3. 添加到就诊与核对", "打开就诊点「加文件」可补拍或勾选已存文件；待整理、最近保存和搜索里的文件也能直接「添加到就诊」。核对只确认指标，不会自动新建就诊；未确认的内容不计入趋势。")
+                    guideRow("3. 添加到就诊与核对", "打开就诊点「加文件」可补拍或勾选已存文件；待整理、最近保存和搜索里的文件也能直接「添加到就诊」。核对会确认识别出的指标并按所选去向归到就诊；只想存原件可选「留在待整理」。未确认的指标不计入趋势。")
                 }
                 Section("输入小技巧") {
                     guideRow("智能联想", "在医院、科室、诊断或检查项目输入框点一下，即可选择最近或高频选项；输入「北」「北京大学」或拼音首字母「bysy」都能联想「北京大学第三医院」。")

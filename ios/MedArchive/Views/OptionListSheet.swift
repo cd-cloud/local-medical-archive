@@ -181,13 +181,13 @@ struct OptionListSheet: View {
                     Text(item.title)
                         .font(.body.weight(item.isSelected ? .semibold : .regular))
                         .foregroundStyle(item.isDestructive ? AppTheme.abnormal : AppTheme.ink)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 2)
+                        .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 4 : 2)
                         .layoutPriority(1)
                     if let sub = item.subtitle, !sub.isEmpty {
                         Text(sub)
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2)
+                            .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 3 : 2)
                     }
                 }
                 Spacer(minLength: 8)

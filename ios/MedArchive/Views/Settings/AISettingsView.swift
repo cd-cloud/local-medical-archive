@@ -16,7 +16,7 @@ struct AISettingsPage: View {
             AISettingsSection()
             if AISettingsStore.shared.enabled && !AISettingsStore.shared.isAPIReady {
                 Section {
-                    Label("尚未配置完整：请在上方填写并保存 API Key，并勾选同意发送脱敏文字。配置完成后，扫描和单据核对页就会出现「AI 帮我重读」。",
+                    Label("尚未配置完整：请在上方填写并保存 API Key，并勾选同意发送脱敏文字。配置完成后，已成功识别出文字的核对页会出现「AI 帮我重读」按钮。",
                           systemImage: "info.circle.fill")
                         .font(.caption)
                         .foregroundStyle(AppTheme.primary)

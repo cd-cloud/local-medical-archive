@@ -116,7 +116,7 @@ final class UXVisualAuditUITests: XCTestCase {
         XCTAssertTrue(byId(conflict, "saved_group_organize").waitForExistence(timeout: 6))
         shot(conflict, "13_saved_confirm_multi_conflict")
         tapIf(byId(conflict, "saved_group_organize"), swipes: 0)
-        if conflict.navigationBars["分组归档总览"].waitForExistence(timeout: 4) {
+        if conflict.navigationBars["分组添加预览"].waitForExistence(timeout: 4) {
             shot(conflict, "14_cluster_plan_preview")
             tapIf(byId(conflict, "close_archive_plan_button"), swipes: 0)
         }
@@ -147,7 +147,7 @@ final class UXVisualAuditUITests: XCTestCase {
         shot(app, "20_review_first_screen")
 
         tapIf(byId(app, "inline_archive_target"), swipes: 0)
-        if app.navigationBars["保存到（选择去向）"].waitForExistence(timeout: 2) {
+        if app.navigationBars["选择去向"].waitForExistence(timeout: 2) {
             shot(app, "22_review_archive_target_sheet")
             tapIf(app.buttons["关闭"], swipes: 0)
         }
@@ -195,7 +195,7 @@ final class UXVisualAuditUITests: XCTestCase {
         if batch.navigationBars["核对单据"].waitForExistence(timeout: 6) {
             shot(batch, "34_batch20_review")
             tapIf(byId(batch, "open_archive_plan_button"), swipes: 3)
-            if batch.navigationBars["分组归档总览"].waitForExistence(timeout: 4) {
+            if batch.navigationBars["分组添加预览"].waitForExistence(timeout: 4) {
                 shot(batch, "35_cluster_plan_20_top")
                 batch.swipeUp()
                 usleep(300_000)
@@ -437,7 +437,7 @@ final class UXVisualAuditUITests: XCTestCase {
         if expApp.navigationBars["我的"].waitForExistence(timeout: 4) {
             tapIf(expApp.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch, swipes: 4)
             if expApp.navigationBars["费用与报销"].waitForExistence(timeout: 3) {
-                let newBtn = expApp.buttons["录入费用"].firstMatch
+                let newBtn = expApp.buttons["记费用"].firstMatch
                 tapIf(newBtn, swipes: 0)
                 if expApp.navigationBars["录入费用"].waitForExistence(timeout: 3) {
                     shot(expApp, "84_expense_form_navigation_pickers")

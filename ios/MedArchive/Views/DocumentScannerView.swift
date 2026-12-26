@@ -101,6 +101,7 @@ struct PDFKitView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
+        view.backgroundColor = UIColor.systemGroupedBackground
         view.autoScales = true
         if paged {
             view.displayMode = .singlePage
@@ -340,7 +341,7 @@ struct DocumentPreview: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.gray.opacity(0.08))
+        .background(AppTheme.bg)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .task(id: key) {
             guard let data else {

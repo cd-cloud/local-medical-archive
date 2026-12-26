@@ -170,7 +170,7 @@ struct CollectionDetailView: View {
                 .accessibilityIdentifier("collection_delete_confirm_button")
             Button("取消", role: .cancel) {}
         } message: {
-            Text("仅取消收纳，里面的 \(liveEncounters.count) 次就诊和所有单据、原件都会保留，不会删除任何资料。")
+            Text("只是把这几趟就诊从「\(collection.name)」这个文件夹里拿出来单独放，里面的 \(liveEncounters.count) 次就诊、单据和原件都会保留，不会删除任何资料。")
         }
     }
 
@@ -667,7 +667,7 @@ struct CollectionDocumentsShareSheet: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: groupAllSelected ? "checkmark.circle.fill" : "circle")
                                         .font(.caption)
-                                    Text(groupAllSelected ? "取消本次已选" : "选择本次 \(group.docs.count) 份")
+                                    Text(groupAllSelected ? "取消全选此次就诊" : "全选此次就诊（\(group.docs.count)）")
                                         .font(.caption.weight(.medium))
                                     Spacer()
                                 }
@@ -727,7 +727,7 @@ struct CollectionDocumentsShareSheet: View {
                     VStack(spacing: 0) {
                         Divider().opacity(0.5)
                         Group {
-                            if dynamicTypeSize.isAccessibilitySize {
+                            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                                 VStack(spacing: 8) {
                                     HStack(spacing: 10) {
                                         shareSelectAllButton(allSelected: allSelected, count: docs.count)
@@ -755,7 +755,7 @@ struct CollectionDocumentsShareSheet: View {
                 ShareDocumentsConfirmSheet(
                     request: req,
                     memberName: collection.member?.displayName ?? "当前成员",
-                    onShareCompleted: { selectedIDs = [] }
+                    onShareCompleted: { selectedIDs = []; dismiss() }
                 )
             }
         }

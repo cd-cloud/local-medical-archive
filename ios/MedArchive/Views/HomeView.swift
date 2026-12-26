@@ -128,7 +128,7 @@ struct HomeView: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                 Spacer(minLength: 8)
-                if !dynamicTypeSize.isAccessibilitySize {
+                if !effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                     Text("可按月份、医院、项目找")
                         .font(.caption2)
                         .foregroundStyle(AppTheme.secondary)
@@ -216,7 +216,7 @@ struct HomeView: View {
             Text(title)
                 .font(.subheadline.weight(active ? .semibold : .regular))
                 .foregroundStyle(active ? AppTheme.onPrimary : AppTheme.secondary)
-                .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 10 : 14)
+                .padding(.horizontal, effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 10 : 14)
                 .padding(.vertical, 6)
                 .background(active ? AppTheme.primary : .clear, in: Capsule())
         }
@@ -340,7 +340,7 @@ struct HomeView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
-                            .background(AppTheme.primarySoft.opacity(0.55), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -453,7 +453,7 @@ struct HomeView: View {
 
     private func encounterCard(_ enc: Encounter, abnormalCount abnormal: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if dynamicTypeSize.isAccessibilitySize {
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         encounterDateText(enc)
@@ -523,7 +523,7 @@ struct HomeView: View {
 
     @ViewBuilder
     private func encounterDateText(_ enc: Encounter) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
+        if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
             Text(enc.encounterDate?.medicalDateString ?? "未定日期")
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
@@ -544,7 +544,7 @@ struct HomeView: View {
             Image(systemName: "chevron.right")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
-        } else if dynamicTypeSize.isAccessibilitySize {
+        } else if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
             HStack(spacing: 6) {
                 Text("\(enc.documents.count) 份单据")
                     .font(.caption2)

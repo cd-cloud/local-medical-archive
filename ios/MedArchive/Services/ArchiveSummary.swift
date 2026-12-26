@@ -17,7 +17,8 @@ enum ArchiveSummary {
     ) -> [ExpenseRecord] {
         guard let memberID else { return [] }
         return expenses.filter {
-            $0.encounter.map { memberEncounterIDs.contains($0.id) } == true
+            $0.member?.id == memberID
+                || $0.encounter.map { memberEncounterIDs.contains($0.id) } == true
                 || $0.document?.member?.id == memberID
         }
     }

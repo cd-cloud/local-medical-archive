@@ -124,9 +124,9 @@ extension ArchiveRepository {
     func isReviewComplete(_ doc: MedicalDocument) -> Bool {
         let snapshot = Self.decodeSnapshot(of: doc)
         guard !snapshot.items.isEmpty else { return doc.isReady }
-        return snapshot.items.indices.allSatisfy {
-            snapshot.confirmedIndices.contains($0) || snapshot.rejectedIndices.contains($0)
-        }
+        let confirmed = Set(snapshot.confirmedIndices)
+        let rejected = Set(snapshot.rejectedIndices)
+        return snapshot.items.indices.allSatisfy { confirmed.contains($0) || rejected.contains($0) }
     }
 
     func candidates(of doc: MedicalDocument) -> [ParsedCandidate] {
@@ -528,5 +528,23 @@ extension ArchiveRepository {
 
     static func parseISODate(_ raw: String) -> Date? {
         CachedDateFormatters.parseISODate(raw)
+    }
+
+    /// 核对页先 confirmAll（此时单据可能尚未挂到新就诊）再归档：按已确认 .conditionLink 候选补齐标签的 encounterIDs
+    func syncConditionEncounterLinks(for doc: MedicalDocument) {
+        guard let encID = doc.encounter?.id, !doc.isDeleted else { return }
+        let snapshot = Self.decodeSnapshot(of: doc)
+        var names: [String] = []
+        for idx in snapshot.items.indices {
+            let c = snapshot.items[idx]
+            guard c.kind == .conditionLink, snapshot.confirmedIndices.contains(idx),
+                  !doc.rejectedIndices.contains(idx), let n = c.name, !n.isEmpty else { continue }
+            if !names.contains(n) { names.append(n) }
+        }
+        guard !names.isEmpty else { return }
+        let tags = (try? context.fetch(FetchDescriptor<ConditionTag>())) ?? []
+        for tag in tags where names.contains(where: { $0.caseInsensitiveCompare(tag.name) == .orderedSame }) {
+            if !tag.encounterIDs.contains(encID) { tag.encounterIDs.append(encID) }
+        }
     }
 }

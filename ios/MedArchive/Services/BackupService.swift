@@ -116,7 +116,8 @@ struct BackupService {
                       expenseDate: Self.dateString(x.expenseDate), totalAmountCents: x.totalCents,
                       selfPayAmountCents: x.selfPayCents, insurancePaidAmountCents: x.insurancePaidCents,
                       reimbursedAmountCents: x.reimbursedCents, reimbursementStatus: x.statusRaw,
-                      notes: x.notes, sourceType: x.sourceType, isConfirmed: x.isConfirmed)
+                      notes: x.notes, sourceType: x.sourceType, isConfirmed: x.isConfirmed,
+                      memberId: x.member?.id.uuidString ?? x.encounter?.member?.id.uuidString ?? x.document?.member?.id.uuidString)
             },
             medications: medications.compactMap { m in
                 guard let mid = m.member?.id.uuidString else { return nil }
@@ -129,42 +130,47 @@ struct BackupService {
             }
         )
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let jsonData = try encoder.encode(payload)
-
         let docRefs = documents.map { (storedFileName: $0.storedFileName, sha256: $0.sha256) }
         let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.61"
         let stamp = CachedDateFormatters.formatBackupStamp(Date())
-        // 追加短 UUID 防止同一秒内并发/重复导出互相覆盖同一临时文件
         let dest = FileManager.default.temporaryDirectory
             .appendingPathComponent("就诊档案备份-\(stamp)-\(UUID().uuidString.prefix(8)).lma-backup")
         let store = self.store
-        // 原件读取、SHA-256 校验、AES-GCM 加密、目录复核与临时文件写盘全部在后台执行，大包导出也不阻塞主线程
+        // 元数据 JSON 编码与原件流式打包均在后台执行；原件不再全量读入内存字典，逐份分块读写落盘
         return try await Task.detached(priority: .userInitiated) { () throws -> URL in
-            var originals: [String: Data] = [:]
-            originals.reserveCapacity(docRefs.count)
-            for ref in docRefs {
-                try Task.checkCancellation()
-                guard let data = store.data(for: ref.storedFileName),
-                      store.sha256(of: data) == ref.sha256 else { throw BackupError.missingOriginal }
-                originals["originals/\(ref.storedFileName)"] = data
-            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let jsonData = try encoder.encode(payload)
             let manifest = BackupManifest(
                 format: PortableBackup.currentFormat, createdAt: now,
                 appVersion: appVersion, encrypted: !password.isEmpty, documentsCount: docRefs.count
             )
-            let zipData = try BackupArchiveCodec.encode(
-                payload: jsonData, originals: originals, password: password, manifest: manifest
+            let originals: [(name: String, fileURL: URL, sha256: String)] = docRefs.map {
+                (name: "originals/\($0.storedFileName)", fileURL: store.url(for: $0.storedFileName), sha256: $0.sha256)
+            }
+            return try BackupArchiveCodec.encodeStreaming(
+                payload: jsonData, originals: originals, outputURL: dest,
+                password: password, manifest: manifest
             )
-            originals.removeAll(keepingCapacity: false)
-            try Task.checkCancellation()
-            try zipData.write(to: dest, options: [.atomic, .completeFileProtection])
-            return dest
         }.value
     }
 
     // MARK: - 导入(幂等合并)
+
+    /// 全新手机或当前查看成员为空档案时恢复备份，若恢复包给其它成员带入了单据则自动切到该成员，避免用户面对空首页误以为恢复失败
+    static func focusMemberWithRestoredDocumentsIfNeeded(context: ModelContext, state: AppState) {
+        let currentID = state.selectedMemberID
+        if let currentID {
+            let predicate = #Predicate<MedicalDocument> { $0.member?.id == currentID }
+            let count = (try? context.fetchCount(FetchDescriptor<MedicalDocument>(predicate: predicate))) ?? 0
+            if count > 0 { return }
+        }
+        let descriptor = FetchDescriptor<FamilyMember>(sortBy: [SortDescriptor(\.createdAt)])
+        let members = (try? context.fetch(descriptor)) ?? []
+        if let target = members.first(where: { !ArchiveRepository.isDemoMember($0) && $0.id != currentID && !$0.documents.isEmpty }) {
+            state.selectedMemberID = target.id
+        }
+    }
 
     static func needsPassword(for archiveData: Data) -> Bool {
         BackupArchiveCodec.needsPassword(archiveData)
@@ -176,34 +182,12 @@ struct BackupService {
 
     /// 跨端原件路径兼容：标准 `originals/`、旧 Android `documents/` 与旧裸文件名均可读取；
     /// 若同一原件在包内出现多份且字节不一致，立即中止导入，绝不静默选一份。
+    nonisolated static func originalCandidatePaths(for archiveFile: String) throws -> [String] {
+        try BackupArchiveCodec.originalCandidatePaths(for: archiveFile)
+    }
+
     nonisolated static func resolveOriginal(archiveFile: String, in files: [String: Data]) throws -> (key: String, data: Data) {
-        guard !archiveFile.hasPrefix("/") else { throw BackupError.missingOriginal }
-        let clean = archiveFile.trimmingCharacters(in: .whitespaces)
-        guard !clean.isEmpty, !clean.contains(".."), !clean.contains("\\"), !clean.hasPrefix("originals/documents/") else {
-            throw BackupError.missingOriginal
-        }
-        var candidates: [String] = []
-        func add(_ path: String) { if !candidates.contains(path) { candidates.append(path) } }
-        if clean.hasPrefix("originals/") {
-            let bare = String(clean.dropFirst("originals/".count))
-            add(clean); add("documents/\(bare)"); if !bare.contains("/") { add(bare) }
-        } else if clean.hasPrefix("documents/") {
-            let bare = String(clean.dropFirst("documents/".count))
-            add(clean); add("originals/\(bare)"); if !bare.contains("/") { add(bare) }
-        } else if !clean.contains("/") {
-            add("originals/\(clean)"); add("documents/\(clean)"); add(clean)
-        } else {
-            throw BackupError.missingOriginal
-        }
-        var matchedKey: String?
-        var matchedData: Data?
-        for key in candidates {
-            guard let data = files[key] else { continue }
-            if let existing = matchedData, existing != data { throw BackupError.ambiguousOriginal }
-            if matchedData == nil { matchedKey = key; matchedData = data }
-        }
-        guard let key = matchedKey, let data = matchedData else { throw BackupError.missingOriginal }
-        return (key, data)
+        try BackupArchiveCodec.resolveOriginal(archiveFile: archiveFile, in: files)
     }
 
     @discardableResult
@@ -219,35 +203,51 @@ struct BackupService {
         guard UIApplication.shared.isProtectedDataAvailable else { throw BackupError.protectedDataUnavailable }
         let store = self.store
         // 密钥派生、AES-GCM 解密、ZIP 解包、JSON 解析、ID 唯一性与原件哈希校验全部在后台执行
-        let (backup, files) = try await Task.detached(priority: .userInitiated) { () throws -> (PortableBackup, [String: Data]) in
+        let (backup, session) = try await Task.detached(priority: .userInitiated) { () throws -> (PortableBackup, StreamingBackupSession) in
             try Task.checkCancellation()
-            let opened = try BackupArchiveCodec.decode(archiveData, password: password)
-            let decoded: PortableBackup
+            let session: StreamingBackupSession
+            if ZipArchive.containsEntry(named: "data.enc", in: archiveData) {
+                // 历史 v1 加密包（极少见）：走原有内存 decode 后封装成统一 session 接口
+                let opened = try BackupArchiveCodec.decode(archiveData, password: password)
+                session = try BackupArchiveCodec.sessionFromLegacyDecoded(opened)
+            } else {
+                session = try BackupArchiveCodec.openStreaming(archiveData: archiveData, password: password)
+            }
             do {
-                decoded = try JSONDecoder().decode(PortableBackup.self, from: opened.payload)
-            } catch let error as CandidateSnapshotError {
-                throw BackupError.invalidBackupData(error.localizedDescription)
-            } catch {
-                throw BackupError.invalidBackupData("档案 JSON 结构损坏")
-            }
-            guard decoded.format == PortableBackup.currentFormat else { throw BackupError.unsupportedFormat }
-            let collections: [[String]] = [
-                decoded.members.map(\.id), decoded.encounters.map(\.id), decoded.documents.map(\.id),
-                decoded.indicators.map(\.id), decoded.conditions.map(\.id), decoded.observations.map(\.id),
-                decoded.expenses.map(\.id), decoded.medications.map(\.id),
-            ]
-            for ids in collections {
-                let keys = ids.map { Self.deterministicUUID(for: $0) }
-                if Set(keys).count != keys.count {
-                    throw BackupError.invalidBackupData("备份包内存在重复的记录 ID")
+                let decoded: PortableBackup
+                do {
+                    decoded = try JSONDecoder().decode(PortableBackup.self, from: session.payload)
+                } catch let error as CandidateSnapshotError {
+                    throw BackupError.invalidBackupData(error.localizedDescription)
+                } catch {
+                    throw BackupError.invalidBackupData("档案 JSON 结构损坏")
                 }
+                guard decoded.format == PortableBackup.currentFormat else { throw BackupError.unsupportedFormat }
+                let collections: [[String]] = [
+                    decoded.members.map(\.id), decoded.encounters.map(\.id), decoded.documents.map(\.id),
+                    decoded.indicators.map(\.id), decoded.conditions.map(\.id), decoded.observations.map(\.id),
+                    decoded.expenses.map(\.id), decoded.medications.map(\.id),
+                ]
+                for ids in collections {
+                    let keys = ids.map { Self.deterministicUUID(for: $0) }
+                    if Set(keys).count != keys.count {
+                        throw BackupError.invalidBackupData("备份包内存在重复的记录 ID")
+                    }
+                }
+                // 原件哈希逐份校验（每份切片校验完立即释放，不再持有全部原件 Data 字典）
+                for dto in decoded.documents {
+                    try autoreleasepool {
+                        let (_, data) = try session.resolveOriginalData(archiveFile: dto.archiveFile)
+                        if !dto.sha256.isEmpty && store.sha256(of: data) != dto.sha256 { throw BackupError.checksumMismatch }
+                    }
+                }
+                return (decoded, session)
+            } catch {
+                session.cleanup()
+                throw error
             }
-            for dto in decoded.documents {
-                let (_, data) = try Self.resolveOriginal(archiveFile: dto.archiveFile, in: opened.files)
-                if !dto.sha256.isEmpty && store.sha256(of: data) != dto.sha256 { throw BackupError.checksumMismatch }
-            }
-            return (decoded, opened.files)
         }.value
+        defer { session.cleanup() }
         try Task.checkCancellation()
         try Self.validateNoCrossMemberSameHashDocuments(backup, context: context)
 
@@ -275,6 +275,7 @@ struct BackupService {
         }
         let guardState = ContextChangeGuard(context)
         var completed = false
+        var importedDocumentCount = 0
         var newlyStoredFileNames = Set<String>()
         defer {
             if !completed {
@@ -574,7 +575,7 @@ struct BackupService {
                 Self.linkExistingDocument(sameHash, dto: dto, id: id, memberMap: memberMap, encMap: encMap, docMap: &docMap)
                 continue
             }
-            let (fileKey, fileData) = try Self.resolveOriginal(archiveFile: dto.archiveFile, in: files)
+            let (fileKey, fileData) = try session.resolveOriginalData(archiveFile: dto.archiveFile)
             let digest = dto.sha256.isEmpty ? store.sha256(of: fileData) : dto.sha256
             if let sameHash = docByHash[digest] {
                 if let owner = sameHash.member, let target = dto.memberId.flatMap({ memberMap[uuid($0)] }), owner.id != target.id, isVersionConflict {
@@ -624,6 +625,7 @@ struct BackupService {
             }
             doc.createdAt = Self.parseDate(dto.createdAt) ?? Date()
             context.insert(doc)
+            importedDocumentCount += 1
             docMap[id] = doc
             docByHash[digest] = doc
         }
@@ -724,7 +726,8 @@ struct BackupService {
                 insurancePaidCents: dto.insurancePaidAmountCents, reimbursedCents: dto.reimbursedAmountCents,
                 status: ReimbursementStatus(rawValue: dto.reimbursementStatus) ?? .notRequired,
                 notes: dto.notes, document: doc,
-                sourceType: dto.sourceType, isConfirmed: dto.isConfirmed
+                sourceType: dto.sourceType, isConfirmed: dto.isConfirmed,
+                member: dto.memberId.flatMap { memberMap[uuid($0)] }
             )
             exp.id = id
             context.insert(exp)
@@ -762,7 +765,7 @@ struct BackupService {
 
         try context.save()
         completed = true
-        return BackupImportReport(importedCount: imported, warnings: warnings)
+        return BackupImportReport(importedCount: imported, warnings: warnings, importedDocumentCount: importedDocumentCount)
     }
 
     /// iOS 单一原件库对 sha256 有唯一约束：若备份中某位家人的单据与本地另一位家人（或同包另一位家人）的原件内容完全相同，

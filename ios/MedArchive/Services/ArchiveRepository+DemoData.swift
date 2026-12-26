@@ -342,7 +342,7 @@ extension ArchiveRepository {
         let store = self.store
         Persistence.afterCommit(context) {
             let repo = ArchiveRepository(context: context, store: store)
-            for (digest, stored) in sampleOriginals where repo.findDocumentBySHA256(digest) == nil {
+            for (_, stored) in sampleOriginals where !repo.referencesStoredFile(stored) {
                 store.delete(storedFileName: stored)
             }
         }

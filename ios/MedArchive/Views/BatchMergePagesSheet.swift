@@ -119,7 +119,7 @@ struct BatchMergePagesSheet: View {
         var parts: [String] = []
         if let d = doc.documentDate { parts.append(d.medicalDateString) }
         if let h = doc.hospital, !h.isEmpty { parts.append(h) }
-        parts.append(doc.isReady ? "已识别" : "识别中，完成后可合并")
+        parts.append(doc.isReady ? "已识别" : (doc.recognitionError != nil ? "识别未完成，可先手动补录" : "识别中，完成后可合并"))
         return parts.joined(separator: " · ")
     }
 }

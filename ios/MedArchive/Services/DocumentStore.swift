@@ -25,6 +25,8 @@ struct DocumentStore: Sendable {
         return docs.appendingPathComponent("Originals", isDirectory: true)
     }
 
+    var directoryURL: URL { originalsDirectory }
+
     func ensureDirectory() throws {
         let fm = FileManager.default
         if !fm.fileExists(atPath: originalsDirectory.path) {

@@ -227,7 +227,7 @@ struct ReportImprovementTests {
         let vm = DocumentReviewViewModel(session: ReviewSession(docs: [doc], isBatchImport: false))
         vm.loadCandidates(context: ctx)
         #expect(vm.choice(for: doc, encounters: encounters) == .leaveInInbox)
-        #expect(vm.archiveTargetTitle(summary: repo.summarizeBatch([doc]), encounters: encounters) == "待选就诊 · 先留待整理")
+        #expect(vm.archiveTargetTitle(summary: repo.summarizeBatch([doc]), encounters: encounters) == "待选就诊 · 留在待整理")
         #expect(vm.ambiguousCandidates(for: doc, encounters: encounters).count == 2)
         #expect(vm.archiveHintText(summary: repo.summarizeBatch([doc]), encounters: encounters)?.contains("暂不替你选") == true)
 

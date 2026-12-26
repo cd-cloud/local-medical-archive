@@ -318,7 +318,7 @@ struct AIBatchOrganizeView: View {
                 progressDone += 1
             }
             running = false
-            state.toastMessage = "批量梳理完成，请在上方逐次确认草稿"
+            state.toastMessage = "梳理完成：请到列表上方「待确认草稿」区逐次核对，点「采用并写入」后才会保存"
         }
     }
 }

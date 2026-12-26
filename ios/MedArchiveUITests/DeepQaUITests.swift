@@ -23,7 +23,7 @@ final class DeepQaUITests: XCTestCase {
         let app = launch(seedArgument: "-UITestSeedMixedBatch20")
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 8))
         app.buttons["open_archive_plan_button"].tap()
-        XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["分组添加预览"].waitForExistence(timeout: 5))
 
         // 点第一张可见单据卡片 -> confirmationDialog -> 「查看原图」
         let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'cluster_doc_menu_'")).firstMatch
@@ -39,7 +39,7 @@ final class DeepQaUITests: XCTestCase {
         shot(app, "QA-分组总览操作面板查看原图全屏打开")
         closeViewer.tap()
         XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 4))
-        XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 4), "关闭原件后应回到分组归档总览")
+        XCTAssertTrue(app.navigationBars["分组添加预览"].waitForExistence(timeout: 4), "关闭原件后应回到分组归档总览")
 
         app.buttons["close_archive_plan_button"].tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 4))

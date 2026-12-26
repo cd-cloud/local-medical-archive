@@ -5,6 +5,7 @@ struct ExpensesView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Query private var encounters: [Encounter]
     @Query(sort: \ExpenseRecord.expenseDate, order: .reverse)
     private var allExpenses: [ExpenseRecord]
@@ -72,6 +73,12 @@ struct ExpensesView: View {
 
     var body: some View {
         List {
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                Section {
+                    MemberSwitcher(current: member)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             if !confirmedItems.isEmpty {
                 Section {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -106,8 +113,8 @@ struct ExpensesView: View {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                     summaryItem("总费用", sumTotal, tint: AppTheme.primary)
                     summaryItem("个人自付", sumSelf, tint: AppTheme.ink)
-                    summaryItem("医保支付", sumIns, tint: .blue)
-                    summaryItem("已报销到账", sumReimb, tint: .green)
+                    summaryItem("医保支付", sumIns, tint: AppTheme.info)
+                    summaryItem("已报销到账", sumReimb, tint: AppTheme.positive)
                 }
             }
 
@@ -151,10 +158,10 @@ struct ExpensesView: View {
                                         Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption2).foregroundStyle(.secondary)
                                         BadgeView(
                                             text: x.status.label,
-                                            tint: x.status == .reimbursed ? .green : (x.status == .notRequired ? AppTheme.secondary : .orange)
+                                            tint: x.status == .reimbursed ? AppTheme.positive : (x.status == .notRequired ? AppTheme.secondary : AppTheme.warning)
                                         )
                                         if x.encounter == nil {
-                                            BadgeView(text: "待放入看病记录", tint: AppTheme.warning)
+                                            BadgeView(text: "未关联就诊", tint: AppTheme.warning)
                                         }
                                     }
                                 }
@@ -176,14 +183,22 @@ struct ExpensesView: View {
         .appListBackground()
         .navigationTitle("费用与报销")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            if !effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showNew = true } label: {
-                    Label("记费用", systemImage: "plus")
-                        .font(.subheadline.weight(.medium))
+                    if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                        Image(systemName: "plus")
+                            .font(.body.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                    } else {
+                        Label("记费用", systemImage: "plus")
+                            .font(.subheadline.weight(.medium))
+                    }
                 }
                 .disabled(member == nil)
-                .accessibilityLabel("录入费用")
+                .accessibilityLabel("记费用")
             }
         }
         .onChange(of: member?.id) { _, _ in
@@ -252,7 +267,7 @@ struct NewExpenseSheet: View {
             Form {
                 if encounters.isEmpty {
                     Section {
-                        Text("还没有看病记录，请先在病历页拍照录入或新建一次看病后再记费用。")
+                        Text("还没有就诊记录。请先点左上角「取消」，再点底部「+」里的「记一次就诊」新建一次后再记费用。")
                             .font(.subheadline)
                             .foregroundStyle(AppTheme.secondary)
                     }
@@ -344,10 +359,15 @@ struct ExpenseEditSheet: View {
     @State private var notes: String
     @State private var validationError: String?
     @State private var showDeleteConfirm = false
+    @State private var selectedEncounterID: UUID?
+    @Query private var memberEncounters: [Encounter]
 
     init(exp: ExpenseRecord, onDone: @escaping () -> Void) {
         self.exp = exp
         self.onDone = onDone
+        _selectedEncounterID = State(initialValue: exp.encounter?.id)
+        let mid: UUID = (exp.member?.id ?? exp.encounter?.member?.id ?? exp.document?.member?.id).orUnmatchable
+        _memberEncounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
         _date = State(initialValue: exp.expenseDate ?? Date())
         _total = State(initialValue: exp.totalCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
         _selfPay = State(initialValue: exp.selfPayCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
@@ -372,6 +392,14 @@ struct ExpenseEditSheet: View {
                     }
                         .pickerStyle(.navigationLink)
                     TextField("备注（可选）", text: $notes)
+                    Picker("关联就诊", selection: $selectedEncounterID) {
+                        Text("暂不关联就诊").tag(UUID?.none)
+                        ForEach(memberEncounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }, id: \.id) { enc in
+                            Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") \(enc.hospital ?? "未知医院")").tag(UUID?.some(enc.id))
+                        }
+                    }
+                    .pickerStyle(.navigationLink)
+                    .accessibilityIdentifier("expense_encounter_picker")
                     if let validationError {
                         Text(validationError)
                             .font(.caption)
@@ -401,6 +429,8 @@ struct ExpenseEditSheet: View {
                             exp.reimbursedCents = MoneyParser.toCents(reimbursed)
                             exp.status = status
                             exp.notes = cleanedNotes.isEmpty ? nil : cleanedNotes
+                            exp.encounter = selectedEncounterID.flatMap { id in memberEncounters.first { $0.id == id } }
+                            if exp.member == nil { exp.member = exp.encounter?.member ?? exp.document?.member }
                         }) else { return }
                         state.toastMessage = "费用记录已更新"
                         onDone()

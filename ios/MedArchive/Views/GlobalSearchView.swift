@@ -15,6 +15,7 @@ struct GlobalSearchView: View {
     @State private var editingObs: ObservationRecord?
     @State private var editingExp: ExpenseRecord?
     @State private var editingMed: MedicationRecord?
+    @State private var editRefreshToken = 0
 
     init(member: FamilyMember?) {
         _activeMemberID = State(initialValue: member?.id)
@@ -35,6 +36,7 @@ struct GlobalSearchView: View {
                 allMembers: realMembers,
                 query: $query,
                 filter: $filter,
+                editRefreshToken: editRefreshToken,
                 onSwitchMember: { selectMember($0) },
                 onOpenDocuments: { docs, idx in
                     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -65,10 +67,10 @@ struct GlobalSearchView: View {
                 pendingViewerEditDoc = target
             }
         }
-        .sheet(item: $reviewDoc) { doc in DocumentReviewSheet(doc: doc) }
-        .sheet(item: $editingObs) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }
-        .sheet(item: $editingExp) { exp in ExpenseEditSheet(exp: exp) { editingExp = nil } }
-        .sheet(item: $editingMed) { med in
+        .sheet(item: $reviewDoc, onDismiss: { editRefreshToken += 1 }) { doc in DocumentReviewSheet(doc: doc) }
+        .sheet(item: $editingObs, onDismiss: { editRefreshToken += 1 }) { obs in ObservationEditSheet(obs: obs) { editingObs = nil } }
+        .sheet(item: $editingExp, onDismiss: { editRefreshToken += 1 }) { exp in ExpenseEditSheet(exp: exp) { editingExp = nil } }
+        .sheet(item: $editingMed, onDismiss: { editRefreshToken += 1 }) { med in
             if let m = med.member {
                 MedicationEditSheet(member: m, encounter: med.encounter, existing: med) { editingMed = nil }
             }
@@ -340,9 +342,11 @@ private struct GlobalSearchMemberResults: View {
     @Query private var medications: [MedicationRecord]
     @Query private var allConditions: [ConditionTag]
     @State private var searchResult = GlobalSearchResult()
+    @State private var cachedSnapshot: GlobalSearchSnapshot?
+    @State private var cachedSnapshotSignature = 0
     @State private var isSearching = false
     @State private var completedKey = ""
-    @State private var editRefreshToken = 0
+    let editRefreshToken: Int
     @State private var isSelectingShare = false
     @State private var shareSelectedIDs = Set<UUID>()
     @State private var multiShareRequest: MultiShareRequest?
@@ -352,6 +356,7 @@ private struct GlobalSearchMemberResults: View {
         allMembers: [FamilyMember],
         query: Binding<String>,
         filter: Binding<GlobalSearchEngine.DocumentFilter>,
+        editRefreshToken: Int,
         onSwitchMember: @escaping (FamilyMember) -> Void,
         onOpenDocuments: @escaping ([MedicalDocument], Int) -> Void,
         onEditObservation: @escaping (ObservationRecord) -> Void,
@@ -362,6 +367,7 @@ private struct GlobalSearchMemberResults: View {
         self.allMembers = allMembers
         _query = query
         _filter = filter
+        self.editRefreshToken = editRefreshToken
         self.onSwitchMember = onSwitchMember
         self.onOpenDocuments = onOpenDocuments
         self.onEditObservation = onEditObservation
@@ -390,35 +396,75 @@ private struct GlobalSearchMemberResults: View {
 
     private var dataSignature: Int {
         var hasher = Hasher()
-        hasher.combine(encounters.count)
-        hasher.combine(observations.count)
-        hasher.combine(medications.count)
         for enc in encounters {
-            hasher.combine(enc.persistentModelID)
+            hasher.combine(enc.id)
             hasher.combine(enc.hospital)
             hasher.combine(enc.department)
-            hasher.combine(enc.diagnosisText?.count ?? 0)
+            hasher.combine(enc.diagnosisText)
+            hasher.combine(enc.summaryText)
+            hasher.combine(enc.examItemsText)
+            hasher.combine(enc.encounterDate)
         }
         for doc in documents {
-            hasher.combine(doc.persistentModelID)
-            hasher.combine(doc.title.count)
+            hasher.combine(doc.id)
+            hasher.combine(doc.title)
             hasher.combine(doc.hospital)
-            hasher.combine(doc.encounter?.hospital)
-            hasher.combine(doc.encounter?.department)
             hasher.combine(doc.originalFileName)
-            hasher.combine(doc.ocrText?.count ?? 0)
+            hasher.combine(doc.ocrText)
             hasher.combine(doc.kindRaw)
             hasher.combine(doc.documentDate)
+            hasher.combine(doc.createdAt)
+            hasher.combine(doc.encounter?.hospital)
+            hasher.combine(doc.encounter?.department)
+            hasher.combine(doc.encounter?.collection?.name)
+        }
+        for obs in observations {
+            hasher.combine(obs.id)
+            hasher.combine(obs.indicator?.id)
+            hasher.combine(obs.indicator?.canonicalName)
+            hasher.combine(obs.valueText)
+            hasher.combine(obs.valueNumeric)
+            hasher.combine(obs.unit)
+            hasher.combine(obs.observedAt)
+            hasher.combine(obs.document?.id)
+        }
+        for med in medications {
+            hasher.combine(med.id)
+            hasher.combine(med.drugName)
+            hasher.combine(med.dosage)
+            hasher.combine(med.frequency)
+            hasher.combine(med.notes)
+            hasher.combine(med.isActive)
+        }
+        for exp in expenses {
+            hasher.combine(exp.id)
+            hasher.combine(exp.totalCents)
+            hasher.combine(exp.statusRaw)
+            hasher.combine(exp.notes)
+            hasher.combine(exp.expenseDate)
+            hasher.combine(exp.encounter?.id)
+        }
+        for tag in allConditions {
+            hasher.combine(tag.id)
+            hasher.combine(tag.name)
+            hasher.combine(tag.isActive)
+            hasher.combine(tag.encounterIDs)
+        }
+        for m in allMembers {
+            hasher.combine(m.id)
+            hasher.combine(m.displayName)
+            hasher.combine(m.notes)
+            hasher.combine(m.birthYear)
         }
         return hasher.finalize()
     }
 
     private static func isoDay(_ date: Date?) -> String? { date?.medicalDateString }
     private static func savedStamp(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        return f.string(from: date)
+        return FormattersCache.date(key: "search_saved_stamp") { f in
+            f.dateFormat = "yyyy-MM-dd HH:mm"
+            f.timeZone = .current
+        }.string(from: date)
     }
 
     private func makeSnapshot() -> GlobalSearchSnapshot {
@@ -486,7 +532,7 @@ private struct GlobalSearchMemberResults: View {
         let matchedExps = searchResult.expenseIDs.compactMap { expByID[$0] }
             .sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
         let matchedMembers = searchResult.memberIDs.compactMap { memberByID[$0] }
-        let currentKey = "\(trimmedQuery)|\(filter.yearMonth ?? "")|\(filter.hospital ?? "")|\(filter.kindRaw ?? "")|\(filter.recentDays ?? 0)"
+        let currentKey = "\(trimmedQuery)|\(filter.yearMonth ?? "")|\(filter.hospital ?? "")|\(filter.kindRaw ?? "")|\(filter.recentDays ?? 0)|\(dataSignature)|\(editRefreshToken)"
 
         List {
             if isBrowseMode {
@@ -528,7 +574,7 @@ private struct GlobalSearchMemberResults: View {
                         Text("没有找到匹配的文件")
                             .font(.headline)
                             .foregroundStyle(AppTheme.ink)
-                        Text("当前只查「\(member?.displayName ?? "未选择成员")」，可调整上方筛选或换个写法（如「3月 血常规」）。")
+                        Text(documents.contains { !$0.isReady } ? "部分文件还在后台识别文字，可先用医院或月份筛选找原件；也可调整上方筛选或换个写法。" : "当前只查「\(member?.displayName ?? "未选择成员")」，可调整上方筛选或换个写法（如「3月 血常规」）。")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                         HStack(spacing: 12) {
@@ -604,7 +650,8 @@ private struct GlobalSearchMemberResults: View {
                         HStack {
                             Text("相关文件（\(matchedDocs.count)）").textCase(nil)
                             Spacer()
-                            Button(isSelectingShare ? "取消" : "选择") {
+                            Button(isSelectingShare ? "取消" : "选择分享") {
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                                 isSelectingShare.toggle()
                                 shareSelectedIDs = []
                             }
@@ -725,6 +772,7 @@ private struct GlobalSearchMemberResults: View {
             }
         }
         .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isSelectingShare, !matchedDocs.isEmpty {
                 searchShareBottomBar(matchedDocs: matchedDocs)
@@ -751,7 +799,16 @@ private struct GlobalSearchMemberResults: View {
             isSearching = true
             try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
-            let snapshot = makeSnapshot()
+            let sig = dataSignature
+            let snapshot: GlobalSearchSnapshot
+            if let cached = cachedSnapshot, cachedSnapshotSignature == sig {
+                snapshot = cached
+            } else {
+                let built = makeSnapshot()
+                cachedSnapshot = built
+                cachedSnapshotSignature = sig
+                snapshot = built
+            }
             let tokens = GlobalSearchEngine.tokenize(trimmed)
             let synonymsByToken = tokens.map { token in
                 GlobalSearchEngine.datePrefixes(for: token) == nil
@@ -768,7 +825,6 @@ private struct GlobalSearchMemberResults: View {
             completedKey = currentKey
             isSearching = false
         }
-        .onAppear { editRefreshToken += 1 }
     }
 
     private func searchShareBottomBar(matchedDocs: [MedicalDocument]) -> some View {

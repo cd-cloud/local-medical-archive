@@ -82,6 +82,8 @@ struct DocumentReviewSheet: View {
     }
 
     var body: some View {
+        Group {
+
         if vm.session.docs.isEmpty {
             NavigationStack {
                 ContentUnavailableView("单据已移除", systemImage: "doc.text.magnifyingglass", description: Text("这张单据已被删除或不在当前批次中"))
@@ -94,99 +96,144 @@ struct DocumentReviewSheet: View {
         } else {
             reviewContent
         }
+        }
+        .testForcedDynamicTypeSizeIfNeeded()
     }
 
     @ViewBuilder
     private var batchNavigationBar: some View {
         if vm.session.docs.count > 1 {
-            HStack(spacing: 8) {
-                Button {
-                    _ = vm.goToRelativeDoc(offset: -1, context: context)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(vm.canGoPreviousDoc ? AppTheme.primary : AppTheme.secondary.opacity(0.45))
-                .disabled(!vm.canGoPreviousDoc)
-                .accessibilityLabel("上一张")
-                .accessibilityIdentifier("previous_review_doc")
+            let prevButton = Button {
+                _ = vm.goToRelativeDoc(offset: -1, context: context)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline.weight(.semibold))
+                    .dynamicTypeSize(.large)
+                    .frame(minWidth: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28, minHeight: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(vm.canGoPreviousDoc ? AppTheme.primary : AppTheme.secondary.opacity(0.45))
+            .disabled(!vm.canGoPreviousDoc)
+            .accessibilityLabel("上一张")
+            .accessibilityIdentifier("previous_review_doc")
 
-                let live = vm.liveDocIndices
-                let position = (live.firstIndex(of: vm.currentIndex) ?? 0) + 1
-                Text("第 \(position) / \(live.count) 张")
-                    .font(.caption.weight(.semibold))
+            let live = vm.liveDocIndices
+            let position = (live.firstIndex(of: vm.currentIndex) ?? 0) + 1
+            let pageText = Text("第 \(position) / \(live.count) 张")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.primary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            let nextButton = Button {
+                _ = vm.goToRelativeDoc(offset: 1, context: context)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .dynamicTypeSize(.large)
+                    .frame(minWidth: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28, minHeight: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(vm.canGoNextDoc ? AppTheme.primary : AppTheme.secondary.opacity(0.45))
+            .disabled(!vm.canGoNextDoc)
+            .accessibilityLabel("下一张")
+            .accessibilityIdentifier("next_review_doc")
+
+            let progress = ProgressView(value: Double(position), total: Double(max(live.count, 1)))
+                .tint(AppTheme.primary)
+
+            let mergeButton = vm.canMergeWithPrevious ? AnyView(Button {
+                vm.mergeWithPrevious(context: context, onToast: showToast)
+            } label: {
+                Label("合并上一张", systemImage: "arrow.merge")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                     .foregroundStyle(AppTheme.primary)
-                    .fixedSize()
-                ProgressView(value: Double(position), total: Double(max(live.count, 1)))
-                    .tint(AppTheme.primary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("merge_with_previous_doc")
+            .accessibilityHint("同一份多页报告可合并为一份单据")) : nil
 
-                if vm.canMergeWithPrevious {
-                    Button {
-                        vm.mergeWithPrevious(context: context, onToast: showToast)
-                    } label: {
-                        Label("合并上一张", systemImage: "arrow.merge")
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                            .foregroundStyle(AppTheme.primary)
+            Group {
+                if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                    VStack(spacing: 2) {
+                        HStack(spacing: 8) {
+                            prevButton
+                            Spacer(minLength: 4)
+                            pageText
+                            Spacer(minLength: 4)
+                            nextButton
+                        }
+                        HStack(spacing: 10) {
+                            progress.frame(height: 4)
+                            if let mergeButton { mergeButton }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("merge_with_previous_doc")
-                    .accessibilityHint("同一份多页报告可合并为一份单据")
+                } else {
+                    HStack(spacing: 8) {
+                        prevButton
+                        pageText
+                        progress
+                        if let mergeButton { mergeButton }
+                        nextButton
+                    }
                 }
-
-                Button {
-                    _ = vm.goToRelativeDoc(offset: 1, context: context)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(vm.canGoNextDoc ? AppTheme.primary : AppTheme.secondary.opacity(0.45))
-                .disabled(!vm.canGoNextDoc)
-                .accessibilityLabel("下一张")
-                .accessibilityIdentifier("next_review_doc")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
+            .background(AppTheme.bg)
         }
     }
 
     @ViewBuilder
     private func reviewListContent(doc: MedicalDocument) -> some View {
         @Bindable var vm = vm
-        if let error = doc.recognitionError {
+        if vm.isDocEncryptedPDF {
+            Section("PDF 已加密，需输入密码") {
+                Text("输入这份 PDF 的打开密码（如身份证后 6 位或手机号）。密码仅在本机用于解锁，不会上传；解锁后原文件密码保护会移除并以沙盒保护保存。")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $vm.pdfPassword)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("pdf_password_field")
+                if let pdfUnlockError = vm.pdfUnlockError {
+                    Text(pdfUnlockError)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.abnormal)
+                        .accessibilityIdentifier("pdf_unlock_error")
+                }
+                Button {
+                    vm.unlockCurrentPDF(context: context, onToast: showToast)
+                } label: {
+                    HStack(spacing: 6) {
+                        if vm.pdfUnlocking { ProgressView().controlSize(.small) }
+                        Text(vm.pdfUnlocking ? "正在解锁识别…" : "解锁并识别")
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.primary)
+                .disabled(vm.pdfPassword.isEmpty || vm.pdfUnlocking)
+                .accessibilityIdentifier("unlock_pdf_button")
+                Button("不解锁，先手动补录单据信息") {
+                    vm.enterManualEntry(context: context)
+                }
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.secondary)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("encrypted_manual_entry_button")
+            }
+        } else if let error = doc.recognitionError {
             Section("识别未完成") {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(AppTheme.warning)
-                if vm.isDocEncryptedPDF {
-                    SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $vm.pdfPassword)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("pdf_password_field")
-                    if let pdfUnlockError = vm.pdfUnlockError {
-                        Text(pdfUnlockError).font(.caption).foregroundStyle(.red)
-                    }
-                    Button {
-                        vm.unlockCurrentPDF(context: context, onToast: showToast)
-                    } label: {
-                        HStack {
-                            if vm.pdfUnlocking { ProgressView().controlSize(.small) }
-                            Text(vm.pdfUnlocking ? "正在解锁识别…" : "解锁并识别 PDF")
-                        }
-                    }
-                    .disabled(vm.pdfPassword.isEmpty || vm.pdfUnlocking)
-                    .accessibilityIdentifier("unlock_pdf_button")
-                } else {
-                    Button("重新识别") {
-                        vm.runAnalysis(context: context, onToast: showToast)
-                    }
-                    .disabled(vm.analyzing)
+                Button("重新识别") {
+                    vm.runAnalysis(context: context, onToast: showToast)
                 }
+                .disabled(vm.analyzing)
                 Button("查看原件后手动补录") {
                     vm.enterManualEntry(context: context)
                 }
@@ -199,10 +246,30 @@ struct DocumentReviewSheet: View {
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
                 }
-                .padding(.vertical, 12)
+                .padding(.vertical, 8)
+                Text("原件已保存在本机，不会因退出丢失。着急整理可直接手动补录，上方原图也可随时查看。")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                Button {
+                    vm.enterManualEntry(context: context)
+                } label: {
+                    Text("停止等待，手动补录")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.primary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("pending_manual_entry_button")
             }
         } else {
             documentNameSection
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                Section {
+                    originalPreviewPanel(doc: doc)
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                .listRowBackground(AppTheme.bg)
+            }
             candidateSections(doc: doc)
             rejectedSection(doc: doc)
         }
@@ -239,6 +306,9 @@ struct DocumentReviewSheet: View {
                 } label: {
                     Text(vm.primaryActionTitle(context: context))
                         .font(.headline)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 13)
                         .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -250,7 +320,7 @@ struct DocumentReviewSheet: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(.ultraThinMaterial)
+            .background(AppTheme.surface)
         }
     }
 
@@ -260,7 +330,7 @@ struct DocumentReviewSheet: View {
         let base = NavigationStack {
             VStack(spacing: 0) {
                 batchNavigationBar
-                if !isKeyboardVisible {
+                if !isKeyboardVisible, !effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                     originalPreviewPanel(doc: doc)
                 }
 
@@ -288,6 +358,7 @@ struct DocumentReviewSheet: View {
                     }
                 }
             }
+            .background(AppTheme.bg)
             .navigationTitle("核对单据")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { reviewToolbar }
@@ -300,21 +371,15 @@ struct DocumentReviewSheet: View {
         }
 
         let s1 = base
-            .alert("解锁加密 PDF", isPresented: $vm.showPDFUnlockAlert) {
-                SecureField("PDF 打开密码（如身份证后6位）", text: $vm.pdfPassword)
-                Button("取消", role: .cancel) {}
-                Button("解锁并识别") { vm.unlockCurrentPDF(context: context, onToast: showToast) }
-                    .disabled(vm.pdfPassword.isEmpty)
-            } message: {
-                Text("密码仅在本机用于解密这份 PDF，不会上传。")
-            }
             .toast($state.toastMessage)
-            .confirmationDialog("确定删除单据「\(doc.title)」吗？本地原件与未归档识别记录将被移除。",
+            .confirmationDialog("删除单据「\(doc.title)」？",
                                 isPresented: $vm.showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除单据", role: .destructive) {
                     vm.deleteCurrentDocument(context: context, onToast: showToast, onDismiss: { dismiss() })
                 }
                 Button("取消", role: .cancel) {}
+            } message: {
+                Text("原件将从本机删除（不可恢复；已导出的备份包不受影响）。未确认的识别草稿会一并清除；已确认或手动补录的指标、费用、用药会保留。")
             }
             .sheet(item: $vm.previewTab) { tab in
                 DocumentComparePreview(doc: doc, initialTab: tab)
@@ -419,13 +484,14 @@ struct DocumentReviewSheet: View {
     @ToolbarContentBuilder
     private var reviewToolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
-            Button("稍后整理") {
+            Button(vm.currentDoc.encounter == nil ? "暂不核对" : "关闭") {
                 if vm.currentDoc.isReady { guard vm.saveDrafts(context: context) else { return } }
                 if vm.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
                     _ = vm.saveDraftTitleIfNeeded(context: context)
                 }
                 dismiss()
             }
+            .accessibilityIdentifier("close_review")
         }
         KeyboardBarToolbar.suggestionItem(model: keyboardBar)
         if isKeyboardVisible {
@@ -456,7 +522,7 @@ struct DocumentReviewSheet: View {
                            action: { vm.previewTab = .image }),
         ]
         if vm.unfiledBatchDocs.count > 1 {
-            items.append(OptionListItem(id: "group-plan", title: "分组归档总览", icon: "square.stack.3d.up",
+            items.append(OptionListItem(id: "group-plan", title: "按分组添加（先看预览）", icon: "square.stack.3d.up",
                                         accessibilityID: "open_archive_plan_from_toolbar", dismissFirst: true,
                                         action: { self.showArchivePlanSheet = true }))
         }
@@ -547,54 +613,109 @@ struct DocumentReviewSheet: View {
         VStack(spacing: 6) {
             if vm.showInlineOriginal && !isKeyboardVisible {
                 VStack(spacing: 6) {
-                    HStack(spacing: 10) {
-                        Text("原图对照")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.secondary)
-                        if pdfPageCount > 1 {
-                            Text("第 \(pdfPage) / \(pdfPageCount) 页")
-                                .font(.caption2)
+                    let longFitButton = longImageDetected ? AnyView(Button(vm.longImageAutoFit ? "铺满" : "整页") {
+                        vm.longImageAutoFit.toggle()
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .multilineTextAlignment(.center)
+                    .accessibilityLabel("长图显示方式：\(vm.longImageAutoFit ? "按宽铺满上下滑" : "整页缩放")")
+                    .accessibilityIdentifier("toggle_long_image_fit")) : nil
+
+                    let heightButton = AnyView(Button(vm.largePreview ? "标准" : "大图") {
+                        withAnimation(.easeInOut(duration: 0.18)) { vm.largePreview.toggle() }
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .multilineTextAlignment(.center)
+                    .accessibilityLabel(vm.largePreview ? "切换为标准原图高度" : "切换为大图原图高度")
+                    .accessibilityIdentifier("toggle_preview_height"))
+
+                    let collapseButton = AnyView(Button("收起原图") {
+                        withAnimation(.easeInOut(duration: 0.18)) { vm.showInlineOriginal = false }
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("toggle_original_preview"))
+
+                    let zoomButton = AnyView(Button {
+                        vm.previewTab = .image
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.caption2.weight(.semibold))
+                                .dynamicTypeSize(.large)
+                            Text("放大对照")
+                                .font(.caption.weight(.medium))
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                        .multilineTextAlignment(.center)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityIdentifier("review_zoom_original_button"))
+
+                    if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text("原图对照")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.secondary)
+                                if pdfPageCount > 1 {
+                                    Text("第 \(pdfPage) / \(pdfPageCount) 页")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.secondary)
+                                }
+                                Spacer()
+                            }
+                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                                if let longFitButton {
+                                    longFitButton
+                                        .padding(5)
+                                        .frame(maxWidth: .infinity, minHeight: 40)
+                                        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                heightButton
+                                    .padding(5)
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                collapseButton
+                                    .padding(5)
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                zoomButton
+                                    .padding(5)
+                                    .frame(maxWidth: .infinity, minHeight: 40)
+                                    .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                    } else {
+                        HStack(spacing: 10) {
+                            Text("原图对照")
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.secondary)
-                        }
-                        Spacer(minLength: 8)
-                        if longImageDetected {
-                            Button(vm.longImageAutoFit ? "铺满" : "整页") {
-                                vm.longImageAutoFit.toggle()
+                            if pdfPageCount > 1 {
+                                Text("第 \(pdfPage) / \(pdfPageCount) 页")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.secondary)
                             }
-                            .font(.caption)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(AppTheme.primary)
-                            .accessibilityLabel("长图显示方式：\(vm.longImageAutoFit ? "按宽铺满上下滑" : "整页缩放")")
-                            .accessibilityIdentifier("toggle_long_image_fit")
+                            Spacer(minLength: 8)
+                            if let longFitButton { longFitButton }
+                            heightButton
+                            collapseButton
+                            zoomButton
                         }
-                        Button(vm.largePreview ? "标准" : "大图") {
-                            withAnimation(.easeInOut(duration: 0.18)) { vm.largePreview.toggle() }
-                        }
-                        .font(.caption)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AppTheme.primary)
-                        .accessibilityLabel(vm.largePreview ? "切换为标准原图高度" : "切换为大图原图高度")
-                        .accessibilityIdentifier("toggle_preview_height")
-                        Button("收起原图") {
-                            withAnimation(.easeInOut(duration: 0.18)) { vm.showInlineOriginal = false }
-                        }
-                        .font(.caption)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AppTheme.secondary)
-                        .accessibilityIdentifier("toggle_original_preview")
-                        Button {
-                            vm.previewTab = .image
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.caption2.weight(.semibold))
-                                Text("放大对照")
-                                    .font(.caption.weight(.medium))
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AppTheme.primary)
-                        .accessibilityIdentifier("review_zoom_original_button")
                     }
 
                     Group {
@@ -613,7 +734,7 @@ struct DocumentReviewSheet: View {
                         } else if didLoadInlineOriginal {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 12).fill(AppTheme.surface)
-                                Text("原图暂未载入，可点右上角「放大对照」查看")
+                                Text("原图暂未载入，可点上方工具行「放大对照」或右上角「更多操作 → 全屏 / 原文对照」查看")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondary)
                             }
@@ -624,7 +745,7 @@ struct DocumentReviewSheet: View {
                             }
                         }
                     }
-                    .frame(height: vm.largePreview ? 320 : 200)
+                    .frame(height: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? (vm.largePreview ? 220 : 110) : (vm.largePreview ? 320 : 200))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .accessibilityIdentifier("review_inline_original_container")
                 }
@@ -643,10 +764,13 @@ struct DocumentReviewSheet: View {
                         Text(isKeyboardVisible && vm.showInlineOriginal ? "原图输入中暂收起，点这里全屏对照" : "展开原图对照")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(AppTheme.ink)
+                            .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                         Spacer(minLength: 8)
                         Text(isKeyboardVisible && vm.showInlineOriginal ? "全屏看" : "展开")
                             .font(.caption)
                             .foregroundStyle(AppTheme.primary)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -655,28 +779,6 @@ struct DocumentReviewSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("toggle_original_preview")
-            }
-
-            if vm.isDocEncryptedPDF && doc.recognitionError == nil {
-                Button {
-                    vm.pdfUnlockError = nil
-                    vm.showPDFUnlockAlert = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: vm.pdfUnlocking ? "hourglass" : "lock.fill")
-                        Text(vm.pdfUnlocking ? "正在解锁识别 PDF…" : "PDF 已加密，点这里输入密码解锁查看与识别")
-                            .font(.caption.weight(.medium))
-                    }
-                    .foregroundStyle(AppTheme.primary)
-                }
-                .buttonStyle(.plain)
-                .disabled(vm.pdfUnlocking)
-                .accessibilityIdentifier("review_unlock_encrypted_pdf")
-                if let pdfUnlockError = vm.pdfUnlockError {
-                    Text(pdfUnlockError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
             }
         }
         .padding(.horizontal, 16)
@@ -987,7 +1089,7 @@ struct DocumentReviewSheet: View {
         }
 
         var primary: [OptionListItem] = [
-            OptionListItem(id: "new", title: "新建一次看病（按本张日期医院）", icon: "plus.circle",
+            OptionListItem(id: "new", title: "新建就诊（按本张日期医院）", icon: "plus.circle",
                            isSelected: choice == .newEncounter,
                            action: { vm.setChoice(.newEncounter) })
         ]
@@ -1011,7 +1113,7 @@ struct DocumentReviewSheet: View {
             OptionListItem(id: "edit-meta", title: "修改名称 / 日期 / 医院…", icon: "pencil",
                            dismissFirst: true,
                            action: { _ = vm.openDocMetaEdit(context: context) }),
-            OptionListItem(id: "leave-inbox", title: "先分开保存，稍后再整理", icon: "tray",
+            OptionListItem(id: "leave-inbox", title: "留在待整理", icon: "tray",
                            isSelected: choice == .leaveInInbox,
                            action: { vm.setChoice(.leaveInInbox) }),
         ]
@@ -1023,12 +1125,12 @@ struct DocumentReviewSheet: View {
                                             vm.applyCurrentChoiceToRemaining(encounters: memberEncounters)
                                             showToast("已将当前去向应用到剩余 \(applyCount) 份")
                                         }))
-            tools.append(OptionListItem(id: "group-plan", title: "按分组总览一次归档…", icon: "square.stack.3d.up",
+            tools.append(OptionListItem(id: "group-plan", title: "按分组添加（先看预览）", icon: "square.stack.3d.up",
                                         accessibilityID: "open_archive_plan_from_menu", dismissFirst: true,
                                         action: { self.showArchivePlanSheet = true }))
         }
         sections.append(OptionListSection(id: "tools", header: nil, items: tools))
-        return OptionListSheet(title: "保存到（选择去向）", sections: sections)
+        return OptionListSheet(title: "选择去向", sections: sections)
     }
 
     private var inlineArchiveBar: some View {
@@ -1036,8 +1138,8 @@ struct DocumentReviewSheet: View {
         let choice = vm.choice(for: currentDoc, encounters: memberEncounters)
         let unfiledCount = vm.unfiledBatchDocs.count
         return VStack(spacing: 4) {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
                     archiveTargetRow(summary: summary, encounters: memberEncounters)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if unfiledCount > 1 { groupPlanButton }
@@ -1049,7 +1151,7 @@ struct DocumentReviewSheet: View {
                     if unfiledCount > 1 { groupPlanButton }
                 }
             }
-            if let hint = vm.archiveHintText(summary: summary, encounters: memberEncounters) {
+            if !effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize, let hint = vm.archiveHintText(summary: summary, encounters: memberEncounters) {
                 Text(hint)
                     .font(.caption2)
                     .foregroundStyle(choice == .leaveInInbox ? AppTheme.warning : AppTheme.secondary)
@@ -1063,19 +1165,23 @@ struct DocumentReviewSheet: View {
         HStack(spacing: 8) {
             Image(systemName: "tray.and.arrow.down.fill")
                 .font(.subheadline)
+                .dynamicTypeSize(.large)
                 .foregroundStyle(AppTheme.primary)
             Button {
                 showArchiveTargetSheet = true
             } label: {
                 HStack(spacing: 4) {
-                    Text("保存到")
+                    Text("去向")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
                     Text(vm.archiveTargetTitle(summary: summary, encounters: encounters))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
+                        .layoutPriority(1)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2)
                         .foregroundStyle(AppTheme.primary)
@@ -1091,18 +1197,20 @@ struct DocumentReviewSheet: View {
         Button {
             showArchivePlanSheet = true
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
                 Image(systemName: "square.stack.3d.up")
                     .font(.caption2.weight(.semibold))
-                Text("分组归档")
+                    .dynamicTypeSize(.large)
+                Text("分组添加")
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
             }
             .foregroundStyle(AppTheme.primary)
             .fixedSize()
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(AppTheme.primarySoft, in: Capsule())
-            .contentShape(Capsule())
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("open_archive_plan_button")

@@ -91,7 +91,7 @@ final class ReportImprovementUITests: XCTestCase {
         XCTAssertEqual(attach.label, "添加到就诊")
         XCTAssertTrue(attach.isEnabled)
         XCTAssertTrue(review.exists && review.label == "核对指标")
-        XCTAssertTrue(done.label == "稍后整理")
+        XCTAssertTrue(done.label == "完成")
         XCTAssertTrue(attach.frame.minY < review.frame.minY, "单份保存后「添加到就诊」应为主按钮排在「核对指标」上方")
         done.tap()
         XCTAssertTrue(done.waitForNonExistence(timeout: 4))
@@ -111,7 +111,7 @@ final class ReportImprovementUITests: XCTestCase {
         shot(app, "冲突保存页-突出按组整理与全不选保护")
 
         groupBtn.tap()
-        XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["分组添加预览"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["archive_plan_confirm_note"].waitForExistence(timeout: 3))
         XCTAssertEqual(app.staticTexts["archive_plan_confirm_note"].label, "指标确认状态保持不变")
         let confirmAdd = app.buttons["confirm_cluster_plan_button"]
@@ -142,7 +142,7 @@ final class ReportImprovementUITests: XCTestCase {
         XCTAssertTrue(app.buttons["inline_archive_target"].label.contains("加到："))
 
         let confirm = app.buttons["confirm_review_button"]
-        XCTAssertTrue(confirm.label.contains("确认本张"), "逐张主按钮文案应写明确认本张指标，实际：\(confirm.label)")
+        XCTAssertTrue(confirm.label.contains("保存并"), "逐张主按钮文案应为保存并继续/保存并完成，实际：\(confirm.label)")
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 7 张"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["inline_archive_target"].label.contains("待选就诊"), "第 1 张手动选科后第 2 张仍保持待选不粘滞")
@@ -173,7 +173,7 @@ final class ReportImprovementUITests: XCTestCase {
     func testInboxSearchScopesReviewAndSimilarSelectionWithExplicitOptIn() {
         let app = launch(seedArgument: "-UITestSeedSameDayTwoDepts")
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 8))
-        app.buttons["稍后整理"].tap()
+        app.buttons["close_review"].tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 5))
 
         let banner = app.buttons.matching(NSPredicate(format: "label CONTAINS '7 份文件待整理'")).firstMatch
@@ -190,7 +190,7 @@ final class ReportImprovementUITests: XCTestCase {
         reviewAll.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["第 1 / 3 张"].waitForExistence(timeout: 4), "搜索 3 份后核对只能处理这 3 份，不能越界到 7 份")
-        app.buttons["稍后整理"].tap()
+        app.buttons["close_review"].tap()
         XCTAssertTrue(app.navigationBars["待整理文件"].waitForExistence(timeout: 4))
         XCTAssertEqual(inboxRowCount(app), 3)
 

@@ -13,6 +13,7 @@ struct CandidateRow: View {
     var suggestionHistory: [String: SuggestionHistoryStat] = [:]
     var suggestionBarModel: KeyboardSuggestionBarModel? = nil
     var encounterKind: EncounterKind? = nil
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     init(candidate: Binding<ParsedCandidate>, isConfirmed: Bool, isRejected: Bool,
          isEditing: Bool, onToggleEdit: @escaping () -> Void, onCollapseEdit: @escaping () -> Void,
@@ -63,7 +64,7 @@ struct CandidateRow: View {
                     HStack(spacing: 8) {
                         BadgeView(
                             text: kindLabel,
-                            tint: isAbnormal ? AppTheme.abnormal : (candidate.kind == .observation ? .blue : AppTheme.primary)
+                            tint: isAbnormal ? AppTheme.abnormal : (candidate.kind == .observation ? AppTheme.info : AppTheme.primary)
                         )
                         Text(candidate.displaySummary.isEmpty ? "点击填写内容" : candidate.displaySummary)
                             .font(.subheadline.weight(.medium))
@@ -77,7 +78,7 @@ struct CandidateRow: View {
 
                 if isConfirmed {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(AppTheme.positive)
                 } else {
                     Button {
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -86,7 +87,10 @@ struct CandidateRow: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.title3)
                             .foregroundStyle(.secondary)
-                            .frame(width: 36, height: 26)
+                            .frame(
+                                minWidth: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 36,
+                                minHeight: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 32
+                            )
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -193,21 +197,41 @@ struct CandidateRow: View {
                 SmartSuggestField(placeholder: "如 空腹血糖 / HbA1c", text: binding(\.name), kind: .indicator, history: suggestionHistory, barModel: suggestionBarModel)
                     .appInputField()
             }
-            HStack(alignment: .top, spacing: 8) {
-                labeledField("检测结果") {
-                    ObservationValueTextField(title: "数值或 <0.01 / 阴性", numeric: binding(\.valueNumeric), text: binding(\.valueText))
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    labeledField("检测结果") {
+                        ObservationValueTextField(title: "数值或 <0.01 / 阴性", numeric: binding(\.valueNumeric), text: binding(\.valueText))
+                    }
+                    labeledField("单位") {
+                        TextField("如 mmol/L", text: binding(\.unit))
+                            .appInputField()
+                    }
                 }
-                labeledField("单位") {
-                    TextField("如 mmol/L", text: binding(\.unit))
-                        .appInputField()
+                VStack(alignment: .leading, spacing: 12) {
+                    labeledField("参考下限（可选）") {
+                        ObservationValueTextField(title: "最低参考值", numeric: binding(\.referenceLow), text: .constant(nil), keyboard: .decimalPad)
+                    }
+                    labeledField("参考上限（可选）") {
+                        ObservationValueTextField(title: "最高参考值", numeric: binding(\.referenceHigh), text: .constant(nil), keyboard: .decimalPad)
+                    }
                 }
-            }
-            HStack(alignment: .top, spacing: 8) {
-                labeledField("参考下限（可选）") {
-                    ObservationValueTextField(title: "最低参考值", numeric: binding(\.referenceLow), text: .constant(nil), keyboard: .decimalPad)
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    labeledField("检测结果") {
+                        ObservationValueTextField(title: "数值或 <0.01 / 阴性", numeric: binding(\.valueNumeric), text: binding(\.valueText))
+                    }
+                    labeledField("单位") {
+                        TextField("如 mmol/L", text: binding(\.unit))
+                            .appInputField()
+                    }
                 }
-                labeledField("参考上限（可选）") {
-                    ObservationValueTextField(title: "最高参考值", numeric: binding(\.referenceHigh), text: .constant(nil), keyboard: .decimalPad)
+                HStack(alignment: .top, spacing: 8) {
+                    labeledField("参考下限（可选）") {
+                        ObservationValueTextField(title: "最低参考值", numeric: binding(\.referenceLow), text: .constant(nil), keyboard: .decimalPad)
+                    }
+                    labeledField("参考上限（可选）") {
+                        ObservationValueTextField(title: "最高参考值", numeric: binding(\.referenceHigh), text: .constant(nil), keyboard: .decimalPad)
+                    }
                 }
             }
         case .expense:
@@ -216,16 +240,31 @@ struct CandidateRow: View {
                     .keyboardType(.decimalPad)
                     .appInputField()
             }
-            HStack(alignment: .top, spacing: 8) {
-                labeledField("个人自付（元，可选）") {
-                    TextField("0.00", text: binding(\.selfPayYuan))
-                        .keyboardType(.decimalPad)
-                        .appInputField()
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    labeledField("个人自付（元，可选）") {
+                        TextField("0.00", text: binding(\.selfPayYuan))
+                            .keyboardType(.decimalPad)
+                            .appInputField()
+                    }
+                    labeledField("医保支付（元，可选）") {
+                        TextField("0.00", text: binding(\.insurancePaidYuan))
+                            .keyboardType(.decimalPad)
+                            .appInputField()
+                    }
                 }
-                labeledField("医保支付（元，可选）") {
-                    TextField("0.00", text: binding(\.insurancePaidYuan))
-                        .keyboardType(.decimalPad)
-                        .appInputField()
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    labeledField("个人自付（元，可选）") {
+                        TextField("0.00", text: binding(\.selfPayYuan))
+                            .keyboardType(.decimalPad)
+                            .appInputField()
+                    }
+                    labeledField("医保支付（元，可选）") {
+                        TextField("0.00", text: binding(\.insurancePaidYuan))
+                            .keyboardType(.decimalPad)
+                            .appInputField()
+                    }
                 }
             }
         case .hospital:
@@ -243,14 +282,27 @@ struct CandidateRow: View {
                 TextField("如 盐酸二甲双胍缓释片", text: binding(\.name))
                     .appInputField()
             }
-            HStack(alignment: .top, spacing: 8) {
-                labeledField("每次剂量") {
-                    TextField("如 0.5g / 1片", text: binding(\.dosage))
-                        .appInputField()
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    labeledField("每次剂量") {
+                        TextField("如 0.5g / 1片", text: binding(\.dosage))
+                            .appInputField()
+                    }
+                    labeledField("频次与用法") {
+                        TextField("如 每日2次 口服", text: binding(\.frequency))
+                            .appInputField()
+                    }
                 }
-                labeledField("频次与用法") {
-                    TextField("如 每日2次 口服", text: binding(\.frequency))
-                        .appInputField()
+            } else {
+                HStack(alignment: .top, spacing: 8) {
+                    labeledField("每次剂量") {
+                        TextField("如 0.5g / 1片", text: binding(\.dosage))
+                            .appInputField()
+                    }
+                    labeledField("频次与用法") {
+                        TextField("如 每日2次 口服", text: binding(\.frequency))
+                            .appInputField()
+                    }
                 }
             }
             labeledField("疗程（可选）") {

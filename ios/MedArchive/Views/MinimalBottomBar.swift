@@ -22,7 +22,7 @@ struct MinimalBottomBar: View {
                                 .font(.system(size: 20, weight: .medium))
                             if badgeCount > 0 {
                                 Circle()
-                                    .fill(Color.orange)
+                                    .fill(AppTheme.warning)
                                     .frame(width: 8, height: 8)
                                     .offset(x: 6, y: -2)
                             }
@@ -74,7 +74,7 @@ struct MinimalBottomBar: View {
                 .accessibilityAddTraits(selectedTab == .more ? .isSelected : [])
             }
             .padding(.horizontal, 12)
-            .background(.ultraThinMaterial)
+            .background(AppTheme.surface)
         }
     }
 }

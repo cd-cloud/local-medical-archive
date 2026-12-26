@@ -21,6 +21,8 @@ struct OnboardingSheet: View {
     private let quickPresets = ["本人", "妈妈", "爸爸", "家人"]
 
     var body: some View {
+        Group {
+
         NavigationStack {
             if isInitial && showIntro {
                 OnboardingIntroPager {
@@ -45,6 +47,8 @@ struct OnboardingSheet: View {
                 addMemberFormBody
             }
         }
+        }
+        .testForcedDynamicTypeSizeIfNeeded()
     }
 
     /// 首次打开 3 秒极简建档页：点一下预设称呼或填名字 → 点青绿主按钮立刻开始
@@ -87,24 +91,49 @@ struct OnboardingSheet: View {
                         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.line.opacity(0.6)))
 
-                    HStack(spacing: 8) {
-                        ForEach(quickPresets, id: \.self) { preset in
-                            let selected = name == preset
-                            Button {
-                                name = preset
-                            } label: {
-                                Text(preset)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(selected ? AppTheme.onPrimary : AppTheme.primary)
-                                    .frame(minHeight: 24)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 10)
-                                    .background(selected ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
-                                    .contentShape(Capsule())
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(quickPresets, id: \.self) { preset in
+                                let selected = name == preset
+                                Button {
+                                    name = preset
+                                } label: {
+                                    Text(preset)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(selected ? AppTheme.onPrimary : AppTheme.primary)
+                                        .frame(minHeight: 24)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                        .background(selected ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                            Spacer()
                         }
-                        Spacer()
+
+                        LazyVGrid(
+                            columns: [GridItem(.flexible()), GridItem(.flexible())],
+                            spacing: 8
+                        ) {
+                            ForEach(quickPresets, id: \.self) { preset in
+                                let selected = name == preset
+                                Button {
+                                    name = preset
+                                } label: {
+                                    Text(preset)
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                        .foregroundStyle(selected ? AppTheme.onPrimary : AppTheme.primary)
+                                        .frame(maxWidth: .infinity, minHeight: 24)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                        .background(selected ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
+                                        .contentShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
 
                     if let errorMessage {

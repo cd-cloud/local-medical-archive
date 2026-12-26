@@ -83,7 +83,6 @@ final class DocumentReviewViewModel {
     var pdfPassword = ""
     var pdfUnlocking = false
     var pdfUnlockError: String?
-    var showPDFUnlockAlert = false
 
     // MARK: - 统一「看图核对 + 命名 + 随核对归档」状态
     var draftTitle = ""
@@ -265,7 +264,7 @@ final class DocumentReviewViewModel {
     func primaryActionTitle(context: ModelContext) -> String {
         if analyzing { return "正在识别…" }
         if aiExtracting { return "AI 正在重读…" }
-        return hasUnprocessedOtherDoc ? "确认本张指标并继续" : "确认本张指标并完成"
+        return hasUnprocessedOtherDoc ? "保存并继续" : "保存并完成"
     }
 
     var canMergeWithPrevious: Bool {
@@ -458,6 +457,7 @@ final class DocumentReviewViewModel {
         guard Persistence.update(context, {
             currentDoc.isReady = true
             currentDoc.recognitionError = nil
+            if currentDoc.ocrEngine == "failed" { currentDoc.ocrEngine = "manual" }
         }) else { return }
         loadCandidates(context: context)
     }
@@ -482,10 +482,16 @@ final class DocumentReviewViewModel {
         inlineOriginalData = nil
         pdfPassword = ""
         pdfUnlockError = nil
+        let docID = currentDoc.id
         let loaded = await Task.detached(priority: .userInitiated) {
             DocumentStore().data(for: stored)
         }.value
         guard !Task.isCancelled else { return }
+        if mime == "application/pdf", let sessionPlain = UnlockedPDFSessionStore.data(for: docID) {
+            inlineOriginalData = sessionPlain
+            isDocEncryptedPDF = false
+            return
+        }
         inlineOriginalData = loaded
         if let loaded, mime == "application/pdf" {
             isDocEncryptedPDF = OCRService.isLockedPDF(data: loaded)
@@ -506,7 +512,14 @@ final class DocumentReviewViewModel {
             onResult: { [weak self] ok, err in
                 guard let self else { return }
                 self.pdfUnlocking = false
-                if !ok, self.currentDoc.id == targetID {
+                if ok, self.currentDoc.id == targetID {
+                    self.pdfUnlockError = nil
+                    self.pdfPassword = ""
+                    if let sessionPlain = UnlockedPDFSessionStore.data(for: targetID) {
+                        self.inlineOriginalData = sessionPlain
+                        self.isDocEncryptedPDF = false
+                    }
+                } else if !ok, self.currentDoc.id == targetID {
                     self.pdfUnlockError = err
                 }
             },
@@ -668,12 +681,14 @@ final class DocumentReviewViewModel {
 
     func deleteCurrentDocument(context: ModelContext, onToast: (String) -> Void, onDismiss: () -> Void) {
         let removedID = currentDoc.id
-        guard Persistence.update(context, { try ArchiveRepository(context: context).deleteDocument(currentDoc) }) else { return }
+        guard Persistence.update(context, { try ArchiveRepository(context: context).deleteDocumentKeepingConfirmed(currentDoc) }) else { return }
         deletedIDs.insert(removedID)
         let repo = ArchiveRepository(context: context)
         if let nextIdx = nextUnreviewedIndex(repo: repo) {
             currentIndex = nextIdx
-            onToast("已删除，继续核对第 \(nextIdx + 1) / \(session.docs.count) 张")
+            let remainingLive = session.docs.indices.filter { !deletedIDs.contains(session.docs[$0].id) }
+            let pos = (remainingLive.firstIndex(of: nextIdx) ?? 0) + 1
+            onToast("已删除，继续核对第 \(pos) / \(remainingLive.count) 张")
             return
         }
         closingAfterDeletingCurrent = true

@@ -88,6 +88,16 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var quickAttachContext: QuickAttachContext?
     @State private var quickAttachPickerDidDeliver = false
     @State private var isFinishingQuickAttach = false
+    @State private var isRecoveringSandboxInbox = false
+    @State private var lastSandboxInboxRecoverAt = Date.distantPast
+    @State private var attemptedSandboxInboxKeys: Set<String> = []
+    @State private var pendingBackupInboxURL: URL?
+    #if DEBUG
+    @State private var didConsumeGroupImportBridge = false
+    @State private var didConsumeGroupRestoreBridge = false
+    @State private var pendingGroupImportURLs: [URL]?
+    @State private var missingHostSampleHint = false
+    #endif
     @State private var showUnfiledPicker = false
     @State private var quickAttachResult: QuickAttachResultPayload?
     @State private var attachDocumentsRequest: AttachDocumentsRequest?
@@ -278,6 +288,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                 scheduleNextConfirmation()
             }) { session in
                 DocumentReviewSheet(session: session)
+                    .interactiveDismissDisabled(true)
             }
             .sheet(item: $groupPlanSession, onDismiss: {
                 scheduleNextConfirmation()
@@ -285,7 +296,8 @@ struct CaptureAndReviewModifier: ViewModifier {
                 ReviewArchivePlanSheet(
                     vm: active.vm,
                     memberEncounters: memberEncountersForGroupPlan(memberID: active.memberID),
-                    backButtonTitle: "稍后整理",
+                    backButtonTitle: "暂不添加，返回",
+                    toolbarBackTitle: "关闭",
                     onFinish: { result in
                         groupPlanSession = nil
                         var adjusted = result
@@ -380,7 +392,7 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .alert("导入备份包", isPresented: $showImportPasswordAlert) {
                 SecureField("备份密码", text: $importPassword)
-                Button("取消", role: .cancel) { pendingImportData = nil }
+                Button("取消", role: .cancel) { pendingImportData = nil; pendingBackupInboxURL = nil }
                 Button("解密并导入") {
                     if let data = pendingImportData { importBackupData(data, password: importPassword) }
                     pendingImportData = nil
@@ -396,6 +408,8 @@ struct CaptureAndReviewModifier: ViewModifier {
                 checkInitialOnboarding()
                 handleIncomingBackupIfNeeded()
                 handleIncomingOpenDocumentIfNeeded()
+                recoverSandboxInboxFilesIfNeeded()
+                consumeUITestGroupBridgesIfNeeded()
                 drainSharedBatchesIntoQueue()
                 consumeAutoReviewIfNeeded()
                 consumeQuickAttachRequestIfNeeded()
@@ -412,6 +426,13 @@ struct CaptureAndReviewModifier: ViewModifier {
                 if let ctx = quickAttachContext, ctx.memberID != newID {
                     clearQuickAttachContext()
                 }
+                consumeUITestGroupBridgesIfNeeded()
+            }
+            .onChange(of: members.count) { _, _ in
+                consumeUITestGroupBridgesIfNeeded()
+            }
+            .onChange(of: currentMember?.id) { _, _ in
+                consumeUITestGroupBridgesIfNeeded()
             }
             .onChange(of: lockService.isLocked) { _, isLocked in
                 if isLocked {
@@ -419,6 +440,8 @@ struct CaptureAndReviewModifier: ViewModifier {
                 } else {
                     handleIncomingBackupIfNeeded()
                     handleIncomingOpenDocumentIfNeeded()
+                    recoverSandboxInboxFilesIfNeeded()
+                    consumeUITestGroupBridgesIfNeeded()
                     drainSharedBatchesIntoQueue()
                     consumeAutoReviewIfNeeded()
                 }
@@ -427,6 +450,8 @@ struct CaptureAndReviewModifier: ViewModifier {
                 if !showing {
                     handleIncomingBackupIfNeeded()
                     handleIncomingOpenDocumentIfNeeded()
+                    recoverSandboxInboxFilesIfNeeded()
+                    consumeUITestGroupBridgesIfNeeded()
                     consumePendingSharedInboxAfterOnboarding()
                     drainSharedBatchesIntoQueue()
                 }
@@ -434,6 +459,7 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onChange(of: state.showAddMember) { _, showing in
                 if !showing, let member = currentMember, !ArchiveRepository.isDemoMember(member) {
                     handleIncomingOpenDocumentIfNeeded()
+                    recoverSandboxInboxFilesIfNeeded()
                     consumePendingSharedInboxAfterOnboarding()
                     drainSharedBatchesIntoQueue()
                 }
@@ -442,6 +468,18 @@ struct CaptureAndReviewModifier: ViewModifier {
                 // 仅在冷启动且无成员时自动弹出首启引导；使用中删除最后一位成员或清空示例时，
                 // 由首页空态引导用户添加，避免全屏欢迎页突然盖住当前设置页
                 if isEmpty { checkInitialOnboarding() }
+            }
+            .overlay(alignment: .topLeading) {
+                #if DEBUG
+                if missingHostSampleHint {
+                    Text("宿主测试样本未预置")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.warning)
+                        .padding(.leading, 8)
+                        .padding(.top, 2)
+                        .accessibilityIdentifier("uitest_missing_host_sample")
+                }
+                #endif
             }
     }
 
@@ -646,7 +684,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                 finishQuickAttachIngest(context: ctx, outcome: outcome, memberName: member.displayName)
             } else if quickID != nil {
                 isFinishingQuickAttach = false
-                if !batch.isEmpty { state.toastMessage = "本次添加已取消，已落库的 \(batch.count) 份原件保留在待整理" }
+                if !batch.isEmpty { state.toastMessage = "本次关联就诊已取消，已落库的 \(batch.count) 份原件仍在「待整理文件」中" }
                 scheduleNextConfirmation()
             } else {
                 presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
@@ -683,13 +721,17 @@ struct CaptureAndReviewModifier: ViewModifier {
             var batch: [MedicalDocument] = []
             var stitchedOutputsSaved = 0
             for (idx, raw) in stitchResult.images.enumerated() {
-                let data = await Task.detached(priority: .userInitiated) {
-                    OCRService.normalizePhotoToJPEG(raw) ?? raw
-                }.value
-                let name = stitchResult.images.count == 1 && stitchResult.didStitch
+                let fallbackName = stitchResult.images.count == 1 && stitchResult.didStitch
                     ? "拼接长报告.jpg" : "相册照片-\(idx + 1).jpg"
+                let prepared = await Task.detached(priority: .userInitiated) {
+                    ImportImageNormalizer.prepare(data: raw, originalName: fallbackName)
+                }.value
+                guard let data = prepared?.data, let name = prepared?.name, let mime = prepared?.mime else {
+                    outcome.failures.append(.init(itemLabel: fallbackName, reason: "照片格式暂不支持转码"))
+                    continue
+                }
                 DocumentIngestService.importAndRecognize(
-                    data: data, name: name, mime: "image/jpeg",
+                    data: data, name: name, mime: mime,
                     member: member, memberID: member.id, context: context,
                     onIngested: { doc in
                         batch.append(doc)
@@ -710,7 +752,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                 finishQuickAttachIngest(context: ctx, outcome: outcome, memberName: member.displayName)
             } else if quickID != nil {
                 isFinishingQuickAttach = false
-                if !batch.isEmpty { state.toastMessage = "本次添加已取消，已落库的 \(batch.count) 份原件保留在待整理" }
+                if !batch.isEmpty { state.toastMessage = "本次关联就诊已取消，已落库的 \(batch.count) 份原件仍在「待整理文件」中" }
                 scheduleNextConfirmation()
             } else {
                 presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
@@ -727,7 +769,7 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
             state.toastMessage = "无法读取备份文件；若在 iCloud 云盘中，请先下载到本机"
             return
         }
@@ -735,6 +777,102 @@ struct CaptureAndReviewModifier: ViewModifier {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             beginBackupImport(data: data)
         }
+    }
+
+    private struct PreparedImportOutput: Sendable {
+        let data: Data?
+        let name: String
+        let mime: String
+        let errorReason: String?
+    }
+
+    private struct PreparedImportBundle: Sendable {
+        let outputs: [PreparedImportOutput]
+        let sourceURLs: [URL]
+        let isStitchedGroup: Bool
+        let stitchedSourceCount: Int
+    }
+
+    nonisolated private static func prepareSingleImportOutput(url: URL, overrideName: String? = nil) -> PreparedImportOutput {
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+           let size = values.fileSize, size > ImportImageNormalizer.maxImportFileBytes {
+            return PreparedImportOutput(data: nil, name: url.lastPathComponent, mime: "", errorReason: "单文件超过 128 MB，建议压缩后再导入（原文件未删除）")
+        }
+        guard let raw = try? Data(contentsOf: url) else {
+            return PreparedImportOutput(data: nil, name: url.lastPathComponent, mime: "", errorReason: "无法读取（若在云盘请先下载到本机）")
+        }
+        if url.pathExtension.lowercased() == "pdf" {
+            return PreparedImportOutput(data: raw, name: overrideName ?? url.lastPathComponent, mime: "application/pdf", errorReason: nil)
+        }
+        let name = overrideName ?? url.lastPathComponent
+        guard let prepared = ImportImageNormalizer.prepare(data: raw, originalName: name) else {
+            let reason = raw.count > ImportImageNormalizer.maxImportFileBytes
+                ? "单文件超过 128 MB，建议压缩后再导入（原文件未删除）"
+                : "无法解码该图片格式（支持 JPG/PNG/HEIC），原文件未删除可重试"
+            return PreparedImportOutput(data: nil, name: name, mime: "", errorReason: reason)
+        }
+        return PreparedImportOutput(data: prepared.data, name: prepared.name, mime: prepared.mime, errorReason: nil)
+    }
+
+    nonisolated private static func prepareImportBundlesForGroup(_ group: [URL]) -> [PreparedImportBundle] {
+        guard !group.isEmpty else { return [] }
+        let nonPdfURLs = group.filter { $0.pathExtension.lowercased() != "pdf" }
+        guard group.count > 1, nonPdfURLs.count > 1 else {
+            return group.map { PreparedImportBundle(outputs: [prepareSingleImportOutput(url: $0)], sourceURLs: [$0], isStitchedGroup: false, stitchedSourceCount: 0) }
+        }
+
+        var loadedItems: [(url: URL, raw: Data)] = []
+        var readFailureBundles: [PreparedImportBundle] = []
+        for url in nonPdfURLs {
+            let accessing = url.startAccessingSecurityScopedResource()
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if size > ImportImageNormalizer.maxImportFileBytes {
+                readFailureBundles.append(PreparedImportBundle(
+                    outputs: [PreparedImportOutput(data: nil, name: url.lastPathComponent, mime: "", errorReason: "单文件超过 128 MB，建议压缩后再导入（原文件未删除）")],
+                    sourceURLs: [url], isStitchedGroup: false, stitchedSourceCount: 0
+                ))
+            } else if let raw = try? Data(contentsOf: url) {
+                loadedItems.append((url, raw))
+            } else {
+                readFailureBundles.append(PreparedImportBundle(
+                    outputs: [PreparedImportOutput(data: nil, name: url.lastPathComponent, mime: "", errorReason: "无法读取（若在云盘请先下载到本机）")],
+                    sourceURLs: [url], isStitchedGroup: false, stitchedSourceCount: 0
+                ))
+            }
+            if accessing { url.stopAccessingSecurityScopedResource() }
+        }
+
+        let stitch = ScreenshotStitcher.stitchSequentialImages(loadedItems.map(\.raw))
+        var bundles: [PreparedImportBundle] = []
+        if stitch.didStitch {
+            var outputs: [PreparedImportOutput] = []
+            for (idx, raw) in stitch.images.enumerated() {
+                let name = stitch.images.count == 1 ? "拼接长报告.jpg" : "拼接长报告-\(idx + 1).jpg"
+                if let prepared = ImportImageNormalizer.prepare(data: raw, originalName: name) {
+                    outputs.append(PreparedImportOutput(data: prepared.data, name: prepared.name, mime: prepared.mime, errorReason: nil))
+                } else {
+                    outputs.append(PreparedImportOutput(data: nil, name: name, mime: "", errorReason: "拼接图编码失败，原文件未删除可重试"))
+                }
+            }
+            bundles.append(PreparedImportBundle(
+                outputs: outputs, sourceURLs: loadedItems.map(\.url),
+                isStitchedGroup: true, stitchedSourceCount: stitch.mergedScreenshotCount
+            ))
+        } else {
+            for (idx, item) in loadedItems.enumerated() where idx < stitch.images.count {
+                let name = item.url.lastPathComponent
+                let output: PreparedImportOutput
+                if let prepared = ImportImageNormalizer.prepare(data: stitch.images[idx], originalName: name) {
+                    output = PreparedImportOutput(data: prepared.data, name: prepared.name, mime: prepared.mime, errorReason: nil)
+                } else {
+                    output = PreparedImportOutput(data: nil, name: name, mime: "", errorReason: "图片转码失败，原文件未删除可重试")
+                }
+                bundles.append(PreparedImportBundle(outputs: [output], sourceURLs: [item.url], isStitchedGroup: false, stitchedSourceCount: 0))
+            }
+        }
+        return readFailureBundles + bundles
     }
 
     private func handleImportedFiles(_ result: Result<[URL], Error>) {
@@ -750,75 +888,102 @@ struct CaptureAndReviewModifier: ViewModifier {
             guard let member = realMemberForImport() else { return }
             let quickID = quickAttachContext?.id
             Task { @MainActor in
-                let (loaded, stitchedCount, stitchedOutputCount, readFailures): ([LoadedImportFile], Int, Int, [ImportFailureInfo]) = await Task.detached(priority: .userInitiated) {
-                    var pdfs: [LoadedImportFile] = []
-                    var rawImages: [(name: String, ext: String, data: Data)] = []
-                    var failures: [ImportFailureInfo] = []
-                    for url in urls {
-                        let accessing = url.startAccessingSecurityScopedResource()
-                        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-                        guard let raw = try? Data(contentsOf: url) else {
-                            failures.append(.init(
-                                itemLabel: url.lastPathComponent,
-                                reason: "无法读取（若在云盘请先下载到本机）"
-                            ))
-                            continue
-                        }
-                        OpenURLRouting.removeSandboxInboxCopy(url)
-                        let ext = url.pathExtension.lowercased()
-                        if ext == "pdf" {
-                            pdfs.append(LoadedImportFile(name: url.lastPathComponent, mime: "application/pdf", data: raw))
-                        } else {
-                            rawImages.append((url.lastPathComponent, ext, raw))
-                        }
-                    }
-                    let stitched = ScreenshotStitcher.stitchSequentialImages(rawImages.map(\.data))
-                    var images: [LoadedImportFile] = []
-                    for (idx, raw) in stitched.images.enumerated() {
-                        let fallbackName = rawImages.count == stitched.images.count ? rawImages[idx].name : "拼接长报告-\(idx + 1).jpg"
-                        let name = stitched.didStitch && stitched.images.count == 1 ? "拼接长报告.jpg" : fallbackName
-                        let jpeg = OCRService.normalizePhotoToJPEG(raw) ?? raw
-                        images.append(LoadedImportFile(name: name, mime: "image/jpeg", data: jpeg))
-                    }
-                    return (pdfs + images, stitched.didStitch ? stitched.mergedScreenshotCount : 0, stitched.didStitch ? stitched.images.count : 0, failures)
-                }.value
                 var batch: [MedicalDocument] = []
-                var stitchedOutputsSaved = 0
-                var outcome = ImportOutcomeSummary(
-                    stitchedSourceCount: stitchedCount,
-                    failures: readFailures,
-                    retrySource: .files
-                )
-                for file in loaded {
-                    let isStitchedOutput = file.name.hasPrefix("拼接长报告")
-                    DocumentIngestService.importAndRecognize(
-                        data: file.data, name: file.name, mime: file.mime,
-                        member: member, memberID: member.id, context: context,
-                        onIngested: { doc in
-                            batch.append(doc)
-                            outcome.savedDocumentIDs.append(doc.id)
-                            if isStitchedOutput { stitchedOutputsSaved += 1 }
-                        },
-                        onDuplicate: { existing in
-                            outcome.recordDuplicate(.init(existing: existing, targetMemberID: member.id, fileName: file.name))
-                        },
-                        onReady: { _ in },
-                        onError: { outcome.failures.append(.init(itemLabel: file.name, reason: $0)) }
-                    )
-                }
-                if stitchedOutputCount > 0, stitchedOutputsSaved == stitchedOutputCount {
-                    outcome.savedStitchedSourceCount = stitchedCount
+                var outcome = ImportOutcomeSummary(retrySource: .files)
+                var totalStitchedSourceCount = 0
+
+                var cursor = 0
+                while cursor < urls.count {
+                    if quickID != nil, quickAttachContext?.id != quickID { break }
+                    var group: [URL] = []
+                    if urls[cursor].pathExtension.lowercased() == "pdf" {
+                        group = [urls[cursor]]
+                        cursor += 1
+                    } else {
+                        while cursor < urls.count,
+                              urls[cursor].pathExtension.lowercased() != "pdf",
+                              group.count < 4 {
+                            group.append(urls[cursor])
+                            cursor += 1
+                        }
+                    }
+                    let bundles = await Task.detached(priority: .userInitiated) {
+                        CaptureAndReviewModifier.prepareImportBundlesForGroup(group)
+                    }.value
+                    for bundle in bundles {
+                        if quickID != nil, quickAttachContext?.id != quickID { break }
+                        var committedCount = 0
+                        var dataOutputCount = 0
+                        for output in bundle.outputs {
+                            guard let data = output.data else {
+                                outcome.failures.append(.init(itemLabel: output.name, reason: output.errorReason ?? "无法读取文件"))
+                                continue
+                            }
+                            dataOutputCount += 1
+                            DocumentIngestService.importAndRecognize(
+                                data: data, name: output.name, mime: output.mime,
+                                member: member, memberID: member.id, context: context,
+                                onIngested: { doc in
+                                    committedCount += 1
+                                    batch.append(doc)
+                                    outcome.savedDocumentIDs.append(doc.id)
+                                },
+                                onDuplicate: { existing in
+                                    committedCount += 1
+                                    outcome.recordDuplicate(.init(existing: existing, targetMemberID: member.id, fileName: output.name))
+                                },
+                                onReady: { _ in },
+                                onError: { reason in
+                                    outcome.failures.append(.init(itemLabel: output.name, reason: reason))
+                                }
+                            )
+                        }
+                        if dataOutputCount > 0, committedCount == dataOutputCount {
+                            for src in bundle.sourceURLs {
+                                OpenURLRouting.removeSandboxInboxCopy(src)
+                            }
+                            if bundle.isStitchedGroup {
+                                totalStitchedSourceCount += bundle.stitchedSourceCount
+                                outcome.stitchedSourceCount = totalStitchedSourceCount
+                                outcome.savedStitchedSourceCount = totalStitchedSourceCount
+                            }
+                        }
+                    }
                 }
                 if let ctx = quickAttachContext, ctx.id == quickID {
                     finishQuickAttachIngest(context: ctx, outcome: outcome, memberName: member.displayName)
                 } else if quickID != nil {
                     isFinishingQuickAttach = false
-                    if !batch.isEmpty { state.toastMessage = "本次添加已取消，已落库的 \(batch.count) 份原件保留在待整理" }
+                    if !batch.isEmpty { state.toastMessage = "本次关联就诊已取消，已落库的 \(batch.count) 份原件仍在「待整理文件」中" }
                     scheduleNextConfirmation()
                 } else {
                     presentSavedConfirmation(docs: batch, outcome: outcome, member: member)
                 }
             }
+        }
+    }
+
+    /// 冷启动 / 解锁 / 建档完成后兜底恢复沙盒 Documents/Inbox 里上次未来得及入库的外部文件副本（幂等去重、绝不丢原件）
+    private func recoverSandboxInboxFilesIfNeeded() {
+        guard quickAttachContext == nil, !isRecoveringSandboxInbox,
+              !state.isInMemoryFallback, !lockService.isLocked, !showOnboarding, !state.showAddMember else { return }
+        guard Date().timeIntervalSince(lastSandboxInboxRecoverAt) > 3 else { return }
+        guard let member = currentMember, !ArchiveRepository.isDemoMember(member), state.guardWritableArchive() else { return }
+        let allURLs = OpenURLRouting.sandboxInboxDocumentURLs()
+        let pendingURLs = allURLs.filter { url in
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
+            return !attemptedSandboxInboxKeys.contains("\(url.lastPathComponent):\(size)")
+        }
+        guard !pendingURLs.isEmpty else { return }
+        for url in pendingURLs {
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
+            attemptedSandboxInboxKeys.insert("\(url.lastPathComponent):\(size)")
+        }
+        lastSandboxInboxRecoverAt = Date()
+        isRecoveringSandboxInbox = true
+        handleImportedFiles(.success(pendingURLs))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            isRecoveringSandboxInbox = false
         }
     }
 
@@ -1201,11 +1366,11 @@ struct CaptureAndReviewModifier: ViewModifier {
         state.pendingBackupURL = nil
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else {
+        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
             state.toastMessage = "无法读取备份文件"
             return
         }
-        OpenURLRouting.removeSandboxInboxCopy(url)
+        pendingBackupInboxURL = url
         beginBackupImport(data: data)
     }
 
@@ -1246,14 +1411,99 @@ struct CaptureAndReviewModifier: ViewModifier {
                 if !notices.isEmpty {
                     PersistenceErrors.shared.message = notices.joined(separator: "\n")
                 }
+                if let src = pendingBackupInboxURL {
+                    OpenURLRouting.removeSandboxInboxCopy(src)
+                    pendingBackupInboxURL = nil
+                }
+                DocumentIngestService.resumePending(context: context)
+                BackupService.focusMemberWithRestoredDocumentsIfNeeded(context: context, state: state)
                 state.selectedTab = .records
                 state.recordsSubTab = .encounters
                 state.recordsPath = []
-                state.toastMessage = "备份恢复完成，新增 \(report.importedCount) 条记录"
+                state.toastMessage = (report.importedDocumentCount == 0 && report.importedCount == 0)
+                    ? "备份已核对：本机已有相同档案，无新增记录"
+                    : "备份恢复完成：新增 \(report.importedDocumentCount) 份单据、\(report.importedCount) 条记录"
             } catch {
                 state.toastMessage = error.localizedDescription
             }
         }
+    }
+
+
+    private func consumeUITestGroupBridgesIfNeeded() {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        func valueAfter(_ flag: String) -> String? {
+            if let idx = args.firstIndex(of: flag), args.indices.contains(idx + 1) { return args[idx + 1] }
+            if let inline = args.first(where: { $0.hasPrefix(flag + "=") }) { return String(inline.dropFirst(flag.count + 1)) }
+            return nil
+        }
+        guard let groupRoot = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConfig.appGroupID) else { return }
+
+        if !didConsumeGroupRestoreBridge, let fileName = valueAfter("-UITestRestoreFromGroupFile"),
+           !showOnboarding, !lockService.isLocked, state.pendingBackupURL == nil {
+            let src = groupRoot.appendingPathComponent("UITestRestoreInbox", isDirectory: true).appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: src.path) {
+                missingHostSampleHint = false
+                let dst = FileManager.default.temporaryDirectory.appendingPathComponent("lma-bridge-restore-\(UUID().uuidString).lma-backup")
+                do {
+                    try FileManager.default.copyItem(at: src, to: dst)
+                    didConsumeGroupRestoreBridge = true
+                    state.pendingBackupURL = dst
+                    handleIncomingBackupIfNeeded()
+                } catch {
+                    print("[BRIDGE-RESTORE] copy failed \(error)")
+                }
+            } else if !didConsumeGroupRestoreBridge {
+                didConsumeGroupRestoreBridge = true
+                missingHostSampleHint = true
+                state.toastMessage = "UITest恢复样本不存在"
+            }
+        }
+
+        if !didConsumeGroupImportBridge, let relDir = valueAfter("-UITestImportFromGroupDir"),
+           !showOnboarding, !lockService.isLocked, !state.showAddMember {
+            if pendingGroupImportURLs == nil {
+                let dirURL = groupRoot.appendingPathComponent(relDir, isDirectory: true)
+                let supported: Set<String> = ["pdf", "jpg", "jpeg", "png", "heic", "heif"]
+                let urls = ((try? FileManager.default.contentsOfDirectory(
+                    at: dirURL, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]
+                )) ?? []).filter { supported.contains($0.pathExtension.lowercased()) }
+                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                guard !urls.isEmpty else {
+                    didConsumeGroupImportBridge = true
+                    missingHostSampleHint = true
+                    state.toastMessage = "UITest外部样本目录为空"
+                    return
+                }
+                missingHostSampleHint = false
+                pendingGroupImportURLs = urls
+            }
+            let realMembers = members.filter { !ArchiveRepository.isDemoMember($0) }
+            if realMembers.isEmpty {
+                let m = FamilyMember(displayName: "本人")
+                Persistence.update(context) { context.insert(m) }
+                state.selectedMemberID = m.id
+            } else if let cm = currentMember, ArchiveRepository.isDemoMember(cm), let first = realMembers.first {
+                state.selectedMemberID = first.id
+            } else if currentMember == nil, let first = realMembers.first, state.selectedMemberID != first.id {
+                state.selectedMemberID = first.id
+            }
+        }
+        drainPendingGroupImportIfReady()
+        #endif
+    }
+
+    private func drainPendingGroupImportIfReady() {
+        #if DEBUG
+        guard let urls = pendingGroupImportURLs, !didConsumeGroupImportBridge,
+              !showOnboarding, !lockService.isLocked, let cm = currentMember,
+              !ArchiveRepository.isDemoMember(cm), state.guardWritableArchive() else { return }
+        didConsumeGroupImportBridge = true
+        pendingGroupImportURLs = nil
+        print("[BRIDGE-IMPORT] importing \(urls.count) urls on ready member \(cm.displayName)")
+        handleImportedFiles(.success(urls))
+        #endif
     }
 
     private func checkInitialOnboarding() {

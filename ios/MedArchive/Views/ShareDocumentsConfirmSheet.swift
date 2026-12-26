@@ -57,7 +57,7 @@ struct ShareDocumentsConfirmSheet: View {
                         Image(systemName: "person.crop.circle.fill")
                             .foregroundStyle(AppTheme.primary)
                             .accessibilityHidden(true)
-                        Text("资料所属人 ·")
+                        Text("就诊人 ·")
                             .font(.subheadline)
                             .foregroundStyle(AppTheme.secondary)
                             .lineLimit(1)
@@ -73,7 +73,7 @@ struct ShareDocumentsConfirmSheet: View {
                             .lineLimit(1)
                             .accessibilityIdentifier("share_confirm_count")
                     }
-                    Text("资料所属人不是收件人，发给谁在下一步系统面板选择；取消分享不会清空勾选。每份原件独立发送。")
+                    Text("就诊人不是收件人：发给谁在下一步系统面板选择；取消分享不会清空勾选。每份原件独立发送。")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -133,7 +133,7 @@ struct ShareDocumentsConfirmSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
+                    Button("返回") {
                         cancelPreparation()
                         dismiss()
                     }
@@ -176,6 +176,7 @@ struct ShareDocumentsConfirmSheet: View {
                 cleanupTemp()
             }
         }
+        .testForcedDynamicTypeSizeIfNeeded()
     }
 
     private func cleanupTemp() {
@@ -194,7 +195,7 @@ struct ShareDocumentsConfirmSheet: View {
             dismiss()
             onShareCompleted()
         } else {
-            statusNote = "已取消或未完成分享，勾选保持不变，可调整后再次发送。"
+            statusNote = "已取消或未完成分享，勾选保持不变；点左上角「返回」可调整勾选后再发送"
         }
     }
 
@@ -243,7 +244,7 @@ struct ShareDocumentsConfirmSheet: View {
             } else {
                 prepareError = "以下文件读取失败，本次未发送任何文件（不静默少发）：\n"
                     + outcome.failures.map { "· \($0)" }.joined(separator: "\n")
-                    + "\n请返回取消勾选无法读取的文件后再分享。"
+                    + "\n请点左上角「返回」取消勾选无法读取的文件后再分享。"
             }
         }
     }

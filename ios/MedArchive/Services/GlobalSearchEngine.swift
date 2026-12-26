@@ -335,11 +335,11 @@ enum GlobalSearchEngine {
     private nonisolated static func parseFlexibleDate(_ raw: String) -> Date? {
         guard raw.count >= 10 else { return nil }
         let dayPart = String(raw.prefix(10))
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = .current
-        f.dateFormat = "yyyy-MM-dd"
+        let f = FormattersCache.date(key: "engine_iso_day") { f in
+            f.calendar = Calendar(identifier: .gregorian)
+            f.timeZone = .current
+            f.dateFormat = "yyyy-MM-dd"
+        }
         return f.date(from: dayPart)
     }
 

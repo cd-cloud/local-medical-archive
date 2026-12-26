@@ -9,6 +9,7 @@ struct MemberSwitcher: View {
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showMemberSheet = false
 
     private var memberSheetItems: OptionListSheet {
@@ -49,20 +50,22 @@ struct MemberSwitcher: View {
             HStack(spacing: 5) {
                 Image(systemName: "person.crop.circle.fill")
                     .font(.subheadline)
+                    .dynamicTypeSize(.large)
                 Text(current?.displayName ?? "选择成员")
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
+                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                     .truncationMode(.tail)
-                    .frame(maxWidth: 92, alignment: .leading)
+                    .frame(maxWidth: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 160 : 92, alignment: .leading)
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
+                    .dynamicTypeSize(.large)
             }
             .foregroundStyle(AppTheme.primary)
             .padding(.horizontal, 11)
             .padding(.vertical, 6)
             .background(AppTheme.primarySoft, in: Capsule())
         }
-        .fixedSize()
+        .fixedSize(horizontal: !effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize, vertical: true)
         .buttonStyle(.plain)
         .accessibilityLabel("当前成员：\(current?.displayName ?? "未选择")，切换家庭成员")
         .accessibilityIdentifier("member_switcher")

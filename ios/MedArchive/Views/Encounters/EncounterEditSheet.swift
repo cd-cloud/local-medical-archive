@@ -387,7 +387,7 @@ struct EncounterEditSheet: View {
     private var basicInfoSection: some View {
         Section {
             HStack(spacing: 8) {
-                Text("保存到")
+                Text("归属家人")
                     .foregroundStyle(AppTheme.ink)
                 Spacer(minLength: 8)
                 Text(member.displayName)
@@ -472,7 +472,7 @@ struct EncounterEditSheet: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("encounter_expand_extras")
             } footer: {
-                if !extrasExpanded { Text("先记一句话即可保存；费用与用药也可稍后补充") }
+                if !extrasExpanded { Text("费用与用药均可留空，也可稍后补充") }
             }
             if extrasExpanded { extrasFieldsSection }
         } else {

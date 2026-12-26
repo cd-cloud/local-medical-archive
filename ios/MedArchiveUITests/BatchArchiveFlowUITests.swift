@@ -37,7 +37,7 @@ final class BatchArchiveFlowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["inline_archive_target"].label.contains("市第一医院"))
 
         app.buttons["open_archive_plan_button"].tap()
-        XCTAssertTrue(app.navigationBars["分组归档总览"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["分组添加预览"].waitForExistence(timeout: 5))
         let summary = app.staticTexts["archive_plan_summary_text"]
         XCTAssertTrue(summary.waitForExistence(timeout: 3))
         XCTAssertEqual(summary.label, "归入 4 次就诊 15 份，5 份留待整理", "默认应按日期+医院分簇并匹配已有就诊：\(summary.label)")
@@ -117,15 +117,15 @@ final class BatchArchiveFlowUITests: XCTestCase {
         let target = app.buttons["inline_archive_target"]
         XCTAssertTrue(target.waitForExistence(timeout: 4))
         target.tap()
-        let stayItem = popoverItem(app, label: "先分开保存，稍后再整理")
+        let stayItem = popoverItem(app, label: "留在待整理")
         XCTAssertTrue(stayItem.waitForExistence(timeout: 3))
         stayItem.tap()
-        XCTAssertTrue(app.buttons["inline_archive_target"].label.contains("先分开保存"))
+        XCTAssertTrue(app.buttons["inline_archive_target"].label.contains("留在待整理"))
 
         app.buttons["next_review_doc"].tap()
         XCTAssertTrue(app.staticTexts["第 2 / 20 张"].waitForExistence(timeout: 4))
         let target2 = app.buttons["inline_archive_target"].label
-        XCTAssertTrue(target2.contains("2026-12-10") && target2.contains("市第一医院") && !target2.contains("先分开保存"),
+        XCTAssertTrue(target2.contains("2026-12-10") && target2.contains("市第一医院") && !target2.contains("留在待整理"),
                       "第 1 张改去向不应粘滞到第 2 张，实际：\(target2)")
 
         // 原图两档高度切换：容器高度从约 200 变为约 320
@@ -142,7 +142,7 @@ final class BatchArchiveFlowUITests: XCTestCase {
         XCTAssertLessThan(app.descendants(matching: .any).matching(identifier: "review_inline_original_container").firstMatch.frame.height, h2 - 60)
 
         // 稍后整理退出 → 待整理搜索「体检长图一」→ 打开长图单据验证「铺满/整页」切换
-        app.buttons["稍后整理"].tap()
+        app.buttons["close_review"].tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 5))
         let banner = app.buttons.matching(NSPredicate(format: "label CONTAINS '20 份文件待整理'")).firstMatch
         XCTAssertTrue(banner.waitForExistence(timeout: 5))
@@ -171,7 +171,7 @@ final class BatchArchiveFlowUITests: XCTestCase {
     func testInboxClueCardsGroupingSearchAndSimilarSelect() {
         let app = launch(seedArgument: "-UITestSeedMixedBatch20")
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 8))
-        app.buttons["稍后整理"].tap()
+        app.buttons["close_review"].tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 5))
 
         let banner = app.buttons.matching(NSPredicate(format: "label CONTAINS '20 份文件待整理'")).firstMatch

@@ -218,6 +218,7 @@ struct PortableBackup: Codable, Sendable {
         var notes: String?
         var sourceType: String
         var isConfirmed: Bool
+        var memberId: String? = nil
     }
 
     struct MedicationDTO: Codable, Sendable {

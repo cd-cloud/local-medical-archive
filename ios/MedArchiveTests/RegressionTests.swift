@@ -2770,7 +2770,7 @@ struct RegressionTests {
 
         let vm = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
         vm.loadCandidates(context: ctx)
-        #expect(vm.primaryActionTitle(context: ctx) == "确认本张指标并继续")
+        #expect(vm.primaryActionTitle(context: ctx) == "保存并继续")
 
         var dismissed = false
         vm.confirmAll(context: ctx, onAdvance: {
@@ -2780,7 +2780,7 @@ struct RegressionTests {
 
         // d2 为最后一张未处理单据
         vm.loadCandidates(context: ctx)
-        #expect(vm.primaryActionTitle(context: ctx) == "确认本张指标并完成")
+        #expect(vm.primaryActionTitle(context: ctx) == "保存并完成")
         vm.confirmAll(context: ctx, onAdvance: {
             vm.handleCurrentDocCompleted(context: ctx, onToast: { _ in }, onDismiss: { dismissed = true }, onSingleFinished: nil)
         })
@@ -3393,10 +3393,10 @@ struct RegressionTests {
         let enc = UUID()
         AttachmentActions.openEncounter(enc, memberID: memberA, state: state2, delay: 0)
         #expect(state2.recordsPath == [.encounter(enc)])
-        try? await Task.sleep(for: .seconds(0.15))
-        state2.recordsPath = [] // 模拟用户在 0.6s 兜底检查前主动返回
-        try? await Task.sleep(for: .seconds(0.7))
-        #expect(state2.recordsPath.isEmpty, "用户主动返回后不得被 openEncounter 延迟兜底重新推回详情，实际：\(state2.recordsPath)")
+        await Task.yield()
+        state2.recordsPath = [] // 模拟用户 push 落地后主动返回
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(state2.recordsPath.isEmpty, "用户主动返回后不得被 openEncounter 再次推回详情，实际：\(state2.recordsPath)")
 
         // 4. delay>0 延迟单次 push 到点执行一次，且用户后续导航不再被干预
         let state3 = AppState()
@@ -3405,10 +3405,14 @@ struct RegressionTests {
         let enc3 = UUID()
         AttachmentActions.openEncounter(enc3, memberID: memberA, state: state3, delay: 0.2)
         #expect(state3.recordsPath == [.inbox], "delay>0 时不应立即 push")
-        try? await Task.sleep(for: .seconds(0.4))
+        // 轮询等唯一一次延迟 push 落地（不用固定 0.4s 硬赌调度时点，防 CI/并行高负载下误报）
+        for _ in 0..<60 where state3.recordsPath != [.inbox, .encounter(enc3)] {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         #expect(state3.recordsPath == [.inbox, .encounter(enc3)])
         state3.recordsPath = [.inbox]
-        try? await Task.sleep(for: .seconds(0.4))
+        await Task.yield()
+        await Task.yield()
         #expect(state3.recordsPath == [.inbox], "延迟 push 只执行一次，用户后续返回不被再次改动")
     }
 

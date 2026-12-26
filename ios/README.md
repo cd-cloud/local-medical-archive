@@ -58,7 +58,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - [x] 原生工程、SwiftData 全实体模型(含用药记录)、加密原件存储、Face ID 锁(默认关闭,用户主动开启)、App Icon(1024×1024)
 - [x] **极简三格主框架**:`病历 | 中央 + 录入 | 我的`,新用户空态首屏单一主按钮;顶部「看病 | 指标」轻切;
   待整理单据以动态提醒条按需出现（已移除待办与本地通知功能,界面更聚焦）
-- [x] **存文件、归就诊、核对指标三者解耦**:保存入库后纯成功页只展示「已保存到XX的档案」、可点原件缩略图、「添加到就诊」与「稍后整理」；就诊详情文件区前移并常驻「添加文件」（拍照扫描 / 相册或文件 / 从已存文件勾选），拍完直接留在本次就诊并提供「撤销」；待整理、最近保存、搜索打开的原件页均可直接「添加到就诊」（选已有就诊或「新建并添加」）；核对页「确认指标」只保存指标不自动归档，需归档时在「保存到」选定就诊后点击显式归档按钮（去向为分开保存时不显示该按钮）
+- [x] **存文件、归就诊、核对指标三者解耦**:保存入库确认页纯成功只展示「已保存到XX的档案」、可点原件缩略图与「添加到就诊」，离开按钮统一为「完成」（不强迫核对，离开也不丢已存原件）；多份统一主按钮为「预览全部/所选 N 份分组」（进入「分组添加预览」先看方案，点「按分组添加 N 份」才写入归属、指标确认状态不变）；就诊详情文件区前移并常驻「添加文件」，拍完直接留在本次就诊并提供「撤销文件归属」；待整理、最近保存、搜索打开的原件页均可直接「添加到就诊」；逐张核对页主按钮为「确认本张指标并继续 / 确认本张指标并完成」，只确认本张指标并按该张「去向」处理归属，左上角「暂不核对」随时退出
 - [x] **校对页极简核对**:缩略条点开「原件图片 / 识别原文」同屏切换(原文可复制);识别结果点击即改、点 × 忽略,
   「AI 帮我重读」与「手动补一条」并排收为一行轻量按钮,右上角菜单仅留重新识别与删除;忽略项可折叠恢复;重新识别按内容指纹继承已确认与已忽略状态
 - [x] **日常纠错与就诊详情**:就诊详情对异常指标标红显示 ↑/↓ 箭头，「本次就诊的文件」紧跟就诊摘要，右上角菜单合并为「添加文件」与补记指标/用药/费用、编辑/删除；
@@ -387,6 +387,34 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - 2026-12-18 v0.2.68 本机验证（Xcode 27.2，iPhone 17 / iOS 27.2 模拟器，含 Fresh-eyes 复查修复后最终代码）：Swift Testing 单测共 182 项，181 通过、0 失败（1 项 `importsLiveDesktopExportedBackupWhenProvided` 为需外部桌面备份文件的可选测试默认跳过）；XCUITest 共 35 项单轮全部通过（35/35，0 跳过，覆盖 I2/I3/I4/I6/I7/I8、冲突核对不显示归档按钮、选择器预览不叠归属栏与既有流程回归；UI 测试统一使用仅 DEBUG 生效的 `-UITestDisableAnimations` 规避 iOS 27 模拟器 `AnimationKit` `animationsIdle` 偶发死锁）；I1 四源入库+磁盘重启重开与 I5 先归档后核对由真实 OCR/磁盘单测覆盖；`verify_ios_core.sh` 51/51 + 共享资源一致性校验通过；Release 真机目标编译（不签名，`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）通过（零 Swift 警告）；后端 Pytest 241 通过。真机微信连续分享、iCloud 未下载照片读取失败与真人计时可用性测试需在实体设备上另行验收。
 - [ ] App Store 截图与上架文案、TestFlight 内测
 
+### 2026-12-26 Tower 全面加固与量化验收批次（未提交、未推送）
+
+- **产品核心改进（iOS）**：① 数据安全：删除就诊/单据改用保留指标/费用/用药的安全变体并回填 `ExpenseRecord.member`（备份新增可选 `expenses[].memberId`）；物理原件删除统一走 `Persistence.afterCommit` + `referencesStoredFile` 引用计数；外部「用其他应用打开」沙盒副本仅在整组入库/撞重确认后删除，杀进程残留冷启动恢复；加密 PDF 密码入口统一并支持会话内明文预览/撞重不反复要密码。② 动作词与流程统一：保存确认页离开按钮统一「完成」、多份主按钮统一「预览全部/所选 N 份分组」、分组预览导航标题「分组添加预览」、核对页左上角 `close_review`（暂不核对/关闭）且协调器呈现时禁止下拉误关弹窗、全 App 指引文案消除方位与按钮名错位；核对确认后补齐 `.conditionLink` 就诊关联同步。③ 流式加密备份 v2：逐文件分块流式写 ZIP 与 mmap 校验、碰库前逐件验原件 SHA-256、导入后自动续跑 pending OCR 并如实显示新增单据数（`importedDocumentCount`）；容器格式与 `lma-portable-v2` 原解码器双向兼容；空成员时恢复后自动聚焦到有单据的家人。④ 存储与备份卡：`MoreView` 新增 `storage_backup_card`（全库份数、后台 stat 原件字节占用、真实完成分享时间 `lma_last_backup_export_at`，取消分享不误报）。⑤ 极限大字与主题：修复 `.sheet` 测试字号被 hosting controller 重置导致的假绿（`effectiveDynamicTypeSize` + 各 sheet 根 `testForcedDynamicTypeSizeIfNeeded`），重做核对页大字紧凑布局防固定面板挤死列表；`primarySoft` 深色不透明、`secondary` 浅色加深、徽标文字高对比解耦（`badgeForeground`），`LaunchBackground`/`LaunchLoadingView` 与 `AppTheme.bg` 统一，浅深 8 屏像素与独立锁屏窗外观一致；`PrivacyOverlayWindowController` 在 `UIScene.willDeactivate` 同步盖屏防多任务快照泄露并防穿透点击；`AppLockService` 未设密码 fail-open 显式提示「应用锁已自动关闭」。
+- **本机模拟器实测门禁（Xcode 27.2 / iPhone 17 iOS 27.2 + iPhone SE 窄屏）**：
+  - Debug `build-for-testing` 与 Release `SWIFT_TREAT_WARNINGS_AS_ERRORS=YES` 严格编译均 BUILD SUCCEEDED 且 **0 Swift 警告**；
+  - 全量单测 `MedArchiveTests` **300 项：299 通过、0 失败、1 项既有白名单跳过**（`importsLiveDesktopExportedBackupWhenProvided`）；期间修复流式 ZIP 中央目录多 2 字节、`StreamingZipWriter.checkName` 漏 `names.insert` 判重两个真 bug；
+  - 干净卸载 App/runner 单次全量 UI（`MedArchiveUITests`）**122 项 rc=0：119 通过、0 失败、3 项宿主编排专属场景按设计跳过**（无样本时桥接发缺失提示跳过；这 3 项在专用宿主编排预置样本下另行实测 **3/3 全部通过、0 跳过**）；
+  - SE 窄屏（375×667）专项 **12/12 通过**；真放大字体的 7 项既有大字用例与 `UXVisualAudit` 大字用例全过，浅/深各 8 屏像素均值阈值断言与独立锁屏窗外观断言全过；
+  - 锁安全：应用锁 LAError/策略/乱序回调 9 项矩阵单测全过；纯后台隐私遮罩、锁屏按钮位置与防穿透、以及真 `LAContext` 系统密码弹窗「取消仍锁 + 密码 123456 回车解锁 + 关锁验证」XCUITest 全链路实测通过（模拟器环境）；
+  - 量化 UAT（真实夹具 PDF/JPG 走线上导入与 Vision/PDFKit OCR 管道）：单份导入到保存确认 **2.08s**（预算 <10s），存后不等 OCR 搜到并打开原件 **6.28s**（预算 <20s，3 次点击），20 份混合单据导入出确认 **2.85s**、分组添加 **2 次点击 3.40s** 且撤销横幅与指标词找回成功；两年规模（5 成员/300 就诊/1500 单据）「医院+项目」搜到并开原件 **3.57s**、月份+项目搜索 **2.35s**（含输入耗时）；
+  - **真清库恢复字节级闭环**：加密备份导出（流式）→ `simctl uninstall` 真清库 → 全新安装 → 密码恢复 → 全库摘要 diff：**1500/1500 原件磁盘 SHA-256 与记录一致且零缺失**，300 次就诊、300 笔费用、100 条用药、5 个事项归属全部精确一致；`verify_ios_core.sh` **51/51**、共享资源双端 `--check`、后端 Ruff 与 Pytest **242 通过**、`preflight.py` P0=0/P1=0。
+- **未在本机模拟器验证（NOT_VERIFIED，需实体设备）**：真实微信 App 内分享跳回链路端到端、真机摄像头连续拍 20 张画质/发热与 Face ID 硬件面容匹配、真机 iCloud 未下载文件网络读取。本轮工作区另有并行会话的 `docs/reviews/` 未跟踪评审文件，未修改也未暂存；按用户指令本轮未执行 commit / push。
+
+### 2026-12-26 归档与命名优先、核对弱化批次（v0.2.83 / build 97）
+
+- **产品主轴调整（iOS）**：针对「用户多数时候只想把单据存好、起个好认的名字并归到就诊，不想逐张核对指标」的真实场景做减法——
+  - **保存确认页（`SavedFilesConfirmationSheet`）内联改名**：文件行直接提供名称输入框 `saved_title_field_<uuid>`（单份另保留 `saved_single_file_preview_row` 预览原件，多份行有独立预览按钮 `saved_attach_preview_*` 与勾选钮 `saved_attach_select_*`，输入框不嵌套在行 Button 内）；改名草稿统一在点完成/归档/分组预览/核对/关闭 X、回车及 `onDisappear` 时经 `commitTitleDrafts` 落库 `renameDocument`（限 60 字、空输入不覆盖原名、事务失败 toast 且不吞错），键盘工具栏带 `keyboard_dismiss_done`。
+  - **核对入口全面弱化**：单份底栏自上而下为实心绿主按钮「添加到就诊」（`saved_attach_encounter`）→ 带框次按钮「完成」（`saved_confirm_done`）→ 最下方裸文字小灰字「核对指标」（`saved_confirm_review`）；多份主按钮为「预览…分组」（`saved_group_organize`）+ 次行「添加到就诊」「完成」并排 + 最下方弱化「核对指标」。全程不进入核对页即可完成改名与归档。
+  - **待整理页（`InboxView`）归档优先**：顶栏实心绿主按钮改为 `inbox_batch_select_enter`「批量选文件」，「核对指标」（`inbox_review_all`）降为白底描边次按钮；卡片右侧 `inbox_attach_*` 改为带文字小胶囊「加就诊」（`accessibilityLabel` 保持「添加到就诊」）一键挂到就诊；卡片「待核对」状态文字保留诚实表达但改用次要色，去掉橙色催促感。
+  - **核对/编辑页文案与防误关**：主按钮 `confirm_review_button` 动作不变（存名称+确认本张+按去向归档），可见文案改为「保存并继续 / 保存并完成」；底栏去向行前缀保持「去向」（不叠词）；协调器与待整理弹出的核对页统一挂 `.interactiveDismissDisabled(true)` 防下拉误关。
+- **AX5 极限大字底栏修复**：修复核对页大字底栏把「分组添加」胶囊与去向行塞进同一 `HStack` 导致 `archiveTargetTitle` 被 `.fixedSize()` 挤压成 1.5pt 宽细线（肉眼看不见去向）的真实缺陷，改为大字下「去向行」与「分组添加」上下两行排列，并新增自动化断言锁定去向详情文字宽度可见且不与分组按钮重叠。
+- **本机最终源码/最终二进制实测**（Xcode 27.2 / iPhone 17 iOS 27.2 模拟器 `LMA-UX-Review`）：
+  - Debug `build-for-testing` 编译通过、0 Swift 警告；
+  - 全量单测 `MedArchiveTests`：`rc=0`，**300 项中 299 通过、0 失败、1 项白名单跳过**（`importsLiveDesktopExportedBackupWhenProvided`）；
+  - 干净卸载 App/runner、清理组容器样本目录后单次全量 UI `MedArchiveUITests`：`rc=0`，**124 项中 121 通过、0 失败、3 项宿主编排专属场景按设计跳过**（`PhaseB` 真清库恢复、`batch20`、`save10s`，其中 `PhaseA` 在全量内自包含通过）；
+  - 新增内联改名端到端用例 `testSavedConfirmationInlineRenameThenDonePersistsWithoutReview`、`testSavedConfirmationInlineRenameThenAttachToNewEncounter` 均通过（改名→点完成→首页出现新名；改名→添加到新建就诊→详情出现新名）；AX5 `testAccessibility5ReviewAndPlanLayouts`（含去向文字宽度断言）与同日的 `testSameDayTwoDepartmentsDefaultsToCandidateInboxAndExplicitPicks` 修复后实测通过；
+  - 宿主编排在同一最终二进制上带真实样本补跑其余 3 个场景 + PhaseA 导出，**4/4 全部 `rc=0` 通过**，至此 **124 个不同 UI 用例在最终二进制上全部执行且全部通过（0 失败）**：单份存好 **2.02s**（预算 <10s）、免核对按文件名搜到并打开原件 **6.45s**（预算 <20s）；20 份混合 PDF/JPG 导入出确认 **2.72s**、分组添加 **2 次点击 3.20s** 且搜索「糖化血红蛋白」找回成功；PhaseA 导出加密备份（32.8MB）→ 宿主 `simctl uninstall` 真清库重装 → PhaseB 密码恢复通过，恢复前后摘要按本地日历日期与成员姓名语义比对完全一致（1500/1500 原件磁盘 SHA-256 与记录一致、零缺失，300 就诊 / 300 费用 / 100 用药 / 5 事项全部一致）。
+
 ## 修复后的核心流程与验证
 
 - 首次建档后可拍单据，也可直接「手动添加就诊 / 检查」（支持医院就医或检查检验/体检中心）；底部「+」也可「添加就诊 / 检查检验」。
@@ -394,7 +422,7 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
 - 指标记录可回看原件与就诊；就诊详情中的指标可进入同一成员的趋势页。
 - 保存失败撤回未保存修改并提示，成功保存后才关闭表单或提示成功。
 - 参考范围、异常标记等改变会要求重新核对；复核后更新对应指标，不重复生成相同记录。
-- 密码备份加密与导入校验（后续版本启用，当前已关闭入口）。参见 [备份格式](../docs/portable-backup-format.md)。
+- 密码加密备份与恢复已启用（`AppConfig.isLocalBackupEnabled = true`），入口在「我的 → 存储与备份」状态卡或「我的 → 设置 → 备份与恢复」；导出为 v2 AES-GCM 加密包（流式写盘与 mmap 校验），恢复支持跨端合并去重与密码校验。参见 [备份格式](../docs/portable-backup-format.md)。
 - API Key 绑定协议、主机及端口；改变服务地址会清除旧密钥绑定和外发授权。升级前未绑定地址的密钥需重新保存。
 
 在 macOS 可先执行 `bash scripts/verify_ios_core.sh` 验证生产核心逻辑；完整验证使用共享 Scheme `MedArchive`。

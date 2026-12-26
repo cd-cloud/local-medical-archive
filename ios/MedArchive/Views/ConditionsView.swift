@@ -76,7 +76,7 @@ struct ConditionsView: View {
                 EmptyStateView(
                     icon: "cross.case",
                     title: "还没有疾病分类",
-                    hint: "拍病历识别出的诊断会自动归入这里；也可点右上角「新建」手动添加慢病分类。",
+                    hint: "病历核对确认后的诊断会同步到这里；历史手动分类可点右上角「新建」。",
                     buttonTitle: "新建疾病分类",
                     action: { isAddingCondition = true }
                 )
@@ -178,7 +178,7 @@ struct ConditionDetailView: View {
         List {
             Section("关联就诊(\(linkedEncounters.count))") {
                 if linkedEncounters.isEmpty {
-                    Text("在看病详情点「··· → 编辑看病记录」即可关联疾病").font(.caption).foregroundStyle(.secondary)
+                    Text("此标签暂无关联就诊（早期或仅单据关联的记录不显示在这里）").font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(linkedEncounters, id: \.id) { enc in
                     NavigationLink(destination: EncounterDetailView(encounter: enc)) {

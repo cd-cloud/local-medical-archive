@@ -116,7 +116,7 @@ private struct AttachEncounterFlowView: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
-                            .background(Color.red.opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+                            .background(Color(red: 0.72, green: 0.13, blue: 0.13), in: RoundedRectangle(cornerRadius: 10))
                             .padding(.horizontal, 20)
                             .padding(.top, 90)
                             .accessibilityIdentifier("attach_encounter_error")

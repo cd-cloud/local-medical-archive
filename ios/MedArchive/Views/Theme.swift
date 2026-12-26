@@ -7,6 +7,27 @@ private extension Color {
     }
 }
 
+/// 返回布局分支应使用的动态字号：测试强制参数（-UITestDynamicTypeRaw / -UITestAccessibilityM）优先，否则用视图环境值。
+/// 解决 iOS `.sheet` hosting controller 重置 `dynamicTypeSize` 环境导致「字体放大但 isAccessibilitySize 分支未触发」的不一致。
+func effectiveDynamicTypeSize(_ environmentValue: DynamicTypeSize) -> DynamicTypeSize {
+    #if DEBUG
+    let map: [String: DynamicTypeSize] = [
+        "xSmall": .xSmall, "small": .small, "medium": .medium, "large": .large,
+        "xLarge": .xLarge, "xxLarge": .xxLarge, "xxxLarge": .xxxLarge,
+        "accessibility1": .accessibility1, "accessibility2": .accessibility2, "accessibility3": .accessibility3,
+        "accessibility4": .accessibility4, "accessibility5": .accessibility5,
+    ]
+    let args = ProcessInfo.processInfo.arguments
+    if let idx = args.firstIndex(of: "-UITestDynamicTypeRaw"), args.indices.contains(idx + 1),
+       let size = map[args[idx + 1]] { return size }
+    if let inline = args.first(where: { $0.hasPrefix("-UITestDynamicTypeRaw=") }) {
+        if let size = map[String(inline.dropFirst("-UITestDynamicTypeRaw=".count))] { return size }
+    }
+    if args.contains("-UITestAccessibilityM") { return .accessibility1 }
+    #endif
+    return environmentValue
+}
+
 enum AppTheme {
     /// 警示说明文字专用色（浅色深琥珀白底 ≥6:1、深色亮琥珀深底 ≥8:1），替代对比度不足的纯 .orange 小字
     static let warning = Color(UIColor { trait in
@@ -21,7 +42,7 @@ enum AppTheme {
     )
     static let primarySoft = Color.adaptive(
         light: UIColor(red: 0.941, green: 0.992, blue: 0.980, alpha: 1),
-        dark: UIColor(red: 0.059, green: 0.463, blue: 0.412, alpha: 0.24)
+        dark: UIColor(red: 0.06, green: 0.19, blue: 0.16, alpha: 1)
     )
     /// 实心主按钮上的文字/图标色：浅色纯白，深色亮薄荷绿底配深墨绿，避免深色模式白字发虚
     static let onPrimary = Color.adaptive(
@@ -44,8 +65,83 @@ enum AppTheme {
     static let bg = Color(UIColor.systemGroupedBackground)
     static let surface = Color(UIColor.secondarySystemGroupedBackground)
     static let ink = Color(UIColor.label)
-    static let secondary = Color(UIColor.secondaryLabel)
+    static let secondary = Color.adaptive(light: UIColor(red: 0.38, green: 0.39, blue: 0.42, alpha: 1), dark: UIColor.secondaryLabel)
     static let line = Color(UIColor.separator)
+
+    /// WCAG 2.x 相对亮度对比度（输入会先按 sRGB 解析，alpha 由调用方预先合成到实色背景）
+    static func contrastRatio(_ lhs: UIColor, _ rhs: UIColor) -> Double {
+        func luminance(_ c: UIColor) -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            c.getRed(&r, green: &g, blue: &b, alpha: &a)
+            func lin(_ v: CGFloat) -> Double {
+                let x = Double(v)
+                return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        }
+        let l1 = luminance(lhs), l2 = luminance(rhs)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
+    /// 徽标文字专用高对比前景：把传入 tint 归到最近的语义色锚点，避免 `.orange`/`.green`/`.blue`/`secondary` 在 15% 浅底上对比度不足
+    static func badgeForeground(for tint: Color, colorScheme: ColorScheme) -> Color {
+        let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        let trait = UITraitCollection(userInterfaceStyle: style)
+        func rgb(_ c: UIColor) -> (CGFloat, CGFloat, CGFloat) {
+            let r = c.resolvedColor(with: trait)
+            var rr: CGFloat = 0, gg: CGFloat = 0, bb: CGFloat = 0, aa: CGFloat = 0
+            r.getRed(&rr, green: &gg, blue: &bb, alpha: &aa)
+            return (rr, gg, bb)
+        }
+        func distSq(_ a: (CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat, CGFloat)) -> CGFloat {
+            let dr = a.0 - b.0, dg = a.1 - b.1, db = a.2 - b.2
+            return dr * dr + dg * dg + db * db
+        }
+        let target = rgb(UIColor(tint))
+        let anchors: [(key: String, colors: [UIColor])] = [
+            ("primary", [UIColor(AppTheme.primary)]),
+            ("warning", [UIColor(AppTheme.warning), UIColor.systemOrange]),
+            ("positive", [UIColor(AppTheme.positive), UIColor.systemGreen]),
+            ("info", [UIColor(AppTheme.info), UIColor.systemBlue]),
+            ("abnormal", [UIColor(AppTheme.abnormal), UIColor.systemRed]),
+            ("gray", [UIColor(AppTheme.secondary), UIColor.gray, UIColor.secondaryLabel]),
+        ]
+        var bestKey = "primary"
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for anchor in anchors {
+            for candidate in anchor.colors {
+                let d = distSq(target, rgb(candidate))
+                if d < bestDist {
+                    bestDist = d
+                    bestKey = anchor.key
+                }
+            }
+        }
+        switch bestKey {
+        case "warning":
+            return AppTheme.warning
+        case "positive":
+            return Color(UIColor { t in t.userInterfaceStyle == .dark
+                ? UIColor(red: 0.45, green: 0.88, blue: 0.55, alpha: 1)
+                : UIColor(red: 0.08, green: 0.38, blue: 0.15, alpha: 1) })
+        case "info":
+            return Color(UIColor { t in t.userInterfaceStyle == .dark
+                ? UIColor(red: 0.40, green: 0.70, blue: 1.0, alpha: 1)
+                : UIColor(red: 0.12, green: 0.34, blue: 0.68, alpha: 1) })
+        case "abnormal":
+            return Color(UIColor { t in t.userInterfaceStyle == .dark
+                ? UIColor(red: 1.0, green: 0.46, blue: 0.41, alpha: 1)
+                : UIColor(red: 0.68, green: 0.12, blue: 0.12, alpha: 1) })
+        case "gray":
+            return Color(UIColor { t in t.userInterfaceStyle == .dark
+                ? UIColor(red: 0.88, green: 0.89, blue: 0.92, alpha: 1)
+                : UIColor(red: 0.28, green: 0.29, blue: 0.32, alpha: 1) })
+        default:
+            return Color(UIColor { t in t.userInterfaceStyle == .dark
+                ? UIColor(red: 0.200, green: 0.780, blue: 0.690, alpha: 1)
+                : UIColor(red: 0.05, green: 0.42, blue: 0.37, alpha: 1) })
+        }
+    }
 }
 
 struct AdaptiveListBackground: ViewModifier {
@@ -64,14 +160,16 @@ struct AdaptiveListBackground: ViewModifier {
 struct BadgeView: View {
     let text: String
     var tint: Color = AppTheme.primary
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Text(text)
             .font(.caption2.weight(.medium))
+            .lineLimit(1)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
-            .foregroundStyle(tint)
+            .foregroundStyle(AppTheme.badgeForeground(for: tint, colorScheme: colorScheme))
     }
 }
 
@@ -179,6 +277,27 @@ struct ToastModifier: ViewModifier {
 }
 
 extension View {
+    /// 测试强制动态字号（仅测试参数存在时挂 `.dynamicTypeSize` 使子树文字同步缩放；布局分支统一读 `effectiveDynamicTypeSize`）
+    @ViewBuilder
+    func testForcedDynamicTypeSizeIfNeeded() -> some View {
+        #if DEBUG
+        if Self.hasForcedTestDynamicType() {
+            self.dynamicTypeSize(effectiveDynamicTypeSize(.large))
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    #if DEBUG
+    private static func hasForcedTestDynamicType() -> Bool {
+        let args = ProcessInfo.processInfo.arguments
+        return args.contains("-UITestAccessibilityM") || args.contains("-UITestDynamicTypeRaw") || args.contains(where: { $0.hasPrefix("-UITestDynamicTypeRaw=") })
+    }
+    #endif
+
     func toast(_ message: Binding<String?>, serial: Int = 0) -> some View {
         modifier(ToastModifier(message: message, serial: serial))
     }

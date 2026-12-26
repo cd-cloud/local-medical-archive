@@ -16,6 +16,7 @@ struct MedicationEditSheet: View {
     @State private var isActive: Bool
     @State private var notes: String
     @State private var saved = false
+    @State private var showDeleteConfirm = false
 
     init(member: FamilyMember, encounter: Encounter? = nil, existing: MedicationRecord? = nil, onDone: @escaping () -> Void) {
         self.member = member
@@ -50,11 +51,7 @@ struct MedicationEditSheet: View {
                     }
                     .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
                     if existing != nil {
-                        Button("删除此用药记录", role: .destructive) {
-                            guard let existing, Persistence.update(context, { context.delete(existing) }) else { return }
-                            state.toastMessage = "用药记录已删除"
-                            onDone()
-                        }
+                        Button("删除此用药记录", role: .destructive) { showDeleteConfirm = true }
                     }
                 }
             }
@@ -70,6 +67,14 @@ struct MedicationEditSheet: View {
                 KeyboardBarToolbar.dismissItem()
             }
             .toast($state.toastMessage)
+            .confirmationDialog("确定删除这条用药记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    guard let existing, Persistence.update(context, { context.delete(existing) }) else { return }
+                    state.toastMessage = "用药记录已删除"
+                    onDone()
+                }
+                Button("取消", role: .cancel) {}
+            }
         }
     }
 

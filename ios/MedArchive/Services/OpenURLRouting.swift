@@ -33,6 +33,17 @@ enum OpenURLRouting {
         return url.isFileURL && path.hasPrefix(base) && path.count > base.count
     }
 
+    /// 列出沙盒 Documents/Inbox 中尚未成功入库的残留外部文件副本（用于导入中断/杀进程后的冷启动恢复）
+    nonisolated static func sandboxInboxDocumentURLs() -> [URL] {
+        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return [] }
+        let inbox = docs.appendingPathComponent("Inbox", isDirectory: true)
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return [] }
+        return urls.filter { url in
+            guard documentExtensions.contains(url.pathExtension.lowercased()) else { return false }
+            return (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
     static func removeSandboxInboxCopy(_ url: URL) {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         guard let docs, isSandboxInboxCopy(url, documentsDirectory: docs) else { return }

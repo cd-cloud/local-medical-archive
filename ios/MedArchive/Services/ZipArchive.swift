@@ -1,4 +1,5 @@
 import Compression
+import CryptoKit
 import Foundation
 
 enum ZipArchiveError: Error, LocalizedError, Equatable {
@@ -178,7 +179,7 @@ enum ZipArchive {
 
     // MARK: - Read
 
-    private struct EntryHeader {
+    struct EntryHeader: Sendable {
         let name: String
         let method: UInt16
         let crc: UInt32
@@ -333,7 +334,248 @@ enum ZipArchive {
     }
 }
 
-private extension Data {
+
+extension ZipArchive {
+    /// 只解析中央目录列出条目（不复制原件内容）
+    static func listEntries(in data: Data, limits: BackupArchiveLimits = .default) throws -> [EntryHeader] {
+        try centralDirectoryHeaders(in: data, limits: limits, enforceEntryLimits: true)
+    }
+
+    /// 按单个条目读取数据：Stored(0) 直接返回切片（不复制内存），Deflate(8) 解压并校验 CRC32
+    static func entryData(_ entry: EntryHeader, in data: Data, limits: BackupArchiveLimits = .default) throws -> Data {
+        let lp = entry.localOffset
+        guard lp >= 0, lp <= data.count - 30,
+              data.readLE(UInt32.self, at: lp) == localHeaderSig,
+              let localNameLen: UInt16 = data.readLE(UInt16.self, at: lp + 26),
+              let localExtraLen: UInt16 = data.readLE(UInt16.self, at: lp + 28) else {
+            throw ZipArchiveError.invalidArchive
+        }
+        let payloadStart = lp + 30 + Int(localNameLen) + Int(localExtraLen)
+        let payloadEnd = payloadStart + entry.compSize
+        guard payloadStart <= data.count, payloadEnd <= data.count else {
+            throw ZipArchiveError.invalidArchive
+        }
+        let compressedSlice = data[payloadStart..<payloadEnd]
+        let payload: Data
+        if entry.method == 0 {
+            payload = compressedSlice
+        } else {
+            payload = try inflateRaw(compressedSlice, expectedSize: entry.rawSize, limit: limits.entryLimit(for: entry.name))
+        }
+        guard crc32(of: payload) == entry.crc else { throw ZipArchiveError.corruptedEntry }
+        return payload
+    }
+
+    static func sha256Hex(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 流式 Stored(0) ZIP 写入器：逐条写入磁盘文件，不把整包拼成内存 Data；文件条目按块读写同时增量算 CRC32 与 SHA-256。
+    final class StreamingZipWriter {
+        let url: URL
+        let limits: BackupArchiveLimits
+        private let handle: FileHandle
+        private var central = Data()
+        private var count: UInt16 = 0
+        private var offset: UInt64 = 0
+        private var names = Set<String>()
+        private(set) var shaLines: [(name: String, shaHex: String)] = []
+        private var closed = false
+
+        init(url: URL, limits: BackupArchiveLimits = .default) throws {
+            self.url = url
+            self.limits = limits
+            let fm = FileManager.default
+            if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+            guard fm.createFile(atPath: url.path, contents: nil, attributes: [.protectionKey: FileProtectionType.complete]) else {
+                throw ZipArchiveError.invalidArchive
+            }
+            handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: 0)
+        }
+
+        private static func leBytes<T: FixedWidthInteger>(_ value: T) -> Data {
+            var v = value.littleEndian
+            return Data(bytes: &v, count: MemoryLayout<T>.size)
+        }
+
+        private static let table: [UInt32] = (0..<256).map { i in
+            var c = UInt32(i)
+            for _ in 0..<8 { c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1) }
+            return c
+        }
+
+        private func checkName(_ name: String, byteCount: Int) throws {
+            guard byteCount <= limits.entryLimit(for: name),
+                  !name.isEmpty, !name.hasPrefix("/"), !name.contains(".."), !name.contains("\\"),
+                  names.insert(name).inserted, name.utf8.count <= Int(UInt16.max) else {
+                throw ZipArchiveError.invalidArchive
+            }
+            guard Int(count) + 1 <= limits.maxEntries else {
+                throw ZipArchiveError.exceededLimit
+            }
+            let entryOverhead: UInt64 = 76 + UInt64(name.utf8.count * 2)
+            let sz = UInt64(byteCount)
+            guard offset <= UInt64(limits.maxArchiveBytes),
+                  sz <= UInt64(limits.maxArchiveBytes) - offset,
+                  entryOverhead <= UInt64(limits.maxArchiveBytes) - offset - sz else {
+                throw ZipArchiveError.exceededLimit
+            }
+        }
+
+        @discardableResult
+        func appendData(name: String, data: Data) throws -> (byteCount: Int, shaHex: String) {
+            try checkName(name, byteCount: data.count)
+            let nameData = Data(name.utf8)
+            let headerOffset = offset
+            let crc = ZipArchive.crc32(of: data)
+            let size = UInt32(data.count)
+            try writeLocalHeader(nameData: nameData, crc: crc, size: size)
+            try writeRaw(nameData)
+            try writeRaw(data)
+            appendCentral(nameData: nameData, crc: crc, size: size, headerOffset: headerOffset)
+            let sha = ZipArchive.sha256Hex(of: data)
+            shaLines.append((name, sha))
+            return (data.count, sha)
+        }
+
+        @discardableResult
+        func appendFile(name: String, fileURL: URL, expectedSHA256: String? = nil) throws -> (byteCount: Int, shaHex: String) {
+            let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+            guard let num = attrs[.size] as? NSNumber else { throw ZipArchiveError.invalidArchive }
+            let expectedSize = num.intValue
+            try checkName(name, byteCount: expectedSize)
+            guard expectedSize >= 0, UInt64(expectedSize) <= UInt64(UInt32.max) else { throw ZipArchiveError.exceededLimit }
+
+            let nameData = Data(name.utf8)
+            let headerOffset = offset
+            try writeLocalHeader(nameData: nameData, crc: 0, size: 0)
+            try writeRaw(nameData)
+
+            let rHandle = try FileHandle(forReadingFrom: fileURL)
+            defer { try? rHandle.close() }
+            var rawCRC: UInt32 = 0xFFFFFFFF
+            var hasher = SHA256()
+            var streamed: UInt64 = 0
+            while true {
+                let chunk = try rHandle.read(upToCount: 2 * 1024 * 1024) ?? Data()
+                if chunk.isEmpty { break }
+                rawCRC = Self.updateCRCValue(chunk, rawCRC)
+                hasher.update(data: chunk)
+                try writeRaw(chunk)
+                streamed += UInt64(chunk.count)
+                guard streamed <= UInt64(limits.entryLimit(for: name)), streamed <= UInt64(limits.maxArchiveBytes) else {
+                    throw ZipArchiveError.exceededLimit
+                }
+            }
+            guard streamed == UInt64(expectedSize) else { throw ZipArchiveError.invalidArchive }
+            let finalCRC = rawCRC ^ 0xFFFFFFFF
+            let shaDigest = hasher.finalize()
+            let shaHex = shaDigest.map { String(format: "%02x", $0) }.joined()
+
+            // 回补本地头 CRC 与 size（流式只读一遍原件，不回读两遍）
+            try handle.seek(toOffset: headerOffset + 14)
+            var patch = Data()
+            patch.append(Self.leBytes(finalCRC))
+            patch.append(Self.leBytes(UInt32(streamed)))
+            patch.append(Self.leBytes(UInt32(streamed)))
+            try handle.write(contentsOf: patch)
+            try handle.seek(toOffset: offset)
+
+            appendCentral(nameData: nameData, crc: finalCRC, size: UInt32(streamed), headerOffset: headerOffset)
+            shaLines.append((name, shaHex))
+            if let expectedSHA256, expectedSHA256.lowercased() != shaHex.lowercased() {
+                throw ZipArchiveError.corruptedEntry
+            }
+            return (Int(streamed), shaHex)
+        }
+
+        private static func updateCRCValue(_ data: Data, _ rawStart: UInt32) -> UInt32 {
+            var crc = rawStart
+            data.withUnsafeBytes { rawBuf in
+                let bytes = rawBuf.bindMemory(to: UInt8.self)
+                for b in bytes { crc = table[Int((crc ^ UInt32(b)) & 0xFF)] ^ (crc >> 8) }
+            }
+            return crc
+        }
+
+        private func writeLocalHeader(nameData: Data, crc: UInt32, size: UInt32) throws {
+            var h = Data()
+            h.append(Self.leBytes(UInt32(0x04034b50)))
+            h.append(Self.leBytes(UInt16(20)))
+            h.append(Self.leBytes(UInt16(0x0800)))
+            h.append(Self.leBytes(UInt16(0)))
+            h.append(Self.leBytes(UInt16(0)))
+            h.append(Self.leBytes(UInt16(0x21)))
+            h.append(Self.leBytes(crc))
+            h.append(Self.leBytes(size))
+            h.append(Self.leBytes(size))
+            h.append(Self.leBytes(UInt16(nameData.count)))
+            h.append(Self.leBytes(UInt16(0)))
+            try writeRaw(h)
+        }
+
+        private func writeRaw(_ data: Data) throws {
+            try handle.write(contentsOf: data)
+            offset += UInt64(data.count)
+        }
+
+        private func appendCentral(nameData: Data, crc: UInt32, size: UInt32, headerOffset: UInt64) {
+            guard headerOffset <= UInt64(UInt32.max) else { return }
+            central.append(Self.leBytes(UInt32(0x02014b50)))
+            central.append(Self.leBytes(UInt16(20)))
+            central.append(Self.leBytes(UInt16(20)))
+            central.append(Self.leBytes(UInt16(0x0800)))
+            central.append(Self.leBytes(UInt16(0)))
+            central.append(Self.leBytes(UInt16(0)))
+            central.append(Self.leBytes(UInt16(0x21)))
+            central.append(Self.leBytes(crc))
+            central.append(Self.leBytes(size))
+            central.append(Self.leBytes(size))
+            central.append(Self.leBytes(UInt16(nameData.count)))
+            central.append(Self.leBytes(UInt16(0)))
+            central.append(Self.leBytes(UInt16(0)))
+            central.append(Self.leBytes(UInt16(0)))
+            central.append(Self.leBytes(UInt16(0)))
+            central.append(Self.leBytes(UInt32(0)))
+            central.append(Self.leBytes(UInt32(headerOffset)))
+            central.append(nameData)
+            count &+= 1
+        }
+
+        func finish() throws -> URL {
+            guard !closed else { throw ZipArchiveError.invalidArchive }
+            guard offset <= UInt64(UInt32.max), central.count <= Int(UInt32.max) else { throw ZipArchiveError.exceededLimit }
+            let centralOffset = UInt32(offset)
+            let centralSize = UInt32(central.count)
+            try writeRaw(central)
+            var eocd = Data()
+            eocd.append(Self.leBytes(UInt32(0x06054b50)))
+            eocd.append(Self.leBytes(UInt16(0)))
+            eocd.append(Self.leBytes(UInt16(0)))
+            eocd.append(Self.leBytes(count))
+            eocd.append(Self.leBytes(count))
+            eocd.append(Self.leBytes(centralSize))
+            eocd.append(Self.leBytes(centralOffset))
+            eocd.append(Self.leBytes(UInt16(0)))
+            try writeRaw(eocd)
+            try handle.close()
+            closed = true
+            guard offset <= UInt64(limits.maxArchiveBytes) else { throw ZipArchiveError.exceededLimit }
+            return url
+        }
+
+        func abortAndRemove() {
+            if !closed {
+                try? handle.close()
+                closed = true
+            }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+}
+
+fileprivate extension Data {
     mutating func appendLE<T: FixedWidthInteger>(_ value: T) {
         var le = value.littleEndian
         Swift.withUnsafeBytes(of: &le) { append(contentsOf: $0) }

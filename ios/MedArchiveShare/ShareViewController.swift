@@ -12,7 +12,7 @@ final class ShareViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.965, green: 0.969, blue: 0.972, alpha: 1)
+        view.backgroundColor = UIColor.systemGroupedBackground
         let acceptView = ShareAcceptView(
             onOpenApp: { [weak self] in self?.openHostAppForReview() },
             onClose: { [weak self] in self?.complete() }
@@ -298,6 +298,12 @@ struct ShareAcceptView: View {
     var onOpenApp: () -> Void = {}
     var onClose: () -> Void
 
+    private let sharePrimaryText = Color(UIColor { trait in
+        trait.userInterfaceStyle == .dark
+            ? UIColor(red: 0.200, green: 0.780, blue: 0.690, alpha: 1)
+            : UIColor(red: 0.059, green: 0.463, blue: 0.412, alpha: 1)
+    })
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 18) {
@@ -306,7 +312,7 @@ struct ShareAcceptView: View {
                 case .loading:
                     ProgressView("正在保存到档案…")
                 case .saved(let count):
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(Color(red: 0.059, green: 0.463, blue: 0.412))
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(sharePrimaryText)
                     Text("已接收 \(count) 份，待核对整理").font(.title3.weight(.semibold))
                     Text("打开 App 后会自动收进档案，并直接进入这批文件的核对命名与归档。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
@@ -326,6 +332,8 @@ struct ShareAcceptView: View {
                     doneButton
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle("存入就诊档案")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -350,7 +358,7 @@ struct ShareAcceptView: View {
             Button(action: onClose) {
                 Text("稍后打开 App")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color(red: 0.059, green: 0.463, blue: 0.412))
+                    .foregroundStyle(sharePrimaryText)
                     .frame(minHeight: 32)
             }
             .buttonStyle(.plain)

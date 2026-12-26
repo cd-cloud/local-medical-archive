@@ -31,6 +31,8 @@ final class AppLockService {
     var errorMessage: String?
     /// 设备未设置锁屏密码或验证服务异常时向设置页/锁屏页说明原因
     var availabilityMessage: String?
+    /// 一次性状态提示（如未设锁屏密码导致自动关锁），供根视图 toast 与设置页展示
+    var noticeMessage: String?
 
     private var isAuthenticating = false
     private var authGeneration: UInt = 0
@@ -81,11 +83,14 @@ final class AppLockService {
         guard enabled else {
             isEnabled = false
             availabilityMessage = nil
+            errorMessage = nil
+            noticeMessage = nil
             return true
         }
         if bypassForUITesting {
             isEnabled = true
             availabilityMessage = nil
+            noticeMessage = nil
             return true
         }
         let context = contextFactory()
@@ -100,6 +105,7 @@ final class AppLockService {
         }
         isEnabled = true
         availabilityMessage = nil
+        noticeMessage = nil
         return true
     }
 
@@ -135,6 +141,7 @@ final class AppLockService {
             if (error as? LAError)?.code == .passcodeNotSet {
                 // R-01: 仅确实未设置锁屏密码才关闭开关;临时系统错误保持锁定与开关,绝不静默解除保护
                 availabilityMessage = "设备未设置锁屏密码，面容锁暂不可用。请先在 iOS「设置 → 面容 ID 与密码」中设置锁屏密码。"
+                noticeMessage = "设备未设置锁屏密码，应用锁已自动关闭。设置锁屏密码后可重新开启。"
                 isEnabled = false
                 self.isLocked = false
                 self.errorMessage = nil

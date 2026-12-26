@@ -61,7 +61,7 @@ struct IndicatorUnitChart: View {
     private func pointColor(_ p: ObservationRecord) -> Color {
         guard let v = p.valueNumeric else { return AppTheme.primary }
         if let h = p.referenceHigh, v > h { return AppTheme.abnormal }
-        if let l = p.referenceLow, v < l { return .orange }
+        if let l = p.referenceLow, v < l { return AppTheme.warning }
         return AppTheme.primary
     }
 

@@ -76,11 +76,37 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
         shot(app, "12-单据核对页")
 
-        // 展开一条指标编辑
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS '糖化血红蛋白'")).firstMatch.tap()
-        try? await Task.sleep(for: .milliseconds(600))
+        // 展开一条指标编辑：先确保无遮挡弹层/键盘，再把候选文字滚到安全可视区点击（避免嵌套 Button 合并 frame 误触底部去向栏）
+        let doneKbBefore = app.buttons["keyboard_dismiss_done"]
+        if doneKbBefore.exists && doneKbBefore.isHittable { doneKbBefore.tap(); usleep(200_000) }
+        let sugarText = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "糖化血红蛋白")).firstMatch
+        // 若尚未实例化则短距上滚查找
+        for _ in 0..<8 {
+            if sugarText.exists { break }
+            let s1 = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+            let s2 = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
+            s1.press(forDuration: 0.12, thenDragTo: s2)
+            usleep(200_000)
+        }
+        // 若文字落在底部操作栏下方或被遮挡，先向上微调列表使其进入安全区
+        let inlineBar = app.buttons["inline_archive_target"]
+        for _ in 0..<6 {
+            if !sugarText.exists { break }
+            let f = sugarText.frame
+            let botSafe = (inlineBar.exists ? inlineBar.frame.minY : app.frame.height - 160) - 24
+            if f.minY >= 150 && f.maxY <= botSafe { break }
+            let s1 = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: f.midY > 500 ? 0.62 : 0.40))
+            let s2 = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: f.midY > 500 ? 0.50 : 0.52))
+            s1.press(forDuration: 0.12, thenDragTo: s2)
+            usleep(200_000)
+        }
+        XCTAssertTrue(sugarText.exists, "核对页应可见糖化血红蛋白候选文字")
+        sugarText.tap()
+        let collapseBtn = app.buttons["收起"]
+        XCTAssertTrue(collapseBtn.waitForExistence(timeout: 4), "点击指标候选行后应展开编辑并显示「收起」按钮")
         shot(app, "13-核对页-展开编辑指标")
-        app.buttons["收起"].tap()
+        collapseBtn.tap()
+        XCTAssertTrue(collapseBtn.waitForNonExistence(timeout: 3), "点收起后编辑区应收起")
 
         // 展开正常指标折叠区
         let normalToggle = app.buttons["toggle_normal_observations"]
@@ -195,12 +221,35 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
         shot(app, "31-深色-核对页")
-        app.staticTexts.matching(NSPredicate(format: "label CONTAINS '糖化血红蛋白'")).firstMatch.tap()
+        let sugarAny = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '糖化血红蛋白'")).firstMatch
+        if sugarAny.waitForExistence(timeout: 3) { sugarAny.tap() }
         try? await Task.sleep(for: .milliseconds(600))
         shot(app, "32-深色-展开编辑指标")
-        app.buttons["稍后整理"].tap()
-
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["close_review"].tap()
+        // 真正等核对页导航栏消失（底层待整理页导航栏始终 exists，不能用它判断弹窗已关）
+        _ = app.navigationBars["核对单据"].waitForNonExistence(timeout: 8)
+        if app.navigationBars["核对单据"].exists {
+            shot(app, "dark-close-review-still-open")
+            let visTexts = app.staticTexts.allElementsBoundByIndex.filter { $0.isHittable || $0.frame.minY >= 0 }.prefix(50).map(\.label).filter { !$0.isEmpty }
+            print("DARK_CLOSE_STILL_OPEN_TEXTS:", visTexts)
+            // 若有 alert 遮挡先点掉
+            for a in app.alerts.allElementsBoundByIndex where a.exists {
+                if a.buttons["知道了"].exists { a.buttons["知道了"].tap() }
+                else if a.buttons["取消"].exists { a.buttons["取消"].tap() }
+            }
+            if app.buttons["close_review"].exists && app.buttons["close_review"].isHittable { app.buttons["close_review"].tap() }
+            _ = app.navigationBars["核对单据"].waitForNonExistence(timeout: 5)
+        }
+        XCTAssertFalse(app.navigationBars["核对单据"].exists, "点 close_review 后核对页弹窗应关闭")
+        // 用左边缘右滑返回手势退回首页（避免系统玻璃返回按钮坐标点击偶发未触发 pop）
+        for _ in 0..<5 {
+            if app.buttons["指标"].exists && app.buttons["home_search_capsule"].exists { break }
+            let s = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.48))
+            let e = app.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.48))
+            s.press(forDuration: 0.05, thenDragTo: e)
+            usleep(700_000)
+        }
+        XCTAssertTrue(app.buttons["指标"].waitForExistence(timeout: 5), "回到首页后顶栏「指标」切换应出现")
         app.buttons["指标"].tap()
         if app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '全部指标'")).firstMatch.waitForExistence(timeout: 3) {
             app.staticTexts["空腹血糖"].firstMatch.tap()

@@ -5,6 +5,7 @@ import SwiftUI
 /// 录入/核对/归档/引导弹窗由 `CaptureAndReviewModifier` 统一承载；角标仅订阅未归档单据。
 struct RootTabView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil })
@@ -32,7 +33,7 @@ struct RootTabView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red.opacity(0.92))
+                .background(Color(red: 0.72, green: 0.13, blue: 0.13))
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("memory_fallback_banner")
             }
@@ -103,7 +104,6 @@ struct RootTabView: View {
                         )
                     }
                 }
-                .background(.ultraThinMaterial)
                 .background(AppTheme.surface.ignoresSafeArea(edges: .bottom))
             }
         }
@@ -120,63 +120,88 @@ struct RootTabView: View {
                 state.undoAttachmentPrompt = nil
             }
         }
-        .onChange(of: state.selectedTab) { _, newTab in
-            if newTab == .more {
-                state.undoAttachmentPrompt = nil
-            }
-        }
     }
 
     private func undoBanner(_ prompt: UndoAttachmentPrompt) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(AppTheme.primary)
-            VStack(alignment: .leading, spacing: 2) {
-                let lines = prompt.message.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-                Text(lines.first ?? prompt.message)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(AppTheme.ink)
+        let icon = Image(systemName: "checkmark.circle.fill")
+            .font(.title3)
+            .dynamicTypeSize(.large)
+            .foregroundStyle(AppTheme.primary)
+        let textBlock = VStack(alignment: .leading, spacing: 2) {
+            let lines = prompt.message.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            Text(lines.first ?? prompt.message)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(AppTheme.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.88)
+            if lines.count > 1 {
+                Text(lines.dropFirst().joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.88)
-                if lines.count > 1 {
-                    Text(lines.dropFirst().joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.88)
-                }
             }
-            Spacer(minLength: 8)
-            Button {
-                guard state.undoAttachmentPrompt?.id == prompt.id else { return }
-                let isCurrent = AttachmentActions.isUndoPromptCurrent(prompt, state: state)
-                state.undoAttachmentPrompt = nil
-                guard isCurrent else {
-                    state.toastMessage = "文件归属已再次变更，未执行撤销；如需移出请左滑文件"
-                    return
-                }
-                AttachmentActions.undo(prompt, context: modelContext, state: state)
-            } label: {
-                Text("撤销文件归属")
-                    .font(.subheadline.weight(.bold))
-                    .lineLimit(1)
-                    .foregroundStyle(AppTheme.primary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(AppTheme.primarySoft, in: Capsule())
-                    .contentShape(Capsule())
+        }
+        let undoButton = Button {
+            guard state.undoAttachmentPrompt?.id == prompt.id else { return }
+            let isCurrent = AttachmentActions.isUndoPromptCurrent(prompt, state: state)
+            state.undoAttachmentPrompt = nil
+            guard isCurrent else {
+                state.toastMessage = "文件归属已再次变更，未执行撤销；如需调整请进入对应就诊详情页操作"
+                return
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("undo_attachment")
+            AttachmentActions.undo(prompt, context: modelContext, state: state)
+        } label: {
+            Text("撤销文件归属")
+                .font(.subheadline.weight(.bold))
+                .lineLimit(1)
+                .foregroundStyle(AppTheme.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: 36)
+                .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("undo_attachment")
 
-            Button {
-                state.undoAttachmentPrompt = nil
-            } label: {
-                Image(systemName: "xmark").font(.caption).foregroundStyle(AppTheme.secondary)
+        let closeButton = Button {
+            state.undoAttachmentPrompt = nil
+        } label: {
+            Image(systemName: "xmark")
+                .font(.body)
+                .dynamicTypeSize(.large)
+                .foregroundStyle(AppTheme.secondary)
+                .frame(minWidth: 32, minHeight: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("关闭提示")
+        .accessibilityIdentifier("undo_banner_dismiss")
+
+        return Group {
+            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
+                        icon
+                        textBlock
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        closeButton
+                    }
+                    HStack {
+                        Spacer()
+                        undoButton
+                    }
+                }
+            } else {
+                HStack(spacing: 12) {
+                    icon
+                    textBlock
+                    Spacer(minLength: 8)
+                    undoButton
+                    closeButton
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("关闭提示")
-            .accessibilityIdentifier("undo_banner_dismiss")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

@@ -189,7 +189,12 @@ extension Array {
     }
 }
 
+extension UUID {
+    /// 固定空成员哨兵 UUID：不用随机 UUID 以免空成员时每次 body 求值都生成新谓词参数导致 @Query 重订阅抖动
+    static let unmatchableSentinel = UUID(uuidString: "00000000-0000-0000-0000-000000000001") ?? UUID()
+}
+
 extension Optional where Wrapped == UUID {
-    /// 无选中成员时返回不可能命中的随机哨兵 UUID，避免 `#Predicate` 中 `nil == nil` 反向匹配到无归属记录
-    var orUnmatchable: UUID { self ?? UUID() }
+    /// 无选中成员时返回不可能命中的固定哨兵 UUID，避免 `#Predicate` 中 `nil == nil` 反向匹配到无归属记录
+    var orUnmatchable: UUID { self ?? UUID.unmatchableSentinel }
 }

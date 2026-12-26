@@ -21,6 +21,7 @@ struct LaunchLoadingView: View {
 
     var body: some View {
         GeometryReader { geo in
+            ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 0) {
                 Image("LaunchLogo")
                     .resizable()
@@ -52,9 +53,10 @@ struct LaunchLoadingView: View {
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.ink)
                 }
+                .multilineTextAlignment(.center)
                 .id(tipIndex)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
-                .frame(height: 24)
+                .frame(minHeight: 24)
                 .opacity(appeared ? 1 : 0)
 
                 Spacer().frame(height: 28)
@@ -70,16 +72,11 @@ struct LaunchLoadingView: View {
             }
             .padding(.horizontal, 32)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .padding(.top, appeared ? max(64, geo.size.height * 0.18) : max(0, geo.size.height / 2 - 60))
+            .padding(.top, appeared ? min(max(48, geo.size.height * 0.16), 110) : max(0, geo.size.height / 2 - 60))
+            }
+            .padding(.bottom, 32)
         }
-        .background(
-            Color(UIColor { trait in
-                trait.userInterfaceStyle == .dark
-                    ? UIColor(red: 0.07, green: 0.08, blue: 0.09, alpha: 1)
-                    : UIColor(red: 0.965, green: 0.969, blue: 0.972, alpha: 1)
-            })
-            .ignoresSafeArea()
-        )
+        .background(AppTheme.bg.ignoresSafeArea())
         .task {
             // R-03: 使用 .task 绑定视图生命周期,启动层消失时系统自动取消轮播,不再残留周期唤醒
             withAnimation(.easeOut(duration: 0.45).delay(0.15)) {
