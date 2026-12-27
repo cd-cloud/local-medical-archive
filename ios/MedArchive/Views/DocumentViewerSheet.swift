@@ -159,9 +159,16 @@ final class ViewerReviewPanelModel {
 private struct ViewerToastGateModifier: ViewModifier {
     let isEnabled: Bool
     @Binding var message: String?
+    let serial: Int
+    let undoAction: ToastUndoAction?
+    let onClearUndo: () -> Void
 
     func body(content: Content) -> some View {
-        if isEnabled { content.toast($message) } else { content }
+        if isEnabled {
+            content.toast($message, serial: serial, undoAction: undoAction, onClearUndo: onClearUndo)
+        } else {
+            content
+        }
     }
 }
 
@@ -195,7 +202,12 @@ private struct ViewerInlineReviewLayer: View {
                 .frame(width: geo.size.width, height: h, alignment: .top)
                 .background(AppTheme.bg)
                 .offset(y: min(max(model.offsetY + grabberPullY, 0), h + 60))
-                .toast(Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }))
+                .toast(
+                    Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }),
+                    serial: state.toastSerial,
+                    undoAction: state.toastUndoAction,
+                    onClearUndo: { state.toastUndoAction = nil }
+                )
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("viewer_inline_review_panel")
                 .accessibilityHidden(!model.isOpen)
@@ -425,9 +437,13 @@ struct DocumentViewerSheet: View {
                     DocumentMetaEditSheet(doc: doc) { showMetaEdit = false }
                 }
             }
-            .modifier(ViewerToastGateModifier(isEnabled: !panelModel.isOpen, message: Binding(
-                get: { state.toastMessage }, set: { state.toastMessage = $0 }
-            )))
+            .modifier(ViewerToastGateModifier(
+                isEnabled: !panelModel.isOpen,
+                message: Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }),
+                serial: state.toastSerial,
+                undoAction: state.toastUndoAction,
+                onClearUndo: { state.toastUndoAction = nil }
+            ))
             .onDisappear {
                 panelModel.teardown()
                 shareTask?.cancel()

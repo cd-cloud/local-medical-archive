@@ -392,14 +392,16 @@ struct HomeView: View {
                         .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
-                    HStack {
-                        Spacer(minLength: 0)
-                        NavigationLink(value: RecordsDestination.documents) {
-                            Text("全部文件（\(recentDocs.count)） ›")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(AppTheme.primary)
+                    if inboxCount > 0 {
+                        HStack {
+                            Spacer(minLength: 0)
+                            NavigationLink(destination: MemberDocumentsView(member: member, unfiledOnly: true).navigationBarHidden(false)) {
+                                Text("未归类文件（\(inboxCount)） ›")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.primary)
+                            }
+                            .accessibilityIdentifier("home_unfiled_files_link")
                         }
-                        .accessibilityIdentifier("home_all_files_link")
                     }
 
                     Picker("浏览方式", selection: browseModeBinding) {

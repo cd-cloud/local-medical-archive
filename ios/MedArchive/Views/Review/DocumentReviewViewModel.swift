@@ -5,7 +5,7 @@ import UIKit
 
 struct ReviewSession: Identifiable {
     let id = UUID()
-    let docs: [MedicalDocument]
+    var docs: [MedicalDocument]
     /// 本次刚导入的一批单据:核对完最后一张后由用户选择如何归档;手动点开单张复查则不弹归档
     let isBatchImport: Bool
 }
@@ -48,7 +48,7 @@ final class DocumentReviewViewModel {
         case leaveInInbox
     }
 
-    let session: ReviewSession
+    var session: ReviewSession
     let sessionMemberID: UUID?
     var currentIndex: Int
     var deletedIDs = Set<UUID>()
@@ -264,7 +264,7 @@ final class DocumentReviewViewModel {
     func primaryActionTitle(context: ModelContext) -> String {
         if analyzing { return "正在识别…" }
         if aiExtracting { return "AI 正在重读…" }
-        return hasUnprocessedOtherDoc ? "保存并继续" : "保存并完成"
+        return hasUnprocessedOtherDoc ? "确认并继续" : "确认并完成"
     }
 
     var canMergeWithPrevious: Bool {
@@ -654,7 +654,12 @@ final class DocumentReviewViewModel {
         showCustomOrganize = true
     }
 
-    func mergeWithPrevious(context: ModelContext, documentStore: DocumentStore? = nil, onToast: (String) -> Void) {
+    func mergeWithPrevious(
+        context: ModelContext,
+        documentStore: DocumentStore? = nil,
+        onUndoableMerge: ((MergeUndoSnapshot, String) -> Void)? = nil,
+        onToast: (String) -> Void
+    ) {
         guard canMergeWithPrevious, saveDrafts(context: context) else { return }
         let source = currentDoc
         let target = session.docs[currentIndex - 1]
@@ -662,9 +667,18 @@ final class DocumentReviewViewModel {
         let targetID = target.id
         let targetIndex = currentIndex - 1
         let repo = documentStore.map { ArchiveRepository(context: context, store: $0) } ?? ArchiveRepository(context: context)
+        var undoSnapshot: MergeUndoSnapshot?
+        if onUndoableMerge != nil, let candidate = MergeUndoSnapshot(target: target, store: repo.store),
+           let captured = try? candidate.captureSource(source, context: context) {
+            candidate.addMergedSource(captured)
+            undoSnapshot = candidate
+        } else {
+            undoSnapshot = nil
+        }
         if Persistence.update(context, {
             try repo.mergeDocument(source, into: target)
         }) {
+            undoSnapshot?.recordMergedFile(target.storedFileName)
             deletedIDs.insert(sourceID)
             processedDocIDs.remove(targetID)
             processedDocIDs.remove(sourceID)
@@ -675,8 +689,55 @@ final class DocumentReviewViewModel {
             draftTitleDocID = nil
             currentIndex = targetIndex
             loadCandidates(context: context)
-            onToast("已与上一张合并为同一份单据")
+            if let onUndoableMerge, let undoSnapshot {
+                onUndoableMerge(undoSnapshot, "已与上一张合并为同一份单据")
+            } else {
+                onToast("已与上一张合并为同一份单据")
+            }
         }
+    }
+
+    /// 合并撤销落库成功后刷新核对会话：把重建后的源单据实例换回 `session.docs`、修正删除/处理/归档记账并回到目标单据重载候选
+    func restoreSessionAfterUndoMerge(targetID: UUID, sourceIDs: [UUID], context: ModelContext) {
+        let refreshIDs = Set([targetID] + sourceIDs)
+        var liveByID: [UUID: MedicalDocument] = [:]
+        for id in refreshIDs {
+            let did = id
+            let found = (try? context.fetch(FetchDescriptor<MedicalDocument>(
+                predicate: #Predicate { $0.id == did }
+            )))?.first(where: { !$0.isDeleted && $0.modelContext != nil })
+            if let found { liveByID[id] = found }
+        }
+        for idx in session.docs.indices where refreshIDs.contains(session.docs[idx].id) {
+            if let live = liveByID[session.docs[idx].id] {
+                session.docs[idx] = live
+            }
+        }
+
+        let sourceIDSet = Set(sourceIDs)
+        deletedIDs.subtract(refreshIDs)
+        processedDocIDs.remove(targetID)
+        processedDocIDs.subtract(sourceIDSet)
+        autoAIAttempted.remove(targetID)
+        for sid in sourceIDs { autoAIAttempted.remove(sid) }
+        for (encID, docIDs) in archivedDocIDsByEncounter {
+            let remaining = docIDs.filter { $0 != targetID && !sourceIDSet.contains($0) }
+            if remaining.isEmpty {
+                archivedDocIDsByEncounter.removeValue(forKey: encID)
+            } else {
+                archivedDocIDsByEncounter[encID] = remaining
+            }
+        }
+        draftTitleDocID = nil
+        confirmError = nil
+        confirmErrorIndex = nil
+        editingCandidateID = nil
+        inlineOriginalData = nil
+        if let targetIdx = session.docs.firstIndex(where: { $0.id == targetID }) {
+            currentIndex = targetIdx
+        }
+        guard session.docs.indices.contains(currentIndex), !currentDoc.isDeleted else { return }
+        loadCandidates(context: context)
     }
 
     func deleteCurrentDocument(context: ModelContext, onToast: (String) -> Void, onDismiss: () -> Void) {

@@ -86,7 +86,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         // 3. 完成退出后只保存了真正新增的那一份（从全部文件核对份数与名称）
         done.tap()
-        let allFiles = app.buttons["home_all_files_link"]
+        let allFiles = app.buttons["home_unfiled_files_link"]
         XCTAssertTrue(allFiles.waitForExistence(timeout: 6))
         allFiles.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '共 1 份'")).firstMatch.waitForExistence(timeout: 4))
@@ -153,7 +153,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         let confirm = app.buttons["confirm_review_button"]
         XCTAssertTrue(confirm.exists)
-        XCTAssertEqual(confirm.label, "保存并继续")
+        XCTAssertEqual(confirm.label, "确认并继续")
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 4 张"].waitForExistence(timeout: 5))
 
@@ -162,8 +162,8 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 4 / 4 张"].waitForExistence(timeout: 5))
-        XCTAssertEqual(confirm.label, "保存并完成", "最后一张主按钮提示保存并完成，实际：\(confirm.label)")
-        shot(app, "48-批量核对末张保存并完成")
+        XCTAssertEqual(confirm.label, "确认并完成", "最后一张主按钮提示确认并完成，实际：\(confirm.label)")
+        shot(app, "48-批量核对末张确认并完成")
         confirm.tap()
 
         // 统一流程：4 张确认后自动归入同一次新建就诊并直接打开该就诊，底部给出可一键撤销横幅，不再残留 4 份待整理
@@ -202,8 +202,8 @@ final class TestPlanFunctionalUITests: XCTestCase {
     }
 
     private func openFileViewerFromAllFiles(_ app: XCUIApplication, titleKeyword: String) {
-        let allFiles = app.buttons["home_all_files_link"]
-        XCTAssertTrue(allFiles.waitForExistence(timeout: 5), "首页应保留全部文件入口")
+        let allFiles = app.buttons["home_unfiled_files_link"]
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 5), "有未归类文件时首页应显示未归类文件入口")
         for _ in 0..<4 where !(allFiles.exists && allFiles.isHittable) { app.swipeUp() }
         XCTAssertTrue(allFiles.isHittable)
         allFiles.tap()
@@ -571,14 +571,14 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 4))
 
         let confirm = app.buttons["confirm_review_button"]
-        XCTAssertEqual(confirm.label, "保存并继续")
+        XCTAssertEqual(confirm.label, "确认并继续")
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 2 张"].waitForExistence(timeout: 4))
         XCTAssertFalse(app.buttons["explicit_archive_button"].exists)
         let target2 = app.buttons["inline_archive_target"]
         XCTAssertTrue(target2.label.contains("2026-11-05") && target2.label.contains("中医院"),
                       "第 2 张去向应按自身线索而非粘滞第 1 张，实际：\(target2.label)")
-        XCTAssertEqual(confirm.label, "保存并完成")
+        XCTAssertEqual(confirm.label, "确认并完成")
         confirm.tap()
 
         // 两份分别进入各自的新建就诊：打开主目标就诊只看到 1 份文件，绝不混成一次看病
@@ -713,7 +713,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         app.buttons["新建并添加"].tap()
         XCTAssertTrue(app.staticTexts["本次就诊的文件（2）"].waitForExistence(timeout: 6))
-        XCTAssertTrue(app.navigationBars["检查检验"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["市第一医院"].waitForExistence(timeout: 5))
 
         // 检查检验就诊下的单据类型菜单只显示 5 个常用类型 + 更多子菜单，不再平铺 11 项
         let badge = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'doc_kind_badge_'")).firstMatch
@@ -1228,9 +1228,15 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
     func testViewerPDFPagingAndLongImageScrollDoNotCollideWithSwipeReview() {
         let app = launchWithArgs(["-UITestSeedViewerPdfLong"])
-        openFileViewerFromAllFiles(app, titleKeyword: "三页检验报告")
+        // 已归入就诊的文件在对应就诊详情里找（首页不再混入已归档文件的独立入口）
+        let encCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '慈铭体检中心'")).firstMatch
+        XCTAssertTrue(encCard.waitForExistence(timeout: 6))
+        encCard.tap()
+        XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 5))
+        let pdfDocRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'encounter_doc_row_' AND label CONTAINS '三页检验报告'")).firstMatch
+        XCTAssertTrue(pdfDocRow.waitForExistence(timeout: 4) && pdfDocRow.isHittable)
+        pdfDocRow.tap()
 
-        // A. 多页 PDF：页码浮标与胶囊不重叠；翻页/横滑不拉出核对；上滑拉出后收回仍在原 PDF 大图页码
         let closeViewer = app.buttons["close_document_viewer"]
         let pageBar = app.descendants(matching: .any).matching(identifier: "pdf_page_indicator").firstMatch
         let swipeBtn = app.buttons["viewer_swipe_up_review"]
@@ -1241,8 +1247,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         app.buttons["下一页"].tap()
         XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "identifier == 'pdf_page_indicator' AND label BEGINSWITH '第 2 / 3'")).firstMatch.waitForExistence(timeout: 3),
-            "点下一页应翻到 PDF 第 2/3 页"
+            app.staticTexts.matching(NSPredicate(format: "identifier == 'pdf_page_indicator' AND label BEGINSWITH '第 2 / 3'")).firstMatch.waitForExistence(timeout: 3)
         )
         XCTAssertFalse(app.navigationBars["核对单据"].exists)
 
@@ -1259,14 +1264,16 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5), "PDF 向上轻扫应在查看器内滑出核对")
         closeInlineReviewViaButton(app)
         XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3) && swipeBtn.isHittable)
-        XCTAssertTrue(pageBar.exists, "收回核对后 PDF 页码条仍在（查看器未重建）")
+        XCTAssertTrue(pageBar.exists, "收回核对后 PDF 页码条仍在")
 
         closeViewer.tap()
         XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 4))
 
-        // B. 超长图：未滚到底上滑只滚动阅读（不拉面板）；点胶囊拉出核对后收回回到长图
-        let longRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '超长截图报告'")).firstMatch
-        XCTAssertTrue(longRow.waitForExistence(timeout: 4) && longRow.isHittable)
+        // 长图：同在就诊详情里找；未滚到底上滑只滚动阅读；点胶囊内嵌滑出核对后收回
+        let longRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'encounter_doc_row_' AND label CONTAINS '超长截图报告'")).firstMatch
+        XCTAssertTrue(longRow.waitForExistence(timeout: 4))
+        for _ in 0..<5 where !longRow.isHittable { app.swipeUp() }
+        XCTAssertTrue(longRow.isHittable)
         longRow.tap()
         XCTAssertTrue(closeViewer.waitForExistence(timeout: 4))
         XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3))
@@ -1278,16 +1285,15 @@ final class TestPlanFunctionalUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.6)
         XCTAssertFalse(app.navigationBars["核对单据"].exists, "长图未滚到底时上滑应继续阅读原图，不拉出核对")
         XCTAssertFalse(app.buttons["confirm_review_button"].exists)
-        XCTAssertTrue(swipeBtn.exists && swipeBtn.isHittable, "长图阅读后核对胶囊仍正常可点")
+        XCTAssertTrue(swipeBtn.exists && swipeBtn.isHittable)
 
-        // 先一口气长滑到底附近（不到容差内也不应在本次手势拉出核对），再松手后新起一次上滑验证到底可拉面板逻辑不卡死
         swipeBtn.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
         closeInlineReviewViaButton(app)
         XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3) && swipeBtn.isHittable)
         closeViewer.tap()
         XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 4))
-        XCTAssertTrue(longRow.waitForExistence(timeout: 4) && longRow.isHittable)
+        XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 4))
     }
 
     func testViewerInlineReviewGrabberKeyboardAndFinishFlow() {
@@ -1422,6 +1428,186 @@ final class TestPlanFunctionalUITests: XCTestCase {
         let yearField = demoApp.textFields["出生年份(可选)"]
         XCTAssertTrue(yearField.exists, "编辑成员表单内仍保留出生年份字段")
         XCTAssertEqual(yearField.value as? String, "1958", "成员出生年份数据本身保持不变")
+    }
+
+    func testEncounterDocumentGroupsExpandCollapseAndOverview() {
+        let app = launchWithArgs(["-UITestSeedShareMultiDocs"])
+        XCTAssertTrue(app.staticTexts["本次就诊的文件（5）"].waitForExistence(timeout: 6))
+
+        func groupHeader(_ raw: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "encounter_doc_group_header_\(raw)").firstMatch
+        }
+        func waitValue(_ el: XCUIElement, _ expected: String) -> Bool {
+            for _ in 0..<25 {
+                if el.exists, (el.value as? String) == expected { return true }
+                usleep(80_000)
+            }
+            return el.exists && (el.value as? String) == expected
+        }
+
+        let labHeader = groupHeader("lab_and_exam")
+        let billHeader = groupHeader("billing")
+        XCTAssertTrue(labHeader.waitForExistence(timeout: 4), "检验检查组头应首屏可见")
+        XCTAssertEqual(labHeader.value as? String, "已展开", "默认保持展开")
+        let row1 = app.buttons["encounter_doc_row_F1000000-0000-0000-0000-000000000001"]
+        let row4 = app.buttons["encounter_doc_row_F1000000-0000-0000-0000-000000000004"]
+        XCTAssertTrue(row1.waitForExistence(timeout: 3))
+        let toggleAll = app.buttons["encounter_doc_groups_toggle_all"]
+        XCTAssertTrue(toggleAll.exists, "分组态应有全部收起/展开小胶囊")
+
+        // 1. 收起「检验检查」：组内行移除，下方「费用票据」组被顶上来且保持展开、行可见
+        labHeader.tap()
+        XCTAssertTrue(waitValue(labHeader, "已收起"), "点组头应收起检验检查")
+        XCTAssertTrue(row1.waitForNonExistence(timeout: 3), "收起后组内文件行从视图移除")
+        XCTAssertTrue(billHeader.waitForExistence(timeout: 3), "上方组收起后下方费用票据组进入屏内")
+        XCTAssertEqual(billHeader.value as? String, "已展开")
+        XCTAssertTrue(row4.waitForExistence(timeout: 3) && row4.isHittable, "费用票据组内发票行正常可见可点")
+        shot(app, "encounter_group_lab_collapsed_bill_expanded")
+
+        // 2. 再点「检验检查」组头展开恢复
+        labHeader.tap()
+        XCTAssertTrue(waitValue(labHeader, "已展开"))
+        XCTAssertTrue(row1.waitForExistence(timeout: 3), "再点组头应展开恢复文件行")
+
+        // 3. 一键「全部收起」看全览：两组头相邻同屏可见可点，文件行全部收起
+        for _ in 0..<5 where !toggleAll.isHittable { app.swipeDown() }
+        XCTAssertTrue(toggleAll.isHittable)
+        toggleAll.tap()
+        XCTAssertTrue(waitValue(labHeader, "已收起") && waitValue(billHeader, "已收起"))
+        XCTAssertTrue(row1.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(row4.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(labHeader.isHittable && billHeader.isHittable, "全收起后各组头同屏可见方便看全览")
+        shot(app, "encounter_groups_all_collapsed_overview")
+
+        // 4. 一键「全部展开」恢复组内文件（billHeader 可能被上方展开的 4 行挤出屏外懒加载，不断言屏外 exists）
+        toggleAll.tap()
+        XCTAssertTrue(waitValue(labHeader, "已展开"))
+        XCTAssertTrue(row1.waitForExistence(timeout: 3), "全部展开后组内文件行恢复")
+
+        // 5. 折叠状态下进入「选择分享」自动展开全部分组，且不显示全部收起钮
+        toggleAll.tap()
+        XCTAssertTrue(waitValue(labHeader, "已收起"))
+        for _ in 0..<6 where !app.buttons["encounter_share_select_toggle"].isHittable { app.swipeDown() }
+        app.buttons["encounter_share_select_toggle"].tap()
+        XCTAssertTrue(app.buttons["encounter_share_select_cancel"].waitForExistence(timeout: 3), "应进入选择分享模式")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'encounter_share_row_'")).firstMatch.waitForExistence(timeout: 3))
+        XCTAssertEqual(labHeader.value as? String, "已展开", "进入分享选择应自动展开所有分组")
+        XCTAssertFalse(app.buttons["encounter_doc_groups_toggle_all"].exists, "分享选择态不显示全部收起按钮")
+        app.buttons["encounter_share_select_cancel"].tap()
+        XCTAssertTrue(app.buttons["encounter_doc_groups_toggle_all"].waitForExistence(timeout: 3))
+    }
+
+    func testToastDismissesQuicklyOnTapAndAutoHidesShorter() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        openFileViewerFromAllFiles(app, titleKeyword: "已存血糖报告A")
+        XCTAssertTrue(app.buttons["edit_from_viewer"].waitForExistence(timeout: 4))
+
+        // 第一次：手动点 toast 立即关闭
+        app.buttons["edit_from_viewer"].tap()
+        popoverItem(app, label: "修改名称 / 日期 / 医院 / 类型").tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
+        app.buttons["save_doc_meta_button"].tap()
+        let toastText = app.staticTexts["单据信息已更新"].firstMatch
+        XCTAssertTrue(toastText.waitForExistence(timeout: 3), "保存单据信息后应弹出 toast 提示")
+        let tTap0 = Date()
+        toastText.tap()
+        XCTAssertTrue(toastText.waitForNonExistence(timeout: 2), "点 toast 应能立即关闭提示")
+        XCTAssertLessThan(Date().timeIntervalSince(tTap0), 1.6, "手动点关闭应快速完成")
+
+        // 第二次：不点也应默认约 2 秒自动消失（旧短文案为 3 秒）
+        app.buttons["edit_from_viewer"].tap()
+        popoverItem(app, label: "修改名称 / 日期 / 医院 / 类型").tap()
+        XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
+        app.buttons["save_doc_meta_button"].tap()
+        XCTAssertTrue(toastText.waitForExistence(timeout: 3), "再次保存应再弹 toast")
+        let tAuto0 = Date()
+        XCTAssertTrue(toastText.waitForNonExistence(timeout: 4), "toast 应自动消失")
+        let elapsed = Date().timeIntervalSince(tAuto0)
+        XCTAssertLessThan(elapsed, 2.8, "短文案默认留存应已缩短（实测自动消失间隔 \(elapsed)s）")
+    }
+
+    func testNewExpenseMedAndSelfPayOnlyWithAutoFill() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 4))
+        let expEntry = app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch
+        XCTAssertTrue(expEntry.waitForExistence(timeout: 3))
+        expEntry.tap()
+        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["expense_status_filter"].exists, "费用页不再提供报销状态筛选")
+        XCTAssertFalse(app.staticTexts["已报销到账"].exists, "汇总区不再显示报销到账")
+        shot(app, "expenses_page_no_reimb_status")
+
+        app.buttons["记费用"].firstMatch.tap()
+        let saveBtn = app.buttons["save_new_expense_button"]
+        XCTAssertTrue(saveBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.navigationBars["录入费用"].exists)
+        XCTAssertFalse(app.textFields["商保/二次报销（元，可选）"].exists)
+        XCTAssertFalse(app.buttons["报销状态"].exists)
+
+        let totalField = app.textFields["总费用（元）"]
+        let insField = app.textFields["医保支付（元，可选）"]
+        let selfField = app.textFields["个人自付（元，可选）"]
+        XCTAssertTrue(totalField.exists && insField.exists && selfField.exists)
+        totalField.tap()
+        totalField.typeText("100")
+        insField.tap()
+        insField.typeText("30")
+        for _ in 0..<20 where (selfField.value as? String) != "70.00" { usleep(100_000) }
+        XCTAssertEqual(selfField.value as? String, "70.00", "输总费用与医保后自动算出个人自付 70.00")
+        shot(app, "new_expense_med_selfpay_autofill")
+
+        let kbDone = app.buttons["keyboard_dismiss_done"]
+        if kbDone.waitForExistence(timeout: 2) && kbDone.isHittable { kbDone.tap() }
+        for _ in 0..<15 where !(saveBtn.exists && saveBtn.isEnabled && saveBtn.isHittable) { usleep(100_000) }
+        XCTAssertTrue(saveBtn.isEnabled)
+        saveBtn.tap()
+        XCTAssertTrue(saveBtn.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["¥100.00"].firstMatch.waitForExistence(timeout: 4) || app.staticTexts.matching(NSPredicate(format: "label CONTAINS '70.00'")).firstMatch.exists)
+    }
+
+    func testMergeUndoViaToastRestoresMergedDocuments() {
+        // 走真实合并入口：批量核对 4 份种子 -> 打开多选合并或直接单份并入上一张
+        let app = launchWithArgs(["-UITestSeedBatchReview4"])
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 6))
+        // 核对页有更多菜单「多选合并几页…」或上一张并入：用工具栏 open_batch_merge_pages
+        let mergeEntry = app.buttons["open_batch_merge_pages"].firstMatch
+        if mergeEntry.exists {
+            mergeEntry.tap()
+        } else {
+            app.buttons["review_more_menu"].tap()
+            let menuMerge = app.buttons["open_batch_merge_pages"].firstMatch
+            XCTAssertTrue(menuMerge.waitForExistence(timeout: 3))
+            menuMerge.tap()
+        }
+        // 弹 BatchMergePagesSheet 后找确认合并按钮（先探测标识）
+        let confirmMerge = app.buttons["confirm_batch_merge"].firstMatch
+        XCTAssertTrue(confirmMerge.waitForExistence(timeout: 4), "应打开多选合并弹层")
+        let beforeCountLabel = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 ' AND label CONTAINS '/ 4 张'")).firstMatch.label
+        XCTAssertTrue(beforeCountLabel.contains("4"), "合并前批次为 4 张")
+        confirmMerge.tap()
+
+        let undoQuery = app.buttons.matching(identifier: "toast_undo_button")
+        var sawUndo = false
+        for _ in 0..<40 where !sawUndo {
+            sawUndo = undoQuery.allElementsBoundByIndex.contains(where: { $0.exists })
+            if !sawUndo { Thread.sleep(forTimeInterval: 0.1) }
+        }
+        XCTAssertTrue(sawUndo, "合并成功后应弹出带撤销按钮的提示条")
+        shot(app, "merge_undo_toast_visible")
+        var tappedUndo = false
+        for _ in 0..<20 where !tappedUndo {
+            if let hit = undoQuery.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) {
+                hit.tap()
+                tappedUndo = true
+            } else {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+        XCTAssertTrue(tappedUndo, "应点中前景可见的撤销按钮")
+        XCTAssertTrue(app.staticTexts["已撤销合并"].firstMatch.waitForExistence(timeout: 5), "点撤销后应提示已撤销合并并恢复原单据")
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertFalse(undoQuery.allElementsBoundByIndex.contains(where: { $0.exists && $0.isHittable }), "撤销后不再残留可点的撤销按钮")
     }
 
     func testEmptyCandidateFormShowsHonestUnclassifiedAndOptionalDate() {
@@ -1749,10 +1935,10 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
         // 主按钮连续确认：两张自动归入同一次新建就诊并打开详情，显示自定义名称与撤销横幅
         let primary = app.buttons["confirm_review_button"]
-        XCTAssertEqual(primary.label, "保存并继续")
+        XCTAssertEqual(primary.label, "确认并继续")
         primary.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 2 张"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["confirm_review_button"].label, "保存并完成")
+        XCTAssertEqual(app.buttons["confirm_review_button"].label, "确认并完成")
         shot(app, "flow-review-second-doc")
         app.buttons["confirm_review_button"].tap()
 

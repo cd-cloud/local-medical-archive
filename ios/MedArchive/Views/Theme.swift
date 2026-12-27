@@ -229,45 +229,93 @@ struct EmptyStateView: View {
     }
 }
 
+nonisolated enum ToastTiming {
+    static let undoDuration: Double = 6.0
+
+    static func duration(for text: String) -> Double {
+        if text.count <= 16 { return 2.0 }
+        if text.count <= 40 { return 3.0 }
+        return 4.0
+    }
+}
+
 struct ToastModifier: ViewModifier {
     @Binding var message: String?
     var serial: Int = 0
+    var undoAction: ToastUndoAction? = nil
+    var onClearUndo: (() -> Void)? = nil
 
-    private func duration(for text: String) -> Double {
-        if text.count <= 16 { return 3.0 }
-        if text.count <= 40 { return 5.0 }
-        return 8.0
+    private func dismiss() {
+        withAnimation(.easeOut(duration: 0.18)) { self.message = nil }
+        onClearUndo?()
     }
 
     func body(content: Content) -> some View {
-        let seconds = message.map(duration) ?? 3.0
-        let toastKey = "\(serial)#\(message ?? "")"
+        let seconds = message.map { undoAction != nil ? ToastTiming.undoDuration : ToastTiming.duration(for: $0) } ?? 2.0
+        let toastKey = "\(serial)#\(message ?? "")#\(undoAction?.id.uuidString ?? "none")"
         return content.overlay(alignment: .top) {
             if let message {
-                Text(message)
-                    .font(.subheadline)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .frame(maxWidth: 340)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.primary.opacity(0.3)))
-                    .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .allowsHitTesting(false)
-                    .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
-                    .task(id: toastKey) {
-                        try? await Task.sleep(for: .seconds(seconds))
-                        if !Task.isCancelled, self.message != nil {
-                            withAnimation(.easeOut(duration: 0.2)) { self.message = nil }
+                HStack(alignment: .center, spacing: 10) {
+                    Text(message)
+                        .font(.subheadline)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            dismiss()
                         }
+                        .accessibilityAction(named: "关闭提示", dismiss)
+                    if let undoAction {
+                        Button {
+                            let op = undoAction.perform
+                            dismiss()
+                            op()
+                        } label: {
+                            Text(undoAction.label)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AppTheme.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(AppTheme.primarySoft, in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier("toast_undo_button")
                     }
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
+                    .accessibilityIdentifier("toast_close_button")
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 340)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(AppTheme.primary.opacity(0.3)))
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
+                .task(id: toastKey) {
+                    try? await Task.sleep(for: .seconds(seconds))
+                    if !Task.isCancelled, self.message != nil {
+                        dismiss()
+                    }
+                }
             }
         }
-        .animation(.easeOut(duration: 0.22), value: message)
-        .animation(.easeOut(duration: 0.22), value: serial)
+        .animation(.easeOut(duration: 0.2), value: message)
+        .animation(.easeOut(duration: 0.2), value: serial)
         .onChange(of: message) { _, newValue in
             if let newValue {
                 UIAccessibility.post(notification: .announcement, argument: newValue)
@@ -298,8 +346,15 @@ extension View {
     }
     #endif
 
-    func toast(_ message: Binding<String?>, serial: Int = 0) -> some View {
-        modifier(ToastModifier(message: message, serial: serial))
+    func toast(
+        _ message: Binding<String?>,
+        serial: Int = 0,
+        undoAction: ToastUndoAction? = nil,
+        onClearUndo: (() -> Void)? = nil
+    ) -> some View {
+        modifier(ToastModifier(
+            message: message, serial: serial, undoAction: undoAction, onClearUndo: onClearUndo
+        ))
     }
 
     func appListBackground() -> some View {

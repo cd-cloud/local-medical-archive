@@ -142,7 +142,7 @@ final class ReportImprovementUITests: XCTestCase {
         XCTAssertTrue(app.buttons["inline_archive_target"].label.contains("加到："))
 
         let confirm = app.buttons["confirm_review_button"]
-        XCTAssertTrue(confirm.label.contains("保存并"), "逐张主按钮文案应为保存并继续/保存并完成，实际：\(confirm.label)")
+        XCTAssertTrue(confirm.label.contains("确认并"), "逐张主按钮文案应为保存并继续/保存并完成，实际：\(confirm.label)")
         confirm.tap()
         XCTAssertTrue(app.staticTexts["第 2 / 7 张"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["inline_archive_target"].label.contains("待选就诊"), "第 1 张手动选科后第 2 张仍保持待选不粘滞")

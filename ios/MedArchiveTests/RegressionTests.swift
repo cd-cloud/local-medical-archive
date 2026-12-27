@@ -2770,7 +2770,7 @@ struct RegressionTests {
 
         let vm = DocumentReviewViewModel(session: ReviewSession(docs: [d1, d2], isBatchImport: true))
         vm.loadCandidates(context: ctx)
-        #expect(vm.primaryActionTitle(context: ctx) == "保存并继续")
+        #expect(vm.primaryActionTitle(context: ctx) == "确认并继续")
 
         var dismissed = false
         vm.confirmAll(context: ctx, onAdvance: {
@@ -2780,7 +2780,7 @@ struct RegressionTests {
 
         // d2 为最后一张未处理单据
         vm.loadCandidates(context: ctx)
-        #expect(vm.primaryActionTitle(context: ctx) == "保存并完成")
+        #expect(vm.primaryActionTitle(context: ctx) == "确认并完成")
         vm.confirmAll(context: ctx, onAdvance: {
             vm.handleCurrentDocCompleted(context: ctx, onToast: { _ in }, onDismiss: { dismissed = true }, onSingleFinished: nil)
         })

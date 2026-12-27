@@ -2,22 +2,15 @@ import SwiftData
 import SwiftUI
 
 /// 极简三格根容器：底部只有「病历 | + 录入 | 我的」。
-/// 录入/核对/归档/引导弹窗由 `CaptureAndReviewModifier` 统一承载；角标仅订阅未归档单据。
+/// 录入/核对/归档/引导弹窗由 `CaptureAndReviewModifier` 统一承载。
 struct RootTabView: View {
     @Environment(AppState.self) private var state
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
-    @Query(filter: #Predicate<MedicalDocument> { $0.encounter == nil })
-    private var inboxDocs: [MedicalDocument]
 
     private var currentMember: FamilyMember? {
         members.first(where: { $0.id == state.selectedMemberID }) ?? members.first
-    }
-
-    private var inboxBadgeCount: Int {
-        guard let mid = currentMember?.id else { return 0 }
-        return inboxDocs.reduce(0) { $1.member?.id == mid ? $0 + 1 : $0 }
     }
 
     var body: some View {
@@ -87,7 +80,6 @@ struct RootTabView: View {
                     if showBottomBar {
                         MinimalBottomBar(
                             selectedTab: $state.selectedTab,
-                            badgeCount: inboxBadgeCount,
                             onTapRecordsAgain: { state.recordsPath = [] },
                             onTapMoreAgain: { state.morePath = [] },
                             onTapPlus: {
@@ -109,7 +101,12 @@ struct RootTabView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(state)
-        .toast($state.toastMessage, serial: state.toastSerial)
+        .toast(
+            $state.toastMessage,
+            serial: state.toastSerial,
+            undoAction: state.toastUndoAction,
+            onClearUndo: { state.toastUndoAction = nil }
+        )
         .captureAndReviewCoordinator(currentMember: currentMember)
         .onAppear { state.selectMember(from: members) }
         .onChange(of: members.map(\.id)) { _, _ in

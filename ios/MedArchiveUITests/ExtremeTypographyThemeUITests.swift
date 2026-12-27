@@ -403,8 +403,8 @@ final class ExtremeTypographyThemeUITests: XCTestCase {
                 XCTAssertTrue(confirm.isHittable, "confirm_review_button 应可点击（或经 ensureHittable 可点）")
                 let label = confirm.label.isEmpty ? app.buttons["confirm_review_button"].label : confirm.label
                 XCTAssertTrue(
-                    label == "保存并继续" || label == "保存并完成",
-                    "confirm_review_button 文案应为「保存并继续」或「保存并完成」，实际「\(label)」"
+                    label == "确认并继续" || label == "确认并完成",
+                    "confirm_review_button 文案应为「确认并继续」或「确认并完成」，实际「\(label)」"
                 )
             }
             shot(app, "acc5-核对页底栏与翻页")

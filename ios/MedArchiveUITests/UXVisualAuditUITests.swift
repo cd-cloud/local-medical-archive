@@ -229,7 +229,7 @@ final class UXVisualAuditUITests: XCTestCase {
         let checkupCard = exam.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS '慈铭体检中心' AND label CONTAINS '体检'")).firstMatch
         tapIf(checkupCard, swipes: 4)
-        if exam.navigationBars["体检"].waitForExistence(timeout: 3) {
+        if exam.navigationBars["慈铭体检中心"].waitForExistence(timeout: 3) {
             shot(exam, "44_encounter_detail_checkup")
         }
 
@@ -385,7 +385,7 @@ final class UXVisualAuditUITests: XCTestCase {
         // 验证隐式 Picker 改造后的实际界面：修改单据信息（推页类型选择）、空候选单据类型底部弹层、体检对比选择、录入费用选择器
         let metaApp = makeApp(["-UITestSeedInboxManage"])
         metaApp.launch()
-        tapIf(byId(metaApp, "home_all_files_link"), swipes: 2)
+        tapIf(byId(metaApp, "home_unfiled_files_link"), swipes: 2)
         let recent = metaApp.buttons.matching(NSPredicate(format: "label CONTAINS '医院单据'")).firstMatch
         if recent.waitForExistence(timeout: 6) {
             tapIf(recent, swipes: 2)
@@ -407,7 +407,7 @@ final class UXVisualAuditUITests: XCTestCase {
 
         let emptyApp = makeApp(["-UITestSeedVisitAttachBase"])
         emptyApp.launch()
-        tapIf(byId(emptyApp, "home_all_files_link"), swipes: 2)
+        tapIf(byId(emptyApp, "home_unfiled_files_link"), swipes: 2)
         let failed = emptyApp.buttons.matching(NSPredicate(format: "label CONTAINS '识别失败原件B'")).firstMatch
         if failed.waitForExistence(timeout: 6) {
             tapIf(failed, swipes: 2)

@@ -372,7 +372,7 @@ extension DocumentReviewViewModel {
         )
     }
 
-    // MARK: - 逐张「保存并继续 / 保存并完成」
+    // MARK: - 逐张「确认并继续 / 确认并完成」
 
     func confirmAndContinue(
         context: ModelContext,
@@ -655,7 +655,8 @@ extension DocumentReviewViewModel {
     /// 同步修正会话内的已删除/已处理/去向/名称草稿记账，避免合并后误跳或跳过目标张。
     @discardableResult
     func mergeSelectedDocuments(
-        ids: [UUID], context: ModelContext, documentStore: DocumentStore? = nil, onToast: (String) -> Void
+        ids: [UUID], context: ModelContext, documentStore: DocumentStore? = nil,
+        onUndoableMerge: ((MergeUndoSnapshot, String) -> Void)? = nil, onToast: (String) -> Void
     ) -> Bool {
         let idSet = Set(ids)
         let orderedIDs = session.docs.map(\.id).filter { idSet.contains($0) }
@@ -672,13 +673,29 @@ extension DocumentReviewViewModel {
         }
 
         let repo = documentStore.map { ArchiveRepository(context: context, store: $0) } ?? ArchiveRepository(context: context)
+        let undoSnapshot: MergeUndoSnapshot? = onUndoableMerge != nil
+            ? MergeUndoSnapshot(target: target, store: repo.store)
+            : nil
+        var snapshotComplete = undoSnapshot != nil
         var mergedSourceIDs: [UUID] = []
         var firstError: String?
         for sourceID in orderedIDs.dropFirst() {
             guard let source = session.docs.first(where: { $0.id == sourceID }), source.modelContext != nil else { continue }
+            var capturedSource: MergeUndoSnapshot.SourceSnapshot?
+            if snapshotComplete, let undoSnapshot {
+                do {
+                    capturedSource = try undoSnapshot.captureSource(source, context: context)
+                } catch {
+                    snapshotComplete = false
+                }
+            }
             do {
                 try repo.mergeDocument(source, into: target)
                 mergedSourceIDs.append(sourceID)
+                if let undoSnapshot, let capturedSource {
+                    undoSnapshot.addMergedSource(capturedSource)
+                    undoSnapshot.recordMergedFile(target.storedFileName)
+                }
             } catch {
                 firstError = error.localizedDescription
                 break
@@ -714,10 +731,17 @@ extension DocumentReviewViewModel {
         loadCandidates(context: context)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 
+        let message: String
         if let firstError {
-            onToast("已合并 \(mergedSourceIDs.count + 1) 页，后续页未完成：\(firstError)")
+            message = "已合并 \(mergedSourceIDs.count + 1) 页，后续页未完成：\(firstError)"
         } else {
-            onToast("已将 \(mergedSourceIDs.count + 1) 页合并为一份单据")
+            message = "已将 \(mergedSourceIDs.count + 1) 页合并为一份单据"
+        }
+        if let onUndoableMerge, snapshotComplete, let undoSnapshot,
+           undoSnapshot.sources.count == mergedSourceIDs.count {
+            onUndoableMerge(undoSnapshot, message)
+        } else {
+            onToast(message)
         }
         return true
     }

@@ -71,6 +71,18 @@ struct UndoAttachmentPrompt: Identifiable, Equatable {
     }
 }
 
+struct ToastUndoAction: Identifiable {
+    let id: UUID
+    let label: String
+    let perform: @MainActor () -> Void
+
+    init(label: String = "撤销", id: UUID = UUID(), perform: @escaping @MainActor () -> Void) {
+        self.id = id
+        self.label = label
+        self.perform = perform
+    }
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -92,10 +104,12 @@ final class AppState {
     var morePath: [MoreDestination] = []
     var toastMessage: String? {
         didSet {
+            toastUndoAction = nil
             if toastMessage != nil { toastSerial += 1 }
         }
     }
     private(set) var toastSerial = 0
+    var toastUndoAction: ToastUndoAction?
     var showAddMember = false {
         didSet {
             if showAddMember && !guardWritableArchive() { showAddMember = false }
@@ -146,6 +160,12 @@ final class AppState {
             return false
         }
         return true
+    }
+
+    /// 统一弹出 toast：先赋 message 触发 didSet 清掉旧撤销，再挂本次 undo，避免新提示残留上一提示的撤销按钮
+    func presentToast(_ message: String, undo: ToastUndoAction? = nil) {
+        toastMessage = message
+        toastUndoAction = undo
     }
 
     func navigateToInbox() {

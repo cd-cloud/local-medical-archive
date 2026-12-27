@@ -10,9 +10,16 @@ final class ViewerReviewDraftBridge {
 private struct ConditionalToastModifier: ViewModifier {
     let isEnabled: Bool
     @Binding var message: String?
+    var serial: Int = 0
+    var undoAction: ToastUndoAction? = nil
+    var onClearUndo: (() -> Void)? = nil
 
     func body(content: Content) -> some View {
-        if isEnabled { content.toast($message) } else { content }
+        if isEnabled {
+            content.toast($message, serial: serial, undoAction: undoAction, onClearUndo: onClearUndo)
+        } else {
+            content
+        }
     }
 }
 
@@ -105,7 +112,24 @@ struct DocumentReviewSheet: View {
     }
 
     private func showToast(_ message: String) {
-        state.toastMessage = message
+        state.presentToast(message, undo: nil)
+    }
+
+    private func handleMergeWithUndo(snapshot: MergeUndoSnapshot, toastMessage: String) {
+        let targetID = snapshot.targetID
+        let sourceIDs = snapshot.sourceIDs
+        let context = self.context
+        let store = snapshot.store
+        state.presentToast(toastMessage, undo: ToastUndoAction(label: "撤销") {
+            let ok = ArchiveRepository(context: context, store: store).undoDocumentMerge(snapshot)
+            if ok {
+                vm.restoreSessionAfterUndoMerge(targetID: targetID, sourceIDs: sourceIDs, context: context)
+                refreshSuggestionHistory()
+                state.presentToast("已撤销合并", undo: nil)
+            } else {
+                state.presentToast("撤销未完成，请稍后重试", undo: nil)
+            }
+        })
     }
 
     private func dismissReview() {
@@ -192,7 +216,13 @@ struct DocumentReviewSheet: View {
                 .tint(AppTheme.primary)
 
             let mergeButton = vm.canMergeWithPrevious ? AnyView(Button {
-                vm.mergeWithPrevious(context: context, onToast: showToast)
+                vm.mergeWithPrevious(
+                    context: context,
+                    onUndoableMerge: { snapshot, message in
+                        handleMergeWithUndo(snapshot: snapshot, toastMessage: message)
+                    },
+                    onToast: showToast
+                )
             } label: {
                 Label("合并上一张", systemImage: "arrow.merge")
                     .font(.caption.weight(.medium))
@@ -418,7 +448,13 @@ struct DocumentReviewSheet: View {
         }
 
         let s1 = base
-            .modifier(ConditionalToastModifier(isEnabled: showsToast, message: $state.toastMessage))
+            .modifier(ConditionalToastModifier(
+                isEnabled: showsToast,
+                message: $state.toastMessage,
+                serial: state.toastSerial,
+                undoAction: state.toastUndoAction,
+                onClearUndo: { state.toastUndoAction = nil }
+            ))
             .confirmationDialog("删除单据「\(doc.title)」？",
                                 isPresented: $vm.showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除单据", role: .destructive) {

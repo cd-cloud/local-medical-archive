@@ -49,6 +49,121 @@ struct OrganizeDraft: Sendable {
     var diagnosis: String?
 }
 
+/// 单据合并前快照：保存目标单据原始字段与原件字节、每个被合并源单据的字段/原件字节/关联记录，
+/// 以及受影响疾病标签的原 `documentIDs`。合并提交后会清理无引用原文件，故必须在合并前捕获字节。
+@MainActor
+final class MergeUndoSnapshot {
+    struct Fields {
+        let member: FamilyMember?
+        let encounter: Encounter?
+        let title: String
+        let kindRaw: String?
+        let documentDate: Date?
+        let hospital: String?
+        let storedFileName: String
+        let originalFileName: String
+        let mimeType: String
+        let sha256: String
+        let ocrText: String?
+        let ocrEngine: String
+        let isReady: Bool
+        let recognitionError: String?
+        let candidatesData: Data?
+        let confirmedIndices: [Int]
+        let rejectedIndices: [Int]
+
+        init(_ doc: MedicalDocument) {
+            member = doc.member
+            encounter = doc.encounter
+            title = doc.title
+            kindRaw = doc.kindRaw
+            documentDate = doc.documentDate
+            hospital = doc.hospital
+            storedFileName = doc.storedFileName
+            originalFileName = doc.originalFileName
+            mimeType = doc.mimeType
+            sha256 = doc.sha256
+            ocrText = doc.ocrText
+            ocrEngine = doc.ocrEngine
+            isReady = doc.isReady
+            recognitionError = doc.recognitionError
+            candidatesData = doc.candidatesData
+            confirmedIndices = Array(doc.confirmedIndices)
+            rejectedIndices = Array(doc.rejectedIndices)
+        }
+    }
+
+    struct SourceSnapshot {
+        let id: UUID
+        let createdAt: Date
+        let fields: Fields
+        let fileData: Data
+        let observations: [ObservationRecord]
+        let expenses: [ExpenseRecord]
+        let medications: [MedicationRecord]
+    }
+
+    let store: DocumentStore
+    let target: MedicalDocument
+    let targetID: UUID
+    let targetFields: Fields
+    let targetFileData: Data
+    private(set) var sources: [SourceSnapshot] = []
+    private(set) var mergedStoredNames: [String] = []
+    var tagOriginalDocumentIDs: [UUID: [UUID]] = [:]
+    var tagsByID: [UUID: ConditionTag] = [:]
+    var consumed = false
+
+    var sourceIDs: [UUID] { sources.map(\.id) }
+
+    init?(target: MedicalDocument, store: DocumentStore) {
+        guard !target.isDeleted, target.modelContext != nil,
+              let targetData = store.data(for: target.storedFileName) else { return nil }
+        self.store = store
+        self.target = target
+        self.targetID = target.id
+        self.targetFields = Fields(target)
+        self.targetFileData = targetData
+    }
+
+    /// 读取合并前源单据快照（纯读）；只记录尚未记录过的受影响标签原 `documentIDs`
+    func captureSource(_ source: MedicalDocument, context: ModelContext) throws -> SourceSnapshot {
+        guard !source.isDeleted, let fileData = store.data(for: source.storedFileName) else {
+            throw RepositoryError.invalidInput("源单据原件读取失败")
+        }
+        let sourceID = source.id
+        let obs = try context.fetch(FetchDescriptor<ObservationRecord>(predicate: #Predicate { $0.document?.id == sourceID }))
+        let exp = try context.fetch(FetchDescriptor<ExpenseRecord>(predicate: #Predicate { $0.document?.id == sourceID }))
+        let med = try context.fetch(FetchDescriptor<MedicationRecord>(predicate: #Predicate { $0.document?.id == sourceID }))
+        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+        for tag in tags where tag.documentIDs.contains(sourceID) {
+            if tagOriginalDocumentIDs[tag.id] == nil {
+                tagOriginalDocumentIDs[tag.id] = Array(tag.documentIDs)
+                tagsByID[tag.id] = tag
+            }
+        }
+        return SourceSnapshot(
+            id: sourceID,
+            createdAt: source.createdAt,
+            fields: Fields(source),
+            fileData: fileData,
+            observations: obs,
+            expenses: exp,
+            medications: med
+        )
+    }
+
+    func addMergedSource(_ source: SourceSnapshot) {
+        guard !sources.contains(where: { $0.id == source.id }) else { return }
+        sources.append(source)
+    }
+
+    func recordMergedFile(_ storedFileName: String) {
+        guard storedFileName != targetFields.storedFileName, !mergedStoredNames.contains(storedFileName) else { return }
+        mergedStoredNames.append(storedFileName)
+    }
+}
+
 /// 核心业务仓库：所有公开写方法均通过 `Persistence.transaction` 自保护提交，失败自动撤回本次修改；
 /// 关联派生记录按单据/就诊 ID 使用 `#Predicate` 精准查询，避免随档案增长退化为全表扫描。
 @MainActor
@@ -492,6 +607,114 @@ struct ArchiveRepository {
                 store.delete(storedFileName: oldTargetStored)
             }
         }
+    }
+
+    /// 撤销单据合并：单事务恢复目标单据合并前字段与原件、按原 UUID 重建源单据并指回被迁移的指标/费用/用药与标签；
+    /// 物理合并文件仅在最外层提交成功后且无其它单据引用时才删除。快照只可消费一次；目标已删或源 UUID 已存在时安全返回 false。
+    @discardableResult
+    func undoDocumentMerge(_ snapshot: MergeUndoSnapshot) -> Bool {
+        guard !snapshot.consumed, !snapshot.sources.isEmpty else { return false }
+        let target = snapshot.target
+        guard !target.isDeleted, let targetContext = target.modelContext else { return false }
+
+        for s in snapshot.sources {
+            let sid = s.id
+            let existing = (try? targetContext.fetch(FetchDescriptor<MedicalDocument>(
+                predicate: #Predicate { $0.id == sid }
+            ))) ?? []
+            if existing.contains(where: { !$0.isDeleted && $0.modelContext != nil }) {
+                return false
+            }
+        }
+
+        let store = snapshot.store
+        let ok = Persistence.update(targetContext) {
+            let savedTarget = try store.save(
+                data: snapshot.targetFileData,
+                originalFileName: snapshot.targetFields.originalFileName
+            )
+            var savedSourceFiles: [(storedName: String, digest: String)] = []
+            for s in snapshot.sources {
+                let saved = try store.save(data: s.fileData, originalFileName: s.fields.originalFileName)
+                savedSourceFiles.append((saved.storedFileName, saved.sha256))
+            }
+
+            let fields = snapshot.targetFields
+            target.storedFileName = savedTarget.storedFileName
+            target.sha256 = savedTarget.sha256
+            target.mimeType = fields.mimeType
+            target.originalFileName = fields.originalFileName
+            target.title = fields.title
+            target.kindRaw = fields.kindRaw
+            target.documentDate = fields.documentDate
+            target.hospital = fields.hospital
+            target.ocrText = fields.ocrText
+            target.ocrEngine = fields.ocrEngine
+            target.isReady = fields.isReady
+            target.recognitionError = fields.recognitionError
+            target.candidatesData = fields.candidatesData
+            target.confirmedIndices = Array(fields.confirmedIndices)
+            target.rejectedIndices = Array(fields.rejectedIndices)
+
+            for (s, file) in zip(snapshot.sources, savedSourceFiles) {
+                let f = s.fields
+                let sourceMember: FamilyMember? = {
+                    if let m = f.member, !m.isDeleted, m.modelContext != nil { return m }
+                    return target.member
+                }()
+                let restored = MedicalDocument(
+                    member: sourceMember,
+                    title: f.title,
+                    storedFileName: file.storedName,
+                    originalFileName: f.originalFileName,
+                    mimeType: f.mimeType,
+                    sha256: file.digest,
+                    ocrEngine: f.ocrEngine
+                )
+                restored.id = s.id
+                restored.createdAt = s.createdAt
+                restored.kindRaw = f.kindRaw
+                restored.documentDate = f.documentDate
+                restored.hospital = f.hospital
+                restored.ocrText = f.ocrText
+                restored.isReady = f.isReady
+                restored.recognitionError = f.recognitionError
+                restored.candidatesData = f.candidatesData
+                restored.confirmedIndices = Array(f.confirmedIndices)
+                restored.rejectedIndices = Array(f.rejectedIndices)
+                if let enc = f.encounter, !enc.isDeleted, enc.modelContext != nil {
+                    restored.encounter = enc
+                }
+                targetContext.insert(restored)
+
+                for obs in s.observations where !obs.isDeleted && obs.modelContext != nil {
+                    obs.document = restored
+                }
+                for exp in s.expenses where !exp.isDeleted && exp.modelContext != nil {
+                    exp.document = restored
+                }
+                for med in s.medications where !med.isDeleted && med.modelContext != nil {
+                    med.document = restored
+                }
+            }
+
+            for (tagID, originalIDs) in snapshot.tagOriginalDocumentIDs {
+                if let tag = snapshot.tagsByID[tagID], !tag.isDeleted, tag.modelContext != nil {
+                    tag.documentIDs = Array(originalIDs)
+                }
+            }
+
+            let protectedNames = Set([savedTarget.storedFileName] + savedSourceFiles.map(\.storedName))
+            let namesToClean = snapshot.mergedStoredNames.filter { !protectedNames.contains($0) }
+            Persistence.afterCommit(targetContext) {
+                let repo = ArchiveRepository(context: targetContext, store: store)
+                for name in namesToClean where !repo.referencesStoredFile(name) {
+                    store.delete(storedFileName: name)
+                }
+            }
+        }
+        if ok { snapshot.consumed = true }
+        return ok
     }
 
     /// 删除就诊：原始单据移回待整理；单据派生的指标/费用/用药保留并解除就诊关联；

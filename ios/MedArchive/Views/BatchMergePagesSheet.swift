@@ -80,7 +80,14 @@ struct BatchMergePagesSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("合并") {
-                        if vm.mergeSelectedDocuments(ids: Array(selectedIDs), context: context, onToast: { state.toastMessage = $0 }) {
+                        if vm.mergeSelectedDocuments(
+                            ids: Array(selectedIDs),
+                            context: context,
+                            onUndoableMerge: { snapshot, message in
+                                presentMergeUndoToast(snapshot: snapshot, toastMessage: message)
+                            },
+                            onToast: { state.presentToast($0, undo: nil) }
+                        ) {
                             dismiss()
                         }
                     }
@@ -103,6 +110,22 @@ struct BatchMergePagesSheet: View {
                 if selectedIDs.count < 2 { selectedIDs = [] }
             }
         }
+    }
+
+    private func presentMergeUndoToast(snapshot: MergeUndoSnapshot, toastMessage: String) {
+        let targetID = snapshot.targetID
+        let sourceIDs = snapshot.sourceIDs
+        let context = self.context
+        let store = snapshot.store
+        state.presentToast(toastMessage, undo: ToastUndoAction(label: "撤销") {
+            let ok = ArchiveRepository(context: context, store: store).undoDocumentMerge(snapshot)
+            if ok {
+                vm.restoreSessionAfterUndoMerge(targetID: targetID, sourceIDs: sourceIDs, context: context)
+                state.presentToast("已撤销合并", undo: nil)
+            } else {
+                state.presentToast("撤销未完成，请稍后重试", undo: nil)
+            }
+        })
     }
 
     private func canSelectAlongside(_ doc: MedicalDocument) -> Bool {

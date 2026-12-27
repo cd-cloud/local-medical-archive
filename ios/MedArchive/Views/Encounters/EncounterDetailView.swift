@@ -34,6 +34,7 @@ struct EncounterDetailView: View {
     @State private var scrollProxy: ScrollViewProxy?
     /// 页面停留期间冻结单据展示顺序：点类型标签改类型后徽标与顶部计数即时更新，但当前行不跳位，退出重进再按新分类归位
     @State private var frozenOrderedDocIDs: [UUID] = []
+    @State private var collapsedDocCategories: Set<String> = []
 
     private struct KindBatchFilter: Identifiable {
         let kind: DocumentKind?
@@ -97,11 +98,13 @@ struct EncounterDetailView: View {
     }
 
     private var navigationTitleText: String {
-        let kindLabel = encounter.kind.label
-        if let dept = encounter.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-            return dept == kindLabel ? dept : "\(kindLabel) · \(dept)"
+        if let hospital = encounter.hospital?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            return hospital
         }
-        return kindLabel
+        if let department = encounter.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            return department
+        }
+        return encounter.kind.label
     }
 
     private var targetLabelText: String {
@@ -112,10 +115,9 @@ struct EncounterDetailView: View {
     }
 
     var body: some View {
-        let placeLine = [encounter.hospital, encounter.department].compactMap { $0?.nilIfEmpty }.joined(separator: " · ")
         let base = ScrollViewReader { proxy in
             List {
-                summarySection(placeLine: placeLine)
+                summarySection()
                 documentsSection()
                 observationsSection()
                 medicationsSection()
@@ -263,29 +265,29 @@ struct EncounterDetailView: View {
     }
 
     @ViewBuilder
-    private func summarySection(placeLine: String) -> some View {
+    private func summarySection() -> some View {
         Section {
-            Group {
+            VStack(alignment: .leading, spacing: 8) {
                 if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 4) {
-                        dateLabelRow
-                        Text("档案：\(encounter.member?.displayName ?? "家人")")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
+                    VStack(alignment: .leading, spacing: 10) {
+                        summaryTitleText
+                        HStack(spacing: 8) {
+                            summaryKindCapsule
+                            Spacer(minLength: 8)
+                            summaryEditButton
+                        }
                     }
                 } else {
-                    HStack(spacing: 8) {
-                        dateLabelRow
-                        Spacer(minLength: 8)
-                        Text("档案：\(encounter.member?.displayName ?? "家人")")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
-                            .lineLimit(1)
+                    HStack(alignment: .center, spacing: 8) {
+                        summaryTitleText
+                        summaryKindCapsule
+                        summaryEditButton
                     }
                 }
+                summaryMetaRow
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("encounter_summary_date_owner")
+            .padding(.vertical, 2)
+            .listRowSeparator(.hidden)
             if !encounter.examPairs.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(encounter.examPairs, id: \.id) { pair in
@@ -362,45 +364,78 @@ struct EncounterDetailView: View {
                 }
                 .accessibilityIdentifier("encounter_checkup_compare_link")
             }
-        } header: {
-            HStack(spacing: 8) {
-                Text(placeLine.isEmpty ? "就诊信息" : placeLine)
-                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
-                Spacer(minLength: 8)
-                Button {
-                    showEdit = true
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "pencil").font(.system(size: 11, weight: .medium))
-                        Text("编辑信息")
-                            .font(.caption.weight(.medium))
-                            .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 1 : nil)
-                    }
-                    .padding(.vertical, 4)
-                    .padding(.leading, 6)
-                    .contentShape(Rectangle())
-                }
-                .fixedSize(horizontal: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize, vertical: false)
-                .buttonStyle(.plain)
-                .foregroundStyle(AppTheme.primary)
-                .accessibilityIdentifier("encounter_edit_info_button")
-            }
-            .textCase(nil)
         }
     }
 
-    private var dateLabelRow: some View {
-        HStack(spacing: 6) {
+    private var summaryTitleText: some View {
+        Text(navigationTitleText)
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(AppTheme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var summaryKindCapsule: some View {
+        Text(encounter.kind.label)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(AppTheme.primary)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(AppTheme.primarySoft, in: Capsule())
+            .fixedSize()
+    }
+
+    private var summaryEditButton: some View {
+        Button {
+            showEdit = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "pencil")
+                    .font(.caption.weight(.semibold))
+                Text("编辑")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(AppTheme.primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(AppTheme.primarySoft, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("编辑信息")
+        .accessibilityIdentifier("encounter_edit_info_button")
+    }
+
+    private var summaryMetaRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "calendar")
                 .font(.caption)
                 .foregroundStyle(AppTheme.secondary)
                 .accessibilityHidden(true)
-            Text(encounter.encounterDate?.medicalDateString ?? "就诊日期待补")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(AppTheme.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+            Text(summaryMetaLineText)
+                .font(.subheadline)
+                .foregroundStyle(AppTheme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("encounter_summary_date_owner")
+    }
+
+    private var summaryMetaLineText: String {
+        let dateText = encounter.encounterDate?.medicalDateString ?? "就诊日期待补"
+        let trimmedHospital = encounter.hospital?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var parts: [String] = [dateText]
+        if let dept = encounter.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+           dept != trimmedHospital,
+           dept != navigationTitleText {
+            parts.append(dept)
+        }
+        parts.append("档案：\(encounter.member?.displayName ?? "家人")")
+        return parts.joined(separator: " · ")
     }
 
     private var summaryActionButtons: some View {
@@ -488,15 +523,36 @@ struct EncounterDetailView: View {
                 }
 
                 if docGroups.shouldGroupByCategory {
+                    if !isSelectingShareDocs {
+                        HStack {
+                            Spacer()
+                            Button {
+                                toggleAllDocCategories(in: docGroups)
+                            } label: {
+                                Text(allDocCategoriesCollapsed(in: docGroups) ? "全部展开" : "全部收起")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.primary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(AppTheme.primarySoft, in: Capsule())
+                                    .contentShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(allDocCategoriesCollapsed(in: docGroups) ? "全部展开分类" : "全部收起分类")
+                            .accessibilityIdentifier("encounter_doc_groups_toggle_all")
+                        }
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
+
                     ForEach(docGroups.categories) { category in
                         let groupDocs = docGroups.documents(in: category)
-                        Text("\(category.label)（\(groupDocs.count)）")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.secondary)
-                            .padding(.top, 4)
-                            .listRowSeparator(.hidden)
-                        ForEach(groupDocs, id: \.id) { doc in
-                            encounterDocumentRow(doc, in: sortedDocs)
+                        let isCollapsed = collapsedDocCategories.contains(category.rawValue)
+                        categoryGroupHeader(category: category, count: groupDocs.count, isCollapsed: isCollapsed)
+                        if !isCollapsed {
+                            ForEach(groupDocs, id: \.id) { doc in
+                                encounterDocumentRow(doc, in: sortedDocs)
+                            }
                         }
                     }
                 } else {
@@ -681,10 +737,6 @@ struct EncounterDetailView: View {
                         Text("医保支付").font(.caption).foregroundStyle(.secondary)
                         Text(MoneyParser.formatYuan(totals.insurancePaid)).font(.headline).foregroundStyle(AppTheme.info)
                     }
-                    VStack(alignment: .leading) {
-                        Text("商保/二次报销").font(.caption).foregroundStyle(.secondary)
-                        Text(MoneyParser.formatYuan(totals.reimbursed)).font(.headline).foregroundStyle(AppTheme.positive)
-                    }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -696,18 +748,18 @@ struct EncounterDetailView: View {
                             HStack {
                                 Text(exp.expenseDate?.medicalDateString ?? "未定日期")
                                     .font(.caption).foregroundStyle(.secondary)
-                                BadgeView(text: exp.status.label)
                                 Spacer()
                                 Text(MoneyParser.formatYuan(exp.totalCents))
                                     .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
                                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.gray)
                             }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
                 }
-    }
-}
+            }
+        }
     }
 
     private func consumeExternalAddFilesMenuRequest() {
@@ -760,6 +812,55 @@ struct EncounterDetailView: View {
     }
 
     /// 深浅色自适应的单据分类配色，保证深色模式卡片上依然清晰可读
+    private func allDocCategoriesCollapsed(in groups: ArchiveSummary.DocumentGroups) -> Bool {
+        !groups.categories.isEmpty && groups.categories.allSatisfy { collapsedDocCategories.contains($0.rawValue) }
+    }
+
+    private func toggleDocCategory(_ category: DocumentCategory) {
+        if collapsedDocCategories.contains(category.rawValue) {
+            collapsedDocCategories.remove(category.rawValue)
+        } else {
+            collapsedDocCategories.insert(category.rawValue)
+        }
+    }
+
+    private func toggleAllDocCategories(in groups: ArchiveSummary.DocumentGroups) {
+        if allDocCategoriesCollapsed(in: groups) {
+            collapsedDocCategories.removeAll()
+        } else {
+            collapsedDocCategories = Set(groups.categories.map(\.rawValue))
+        }
+    }
+
+    private func categoryGroupHeader(category: DocumentCategory, count: Int, isCollapsed: Bool) -> some View {
+        Button {
+            toggleDocCategory(category)
+        } label: {
+            HStack(spacing: 8) {
+                Text(category.label)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.ink)
+                Text("\(count) 份")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+                Spacer(minLength: 8)
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowSeparator(isCollapsed ? .automatic : .hidden)
+        .listRowBackground(AppTheme.primarySoft)
+        .accessibilityLabel("\(category.label)，\(count) 份")
+        .accessibilityValue(isCollapsed ? "已收起" : "已展开")
+        .accessibilityHint("轻点\(isCollapsed ? "展开" : "收起")此分类")
+        .accessibilityIdentifier("encounter_doc_group_header_\(category.rawValue)")
+    }
+
     private func documentTint(for kind: DocumentKind?) -> Color {
         func adaptive(_ light: UIColor, _ dark: UIColor) -> Color {
             Color(UIColor { $0.userInterfaceStyle == .dark ? dark : light })
@@ -818,6 +919,7 @@ struct EncounterDetailView: View {
                 Button {
                     isSelectingShareDocs = true
                     shareSelectedIDs = []
+                    collapsedDocCategories.removeAll()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "square.and.arrow.up")

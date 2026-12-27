@@ -273,7 +273,7 @@ final class MedArchiveUITests: XCTestCase {
         let encCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '虚构市协和第一医院' AND label CONTAINS '份单据'")).firstMatch
         XCTAssertTrue(encCard.waitForExistence(timeout: 3))
         encCard.tap()
-        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["虚构市协和第一医院"].waitForExistence(timeout: 3))
         XCTAssertFalse(app.buttons["tab_add"].exists, "进入就诊详情页时底部三格导航栏应自动隐藏")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 3))
@@ -391,7 +391,7 @@ final class MedArchiveUITests: XCTestCase {
         let archivedCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '1 份单据'")).firstMatch
         XCTAssertTrue(archivedCard.waitForExistence(timeout: 5))
         archivedCard.tap()
-        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["虚构市协和第一医院"].waitForExistence(timeout: 3))
 
         XCTAssertFalse(app.buttons["就诊管理"].exists, "右上角圆钮菜单已取消，常用操作在摘要卡片内直出")
         XCTAssertFalse(app.buttons["encounter_add_summary"].exists)
@@ -424,7 +424,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(collectionEntry.waitForExistence(timeout: 3) && collectionEntry.isHittable, "编辑就诊基础信息应提供单行「归入事项（可选）」入口")
         app.buttons["取消"].tap()
 
-        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["虚构市协和第一医院"].waitForExistence(timeout: 3))
         app.buttons["BackButton"].tap()
         app.buttons["tab_more"].tap()
         XCTAssertFalse(app.buttons["AI 批量整理旧病历"].exists, "AI 批量整理应从「我的」一级入口收进 AI 设置")
@@ -686,7 +686,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(confirmDelete.waitForExistence(timeout: 2))
         confirmDelete.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 4))
-        XCTAssertTrue(app.staticTexts["虚构市协和第一医院 · 内分泌科"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["虚构市协和第一医院"].waitForExistence(timeout: 3))
     }
 
     func testOnboardingDemoSwitchMemberCardAndConditionTagNavigation() {

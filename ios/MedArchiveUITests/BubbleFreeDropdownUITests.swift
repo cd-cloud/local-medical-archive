@@ -101,19 +101,22 @@ final class BubbleFreeDropdownUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["切换家庭成员"].waitForNonExistence(timeout: 3))
     }
 
-    func testExpenseStatusFilterUsesBottomSheet() {
+    func testExpenseStatusFilterRemovedAndNoCommercialInsuranceUI() {
         let app = launch(extraArgs: ["-DemoMode"])
         app.buttons["tab_more"].tap()
         XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 4))
         app.staticTexts["费用与报销"].tap()
         XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 4))
-        let chip = byId(app, "expense_status_filter")
-        scrollIntoView(app, chip, maxSwipes: 2)
-        XCTAssertTrue(chip.waitForExistence(timeout: 3))
-        chip.tap()
-        XCTAssertTrue(app.navigationBars["报销状态"].waitForExistence(timeout: 3), "报销状态筛选应打开底部弹层而非气泡")
-        app.buttons["待报销"].tap()
-        XCTAssertTrue(app.navigationBars["报销状态"].waitForNonExistence(timeout: 3))
+        XCTAssertFalse(byId(app, "expense_status_filter").exists, "报销状态筛选入口已下线")
+        XCTAssertFalse(app.staticTexts["已报销到账"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '商保'")).firstMatch.exists, "费用列表不再出现商保字样")
+
+        app.buttons["记费用"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["save_new_expense_button"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.textFields["医保支付（元，可选）"].exists && app.textFields["个人自付（元，可选）"].exists)
+        XCTAssertFalse(app.textFields["商保/二次报销（元，可选）"].exists)
+        XCTAssertFalse(app.buttons["报销状态"].exists)
+        app.buttons["取消"].firstMatch.tap()
     }
 
     func testDocKindBadgeUsesBottomSheetAndInlineMoreExpansion() {

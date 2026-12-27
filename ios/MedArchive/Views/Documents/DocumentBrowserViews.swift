@@ -108,9 +108,10 @@ struct DocumentRowCard: View {
     }
 }
 
-/// 「全部文件」浏览页：按保存时间浏览当前成员全部原件，点开即看，左滑删除带二次确认保护
+/// 成员文件浏览页：默认按保存时间浏览当前成员全部原件；`unfiledOnly` 时仅浏览未归入就诊的文件，点开即看，左滑删除带二次确认保护
 struct MemberDocumentsView: View {
     let member: FamilyMember?
+    var unfiledOnly: Bool = false
     @Query private var encounters: [Encounter]
     @Query private var allDocuments: [MedicalDocument]
     @Environment(\.modelContext) private var context
@@ -123,17 +124,20 @@ struct MemberDocumentsView: View {
     @State private var shareSelectedIDs = Set<UUID>()
     @State private var multiShareRequest: MultiShareRequest?
 
-    init(member: FamilyMember?) {
+    init(member: FamilyMember?, unfiledOnly: Bool = false) {
         self.member = member
+        self.unfiledOnly = unfiledOnly
         let mid: UUID = (member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
     }
 
     private var documents: [MedicalDocument] {
-        ArchiveSummary.memberDocuments(
+        let base = ArchiveSummary.memberDocuments(
             allDocuments, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
         )
         .sorted { $0.createdAt > $1.createdAt }
+        guard unfiledOnly else { return base }
+        return base.filter { $0.encounter == nil }
     }
 
     private var liveShareIDs: Set<UUID> {
@@ -143,12 +147,17 @@ struct MemberDocumentsView: View {
     var body: some View {
         List {
             if documents.isEmpty {
-                ContentUnavailableView(
-                    "还没有保存的文件",
-                    systemImage: "tray",
-                    description: Text("点底部「+」拍照或从文件导入，保存后随时可在这里找到")
-                )
-                .listRowBackground(Color.clear)
+                if unfiledOnly {
+                    ContentUnavailableView("没有未归类的文件", systemImage: "tray")
+                        .listRowBackground(Color.clear)
+                } else {
+                    ContentUnavailableView(
+                        "还没有保存的文件",
+                        systemImage: "tray",
+                        description: Text("点底部「+」拍照或从文件导入，保存后随时可在这里找到")
+                    )
+                    .listRowBackground(Color.clear)
+                }
             } else {
                 Section {
                     ForEach(Array(documents.enumerated()), id: \.element.id) { idx, doc in
@@ -188,14 +197,16 @@ struct MemberDocumentsView: View {
                 } header: {
                     Text(isSelectingShare ? "勾选要分享的文件（已选 \(liveShareIDs.count) 份）" : "共 \(documents.count) 份 · 按保存时间排列")
                 } footer: {
-                    Text(isSelectingShare ? "可把跨几次就诊的报告或发票一起勾选分享。" : "点按直接查看或分享原件；左滑删除会再次确认，避免误删。")
-                        .font(.caption)
+                    if !unfiledOnly {
+                        Text(isSelectingShare ? "可把跨几次就诊的报告或发票一起勾选分享。" : "点按直接查看或分享原件；左滑删除会再次确认，避免误删。")
+                            .font(.caption)
+                    }
                 }
             }
         }
         .appListBackground()
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("\(member?.displayName ?? "")的全部文件")
+        .navigationTitle(unfiledOnly ? "未归类文件" : "\(member?.displayName ?? "")的全部文件")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

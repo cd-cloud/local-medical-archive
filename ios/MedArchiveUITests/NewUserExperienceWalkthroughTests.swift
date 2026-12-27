@@ -277,7 +277,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         let capsule = app.buttons["home_search_capsule"]
         XCTAssertTrue(capsule.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["最近保存"].exists)
-        let allFiles = app.buttons["home_all_files_link"]
+        let allFiles = app.buttons["home_unfiled_files_link"]
         XCTAssertTrue(allFiles.exists && allFiles.isHittable)
         allFiles.tap()
         let pendingRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '内分泌科复查单'")).firstMatch
@@ -295,10 +295,10 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(allFiles.waitForExistence(timeout: 3))
 
-        // 2. 全部文件浏览页
+        // 2. 未归类文件浏览页（演示档案只有 1 份未归档）
         allFiles.tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '共 2 份'")).firstMatch.waitForExistence(timeout: 3))
-        shot(app, "36-全部文件列表")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '共 1 份'")).firstMatch.waitForExistence(timeout: 3))
+        shot(app, "36-未归类文件列表")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         // 3. 多条件组合搜索（医院 + 医疗关联词）→ 点结果直达原件 → 返回保留搜索词
@@ -348,9 +348,9 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.buttons["onboarding_try_demo"].tap()
 
         // 2. 演示档只含 2 份内置样本，绝不接收真实分享文件
-        let allFiles = app.buttons["home_all_files_link"]
+        let allFiles = app.buttons["home_unfiled_files_link"]
         XCTAssertTrue(allFiles.waitForExistence(timeout: 5))
-        XCTAssertTrue(allFiles.label.contains("共 2 份") || allFiles.label.contains("全部文件（2）"), "演示档不应多出真实文件，实际：\(allFiles.label)")
+        XCTAssertTrue(allFiles.label.contains("未归类文件（1）"), "演示档未归类入口应只含 1 份样本，实际：\(allFiles.label)")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS '微信分享真实化验单'")).firstMatch.exists)
 
         // 3. 点「建我自己的档案」后取消：演示数据保持原样，不得提前清空

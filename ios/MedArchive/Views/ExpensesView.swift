@@ -12,28 +12,6 @@ struct ExpensesView: View {
     @State private var showNew = false
     @State private var editingExpense: ExpenseRecord?
     @State private var selectedYear: Int? = nil
-    @State private var statusFilter: StatusFilter = .all
-    @State private var showStatusFilterSheet = false
-
-    private enum StatusFilter: String, CaseIterable {
-        case all, pending, reimbursed, notRequired
-        var label: String {
-            switch self {
-            case .all: "全部状态"
-            case .pending: "待报销"
-            case .reimbursed: "已报销"
-            case .notRequired: "无需报销"
-            }
-        }
-        func matches(_ s: ReimbursementStatus) -> Bool {
-            switch self {
-            case .all: true
-            case .pending: s == .notSubmitted || s == .processing || s == .partial
-            case .reimbursed: s == .reimbursed
-            case .notRequired: s == .notRequired
-            }
-        }
-    }
 
     init(member: FamilyMember?) {
         self.member = member
@@ -61,7 +39,7 @@ struct ExpensesView: View {
             if let selectedYear {
                 guard let d = exp.expenseDate, Calendar(identifier: .gregorian).component(.year, from: d) == selectedYear else { return false }
             }
-            return statusFilter.matches(exp.status)
+            return true
         }
     }
 
@@ -69,7 +47,6 @@ struct ExpensesView: View {
     private var sumTotal: Decimal { totals.total }
     private var sumSelf: Decimal { totals.selfPay }
     private var sumIns: Decimal { totals.insurancePaid }
-    private var sumReimb: Decimal { totals.reimbursed }
 
     var body: some View {
         List {
@@ -87,21 +64,6 @@ struct ExpensesView: View {
                             ForEach(availableYears, id: \.self) { year in
                                 yearChip(title: "\(year) 年", year: year)
                             }
-                            Button {
-                                showStatusFilterSheet = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(statusFilter.label).font(.caption.weight(.medium))
-                                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                                }
-                                .foregroundStyle(statusFilter == .all ? AppTheme.ink : AppTheme.primary)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(statusFilter == .all ? AppTheme.surface : AppTheme.primarySoft, in: Capsule())
-                                .overlay(Capsule().stroke(AppTheme.line.opacity(0.4)))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("expense_status_filter")
                         }
                         .padding(.vertical, 2)
                     }
@@ -110,11 +72,15 @@ struct ExpensesView: View {
             }
 
             Section(selectedYear.map { "\($0) 年汇总" } ?? "合计汇总") {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                LazyVGrid(
+                    columns: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize
+                        ? [GridItem(.flexible())]
+                        : Array(repeating: GridItem(.flexible(), spacing: 8), count: 3),
+                    spacing: 10
+                ) {
                     summaryItem("总费用", sumTotal, tint: AppTheme.primary)
                     summaryItem("个人自付", sumSelf, tint: AppTheme.ink)
                     summaryItem("医保支付", sumIns, tint: AppTheme.info)
-                    summaryItem("已报销到账", sumReimb, tint: AppTheme.positive)
                 }
             }
 
@@ -156,10 +122,6 @@ struct ExpensesView: View {
                                     }
                                     HStack(spacing: 6) {
                                         Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption2).foregroundStyle(.secondary)
-                                        BadgeView(
-                                            text: x.status.label,
-                                            tint: x.status == .reimbursed ? AppTheme.positive : (x.status == .notRequired ? AppTheme.secondary : AppTheme.warning)
-                                        )
                                         if x.encounter == nil {
                                             BadgeView(text: "未关联就诊", tint: AppTheme.warning)
                                         }
@@ -203,16 +165,6 @@ struct ExpensesView: View {
         }
         .onChange(of: member?.id) { _, _ in
             selectedYear = nil
-            statusFilter = .all
-        }
-        .sheet(isPresented: $showStatusFilterSheet) {
-            OptionListSheet(
-                title: "报销状态",
-                items: StatusFilter.allCases.map { f in
-                    OptionListItem(id: f.rawValue, title: f.label, isSelected: self.statusFilter == f,
-                                   action: { self.statusFilter = f })
-                }
-            )
         }
         .sheet(isPresented: $showNew) {
             NewExpenseSheet(encounters: memberEncounters) { showNew = false }
@@ -257,9 +209,19 @@ struct NewExpenseSheet: View {
     @State private var total = ""
     @State private var selfPay = ""
     @State private var insurance = ""
-    @State private var reimbursed = ""
-    @State private var reimbStatus: ReimbursementStatus = .notRequired
+    @State private var selfPayEditedByUser = false
+    @State private var lastAutoSelfPay = ""
     @State private var validationError: String?
+
+    private func autoFillSelfPayIfNeeded() {
+        guard !selfPayEditedByUser, let totalCents = MoneyParser.toCents(total) else { return }
+        let insuranceCents = MoneyParser.toCents(insurance) ?? 0
+        let formatted = String(format: "%.2f", Double(max(0, totalCents - insuranceCents)) / 100)
+        lastAutoSelfPay = formatted
+        if selfPay != formatted {
+            selfPay = formatted
+        }
+    }
 
     private func saveExpense() {
         guard let enc = encounters.first(where: { $0.id == encounterID }),
@@ -267,7 +229,7 @@ struct NewExpenseSheet: View {
             validationError = "总费用格式不正确"
             return
         }
-        for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance), ("商保/二次报销", reimbursed)] {
+        for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance)] {
             if !raw.trimmingCharacters(in: .whitespaces).isEmpty, MoneyParser.toCents(raw) == nil {
                 validationError = "\(label)金额格式不正确"
                 return
@@ -279,8 +241,8 @@ struct NewExpenseSheet: View {
                 encounter: enc, expenseDate: enc.encounterDate,
                 totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
                 insurancePaidCents: MoneyParser.toCents(insurance),
-                reimbursedCents: MoneyParser.toCents(reimbursed),
-                status: reimbStatus
+                reimbursedCents: nil,
+                status: .notRequired
             ))
         }) else { return }
         state.toastMessage = "费用已录入"
@@ -307,13 +269,8 @@ struct NewExpenseSheet: View {
                         }
                             .pickerStyle(.navigationLink)
                         TextField("总费用（元）", text: $total).keyboardType(.decimalPad)
-                        TextField("个人自付（元，可选）", text: $selfPay).keyboardType(.decimalPad)
                         TextField("医保支付（元，可选）", text: $insurance).keyboardType(.decimalPad)
-                        TextField("商保/二次报销（元，可选）", text: $reimbursed).keyboardType(.decimalPad)
-                        Picker("报销状态", selection: $reimbStatus) {
-                            ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
-                        }
-                            .pickerStyle(.navigationLink)
+                        TextField("个人自付（元，可选）", text: $selfPay).keyboardType(.decimalPad)
                         if let validationError {
                             Text(validationError)
                                 .font(.caption)
@@ -330,6 +287,19 @@ struct NewExpenseSheet: View {
             .toast($state.toastMessage)
             .onAppear {
                 if encounterID == nil { encounterID = encounters.first?.id }
+            }
+            .onChange(of: total) { _, _ in
+                autoFillSelfPayIfNeeded()
+            }
+            .onChange(of: insurance) { _, _ in
+                autoFillSelfPayIfNeeded()
+            }
+            .onChange(of: selfPay) { _, newValue in
+                if newValue.trimmingCharacters(in: .whitespaces).isEmpty {
+                    selfPayEditedByUser = false
+                } else if newValue != lastAutoSelfPay {
+                    selfPayEditedByUser = true
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
@@ -357,8 +327,6 @@ struct ExpenseEditSheet: View {
     @State private var total: String
     @State private var selfPay: String
     @State private var insurance: String
-    @State private var reimbursed: String
-    @State private var status: ReimbursementStatus
     @State private var notes: String
     @State private var validationError: String?
     @State private var showDeleteConfirm = false
@@ -375,8 +343,6 @@ struct ExpenseEditSheet: View {
         _total = State(initialValue: exp.totalCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
         _selfPay = State(initialValue: exp.selfPayCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
         _insurance = State(initialValue: exp.insurancePaidCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
-        _reimbursed = State(initialValue: exp.reimbursedCents.map { String(format: "%.2f", Double($0) / 100) } ?? "")
-        _status = State(initialValue: exp.status)
         _notes = State(initialValue: exp.notes ?? "")
     }
 
@@ -387,13 +353,8 @@ struct ExpenseEditSheet: View {
                 Section("金额（元）") {
                     DatePicker("费用日期", selection: $date, displayedComponents: .date)
                     TextField("总费用", text: $total).keyboardType(.decimalPad)
-                    TextField("个人自付", text: $selfPay).keyboardType(.decimalPad)
                     TextField("医保支付", text: $insurance).keyboardType(.decimalPad)
-                    TextField("商保/二次报销到账", text: $reimbursed).keyboardType(.decimalPad)
-                    Picker("报销状态", selection: $status) {
-                        ForEach(ReimbursementStatus.allCases) { Text($0.label).tag($0) }
-                    }
-                        .pickerStyle(.navigationLink)
+                    TextField("个人自付", text: $selfPay).keyboardType(.decimalPad)
                     TextField("备注（可选）", text: $notes)
                     Picker("关联就诊", selection: $selectedEncounterID) {
                         Text("暂不关联就诊").tag(UUID?.none)
@@ -416,7 +377,7 @@ struct ExpenseEditSheet: View {
                             validationError = "总费用格式不正确"
                             return
                         }
-                        for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance), ("商保/二次报销到账", reimbursed)] {
+                        for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance)] {
                             if !raw.trimmingCharacters(in: .whitespaces).isEmpty, MoneyParser.toCents(raw) == nil {
                                 validationError = "\(label)金额格式不正确"
                                 return
@@ -429,8 +390,6 @@ struct ExpenseEditSheet: View {
                             exp.totalCents = cents
                             exp.selfPayCents = MoneyParser.toCents(selfPay)
                             exp.insurancePaidCents = MoneyParser.toCents(insurance)
-                            exp.reimbursedCents = MoneyParser.toCents(reimbursed)
-                            exp.status = status
                             exp.notes = cleanedNotes.isEmpty ? nil : cleanedNotes
                             exp.encounter = selectedEncounterID.flatMap { id in memberEncounters.first { $0.id == id } }
                             if exp.member == nil { exp.member = exp.encounter?.member ?? exp.document?.member }

@@ -3,7 +3,6 @@ import SwiftUI
 /// 极简三格底栏：左「病历」、中超大「+」、右「我的」
 struct MinimalBottomBar: View {
     @Binding var selectedTab: AppTab
-    let badgeCount: Int
     let onTapRecordsAgain: () -> Void
     let onTapMoreAgain: () -> Void
     let onTapPlus: () -> Void
@@ -17,16 +16,8 @@ struct MinimalBottomBar: View {
                     selectedTab = .records
                 } label: {
                     VStack(spacing: 3) {
-                        ZStack(alignment: .topTrailing) {
-                            Image(systemName: selectedTab == .records ? "doc.text.fill" : "doc.text")
-                                .font(.system(size: 20, weight: .medium))
-                            if badgeCount > 0 {
-                                Circle()
-                                    .fill(AppTheme.warning)
-                                    .frame(width: 8, height: 8)
-                                    .offset(x: 6, y: -2)
-                            }
-                        }
+                        Image(systemName: selectedTab == .records ? "doc.text.fill" : "doc.text")
+                            .font(.system(size: 20, weight: .medium))
                         Text("病历")
                             .font(.caption2.weight(selectedTab == .records ? .semibold : .regular))
                     }
