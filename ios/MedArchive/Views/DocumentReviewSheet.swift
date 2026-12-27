@@ -1,10 +1,30 @@
 import SwiftData
 import SwiftUI
 
+@MainActor
+final class ViewerReviewDraftBridge {
+    var saveForCollapse: (() -> Bool)?
+    var ownerToken: UUID?
+}
+
+private struct ConditionalToastModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var message: String?
+
+    func body(content: Content) -> some View {
+        if isEnabled { content.toast($message) } else { content }
+    }
+}
+
 /// 极简核对页（纯视图层）：状态与业务流转由 `DocumentReviewViewModel` 驱动。
 /// 第一屏直接呈现识别结果（异常与关键信息置顶、正常指标默认折叠），底部内嵌「保存到」一步完成核对归档。
 struct DocumentReviewSheet: View {
     var onSingleFinished: (() -> Void)? = nil
+    var onRequestClose: (() -> Void)? = nil
+    var onRequestFinish: (() -> Void)? = nil
+    var showsToast: Bool = true
+    var draftSaveBridge: ViewerReviewDraftBridge? = nil
+    @State private var bridgeToken = UUID()
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -31,8 +51,19 @@ struct DocumentReviewSheet: View {
     @State private var showBatchMergeSheet = false
     @State private var longImageDetected = false
 
-    init(session: ReviewSession, onSingleFinished: (() -> Void)? = nil) {
+    init(
+        session: ReviewSession,
+        onSingleFinished: (() -> Void)? = nil,
+        onRequestClose: (() -> Void)? = nil,
+        onRequestFinish: (() -> Void)? = nil,
+        showsToast: Bool = true,
+        draftSaveBridge: ViewerReviewDraftBridge? = nil
+    ) {
         self.onSingleFinished = onSingleFinished
+        self.onRequestClose = onRequestClose
+        self.onRequestFinish = onRequestFinish
+        self.showsToast = showsToast
+        self.draftSaveBridge = draftSaveBridge
         _vm = State(initialValue: DocumentReviewViewModel(session: session))
         let mid: UUID = (session.docs.first?.member?.id).orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
@@ -78,7 +109,23 @@ struct DocumentReviewSheet: View {
     }
 
     private func dismissReview() {
-        dismiss()
+        if let onRequestFinish { onRequestFinish() } else { dismiss() }
+    }
+
+    private func closePanelOnly() {
+        if let onRequestClose { onRequestClose() } else { dismiss() }
+    }
+
+    private func saveDraftsForPanelCollapse() -> Bool {
+        guard !vm.session.docs.isEmpty else { return true }
+        if vm.currentDoc.isReady {
+            guard vm.saveDrafts(context: context) else { return false }
+        }
+        if vm.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
+            _ = vm.saveDraftTitleIfNeeded(context: context)
+        }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        return true
     }
 
     var body: some View {
@@ -89,7 +136,7 @@ struct DocumentReviewSheet: View {
                 ContentUnavailableView("单据已移除", systemImage: "doc.text.magnifyingglass", description: Text("这张单据已被删除或不在当前批次中"))
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { dismiss() }
+                            Button("关闭") { closePanelOnly() }
                         }
                     }
             }
@@ -371,11 +418,11 @@ struct DocumentReviewSheet: View {
         }
 
         let s1 = base
-            .toast($state.toastMessage)
+            .modifier(ConditionalToastModifier(isEnabled: showsToast, message: $state.toastMessage))
             .confirmationDialog("删除单据「\(doc.title)」？",
                                 isPresented: $vm.showDeleteConfirm, titleVisibility: .visible) {
                 Button("删除单据", role: .destructive) {
-                    vm.deleteCurrentDocument(context: context, onToast: showToast, onDismiss: { dismiss() })
+                    vm.deleteCurrentDocument(context: context, onToast: showToast, onDismiss: { dismissReview() })
                 }
                 Button("取消", role: .cancel) {}
             } message: {
@@ -388,7 +435,7 @@ struct DocumentReviewSheet: View {
         let s2 = s1
             .sheet(isPresented: $vm.showDocMetaEdit, onDismiss: {
                 if vm.shouldDismissAfterMetaEdit() {
-                    dismiss()
+                    dismissReview()
                 } else {
                     vm.loadCandidates(context: context)
                 }
@@ -452,6 +499,10 @@ struct DocumentReviewSheet: View {
                 didLoadInlineOriginal = true
             }
             .onAppear {
+                if let draftSaveBridge {
+                    draftSaveBridge.saveForCollapse = saveDraftsForPanelCollapse
+                    draftSaveBridge.ownerToken = bridgeToken
+                }
                 vm.loadCandidates(context: context)
                 refreshSuggestionHistory()
                 vm.maybeAutoRunAI(context: context, onToast: showToast)
@@ -477,6 +528,10 @@ struct DocumentReviewSheet: View {
                 }
             }
             .onDisappear {
+                if let draftSaveBridge, draftSaveBridge.ownerToken == bridgeToken {
+                    draftSaveBridge.saveForCollapse = nil
+                    draftSaveBridge.ownerToken = nil
+                }
                 vm.saveDraftsOnDisappear(context: context)
             }
     }
@@ -485,6 +540,10 @@ struct DocumentReviewSheet: View {
     private var reviewToolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) {
             Button(vm.currentDoc.encounter == nil ? "暂不核对" : "关闭") {
+                if onRequestClose != nil {
+                    if saveDraftsForPanelCollapse() { closePanelOnly() }
+                    return
+                }
                 if vm.currentDoc.isReady { guard vm.saveDrafts(context: context) else { return } }
                 if vm.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
                     _ = vm.saveDraftTitleIfNeeded(context: context)
@@ -565,7 +624,7 @@ struct DocumentReviewSheet: View {
     private func handleReviewFlowFinished(_ completion: ReviewBatchCompletion) {
         let memberID = vm.session.docs.first(where: { $0.member != nil })?.member?.id ?? currentDoc.member?.id
         let finishCallback = onSingleFinished
-        dismiss()
+        dismissReview()
         finishCallback?()
         AttachmentActions.handleReviewCompletion(completion, memberID: memberID, state: state)
     }

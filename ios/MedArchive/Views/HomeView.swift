@@ -1,6 +1,14 @@
 import SwiftData
 import SwiftUI
 
+nonisolated enum HomeReminderPolicy {
+    static func shouldShowInboxReminder(inboxCount: Int, dismissedAtCount: Int?) -> Bool {
+        guard inboxCount > 0 else { return false }
+        guard let dismissedAtCount else { return true }
+        return inboxCount > dismissedAtCount
+    }
+}
+
 /// 极简聚焦主屏（「病历」Tab）：
 /// 顶部像短视频 App 一样极简：左成员切换 · 中「看病 | 指标」轻切 · 右搜索；
 /// 无数据时只给一个清晰引导行动；有数据时仅在有待整理单据时出现动态提醒条，其余空间留给干净的病历时间线。
@@ -22,6 +30,7 @@ struct HomeView: View {
     @State private var browseMode: BrowseMode = .byVisit
     @State private var feedViewportHeight: CGFloat = 600
     @State private var showNewCollection = false
+    @State private var dismissedInboxCount: Int?
 
     private var browseModeBinding: Binding<BrowseMode> {
         Binding(
@@ -338,31 +347,59 @@ struct HomeView: View {
                     }
                     .containerRelativeFrame(.vertical, alignment: .center)
                 } else {
-                    if inboxCount > 0 {
-                        Button {
-                            state.navigateToInbox()
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.subheadline)
-                                    .foregroundStyle(AppTheme.primary)
-                                Text("有 \(inboxCount) 份文件待整理")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(AppTheme.ink)
-                                Spacer()
-                                Text("去整理 ›")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(AppTheme.primary)
+                    if HomeReminderPolicy.shouldShowInboxReminder(inboxCount: inboxCount, dismissedAtCount: dismissedInboxCount) {
+                        HStack(spacing: 0) {
+                            Button {
+                                state.navigateToInbox()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.subheadline)
+                                        .foregroundStyle(AppTheme.primary)
+                                        .accessibilityHidden(true)
+                                    Text("有 \(inboxCount) 份文件待整理")
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(AppTheme.ink)
+                                        .lineLimit(2)
+                                    Spacer(minLength: 6)
+                                    Text("去整理 ›")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(AppTheme.primary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.leading, 12)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home_inbox_banner")
+
+                            Button {
+                                dismissedInboxCount = inboxCount
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .frame(width: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 34,
+                                           height: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 44 : 34)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("关闭待整理提醒")
+                            .accessibilityIdentifier("home_inbox_banner_dismiss")
+                            .padding(.trailing, 4)
                         }
-                        .buttonStyle(.plain)
+                        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
 
-                    if !recentDocs.isEmpty {
-                        recentSavedSection(docs: recentDocs)
+                    HStack {
+                        Spacer(minLength: 0)
+                        NavigationLink(value: RecordsDestination.documents) {
+                            Text("全部文件（\(recentDocs.count)） ›")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(AppTheme.primary)
+                        }
+                        .accessibilityIdentifier("home_all_files_link")
                     }
 
                     Picker("浏览方式", selection: browseModeBinding) {
@@ -442,40 +479,6 @@ struct HomeView: View {
             .padding(.bottom, 24)
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { feedViewportHeight = $0 })
-    }
-
-    private func recentSavedSection(docs: [MedicalDocument]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("最近保存")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(AppTheme.secondary)
-                    .padding(.leading, 4)
-                Spacer()
-                NavigationLink(value: RecordsDestination.documents) {
-                    Text("全部文件（\(docs.count)） ›")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(AppTheme.primary)
-                }
-                .accessibilityIdentifier("home_all_files_link")
-            }
-            VStack(spacing: 0) {
-                ForEach(Array(docs.prefix(3).enumerated()), id: \.element.id) { idx, doc in
-                    Button {
-                        viewerRequest = DocumentViewerRequest(docs: docs, initialIndex: idx)
-                    } label: {
-                        DocumentRowCard(doc: doc, showReviewState: false)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                    }
-                    .buttonStyle(.plain)
-                    if idx < min(3, docs.count) - 1 {
-                        Divider().padding(.leading, 66)
-                    }
-                }
-            }
-            .appCardBackground(cornerRadius: 16)
-        }
     }
 
     private func encounterCard(_ enc: Encounter, abnormalCount abnormal: Int) -> some View {

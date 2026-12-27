@@ -653,7 +653,7 @@ final class MedArchiveUITests: XCTestCase {
                        "合并列表不应默认平铺完全不相关的指标（如把肌酐和C肽并列）")
         app.buttons["完成"].tap()
 
-        // 3. 就诊详情单份单据不重复显示顶部汇总胶囊，行内缩略图+徽标直看原图，再经 onDismiss 接力打开编辑页
+        // 3. 就诊详情单份单据不重复显示顶部汇总胶囊，行内缩略图+徽标直看原图，再在查看器内滑出核对编辑面板
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
         app.swipeDown()
@@ -676,10 +676,10 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["核对识别内容（指标 / 费用等）"].waitForExistence(timeout: 2))
         app.buttons["核对识别内容（指标 / 费用等）"].tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 4),
-                      "查看器关闭后应稳定接力打开核对编辑页")
+                      "应在查看器内滑出核对编辑面板（不二次弹 modal）")
 
-        // 4. 在核对页删除当前这张单据并关闭弹窗，onDisappear 兜底保存不得访问已删除对象
-        app.buttons["更多操作"].tap()
+        // 4. 在内嵌核对页删除当前单据并关闭查看器，onDisappear 兜底保存不得访问已删除对象
+        app.buttons["review_more_menu"].tap()
         XCTAssertTrue(app.buttons["删除这张单据"].waitForExistence(timeout: 2))
         app.buttons["删除这张单据"].tap()
         let confirmDelete = app.buttons["删除单据"]
@@ -801,13 +801,19 @@ final class MedArchiveUITests: XCTestCase {
         app.buttons["save_encounter_nav"].tap()
         XCTAssertTrue(app.navigationBars["添加就诊"].waitForNonExistence(timeout: 3))
 
-        // 保存后直接落在新建就诊详情：露出「加文件」并立即看到刚记录的费用；返回后再核对「我的」年度费用
+        // 保存后直接落在新建就诊详情：露出「加文件」并立即看到刚记录的费用；「我的」入口栏不带金额数字、点进费用页仍可查到金额
         XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["¥86.50"].waitForExistence(timeout: 4))
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["tab_more"].waitForExistence(timeout: 3))
         app.buttons["tab_more"].tap()
-        XCTAssertTrue(app.staticTexts["¥86.50"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 3))
+        let expRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch
+        XCTAssertTrue(expRow.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["¥86.50"].exists, "「我的」费用与报销栏目不再展示金额数字")
+        expRow.tap()
+        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["¥86.50"].waitForExistence(timeout: 4), "进入费用与报销页后仍能看到刚记录的费用")
     }
 
     func testMemoryFallbackModeBlocksCaptureAndRestore() {

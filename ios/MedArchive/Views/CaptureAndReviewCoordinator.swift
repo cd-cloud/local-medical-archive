@@ -350,7 +350,7 @@ struct CaptureAndReviewModifier: ViewModifier {
             .sheet(item: $savedViewerRequest, onDismiss: {
                 scheduleNextConfirmation()
             }) { req in
-                DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex) { target in
+                DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex, reviewIsBatchImport: true) { target in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         openBatchReview([target])
                     }

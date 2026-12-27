@@ -622,9 +622,12 @@ final class ScaleBackupAndUATUITests: XCTestCase {
 
         doneBtn.tap()
         XCTAssertTrue(app.buttons["saved_confirm_done"].waitForNonExistence(timeout: 6), "点完成后保存确认页关闭")
-        let renamedOnHome = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "传染四项复查")).firstMatch
-        XCTAssertTrue(renamedOnHome.waitForExistence(timeout: 8) || app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "传染四项复查")).firstMatch.exists,
-                      "不进核对页仅内联改名+完成，首页最近保存应显示新名称")
+        let allFilesEntry = byId(app, "home_all_files_link")
+        XCTAssertTrue(allFilesEntry.waitForExistence(timeout: 5), "首页应保留全部文件入口")
+        allFilesEntry.tap()
+        let renamedInAll = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "传染四项复查")).firstMatch
+        XCTAssertTrue(renamedInAll.waitForExistence(timeout: 6),
+                      "不进核对页仅内联改名+完成，全部文件列表应显示新名称")
     }
 
     func testSavedConfirmationInlineRenameThenAttachToNewEncounter() {
@@ -665,8 +668,12 @@ final class ScaleBackupAndUATUITests: XCTestCase {
 
         XCTAssertTrue(app.buttons["saved_confirm_done"].waitForNonExistence(timeout: 6), "点完成后保存确认页关闭")
         XCTAssertFalse(app.navigationBars["核对单据"].exists, "完成后不应被推进核对页")
+        XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 5), "点完成后应回到首页而非核对页")
+        let allFilesEntry = byId(app, "home_all_files_link")
+        XCTAssertTrue(allFilesEntry.waitForExistence(timeout: 5), "首页应保留全部文件入口")
+        allFilesEntry.tap()
         let renamed = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "微信分享四项单")).firstMatch
-        XCTAssertTrue(renamed.waitForExistence(timeout: 8) || app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "微信分享四项单")).firstMatch.exists, "内联改名+完成后首页应显示新名称")
+        XCTAssertTrue(renamed.waitForExistence(timeout: 6), "内联改名+完成后全部文件列表应持久显示新名称")
         shot("wechat-share-inline-rename-done")
     }
 

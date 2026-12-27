@@ -94,17 +94,20 @@ struct PDFKitView: UIViewRepresentable {
     var paged: Bool = false
     var currentPage: Binding<Int>? = nil
     var onPageCount: ((Int) -> Void)? = nil
-    var onSwipeUpReview: (() -> Void)? = nil
+    var onReviewDrag: ((ViewerReviewDragEvent) -> Void)? = nil
 
     @MainActor final class Coordinator: NSObject {
         var loadedData: Data?
         var currentPage: Binding<Int>?
         var onPageCount: ((Int) -> Void)?
-        var onSwipeUpReview: (() -> Void)?
+        var onReviewDrag: ((ViewerReviewDragEvent) -> Void)?
         weak var pdfView: PDFView?
         private weak var swipePan: UIPanGestureRecognizer?
         private let swipeDelegate = VerticalReviewPanDelegate()
         private var maxTouches = 0
+        private var lockState: ViewerReviewLockDecision = .wait
+        private var lockTranslation: CGPoint = .zero
+        private var canStartFollow = true
 
         func bind(_ view: PDFView) {
             NotificationCenter.default.removeObserver(self, name: .PDFViewPageChanged, object: pdfView)
@@ -116,13 +119,15 @@ struct PDFKitView: UIViewRepresentable {
 
         func updateSwipePan(on view: PDFView) {
             if let swipePan {
-                if onSwipeUpReview == nil {
+                if onReviewDrag == nil {
                     view.removeGestureRecognizer(swipePan)
                     self.swipePan = nil
+                    lockState = .wait
+                    maxTouches = 0
                 }
                 return
             }
-            guard onSwipeUpReview != nil else { return }
+            guard onReviewDrag != nil else { return }
             let pan = NonBlockingReviewPanGestureRecognizer(target: self, action: #selector(handleSwipePan(_:)))
             pan.cancelsTouchesInView = false
             pan.delaysTouchesBegan = false
@@ -133,25 +138,64 @@ struct PDFKitView: UIViewRepresentable {
         }
 
         @objc private func handleSwipePan(_ pan: UIPanGestureRecognizer) {
+            guard onReviewDrag != nil, let view = pdfView else {
+                maxTouches = 0
+                lockState = .wait
+                canStartFollow = false
+                return
+            }
             switch pan.state {
             case .began:
                 maxTouches = max(1, pan.numberOfTouches)
+                lockState = .wait
+                lockTranslation = .zero
+                let zoomedAtStart = (view.minScaleFactor > 0 && view.scaleFactor > view.minScaleFactor * 1.05)
+                    || pdfHasZoomedInnerScroll(view)
+                canStartFollow = !zoomedAtStart
             case .changed:
                 maxTouches = max(maxTouches, pan.numberOfTouches)
-            case .ended:
-                maxTouches = max(maxTouches, pan.numberOfTouches)
-                guard let view = pdfView else { return }
+                guard lockState != .passThrough else { return }
+                if lockState == .follow {
+                    if pan.numberOfTouches > 1 {
+                        lockState = .passThrough
+                        onReviewDrag?(.cancelled)
+                    } else {
+                        let t = pan.translation(in: view)
+                        onReviewDrag?(.changed(deltaY: t.y - lockTranslation.y))
+                    }
+                    return
+                }
                 let t = pan.translation(in: view)
-                let v = pan.velocity(in: view)
                 let zoomed = (view.minScaleFactor > 0 && view.scaleFactor > view.minScaleFactor * 1.05)
                     || pdfHasZoomedInnerScroll(view)
-                let trigger = ViewerReviewSwipe.shouldTriggerPDF(
-                    translation: t, velocity: v, maxTouches: maxTouches, isZoomed: zoomed
+                let decision = ViewerReviewSwipe.directionLock(
+                    translation: t,
+                    maxTouches: maxTouches,
+                    zoomScale: (canStartFollow && !zoomed) ? 1 : 2,
+                    atBottom: true
                 )
+                if decision == .follow {
+                    lockState = .follow
+                    lockTranslation = t
+                    onReviewDrag?(.followBegan)
+                } else if decision == .passThrough {
+                    lockState = .passThrough
+                }
+            case .ended:
+                if lockState == .follow {
+                    let v = pan.velocity(in: view)
+                    onReviewDrag?(.ended(velocityY: v.y))
+                }
                 maxTouches = 0
-                if trigger { onSwipeUpReview?() }
+                lockState = .wait
+                canStartFollow = false
             default:
+                if lockState == .follow {
+                    onReviewDrag?(.cancelled)
+                }
                 maxTouches = 0
+                lockState = .wait
+                canStartFollow = false
             }
         }
 
@@ -181,7 +225,7 @@ struct PDFKitView: UIViewRepresentable {
         context.coordinator.loadedData = data
         context.coordinator.currentPage = currentPage
         context.coordinator.onPageCount = onPageCount
-        context.coordinator.onSwipeUpReview = onSwipeUpReview
+        context.coordinator.onReviewDrag = onReviewDrag
         context.coordinator.bind(view)
         context.coordinator.updateSwipePan(on: view)
         if let count = doc?.pageCount {
@@ -193,7 +237,7 @@ struct PDFKitView: UIViewRepresentable {
     func updateUIView(_ uiView: PDFView, context: Context) {
         context.coordinator.currentPage = currentPage
         context.coordinator.onPageCount = onPageCount
-        context.coordinator.onSwipeUpReview = onSwipeUpReview
+        context.coordinator.onReviewDrag = onReviewDrag
         context.coordinator.updateSwipePan(on: uiView)
         // 直接比较原始 Data，避免每次 SwiftUI 刷新都在主线程调 dataRepresentation() 重序列化整份 PDF
         if context.coordinator.loadedData != data {
@@ -233,7 +277,7 @@ extension UIImage {
 struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
     var fitWidth: Bool = false
-    var onSwipeUpReview: (() -> Void)? = nil
+    var onReviewDrag: ((ViewerReviewDragEvent) -> Void)? = nil
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
@@ -259,7 +303,7 @@ struct ZoomableImageView: UIViewRepresentable {
             imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ])
         context.coordinator.imageView = imageView
-        context.coordinator.onSwipeUpReview = onSwipeUpReview
+        context.coordinator.onReviewDrag = onReviewDrag
         context.coordinator.applyHeightConstraint(on: scroll, fitWidth: fitWidth, image: image)
 
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
@@ -270,7 +314,7 @@ struct ZoomableImageView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIScrollView, context: Context) {
-        context.coordinator.onSwipeUpReview = onSwipeUpReview
+        context.coordinator.onReviewDrag = onReviewDrag
         let imageChanged = context.coordinator.imageView?.image !== image
         let modeChanged = context.coordinator.fitWidth != fitWidth
         if imageChanged {
@@ -288,40 +332,79 @@ struct ZoomableImageView: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var imageView: UIImageView?
         var fitWidth: Bool
-        var onSwipeUpReview: (() -> Void)?
+        var onReviewDrag: ((ViewerReviewDragEvent) -> Void)?
         private var heightConstraint: NSLayoutConstraint?
         private var maxTouches = 0
+        private var lockState: ViewerReviewLockDecision = .wait
+        private var lockTranslation: CGPoint = .zero
+        private var canStartFollow = false
 
         init(fitWidth: Bool) {
             self.fitWidth = fitWidth
         }
 
         @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard onReviewDrag != nil, let scroll = pan.view as? UIScrollView else {
+                maxTouches = 0
+                lockState = .wait
+                canStartFollow = false
+                return
+            }
+            let atBottomNow = ViewerReviewSwipe.isAtBottom(
+                contentOffsetY: scroll.contentOffset.y,
+                contentHeight: scroll.contentSize.height,
+                viewportHeight: scroll.bounds.height,
+                topInset: scroll.contentInset.top,
+                bottomInset: scroll.contentInset.bottom
+            )
             switch pan.state {
             case .began:
                 maxTouches = max(1, pan.numberOfTouches)
+                lockState = .wait
+                lockTranslation = .zero
+                canStartFollow = atBottomNow
             case .changed:
                 maxTouches = max(maxTouches, pan.numberOfTouches)
-            case .ended:
-                maxTouches = max(maxTouches, pan.numberOfTouches)
-                guard let scroll = pan.view as? UIScrollView else { return }
+                guard lockState != .passThrough else { return }
+                if lockState == .follow {
+                    if pan.numberOfTouches > 1 {
+                        lockState = .passThrough
+                        onReviewDrag?(.cancelled)
+                    } else {
+                        let t = pan.translation(in: scroll)
+                        onReviewDrag?(.changed(deltaY: t.y - lockTranslation.y))
+                    }
+                    return
+                }
                 let t = pan.translation(in: scroll)
-                let v = pan.velocity(in: scroll)
-                let trigger = ViewerReviewSwipe.shouldTrigger(
+                let decision = ViewerReviewSwipe.directionLock(
                     translation: t,
-                    velocity: v,
                     maxTouches: maxTouches,
                     zoomScale: scroll.zoomScale,
-                    contentOffsetY: scroll.contentOffset.y,
-                    contentHeight: scroll.contentSize.height,
-                    viewportHeight: scroll.bounds.height,
-                    topInset: scroll.contentInset.top,
-                    bottomInset: scroll.contentInset.bottom
+                    atBottom: canStartFollow && atBottomNow
                 )
+                if decision == .follow {
+                    lockState = .follow
+                    lockTranslation = t
+                    onReviewDrag?(.followBegan)
+                } else if decision == .passThrough {
+                    lockState = .passThrough
+                }
+            case .ended:
+                if lockState == .follow {
+                    let v = pan.velocity(in: scroll)
+                    onReviewDrag?(.ended(velocityY: v.y))
+                }
                 maxTouches = 0
-                if trigger { onSwipeUpReview?() }
+                lockState = .wait
+                canStartFollow = false
             default:
+                if lockState == .follow {
+                    onReviewDrag?(.cancelled)
+                }
                 maxTouches = 0
+                lockState = .wait
+                canStartFollow = false
             }
         }
 
@@ -367,7 +450,7 @@ struct DocumentPreview: View {
     var maxPreviewPixelSize: Int = 2200
     var longImageFitWidth: Bool = false
     var cornerRadius: CGFloat = 12
-    var onSwipeUpReview: (() -> Void)? = nil
+    var onReviewDrag: ((ViewerReviewDragEvent) -> Void)? = nil
     var onLongImageDetected: ((Bool) -> Void)? = nil
 
     @State private var loadedKey: String?
@@ -435,11 +518,11 @@ struct DocumentPreview: View {
                             description: Text("请先输入打开密码解锁后查看")
                         )
                     } else {
-                        PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount, onSwipeUpReview: onSwipeUpReview)
+                        PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount, onReviewDrag: onReviewDrag)
                     }
                 } else if let image = overrideImage ?? (loadedKey == key ? decodedImage : nil) {
                     let isLong = image.size.width > 0 && (image.size.height / image.size.width) > 1.9
-                    ZoomableImageView(image: image, fitWidth: longImageFitWidth && isLong, onSwipeUpReview: onSwipeUpReview)
+                    ZoomableImageView(image: image, fitWidth: longImageFitWidth && isLong, onReviewDrag: onReviewDrag)
                 } else if loadedKey == key && decodeFailed {
                     ContentUnavailableView("暂不支持预览此格式", systemImage: "doc.questionmark")
                 } else {

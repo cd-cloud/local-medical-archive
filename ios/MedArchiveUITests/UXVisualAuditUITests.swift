@@ -385,6 +385,7 @@ final class UXVisualAuditUITests: XCTestCase {
         // 验证隐式 Picker 改造后的实际界面：修改单据信息（推页类型选择）、空候选单据类型底部弹层、体检对比选择、录入费用选择器
         let metaApp = makeApp(["-UITestSeedInboxManage"])
         metaApp.launch()
+        tapIf(byId(metaApp, "home_all_files_link"), swipes: 2)
         let recent = metaApp.buttons.matching(NSPredicate(format: "label CONTAINS '医院单据'")).firstMatch
         if recent.waitForExistence(timeout: 6) {
             tapIf(recent, swipes: 2)
@@ -406,6 +407,7 @@ final class UXVisualAuditUITests: XCTestCase {
 
         let emptyApp = makeApp(["-UITestSeedVisitAttachBase"])
         emptyApp.launch()
+        tapIf(byId(emptyApp, "home_all_files_link"), swipes: 2)
         let failed = emptyApp.buttons.matching(NSPredicate(format: "label CONTAINS '识别失败原件B'")).firstMatch
         if failed.waitForExistence(timeout: 6) {
             tapIf(failed, swipes: 2)
@@ -420,7 +422,7 @@ final class UXVisualAuditUITests: XCTestCase {
                 tapIf(kindBtn, swipes: 0)
                 if emptyApp.navigationBars["单据类型"].waitForExistence(timeout: 3) {
                     shot(emptyApp, "83_empty_kind_bottom_sheet_not_bubble")
-                    tapIf(emptyApp.buttons["关闭"].firstMatch, swipes: 0)
+                    tapIf(emptyApp.navigationBars["单据类型"].buttons["关闭"].firstMatch, swipes: 0)
                 }
             }
         }

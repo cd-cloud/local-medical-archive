@@ -414,6 +414,8 @@ private struct GlobalSearchMemberResults: View {
             hasher.combine(doc.kindRaw)
             hasher.combine(doc.documentDate)
             hasher.combine(doc.createdAt)
+            hasher.combine(doc.encounter?.id)
+            hasher.combine(doc.encounter?.encounterDate)
             hasher.combine(doc.encounter?.hospital)
             hasher.combine(doc.encounter?.department)
             hasher.combine(doc.encounter?.collection?.name)

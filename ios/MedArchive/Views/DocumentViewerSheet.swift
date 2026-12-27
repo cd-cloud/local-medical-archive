@@ -1,17 +1,272 @@
 import SwiftData
 import SwiftUI
 
-/// 全屏原件查看器：默认大图铺满看原件，向上轻滑原图（或点底部小胶囊）直接进入核对页；
-/// 左右滑动切换同批单据，顶栏只留关闭/分享/更多菜单，不打断阅读。
+@MainActor
+@Observable
+final class ViewerReviewPanelModel {
+    var session: ReviewSession?
+    var isMounted = false
+    var isOpen = false
+    var isDragging = false
+    var offsetY: CGFloat = 0
+    var openToken: UUID?
+    @ObservationIgnored var closedHeight: CGFloat = 780
+    @ObservationIgnored private var collapseTask: Task<Void, Never>?
+
+    private var closedOffset: CGFloat { max(closedHeight, 1) + 60 }
+
+    private func withoutAnimation(_ work: () -> Void) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction, work)
+    }
+
+    func handleDragEvent(_ event: ViewerReviewDragEvent, for doc: MedicalDocument, isBatchImport: Bool) {
+        switch event {
+        case .followBegan:
+            guard !doc.isDeleted, doc.modelContext != nil else { return }
+            collapseTask?.cancel()
+            openToken = nil
+            let startOffset = min(max(closedHeight, 1), closedOffset)
+            withoutAnimation {
+                self.session = ReviewSession(docs: [doc], isBatchImport: isBatchImport)
+                self.isMounted = true
+                self.isOpen = false
+                self.isDragging = true
+                self.offsetY = startOffset
+            }
+        case .changed(let deltaY):
+            guard isDragging, !isOpen else { return }
+            withoutAnimation {
+                self.offsetY = min(max(max(closedHeight, 1) + deltaY, 0), self.closedOffset)
+            }
+        case .ended(let velocityY):
+            guard isDragging, !isOpen else { return }
+            isDragging = false
+            let open = ViewerReviewSwipe.shouldSettleOpen(
+                startedOpen: false,
+                translationY: offsetY - max(closedHeight, 1),
+                velocityY: velocityY,
+                closedHeight: max(closedHeight, 1)
+            )
+            settle(open: open)
+        case .cancelled:
+            guard isDragging else { return }
+            isDragging = false
+            settle(open: isOpen)
+        }
+    }
+
+    func openProgrammatically(doc: MedicalDocument, isBatchImport: Bool) {
+        guard !doc.isDeleted, doc.modelContext != nil else { return }
+        collapseTask?.cancel()
+        if isMounted, session?.docs.first?.id == doc.id {
+            isDragging = false
+            openToken = nil
+            settle(open: true)
+            return
+        }
+        let session = ReviewSession(docs: [doc], isBatchImport: isBatchImport)
+        withoutAnimation {
+            self.session = session
+            self.isMounted = true
+            self.isOpen = false
+            self.isDragging = false
+            self.offsetY = self.closedOffset
+            self.openToken = session.id
+        }
+    }
+
+    func completeProgrammaticOpen() {
+        guard isMounted, !isDragging, !isOpen, openToken != nil else { return }
+        openToken = nil
+        withAnimation(.smooth(duration: 0.3)) {
+            isOpen = true
+            offsetY = 0
+        }
+    }
+
+    func grabberEnded(translationY: CGFloat, velocityY: CGFloat, draftBridge: ViewerReviewDraftBridge) {
+        let stayOpen: Bool
+        if abs(translationY) < 8 {
+            stayOpen = false
+        } else {
+            stayOpen = ViewerReviewSwipe.shouldSettleOpen(
+                startedOpen: true,
+                translationY: translationY,
+                velocityY: velocityY,
+                closedHeight: max(closedHeight, 1)
+            )
+        }
+        if !stayOpen, draftBridge.saveForCollapse?() == false {
+            settle(open: true)
+            return
+        }
+        settle(open: stayOpen)
+    }
+
+    func collapseByUser() {
+        isDragging = false
+        settle(open: false)
+    }
+
+    func handleInterruption() {
+        guard isDragging else { return }
+        isDragging = false
+        settle(open: isOpen)
+    }
+
+    private func settle(open: Bool) {
+        if open {
+            collapseTask?.cancel()
+            collapseTask = nil
+            withAnimation(.smooth(duration: 0.28)) {
+                isOpen = true
+                offsetY = 0
+            }
+        } else {
+            openToken = nil
+            let target = closedOffset
+            withAnimation(.smooth(duration: 0.28)) {
+                isOpen = false
+                offsetY = target
+            }
+            scheduleUnmount()
+        }
+    }
+
+    private func scheduleUnmount() {
+        collapseTask?.cancel()
+        collapseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(340))
+            guard !Task.isCancelled, let self, !self.isOpen, !self.isDragging else { return }
+            self.withoutAnimation {
+                self.isMounted = false
+                self.session = nil
+                self.offsetY = self.closedOffset
+            }
+        }
+    }
+
+    func teardown() {
+        collapseTask?.cancel()
+        collapseTask = nil
+        openToken = nil
+        isDragging = false
+    }
+}
+
+private struct ViewerToastGateModifier: ViewModifier {
+    let isEnabled: Bool
+    @Binding var message: String?
+
+    func body(content: Content) -> some View {
+        if isEnabled { content.toast($message) } else { content }
+    }
+}
+
+private struct ViewerInlineReviewLayer: View {
+    @Environment(AppState.self) private var state
+    @GestureState private var grabberPullY: CGFloat = 0
+    let model: ViewerReviewPanelModel
+    let draftBridge: ViewerReviewDraftBridge
+    let onFinishCloseViewer: () -> Void
+
+    var body: some View {
+        @Bindable var state = state
+        GeometryReader { geo in
+            let h = max(geo.size.height, 1)
+            if model.isMounted, let session = model.session {
+                VStack(spacing: 0) {
+                    grabberBar
+                    DocumentReviewSheet(
+                        session: session,
+                        onRequestClose: { model.collapseByUser() },
+                        onRequestFinish: {
+                            model.teardown()
+                            onFinishCloseViewer()
+                        },
+                        showsToast: false,
+                        draftSaveBridge: draftBridge
+                    )
+                    .id(session.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(width: geo.size.width, height: h, alignment: .top)
+                .background(AppTheme.bg)
+                .offset(y: min(max(model.offsetY + grabberPullY, 0), h + 60))
+                .toast(Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("viewer_inline_review_panel")
+                .accessibilityHidden(!model.isOpen)
+                .allowsHitTesting(model.isMounted)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { newHeight in
+            model.closedHeight = max(newHeight, 1)
+        })
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            model.handleInterruption()
+        }
+        .task(id: model.openToken) {
+            guard model.openToken != nil else { return }
+            try? await Task.sleep(for: .milliseconds(35))
+            guard !Task.isCancelled else { return }
+            model.completeProgrammaticOpen()
+        }
+    }
+
+    private var grabberBar: some View {
+        Capsule()
+            .fill(AppTheme.secondary)
+            .frame(width: 38, height: 5)
+            .accessibilityHidden(true)
+            .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
+            .background(AppTheme.bg)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                    .updating($grabberPullY) { value, state, _ in
+                        state = value.translation.height
+                        if value.translation.height > 8 {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
+                    }
+                    .onEnded { value in
+                        let vy = (value.predictedEndTranslation.height - value.translation.height) * 5
+                        model.grabberEnded(
+                            translationY: value.translation.height,
+                            velocityY: vy,
+                            draftBridge: draftBridge
+                        )
+                    }
+            )
+            .accessibilityElement()
+            .accessibilityLabel("收起核对")
+            .accessibilityHint("向下拖动或轻点收起核对，回到原图")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default) {
+                if draftBridge.saveForCollapse?() != false {
+                    model.collapseByUser()
+                }
+            }
+            .accessibilityIdentifier("review_panel_grabber")
+    }
+}
+
+/// 全屏原件查看器：默认大图铺满看原件；向上滑动时核对面板在当前查看器内跟手滑出（不关闭重开弹窗、不叠新 modal），
+/// 下拉抓手或点「暂不核对/关闭」收回面板回原大图；完成核对才关闭查看器并走统一归档收尾。
+/// `onEdit` 非 nil 仅作为「允许核对入口」开关，内嵌打开不调用该闭包（避免宿主 onDismiss 接力二次弹窗）。
 struct DocumentViewerSheet: View {
     let docs: [MedicalDocument]
     let initialIndex: Int
     var showsEncounterBar: Bool = true
     var onEdit: ((MedicalDocument) -> Void)? = nil
+    var reviewIsBatchImport: Bool = false
 
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
-    @State private var index: Int
+    @State private var selectedDocID: UUID?
     @State private var shareURL: URL?
     @State private var shareTempDir: URL?
     @State private var shareTask: Task<Void, Never>?
@@ -20,41 +275,66 @@ struct DocumentViewerSheet: View {
     @State private var showMetaEdit = false
     @State private var showViewerActionsSheet = false
     @State private var attachRequest: AttachDocumentsRequest?
+    @State private var panelModel = ViewerReviewPanelModel()
+    @State private var draftBridge = ViewerReviewDraftBridge()
 
-    init(docs: [MedicalDocument], initialIndex: Int = 0, showsEncounterBar: Bool = true, onEdit: ((MedicalDocument) -> Void)? = nil) {
+    init(
+        docs: [MedicalDocument],
+        initialIndex: Int = 0,
+        showsEncounterBar: Bool = true,
+        reviewIsBatchImport: Bool = false,
+        onEdit: ((MedicalDocument) -> Void)? = nil
+    ) {
         self.docs = docs
         self.initialIndex = initialIndex
         self.showsEncounterBar = showsEncounterBar
+        self.reviewIsBatchImport = reviewIsBatchImport
         self.onEdit = onEdit
-        _index = State(initialValue: min(max(0, initialIndex), max(0, docs.count - 1)))
+        let safeInitial = docs.isEmpty ? 0 : min(max(0, initialIndex), docs.count - 1)
+        _selectedDocID = State(initialValue: docs.isEmpty ? nil : docs[safeInitial].id)
+    }
+
+    private var liveDocs: [MedicalDocument] {
+        docs.filter { !$0.isDeleted && $0.modelContext != nil }
     }
 
     private var currentDoc: MedicalDocument? {
-        docs.indices.contains(index) ? docs[index] : docs.first
+        let list = liveDocs
+        return list.first(where: { $0.id == selectedDocID }) ?? list.first
+    }
+
+    private var tabSelection: Binding<UUID?> {
+        Binding(
+            get: { currentDoc?.id },
+            set: { newID in if let newID { selectedDocID = newID } }
+        )
     }
 
     private func openReview(for doc: MedicalDocument) {
-        guard let onEdit else { return }
-        onEdit(doc)
-        dismiss()
+        guard onEdit != nil else { return }
+        panelModel.openProgrammatically(doc: doc, isBatchImport: reviewIsBatchImport)
     }
 
     var body: some View {
         NavigationStack {
-            TabView(selection: $index) {
-                ForEach(Array(docs.enumerated()), id: \.element.id) { idx, doc in
+            TabView(selection: tabSelection) {
+                ForEach(liveDocs, id: \.id) { doc in
                     DocumentOriginalPage(
                         doc: doc,
-                        onSwipeUpReview: onEdit == nil ? nil : { openReview(for: doc) }
+                        panelModel: panelModel,
+                        onReviewDrag: onEdit == nil ? nil : { event in
+                            panelModel.handleDragEvent(event, for: doc, isBatchImport: reviewIsBatchImport)
+                        },
+                        onOpenReviewTap: onEdit == nil ? nil : { openReview(for: doc) }
                     )
-                    .tag(idx)
+                    .tag(Optional(doc.id))
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .background(AppTheme.bg)
             .overlay(alignment: .top) {
-                if docs.count > 1 {
-                    Text("\(index + 1) / \(docs.count)")
+                if liveDocs.count > 1, let currentDoc, let pos = liveDocs.firstIndex(where: { $0.id == currentDoc.id }) {
+                    Text("\(pos + 1) / \(liveDocs.count)")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(AppTheme.ink)
@@ -63,18 +343,20 @@ struct DocumentViewerSheet: View {
                         .padding(.vertical, 5)
                         .background(AppTheme.surface, in: Capsule())
                         .overlay(Capsule().strokeBorder(AppTheme.line, lineWidth: 1))
-                        .accessibilityLabel("第 \(index + 1) / \(docs.count) 份 · 左右滑动切换")
+                        .accessibilityLabel("第 \(pos + 1) / \(liveDocs.count) 份 · 左右滑动切换")
                         .dynamicTypeSize(...DynamicTypeSize.large)
                         .padding(.top, 8)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(panelModel.isOpen)
                 }
             }
-            .background(AppTheme.bg.ignoresSafeArea())
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if showsEncounterBar, let doc = currentDoc {
                     encounterBar(for: doc)
+                        .accessibilityHidden(panelModel.isOpen)
                 }
             }
+            .allowsHitTesting(!panelModel.isOpen)
             .attachToEncounterFlow(request: $attachRequest) { enc, receipt in
                 dismiss()
                 if receipt.addedDocumentIDs.isEmpty {
@@ -88,15 +370,21 @@ struct DocumentViewerSheet: View {
                     enc.id, highlightDocIDs: receipt.addedDocumentIDs, memberID: receipt.memberID, state: state, delay: 0.35
                 )
             }
-            .modifier(ViewerReviewAccessibilityModifier(action: currentDoc.flatMap { doc in
+            .modifier(ViewerReviewAccessibilityModifier(action: panelModel.isOpen ? nil : currentDoc.flatMap { doc in
                 onEdit.map { _ in { openReview(for: doc) } }
             }))
             .navigationTitle(currentDoc.map { DocumentDisplayNaming.title(for: $0) } ?? "单据原件")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                        .accessibilityIdentifier("close_document_viewer")
+                    Button("关闭") {
+                        if panelModel.isOpen {
+                            _ = draftBridge.saveForCollapse?()
+                        }
+                        dismiss()
+                    }
+                    .accessibilityHidden(panelModel.isOpen)
+                    .accessibilityIdentifier("close_document_viewer")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if let doc = currentDoc {
@@ -107,6 +395,7 @@ struct DocumentViewerSheet: View {
                         }
                         .disabled(isPreparingShare)
                         .accessibilityLabel(isPreparingShare ? "正在准备分享" : "分享原件")
+                        .accessibilityHidden(panelModel.isOpen)
                         .accessibilityIdentifier("share_original_doc")
 
                         Button {
@@ -117,6 +406,7 @@ struct DocumentViewerSheet: View {
                         .buttonStyle(.plain)
                         .frame(minWidth: 44, minHeight: 44)
                         .accessibilityLabel("更多操作")
+                        .accessibilityHidden(panelModel.isOpen)
                         .accessibilityIdentifier("edit_from_viewer")
                     }
                 }
@@ -135,14 +425,27 @@ struct DocumentViewerSheet: View {
                     DocumentMetaEditSheet(doc: doc) { showMetaEdit = false }
                 }
             }
-            .toast(Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }))
+            .modifier(ViewerToastGateModifier(isEnabled: !panelModel.isOpen, message: Binding(
+                get: { state.toastMessage }, set: { state.toastMessage = $0 }
+            )))
             .onDisappear {
+                panelModel.teardown()
                 shareTask?.cancel()
                 shareTask = nil
                 isPreparingShare = false
                 cleanupShareTempFile()
             }
         }
+        .overlay(alignment: .bottom) {
+            if panelModel.isMounted {
+                ViewerInlineReviewLayer(
+                    model: panelModel,
+                    draftBridge: draftBridge,
+                    onFinishCloseViewer: { dismiss() }
+                )
+            }
+        }
+        .interactiveDismissDisabled(panelModel.isOpen || panelModel.isDragging)
         .testForcedDynamicTypeSizeIfNeeded()
     }
 
@@ -448,7 +751,9 @@ private struct ViewerReviewAccessibilityModifier: ViewModifier {
 
 private struct DocumentOriginalPage: View {
     let doc: MedicalDocument
-    var onSwipeUpReview: (() -> Void)? = nil
+    let panelModel: ViewerReviewPanelModel
+    var onReviewDrag: ((ViewerReviewDragEvent) -> Void)? = nil
+    var onOpenReviewTap: (() -> Void)? = nil
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -468,7 +773,8 @@ private struct DocumentOriginalPage: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        let reviewOpen = panelModel.isOpen
+        return ZStack(alignment: .bottom) {
             Group {
                 if loaded, isLockedPDF, doc.mimeType == "application/pdf" {
                     VStack(spacing: 14) {
@@ -522,7 +828,7 @@ private struct DocumentOriginalPage: View {
                         cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-viewer",
                         longImageFitWidth: true,
                         cornerRadius: 0,
-                        onSwipeUpReview: onSwipeUpReview
+                        onReviewDrag: onReviewDrag
                     )
                 } else {
                     ProgressView("正在加载原件…")
@@ -573,11 +879,11 @@ private struct DocumentOriginalPage: View {
                         .strokeBorder(AppTheme.line, lineWidth: 1)
                 )
                 .dynamicTypeSize(...DynamicTypeSize.large)
-                .padding(.bottom, onSwipeUpReview != nil ? (isAccessibilityLayout ? 60 : 48) : 12)
+                .padding(.bottom, onOpenReviewTap != nil ? (isAccessibilityLayout ? 60 : 48) : 12)
             }
 
-            if let onSwipeUpReview, !isLockedPDF {
-                Button(action: onSwipeUpReview) {
+            if let onOpenReviewTap, !isLockedPDF {
+                Button(action: onOpenReviewTap) {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.up")
                             .font(.caption2.weight(.bold))
@@ -625,6 +931,7 @@ private struct DocumentOriginalPage: View {
                 .allowsHitTesting(true)
             }
         }
+        .accessibilityHidden(reviewOpen)
         .task(id: "\(doc.id.uuidString)-\(doc.storedFileName)") {
             let docID = doc.id
             let stored = doc.storedFileName

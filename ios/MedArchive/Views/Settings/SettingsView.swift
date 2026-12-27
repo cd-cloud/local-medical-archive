@@ -141,7 +141,6 @@ struct FamilyMembersSettingsView: View {
                                 }
                             }
                             Spacer()
-                            if let y = m.birthYear { Text(verbatim: "\(y) 年生").font(.caption).foregroundStyle(.secondary) }
                             Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
                         }
                     }

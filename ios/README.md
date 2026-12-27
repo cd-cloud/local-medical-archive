@@ -464,6 +464,29 @@ xcodebuild test -project MedArchive.xcodeproj -scheme MedArchive \
   - 新增覆盖：`-UITestSeedViewerPdfLong` 自包含种子（3 页 PDF + 600×2400 长图）与 `testViewerPDFPagingAndLongImageScrollDoNotCollideWithSwipeReview`（PDF 页码条与上滑胶囊不重叠、点下一页与真实横向拖动翻页不进核对、PDF 真实上滑进核对、长图未到底上滑只滚动阅读、点胶囊随时进核对），以及 `testViewerLargeImageSwipeUpAndCapsuleAndMenuEnterReview`（真实上滑进图片核对、点胶囊进核对、`...` 菜单核对兜底、无顶栏核对按钮与灰色状态条、纯预览无核对入口断言）。期间自审并修复了 PDF `swipePan` 强引用循环泄漏与 `.ultraThinMaterial` 胶囊在灰底上几乎不可见两处问题；三类原图截图均人工核看通过，并已覆盖安装更新到用户桌面模拟器 `D33B46E9`（「妈妈」与既有数据保留完好，DeviceHub 已打开）。
   - 本批次连同前述未提交批次统一以 `v0.2.84 (98)` 提交推送。
 
+### 2026-12-27 查看器内嵌跟手上滑核对与首页/我的精简批次（v0.2.85 / build 99，已提交推送）
+
+- **上滑不再关窗重弹**：`DocumentViewerSheet` 改为在当前查看器内部以底部滑出层内嵌 `DocumentReviewSheet`。单指在原图（或 PDF）向上轻滑时，核对界面实时跟着手指从底部滑上来；松手按位移/速度吸附展开或收回。展开后只显示抓手与「核对单据」导航栏（自动隐藏查看器自身导航栏），内嵌列表滚动、顶部 `核对单据` 栏、`close_review`、底栏去向与保存按钮、内部二级弹窗均与独立核对页一致。
+- **自然收回原大图**：点 `暂不核对`/`关闭`（`close_review`）或下拉顶部抓手（`review_panel_grabber`，也支持轻点收起）会把核对面板滑下去收回，**回到原来那个查看器的大图**（原图缩放、滚动位置、PDF 当前页码与查看器状态全部保留，查看器本身从未关闭）；任何收回路径都先完整保存候选草稿和标题（保存失败不收起）并收起键盘。
+- **完成核对才关查看器**：点「保存并完成」走原有确认与归档逻辑，完成后连同外层查看器一起关闭，再按原顺序执行 `onSingleFinished` 和 `AttachmentActions.handleReviewCompletion`（自动跳目标就诊/待整理、在首页底部露出可点撤销横幅），导入批次队列经查看器 `onDismiss` 正常接续下一批。内嵌中删除最后一张或转到其他成员也会关闭查看器并安全过滤已删除模型，杜绝 fault。
+- **手势共存与防误触**：横滑切单据、左右翻 PDF 页、双指捏合缩放、放大后拖动看局部、长图未到底滚屏阅读均不会拉出核对（方向锁一次判定不回头 + 长图起点须在底部的闩锁）；面板展开或拖动期间临时禁用查看器自身的下拉关闭手势，收起大图后立刻恢复下拉关查看器。纯预览查看器（`onEdit == nil`）保持无任何核对入口。
+- **独立核对页零影响**：所有嵌入参数默认 `nil`/`true`，待整理、保存确认页、批量核对、指标详情等原有 modal 核对路径代码行为不变。
+- **三处界面精简（按用户要求）**：
+  - 首页**删除「最近保存」区块**，保留紧凑的 `全部文件（N） ›` 入口（`home_all_files_link`）方便查看全部文件。
+  - 「有 N 份文件待整理」提醒新增独立右侧关闭按钮（`home_inbox_banner_dismiss`）：关掉当前规模的提醒，之后有新文件进待整理时再自动提醒；主按钮点按仍直达待整理。
+  - 「我的 → 费用与报销」栏目去掉右侧年度金额数字；「设置 → 家庭成员管理」成员列表不再显示出生年份（编辑成员表单里的出生年份输入仍保留）。
+- **tower 多角色与抗抖动收口**：
+  - 内嵌面板采用 `NavigationStack` 外 `.overlay(alignment: .bottom)` 承载（不隐藏外层 toolbar——实测 `.toolbar(.hidden)` 会沿环境连带隐藏内层核对导航栏）；`DocumentReviewSheet` 嵌入出口分流默认 nil 时回退原 `dismiss()`，独立 modal 核对页零变化。
+  - 抓手下拉跟手改用 `coordinateSpace: .global` + `@GestureState`：`.local` 挂在随面板移动的抓手自身上会产生位移反馈抵消、松手位移随机（约半数误回弹），改 `.global` 后位移纯等于手指净位移；`@GestureState` 在手势取消时自动归零，配合幂等收键盘与中断恢复，杜绝卡屏外半开状态。
+  - tower 多角色并行审计 + Fresh-eyes 复审累计抓出并修复：PDF 手势被内部翻页取消（非阻塞手势识别器 + 不实现 `shouldBegin`）、`swipePan` 循环引用泄漏、长图未到底连续滚动中途误切拉面板（起点闩锁）、toast 被不透明面板遮挡、纯看图返回强制重搜闪加载丢滚动位置、抓手小位移点按/拖动冲突、已删除 SwiftData 模型 fault 风险、收起后抓手残留在 home indicator 带等。
+- **最终验证（全部在最终交付源码重编的同一份二进制上执行，Xcode 27.2 / iPhone 17 iOS 27.2 模拟器 `LMA-UX-Review`）**：
+  - Debug `build-for-testing` 0 Swift 警告；Release 真机严格编译（`CODE_SIGNING_ALLOWED=NO`、`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）**`BUILD SUCCEEDED`（`release_rc=0`）**；`verify_ios_core.sh` **51/51**、共享资源 `--check` 通过、`dev-flow preflight.py` **P0=0 / P1=0**（仅 Tag 未打与测试 target `CURRENT_PROJECT_VERSION=1` 两条已知 P2）。
+  - 全量单测 `MedArchiveTests`（显式 `-only-testing:MedArchiveTests`、`-parallel-testing-enabled NO`）：**318 项中 317 通过、0 失败、1 项既有白名单跳过**（`importsLiveDesktopExportedBackupWhenProvided`，`unit_rc=0`，`deliver-unit.xcresult` 复核 `total=318 executed=317 results=['Passed','Skipped']`）。
+  - 受影响与新增 UI **单次干净前置（卸载 App/runner）后串行 34/34 全部通过（`ui_rc=0`、0 失败、0 跳过，`deliver-ui34.xcresult` 复核 `total=34 executed=34 results=['Passed']`）**：覆盖真实上滑内嵌滑出、点胶囊/菜单滑出与收回原大图、抓手下拉收回/小幅回弹、内嵌键盘工具栏与避让、完成关闭查看器跳就诊露撤销横幅、内嵌删除单据无 fault、深浅色与 AX 大字内嵌面板、PDF 左右翻页/横滑不误拉与上滑内嵌、长图未到底只滚阅读、纯预览零核对入口、首页无最近保存与提醒关闭后新文件再提醒、费用栏无数字、成员列表无出生年份且编辑表单保留年份、独立 modal 核对页批量/单张回归、PhaseA 1500 份规模导出。
+  - **抗抖动压力复跑**：同一最终 App 二进制下抓手下拉/键盘/完成全链路用例**连续 10/10 通过（`rc=0`）**、上滑内嵌用例**连续 3/3 通过（`rc=0`）**（另加最终测试代码保险后 3 项再复跑 `3/3` 通过）。
+  - **截图人工核看**：默认大图、上滑展开内嵌核对、键盘弹起（`收起键盘` 单层胶囊无灰缝）、抓手收回大图、深色模式内嵌、AX 大字内嵌、首页含叉提醒与无最近保存、我的费用栏、成员列表截图全部人工复核通过。最终版已覆盖安装到用户桌面模拟器 `D33B46E9`（「妈妈」与既有记录保留，DeviceHub 已打开）。本批次以 **`v0.2.85 (build 99)`** 提交推送。
+  - **NOT_VERIFIED（需实体设备）**：真机手指连续上滑/下拉手感与多指捏合冲突主观体验、真实微信 App 分享回流端到端（模拟器手势与数据链路已测，硬件手感以真机为准）。
+
 ## 修复后的核心流程与验证
 
 - 首次建档后可拍单据，也可直接「手动添加就诊 / 检查」（支持医院就医或检查检验/体检中心）；底部「+」也可「添加就诊 / 检查检验」。

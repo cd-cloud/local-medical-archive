@@ -11,26 +11,10 @@ struct MoreView: View {
     @State private var storageDocCount = 0
     @State private var storageBytes: Int64 = 0
     @State private var storageRefreshToken = 0
-    @Query private var encounters: [Encounter]
-    @Query(filter: #Predicate<ExpenseRecord> { $0.isConfirmed })
-    private var confirmedExpenses: [ExpenseRecord]
     @State private var showGuide = false
     @State private var showReplayIntro = false
     @State private var pendingReplayIntro = false
 
-    init(member: FamilyMember?) {
-        self.member = member
-        let mid: UUID = (member?.id).orUnmatchable
-        _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
-    }
-
-    private var yearExpenseCents: Decimal {
-        let year = Calendar.current.component(.year, from: Date())
-        let scoped = ArchiveSummary.memberExpenses(
-            confirmedExpenses, memberID: member?.id, memberEncounterIDs: Set(encounters.map(\.id))
-        )
-        return ArchiveSummary.yearExpenseTotal(scoped, year: year)
-    }
 
     var body: some View {
         List {
@@ -118,16 +102,7 @@ struct MoreView: View {
                     Label("体检对比", systemImage: "arrow.left.arrow.right")
                 }
                 NavigationLink(value: MoreDestination.expenses) {
-                    HStack {
-                        Label("费用与报销", systemImage: "yensign.circle")
-                        Spacer()
-                        if yearExpenseCents > 0 {
-                            Text(MoneyParser.formatYuan(yearExpenseCents))
-                                .font(.caption)
-                                .monospacedDigit()
-                                .foregroundStyle(AppTheme.secondary)
-                        }
-                    }
+                    Label("费用与报销", systemImage: "yensign.circle")
                 }
             }
 

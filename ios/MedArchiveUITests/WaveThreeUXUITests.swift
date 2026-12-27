@@ -239,8 +239,11 @@ final class WaveThreeUXUITests: XCTestCase {
 
     func testMetaEditKindPickerPushesPageNotBubbleAndEmptyKindUsesBottomSheet() {
         let app = launch(["-UITestSeedInboxManage"])
+        let allFiles = byId(app, "home_all_files_link")
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 6))
+        allFiles.tap()
         let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS '医院单据'")).firstMatch
-        XCTAssertTrue(recent.waitForExistence(timeout: 6))
+        XCTAssertTrue(recent.waitForExistence(timeout: 4))
         recent.tap()
         let editBtn = byId(app, "edit_from_viewer")
         XCTAssertTrue(editBtn.waitForExistence(timeout: 4))

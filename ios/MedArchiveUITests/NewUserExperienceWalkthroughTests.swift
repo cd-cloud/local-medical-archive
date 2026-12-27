@@ -273,23 +273,26 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.launchArguments = ["-InMemoryStore", "-DisableAppLock", "-DisableCoachMark", "-DemoMode", "-UITestDisableAnimations"]
         app.launch()
 
-        // 1. 首页聚焦：搜索胶囊 + 最近保存 + 全部文件入口，点最近保存直接打开原件阅读器而非核对表单
+        // 1. 首页聚焦：无最近保存区块、保留全部文件入口，从全部文件点单据直达全屏原件而非核对表单
         let capsule = app.buttons["home_search_capsule"]
         XCTAssertTrue(capsule.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["最近保存"].exists)
         let allFiles = app.buttons["home_all_files_link"]
-        XCTAssertTrue(allFiles.exists)
-        app.staticTexts["最近保存"].firstMatch.tap()
+        XCTAssertTrue(allFiles.exists && allFiles.isHittable)
+        allFiles.tap()
         let pendingRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '内分泌科复查单'")).firstMatch
-        XCTAssertTrue(pendingRow.waitForExistence(timeout: 3))
+        XCTAssertTrue(pendingRow.waitForExistence(timeout: 4))
         pendingRow.tap()
 
         let shareBtn = app.buttons["share_original_doc"]
-        XCTAssertTrue(shareBtn.waitForExistence(timeout: 4), "最近保存点按应一步直达全屏原件并保留分享按钮")
-        XCTAssertFalse(app.buttons["review_from_viewer"].exists, "阅读器顶栏不再放核对文字按钮")
+        XCTAssertTrue(shareBtn.waitForExistence(timeout: 4), "全部文件点按应一步直达全屏原件并保留分享按钮")
+        XCTAssertFalse(app.buttons["review_from_viewer"].exists, "阅读器顶栏不放核对文字按钮")
         XCTAssertTrue(app.buttons["viewer_swipe_up_review"].exists, "阅读器应提供上滑核对入口")
         XCTAssertFalse(app.buttons["confirm_review_button"].exists, "只想看原件时不应强迫进入核对表单")
-        shot(app, "35-最近保存直达原件")
+        shot(app, "35-全部文件直达原件")
         app.buttons["close_document_viewer"].tap()
+        XCTAssertTrue(shareBtn.waitForNonExistence(timeout: 3))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(allFiles.waitForExistence(timeout: 3))
 
         // 2. 全部文件浏览页
@@ -374,8 +377,11 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         XCTAssertTrue(app.buttons["saved_attach_encounter"].exists)
         XCTAssertTrue(app.buttons["saved_confirm_review"].exists, "保存页也应提供「核对指标」入口")
         savedDone.tap()
+        XCTAssertFalse(exitDemo.exists, "正式建档后演示入口应已退出")
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 4))
+        allFiles.tap()
         let realFileRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '微信分享真实化验单'")).firstMatch
-        XCTAssertTrue(realFileRow.waitForExistence(timeout: 4), "真实分享文件应出现在本人首页最近保存中；当前按钮：\(app.buttons.allElementsBoundByIndex.map(\.label))")
+        XCTAssertTrue(realFileRow.waitForExistence(timeout: 4), "真实分享文件应出现在本人全部文件中；当前按钮：\(app.buttons.allElementsBoundByIndex.map(\.label))")
         XCTAssertFalse(exitDemo.exists, "正式建档后演示入口应已退出")
     }
 }

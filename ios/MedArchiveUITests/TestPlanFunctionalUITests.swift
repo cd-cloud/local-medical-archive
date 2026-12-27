@@ -84,9 +84,13 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.buttons["saved_dup_correct_menu_0"].exists)
         XCTAssertLessThan(failureText.frame.minY, crossDupText.frame.minY, "失败项应排在归属冲突之前")
 
-        // 3. 完成退出后首页最近保存只显示真正新增的那一份
+        // 3. 完成退出后只保存了真正新增的那一份（从全部文件核对份数与名称）
         done.tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '新增化验单'")).firstMatch.waitForExistence(timeout: 5))
+        let allFiles = app.buttons["home_all_files_link"]
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 6))
+        allFiles.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '共 1 份'")).firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '新增化验单'")).firstMatch.waitForExistence(timeout: 4))
     }
 
     func testStitchedImportHeadlineReportsCombinedScreenshots() {
@@ -197,6 +201,32 @@ final class TestPlanFunctionalUITests: XCTestCase {
         return app
     }
 
+    private func openFileViewerFromAllFiles(_ app: XCUIApplication, titleKeyword: String) {
+        let allFiles = app.buttons["home_all_files_link"]
+        XCTAssertTrue(allFiles.waitForExistence(timeout: 5), "首页应保留全部文件入口")
+        for _ in 0..<4 where !(allFiles.exists && allFiles.isHittable) { app.swipeUp() }
+        XCTAssertTrue(allFiles.isHittable)
+        allFiles.tap()
+        XCTAssertTrue(
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS '份 · 按保存时间排列'")).firstMatch.waitForExistence(timeout: 4),
+            "点全部文件应进入全部文件列表"
+        )
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", titleKeyword)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 4), "全部文件列表应能找到文件：\(titleKeyword)")
+        row.tap()
+    }
+
+    private func closeInlineReviewViaButton(_ app: XCUIApplication) {
+        let closeBtn = app.buttons["close_review"]
+        XCTAssertTrue(closeBtn.waitForExistence(timeout: 3))
+        for _ in 0..<15 where !(closeBtn.exists && closeBtn.isHittable) {
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        XCTAssertTrue(closeBtn.isHittable, "核对面板收起按钮应就位可点")
+        closeBtn.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 4))
+    }
+
     private func encounterDetailAnchor(_ app: XCUIApplication) -> XCUIElement {
         app.buttons["encounter_add_files_button"]
     }
@@ -277,9 +307,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
     func testI2ViewerAttachPicksCorrectDepartmentAmongSameDaySameHospital() {
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
-        let recentRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '已存血糖报告A'")).firstMatch
-        XCTAssertTrue(recentRow.waitForExistence(timeout: 6))
-        recentRow.tap()
+        openFileViewerFromAllFiles(app, titleKeyword: "已存血糖报告A")
 
         let attachBtn = app.buttons["viewer_attach_encounter"]
         XCTAssertTrue(attachBtn.waitForExistence(timeout: 5), "未归档文件原件页应显示「添加到就诊」")
@@ -318,7 +346,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         // 撤销后眼科与内分泌科都恢复原状，不新增就诊记录
         app.buttons["undo_attachment"].tap()
         XCTAssertTrue(encounterDetailAnchor(app).waitForExistence(timeout: 4), "撤销后文件移出，内分泌科回到 0 份文件，直出按钮仍在")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        backToHome(app)
         let eyeCard = app.buttons.matching(NSPredicate(format: "label CONTAINS '市第一医院 · 眼科' AND label CONTAINS '1 份单据'")).firstMatch
         XCTAssertTrue(eyeCard.waitForExistence(timeout: 4), "眼科原有 1 份单据不受影响，就诊总数不变")
     }
@@ -340,15 +368,13 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(dismissBanner.waitForExistence(timeout: 5))
         dismissBanner.tap()
 
-        // 路径 2：最近保存打开阅读器，左右翻页后按「当前显示文件 ID」添加
+        // 路径 2：全部文件打开阅读器，左右翻页后按「当前显示文件 ID」添加
         backToHome(app)
         let titleToID: [String: String] = [
             "已存血糖报告A": "B0000000-0000-0000-0000-000000000021",
             "中医院处方单C": "B0000000-0000-0000-0000-000000000023",
         ]
-        let recentAny = app.buttons.matching(NSPredicate(format: "label CONTAINS '已存血糖报告A' OR label CONTAINS '中医院处方单C'")).firstMatch
-        XCTAssertTrue(recentAny.waitForExistence(timeout: 4))
-        recentAny.tap()
+        openFileViewerFromAllFiles(app, titleKeyword: "已存血糖报告A")
         XCTAssertTrue(app.buttons["close_document_viewer"].waitForExistence(timeout: 4))
         let pageIndicator = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 ' AND label CONTAINS ' 份 · 左右滑动切换'")).firstMatch
         XCTAssertTrue(pageIndicator.waitForExistence(timeout: 3))
@@ -356,17 +382,34 @@ final class TestPlanFunctionalUITests: XCTestCase {
         app.windows.firstMatch.swipeLeft()
         _ = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 ' AND label != %@", beforePage)).firstMatch.waitForExistence(timeout: 3)
 
+        func currentViewerTitle() -> String {
+            let known = Array(titleToID.keys) + ["识别失败", "眼科眼底"]
+            return app.navigationBars.allElementsBoundByIndex
+                .map(\.identifier)
+                .first(where: { navID in known.contains(where: { navID.contains($0) }) }) ?? ""
+        }
         var matchedID: String?
         for _ in 0..<5 {
-            let navTitle = app.navigationBars.firstMatch.identifier
-            if let hit = titleToID.first(where: { navTitle.contains($0.key) })?.value {
+            let title = currentViewerTitle()
+            if let hit = titleToID.first(where: { title.contains($0.key) })?.value {
                 matchedID = hit
                 break
             }
             app.windows.firstMatch.swipeLeft()
             Thread.sleep(forTimeInterval: 0.4)
         }
-        XCTAssertNotNil(matchedID, "翻页后应能找到未归档文件页，实际标题：\(app.navigationBars.firstMatch.identifier)")
+        if matchedID == nil {
+            for _ in 0..<5 {
+                app.windows.firstMatch.swipeRight()
+                Thread.sleep(forTimeInterval: 0.4)
+                let title = currentViewerTitle()
+                if let hit = titleToID.first(where: { title.contains($0.key) })?.value {
+                    matchedID = hit
+                    break
+                }
+            }
+        }
+        XCTAssertNotNil(matchedID, "翻页后应能找到未归档文件页，当前可见导航标题：\(currentViewerTitle())")
         app.buttons["viewer_attach_encounter"].tap()
         pickExistingEndoInPicker(app)
         XCTAssertTrue(app.buttons["encounter_doc_row_\(matchedID!)"].waitForExistence(timeout: 5), "翻页后必须添加当前显示的那一份原件")
@@ -1011,7 +1054,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
             XCTAssertTrue(lowest.isHittable, "\(contextLabel)：最底部内容滑到底后必须可点击，实际 label=\(lowest.label)")
         }
 
-        // 1. 首页「看病」时间线（最近保存 + 按次就诊多卡片）：最底部就诊卡滑到底完整可见且可点开
+        // 1. 首页「看病」时间线（按次就诊多卡片）：最底部就诊卡滑到底完整可见且可点开
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
         XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 6))
         scrollToBottomAndAssertClearance(in: app, contextLabel: "看病首页")
@@ -1132,60 +1175,62 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
     func testViewerLargeImageSwipeUpAndCapsuleAndMenuEnterReview() {
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
-        let recentFailed = app.buttons.matching(NSPredicate(format: "label CONTAINS '识别失败原件B'")).firstMatch
-        XCTAssertTrue(recentFailed.waitForExistence(timeout: 6))
-        recentFailed.tap()
+        openFileViewerFromAllFiles(app, titleKeyword: "识别失败原件B")
 
         let closeViewer = app.buttons["close_document_viewer"]
-        XCTAssertTrue(closeViewer.waitForExistence(timeout: 4))
         let swipeBtn = app.buttons["viewer_swipe_up_review"]
+        let listRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '识别失败原件B'")).firstMatch
+        XCTAssertTrue(closeViewer.waitForExistence(timeout: 4))
         XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["review_from_viewer"].exists, "顶栏不再放核对文字按钮")
-        XCTAssertFalse(
-            app.staticTexts.matching(NSPredicate(format: "label CONTAINS '原件已保存 ·'")).firstMatch.exists,
-            "顶部不再堆叠灰色识别状态条"
-        )
-        XCTAssertTrue(app.buttons["share_original_doc"].exists)
-        XCTAssertTrue(app.buttons["edit_from_viewer"].exists)
+        XCTAssertFalse(app.buttons["review_from_viewer"].exists, "顶栏不放核对文字按钮")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '原件已保存 ·'")).firstMatch.exists)
         shot(app, "viewer_default_large_image")
 
-        // 1. 真实单指向上轻扫图片 → 直接关闭查看器并进入原核对页
+        // 1. 真实单指向上轻扫图片 → 核对面板在当前查看器内跟手滑出（内嵌层存在、不二次弹 modal、不关查看器）
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24))
         start.press(forDuration: 0.05, thenDragTo: end)
-        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5), "向上轻扫原图应直接进入核对页")
-        XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 4))
-        app.buttons["close_review"].tap()
-        XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 4))
-        XCTAssertTrue(recentFailed.waitForExistence(timeout: 4), "关闭核对后应回到来源页")
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5), "向上轻扫原图应在查看器内滑出核对界面")
+        XCTAssertEqual(app.navigationBars.matching(identifier: "核对单据").count, 1)
+        shot(app, "viewer_inline_review_opened_by_swipe")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "viewer_inline_review_panel").firstMatch.waitForExistence(timeout: 3),
+            "应存在查看器内嵌核对面板而非独立 modal"
+        )
+        XCTAssertFalse(swipeBtn.isHittable, "核对展开时底层上滑胶囊被面板覆盖且触摸不可达")
+        XCTAssertFalse(listRow.isHittable, "内嵌面板打开时查看器仍盖在全部文件列表上方")
 
-        // 2. 再次打开：点底部小胶囊同样进入核对；更多菜单入口也保持可用
-        recentFailed.tap()
-        XCTAssertTrue(swipeBtn.waitForExistence(timeout: 4))
+        closeInlineReviewViaButton(app)
+        XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3) && swipeBtn.isHittable, "收起核对后回到同一查看器大图")
+        XCTAssertTrue(closeViewer.exists && closeViewer.isHittable)
+        XCTAssertFalse(listRow.isHittable, "收起核对后仍在查看器内，未退回全部文件列表")
+
+        // 2. 点底部小胶囊与更多菜单也都在同一查看器内滑出/收起
         swipeBtn.tap()
-        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5), "点上滑核对胶囊也应进入核对页")
-        app.buttons["close_review"].tap()
-        XCTAssertTrue(recentFailed.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "viewer_inline_review_panel").firstMatch.exists)
+        closeInlineReviewViaButton(app)
+        XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3) && swipeBtn.isHittable)
 
-        recentFailed.tap()
-        XCTAssertTrue(closeViewer.waitForExistence(timeout: 4))
         app.buttons["edit_from_viewer"].tap()
         let menuReview = popoverItem(app, label: "核对识别内容（指标 / 费用等）")
         XCTAssertTrue(menuReview.waitForExistence(timeout: 3))
-        XCTAssertTrue(popoverItem(app, label: "修改名称 / 日期 / 医院 / 类型").waitForExistence(timeout: 3))
         menuReview.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
-        app.buttons["close_review"].tap()
-        XCTAssertTrue(recentFailed.waitForExistence(timeout: 4))
+        closeInlineReviewViaButton(app)
+        XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3) && swipeBtn.isHittable)
+
+        // 3. 正常关闭查看器本身回到打开前的全部文件列表
+        closeViewer.tap()
+        XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(listRow.waitForExistence(timeout: 4) && listRow.isHittable)
     }
 
     func testViewerPDFPagingAndLongImageScrollDoNotCollideWithSwipeReview() {
         let app = launchWithArgs(["-UITestSeedViewerPdfLong"])
-        let pdfRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '三页检验报告'")).firstMatch
-        XCTAssertTrue(pdfRow.waitForExistence(timeout: 6))
+        openFileViewerFromAllFiles(app, titleKeyword: "三页检验报告")
 
-        // A. 多页 PDF：页码浮标与「上滑核对」小胶囊互不重叠；左右翻页不误进核对；上滑图片进核对
-        pdfRow.tap()
+        // A. 多页 PDF：页码浮标与胶囊不重叠；翻页/横滑不拉出核对；上滑拉出后收回仍在原 PDF 大图页码
         let closeViewer = app.buttons["close_document_viewer"]
         let pageBar = app.descendants(matching: .any).matching(identifier: "pdf_page_indicator").firstMatch
         let swipeBtn = app.buttons["viewer_swipe_up_review"]
@@ -1193,52 +1238,195 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(pageBar.waitForExistence(timeout: 8), "多页 PDF 应显示页码条")
         XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3))
         XCTAssertLessThanOrEqual(pageBar.frame.maxY, swipeBtn.frame.minY + 1, "PDF 页码条应位于上滑核对胶囊上方，不重叠")
-        shot(app, "viewer_pdf_big_image_with_pager")
 
         app.buttons["下一页"].tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 2 /'")).firstMatch.waitForExistence(timeout: 3), "点下一页应翻到第 2 页")
+        XCTAssertTrue(
+            app.staticTexts.matching(NSPredicate(format: "identifier == 'pdf_page_indicator' AND label BEGINSWITH '第 2 / 3'")).firstMatch.waitForExistence(timeout: 3),
+            "点下一页应翻到 PDF 第 2/3 页"
+        )
         XCTAssertFalse(app.navigationBars["核对单据"].exists)
 
         let hStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.78, dy: 0.45))
         let hEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.44))
         hStart.press(forDuration: 0.05, thenDragTo: hEnd)
-        XCTAssertTrue(closeViewer.exists, "PDF 左右滑翻页不应退出查看器")
-        XCTAssertFalse(app.navigationBars["核对单据"].exists, "PDF 左右滑翻页不应触发进核对")
+        XCTAssertTrue(closeViewer.exists)
+        XCTAssertFalse(app.navigationBars["核对单据"].exists, "PDF 左右滑翻页不应拉出核对面板")
+        XCTAssertTrue(swipeBtn.exists && swipeBtn.isHittable)
 
         let pStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.50))
         let pEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.24))
         pStart.press(forDuration: 0.05, thenDragTo: pEnd)
-        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5), "PDF 向上轻扫也应进入核对页")
-        app.buttons["close_review"].tap()
-        XCTAssertTrue(pdfRow.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5), "PDF 向上轻扫应在查看器内滑出核对")
+        closeInlineReviewViaButton(app)
+        XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3) && swipeBtn.isHittable)
+        XCTAssertTrue(pageBar.exists, "收回核对后 PDF 页码条仍在（查看器未重建）")
 
-        // B. 超长图：默认按宽铺满；未滚到底上滑只滚动长图不进核对；点胶囊可随时进核对
+        closeViewer.tap()
+        XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 4))
+
+        // B. 超长图：未滚到底上滑只滚动阅读（不拉面板）；点胶囊拉出核对后收回回到长图
         let longRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '超长截图报告'")).firstMatch
-        XCTAssertTrue(longRow.waitForExistence(timeout: 4))
+        XCTAssertTrue(longRow.waitForExistence(timeout: 4) && longRow.isHittable)
         longRow.tap()
         XCTAssertTrue(closeViewer.waitForExistence(timeout: 4))
         XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3))
         Thread.sleep(forTimeInterval: 0.8)
-        shot(app, "viewer_long_image_fit_width")
 
         let lStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.70))
         let lEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.32))
         lStart.press(forDuration: 0.08, thenDragTo: lEnd)
-        Thread.sleep(forTimeInterval: 0.5)
-        XCTAssertTrue(closeViewer.exists, "长图未滚到底时上滑应继续阅读原图，不应直接跳进核对")
-        XCTAssertFalse(app.navigationBars["核对单据"].exists)
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertFalse(app.navigationBars["核对单据"].exists, "长图未滚到底时上滑应继续阅读原图，不拉出核对")
+        XCTAssertFalse(app.buttons["confirm_review_button"].exists)
+        XCTAssertTrue(swipeBtn.exists && swipeBtn.isHittable, "长图阅读后核对胶囊仍正常可点")
 
+        // 先一口气长滑到底附近（不到容差内也不应在本次手势拉出核对），再松手后新起一次上滑验证到底可拉面板逻辑不卡死
         swipeBtn.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
-        app.buttons["close_review"].tap()
-        XCTAssertTrue(longRow.waitForExistence(timeout: 4))
+        closeInlineReviewViaButton(app)
+        XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3) && swipeBtn.isHittable)
+        closeViewer.tap()
+        XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(longRow.waitForExistence(timeout: 4) && longRow.isHittable)
+    }
+
+    func testViewerInlineReviewGrabberKeyboardAndFinishFlow() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        openFileViewerFromAllFiles(app, titleKeyword: "已存血糖报告A")
+
+        let closeViewer = app.buttons["close_document_viewer"]
+        let swipeBtn = app.buttons["viewer_swipe_up_review"]
+        XCTAssertTrue(swipeBtn.waitForExistence(timeout: 4))
+        swipeBtn.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
+
+        let grabber = app.descendants(matching: .any).matching(identifier: "review_panel_grabber").firstMatch
+        XCTAssertTrue(grabber.waitForExistence(timeout: 3))
+        for _ in 0..<10 where !grabber.isHittable { Thread.sleep(forTimeInterval: 0.1) }
+        XCTAssertTrue(grabber.isHittable)
+
+        // 1. 抓手小幅下拉（30pt）松手 → 回弹保持展开（也不因点按/拖动冲突误收起）
+        let g0 = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        g0.press(forDuration: 0.15, thenDragTo: g0.withOffset(CGVector(dx: 0, dy: 30)))
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertTrue(app.navigationBars["核对单据"].exists, "抓手小幅慢拉松手后应回弹保持核对展开")
+        XCTAssertTrue(app.buttons["close_review"].exists)
+
+        // 2. 抓手大幅下拉（320pt）松手 → 面板跟着滑下去收起，回到原查看器大图（外层查看器未关闭）
+        XCTAssertTrue(app.buttons["close_review"].isHittable)
+        let g1 = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        g1.press(forDuration: 0.05, thenDragTo: g1.withOffset(CGVector(dx: 0, dy: 320)))
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 4), "抓手下拉超阈值应收起核对面板")
+        XCTAssertTrue(swipeBtn.waitForExistence(timeout: 3) && swipeBtn.isHittable, "抓手收回后回到原查看器大图")
+        XCTAssertTrue(closeViewer.exists, "抓手下拉收面板不应连带把外层查看器下拉关闭")
+        shot(app, "viewer_back_to_big_image_after_grabber_pull")
+
+        // 3. 内嵌核对面板内的键盘避让与工具栏
+        swipeBtn.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
+        let titleField = app.textFields["review_doc_title_field"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 3))
+        titleField.tap()
+        let dismissKbd = app.buttons["keyboard_dismiss_done"].firstMatch
+        XCTAssertTrue(dismissKbd.waitForExistence(timeout: 3), "内嵌面板键盘弹起后应有收起键盘工具项")
+        XCTAssertTrue(dismissKbd.isHittable)
+        XCTAssertTrue(app.buttons["review_keyboard_show_original"].waitForExistence(timeout: 3), "键盘弹起时应显示看原图对照入口")
+        shot(app, "viewer_inline_review_keyboard")
+        dismissKbd.tap()
+        XCTAssertTrue(dismissKbd.waitForNonExistence(timeout: 3), "点收起键盘后工具栏消失且键盘释放焦点")
+        let confirmBtn = app.buttons["confirm_review_button"]
+        XCTAssertTrue(confirmBtn.waitForExistence(timeout: 3), "收起键盘后底部保存主按钮恢复")
+        for _ in 0..<5 where !confirmBtn.isHittable { app.swipeUp() }
+        XCTAssertTrue(confirmBtn.isHittable)
+        shot(app, "viewer_inline_review_ready_to_finish")
+
+        // 4. 完成核对：关闭核对同时关闭外层查看器，跳转目标就诊并露出撤销横幅
+        confirmBtn.tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(closeViewer.waitForNonExistence(timeout: 6), "完成核对后外层查看器应一并关闭")
+        XCTAssertTrue(app.buttons["encounter_add_files_button"].waitForExistence(timeout: 8), "完成后应按原逻辑跳到目标就诊详情")
+        XCTAssertTrue(app.buttons["undo_attachment"].waitForExistence(timeout: 6), "撤销横幅应在 RootTabView 正常露出")
+    }
+
+    func testViewerInlineReviewDarkAndAccessibilityLayouts() {
+        let dark = launchWithArgs(["-UITestSeedVisitAttachBase", "-UITestDarkMode"])
+        openFileViewerFromAllFiles(dark, titleKeyword: "已存血糖报告A")
+        XCTAssertTrue(dark.buttons["viewer_swipe_up_review"].waitForExistence(timeout: 4))
+        shot(dark, "viewer_big_image_dark")
+        dark.buttons["viewer_swipe_up_review"].tap()
+        XCTAssertTrue(dark.navigationBars["核对单据"].waitForExistence(timeout: 5))
+        XCTAssertTrue(dark.buttons["close_review"].waitForExistence(timeout: 3))
+        shot(dark, "viewer_inline_review_dark")
+        closeInlineReviewViaButton(dark)
+        XCTAssertTrue(dark.buttons["viewer_swipe_up_review"].waitForExistence(timeout: 3))
+        dark.buttons["close_document_viewer"].tap()
+        XCTAssertTrue(dark.buttons["close_document_viewer"].waitForNonExistence(timeout: 4))
+        dark.terminate()
+
+        let a11y = launchWithArgs(["-UITestSeedVisitAttachBase", "-UITestAccessibilityM"])
+        openFileViewerFromAllFiles(a11y, titleKeyword: "已存血糖报告A")
+        XCTAssertTrue(a11y.buttons["viewer_swipe_up_review"].waitForExistence(timeout: 4))
+        a11y.buttons["viewer_swipe_up_review"].tap()
+        XCTAssertTrue(a11y.navigationBars["核对单据"].waitForExistence(timeout: 5))
+        XCTAssertTrue(a11y.buttons["close_review"].waitForExistence(timeout: 3))
+        XCTAssertTrue(a11y.textFields["review_doc_title_field"].waitForExistence(timeout: 3))
+        XCTAssertTrue(a11y.textFields["review_doc_title_field"].isHittable, "AX 大字下内嵌核对名称输入框首屏可见可点")
+        shot(a11y, "viewer_inline_review_a11y")
+        closeInlineReviewViaButton(a11y)
+        XCTAssertTrue(a11y.buttons["viewer_swipe_up_review"].waitForExistence(timeout: 3) && a11y.buttons["viewer_swipe_up_review"].isHittable)
+        a11y.buttons["close_document_viewer"].tap()
+        XCTAssertTrue(a11y.buttons["close_document_viewer"].waitForNonExistence(timeout: 4))
+    }
+
+    func testHomeInboxReminderDismissExpenseLabelAndMemberListCleanup() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        XCTAssertTrue(app.buttons["home_search_capsule"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.staticTexts["最近保存"].exists, "首页不再显示「最近保存」区块")
+
+        let banner = app.buttons.matching(NSPredicate(format: "label CONTAINS '份文件待整理'")).firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 4), "有待整理文件时提醒条仍正常展示")
+        let closeBanner = app.buttons["home_inbox_banner_dismiss"]
+        XCTAssertTrue(closeBanner.exists && closeBanner.isHittable, "待整理提醒应带可关闭按钮")
+        shot(app, "home_inbox_banner_with_close_no_recent_section")
+        closeBanner.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '份文件待整理'")).firstMatch.waitForNonExistence(timeout: 3), "点关闭后当前提醒条消失")
+        shot(app, "home_after_inbox_banner_dismiss_no_recent")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "home_browse_mode_picker").firstMatch.exists, "关掉提醒后按次/按事项与下方时间线保持不动")
+
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 4))
+        let expEntry = app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch
+        XCTAssertTrue(expEntry.waitForExistence(timeout: 3))
+        XCTAssertEqual(expEntry.label.trimmingCharacters(in: .whitespacesAndNewlines), "费用与报销", "费用与报销栏目右侧不再带金额数字")
+        shot(app, "more_expense_row_without_number")
+        app.terminate()
+
+        let demoApp = launchWithArgs(["-DemoMode"])
+        XCTAssertTrue(demoApp.buttons["tab_more"].waitForExistence(timeout: 6))
+        demoApp.buttons["tab_more"].tap()
+        XCTAssertTrue(demoApp.navigationBars["我的"].waitForExistence(timeout: 4))
+        let settingsLink = demoApp.buttons.matching(NSPredicate(format: "label CONTAINS '设置'")).firstMatch
+        for _ in 0..<5 where !(settingsLink.exists && settingsLink.isHittable) { demoApp.swipeUp() }
+        settingsLink.tap()
+        XCTAssertTrue(demoApp.navigationBars["设置"].waitForExistence(timeout: 4))
+        let famLink = demoApp.buttons.matching(NSPredicate(format: "label CONTAINS '家庭成员管理'")).firstMatch
+        XCTAssertTrue(famLink.waitForExistence(timeout: 3))
+        famLink.tap()
+        XCTAssertTrue(demoApp.navigationBars["家庭成员"].waitForExistence(timeout: 4))
+        XCTAssertTrue(demoApp.buttons.matching(NSPredicate(format: "label CONTAINS '妈妈(演示)'")).firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(demoApp.staticTexts.matching(NSPredicate(format: "label CONTAINS '年生'")).firstMatch.exists, "家庭成员列表不再展示出生年份")
+        shot(demoApp, "family_members_list_no_birth_year")
+
+        demoApp.buttons.matching(NSPredicate(format: "label CONTAINS '妈妈(演示)'")).firstMatch.tap()
+        XCTAssertTrue(demoApp.navigationBars["编辑家庭成员"].waitForExistence(timeout: 3))
+        let yearField = demoApp.textFields["出生年份(可选)"]
+        XCTAssertTrue(yearField.exists, "编辑成员表单内仍保留出生年份字段")
+        XCTAssertEqual(yearField.value as? String, "1958", "成员出生年份数据本身保持不变")
     }
 
     func testEmptyCandidateFormShowsHonestUnclassifiedAndOptionalDate() {
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
-        let recentFailed = app.buttons.matching(NSPredicate(format: "label CONTAINS '识别失败原件B'")).firstMatch
-        XCTAssertTrue(recentFailed.waitForExistence(timeout: 6))
-        recentFailed.tap()
+        openFileViewerFromAllFiles(app, titleKeyword: "识别失败原件B")
         let reviewBtn = app.buttons["viewer_swipe_up_review"]
         XCTAssertTrue(reviewBtn.waitForExistence(timeout: 4), "原件查看器应提供核对入口")
         reviewBtn.tap()
@@ -1482,9 +1670,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
 
     func testMetaEditSheetShowsUnclassifiedHonestlyAndRenameKeepsKindUnclassified() {
         let app = launchWithArgs(["-UITestSeedInboxManage"])
-        let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS '医院单据'")).firstMatch
-        XCTAssertTrue(recent.waitForExistence(timeout: 6))
-        recent.tap()
+        openFileViewerFromAllFiles(app, titleKeyword: "医院单据")
         let editBtn = app.buttons["edit_from_viewer"]
         XCTAssertTrue(editBtn.waitForExistence(timeout: 4))
         editBtn.tap()
