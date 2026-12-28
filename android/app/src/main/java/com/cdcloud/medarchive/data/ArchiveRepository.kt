@@ -10,6 +10,7 @@ import android.os.ParcelFileDescriptor
 import androidx.room.withTransaction
 import com.cdcloud.medarchive.core.backup.BackupArchiveCodec
 import com.cdcloud.medarchive.core.flow.DocumentMetaRules
+import com.cdcloud.medarchive.core.flow.DraftSaveResult
 import com.cdcloud.medarchive.core.flow.RecognitionMergeRules
 import com.cdcloud.medarchive.core.backup.BackupIdMapper
 import com.cdcloud.medarchive.core.backup.OriginalPathResolver
@@ -36,8 +37,10 @@ import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
-class ArchiveRepository(private val context: Context) {
-    private val db = AppDatabase.get(context)
+class ArchiveRepository(
+    private val context: Context,
+    private val db: AppDatabase = AppDatabase.get(context)
+) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val parser = MedicalTextParser()
     private val docsDir = File(context.filesDir, "documents").apply { mkdirs() }
@@ -386,7 +389,7 @@ class ArchiveRepository(private val context: Context) {
                 db.withTransaction {
                     val doc = db.documentDao().byId(docId) ?: return@withTransaction
                     val idx = decodeCandidates(doc).indexOfFirst { it.id == candidateId }
-                    if (idx < 0) return@withTransaction
+                    if (idx < 0 || idx in doc.confirmedIndices) return@withTransaction
                     val rejected = if (ignored) (doc.rejectedIndices + idx).distinct().sorted() else doc.rejectedIndices - idx
                     db.documentDao().updateRejectedOnly(docId, rejected)
                 }
@@ -417,17 +420,33 @@ class ArchiveRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveDrafts(docId: String, updatedCandidates: List<ParsedCandidate>) {
-        candidateWriteMutex.withLock {
+    suspend fun saveDrafts(docId: String, updatedCandidates: List<ParsedCandidate>): DraftSaveResult {
+        return candidateWriteMutex.withLock {
             withContext(Dispatchers.IO) {
-                db.withTransaction {
-                    val doc = db.documentDao().byId(docId) ?: return@withTransaction
-                    if (!doc.isReady && updatedCandidates.isEmpty()) return@withTransaction
-                    val merged = mergeUnconfirmedDrafts(decodeCandidates(doc), doc.confirmedIndices, updatedCandidates) ?: return@withTransaction
-                    db.documentDao().updateCandidatesJson(docId, encodeCandidates(merged))
+                try {
+                    db.withTransaction {
+                        val doc = db.documentDao().byId(docId) ?: return@withTransaction DraftSaveResult.DocumentMissing(docId)
+                        if (!doc.isReady && updatedCandidates.isEmpty()) {
+                            return@withTransaction DraftSaveResult.Saved(written = false)
+                        }
+                        val stored = decodeCandidates(doc)
+                        val merged = mergeUnconfirmedDrafts(stored, doc.confirmedIndices, updatedCandidates)
+                            ?: return@withTransaction DraftSaveResult.CandidatesChanged(stored, doc.confirmedIndices.toSet())
+                        val rows = db.documentDao().updateCandidatesJson(docId, encodeCandidates(merged))
+                        if (rows != 1) throw IllegalStateException("草稿写入行数异常：$rows")
+                        DraftSaveResult.Saved(written = true)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    DraftSaveResult.WriteFailed(e.message ?: "草稿保存失败", e)
                 }
             }
         }
+    }
+
+    suspend fun unfiledIdsAmong(ids: List<String>): List<String> = withContext(Dispatchers.IO) {
+        if (ids.isEmpty()) emptyList() else ids.distinct().chunked(900).flatMap { db.documentDao().unfiledIdsAmong(it) }
     }
 
     /** 按单据当前字段与未忽略 OCR 候选生成高把握就诊预填（被忽略候选一律不用，跨单据冲突不猜值） */
@@ -459,13 +478,36 @@ class ArchiveRepository(private val context: Context) {
      * 任一环节失败整体回滚，绝不留下半截已确认数据。
      */
     suspend fun confirmAll(docId: String, candidates: List<ParsedCandidate>): String? {
+        return when (val r = executeConfirm(docId, candidates, strictIds = false)) {
+            is DraftSaveResult.Saved -> null
+            is DraftSaveResult.Invalid -> r.message
+            is DraftSaveResult.WriteFailed -> r.message
+            is DraftSaveResult.DocumentMissing -> "单据已被删除，无法确认"
+            is DraftSaveResult.CandidatesChanged -> "识别候选刚有更新，请重新核对后确认"
+        }
+    }
+
+    /** 核对页确认专用：在写入事务内要求候选 ID 集合与库内一致（允许纯重排），防止后台 OCR 增删后旧列表覆盖新候选 */
+    suspend fun confirmReviewDrafts(docId: String, candidates: List<ParsedCandidate>): DraftSaveResult =
+        executeConfirm(docId, candidates, strictIds = true)
+
+    private suspend fun executeConfirm(docId: String, candidates: List<ParsedCandidate>, strictIds: Boolean): DraftSaveResult {
         return candidateWriteMutex.withLock {
             withContext(Dispatchers.IO) {
                 val order = listOf(CandidateKind.DOCUMENT_TYPE, CandidateKind.DATE, CandidateKind.HOSPITAL)
                 try {
                     db.withTransaction {
-                        val freshDoc = db.documentDao().byId(docId) ?: throw ConfirmAbortException("单据已被删除，无法确认")
+                        val freshDoc = db.documentDao().byId(docId)
+                        if (freshDoc == null) {
+                            if (strictIds) return@withTransaction DraftSaveResult.DocumentMissing(docId)
+                            throw ConfirmAbortException("单据已被删除，无法确认")
+                        }
                         val storedTxCands = decodeCandidates(freshDoc)
+                        if (strictIds && (storedTxCands.size != candidates.size ||
+                                storedTxCands.map { it.id }.toSet() != candidates.map { it.id }.toSet())
+                        ) {
+                            return@withTransaction DraftSaveResult.CandidatesChanged(storedTxCands, freshDoc.confirmedIndices.toSet())
+                        }
                         // 按候选稳定 id 映射库内已确认/已忽略身份到传入列表位置：重排或局部合并绝不误确认已忽略项，也不丢已确认保护
                         val confirmedIds = freshDoc.confirmedIndices.mapNotNull { storedTxCands.getOrNull(it)?.id }.toSet()
                         val rejectedIds = freshDoc.rejectedIndices.mapNotNull { storedTxCands.getOrNull(it)?.id }.toSet()
@@ -481,7 +523,6 @@ class ArchiveRepository(private val context: Context) {
                         var hospital = freshDoc.hospital
                         var kind = DocumentKind.fromRaw(freshDoc.documentType)
 
-                        // 1. 事务内先对全部待确认项做校验（不写任何业务表）；失败抛异常由 Room 回滚整笔事务
                         for (idx in txPending) {
                             val cand = candidates[idx]
                             when (cand.kind) {
@@ -513,7 +554,6 @@ class ArchiveRepository(private val context: Context) {
                                 else -> Unit
                             }
                         }
-                        // 2. 校验全部通过后再写派生记录并统一更新确认状态
                         val memberIdToWrite = freshMemberId ?: throw ConfirmAbortException("请先选择家庭成员")
                         val existingObs = db.observationDao().forDocument(docId).toMutableList()
                         val existingExp = db.expenseDao().forDocument(docId).toMutableList()
@@ -610,9 +650,11 @@ class ArchiveRepository(private val context: Context) {
                             }
                         }
                         val dateLabel = dateMillis?.let { formatDate(it) } ?: "日期待补"
+                        val storedById = storedTxCands.associateBy { it.id }
+                        val jsonCandidates = candidates.map { c -> if (c.id in confirmedIds) (storedById[c.id] ?: c) else c }
                         db.documentDao().updateConfirmFullState(
                             docId = docId,
-                            candidatesJson = encodeCandidates(candidates),
+                            candidatesJson = encodeCandidates(jsonCandidates),
                             confirmedIndices = confirmedTx.sorted(),
                             rejectedIndices = rejectedTx.sorted(),
                             documentType = kind?.raw,
@@ -620,24 +662,26 @@ class ArchiveRepository(private val context: Context) {
                             hospital = hospital,
                             title = DocumentMetaRules.autoTitle(freshDoc.title, dateLabel, kind?.label)
                         )
-                        null
+                        DraftSaveResult.Saved(written = true)
                     }
                 } catch (e: ConfirmAbortException) {
-                    e.message ?: "本次未确认，已撤回修改"
+                    DraftSaveResult.Invalid(e.message ?: "本次未确认，已撤回修改")
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    e.message ?: "保存未完成，已撤回修改"
+                    DraftSaveResult.WriteFailed(e.message ?: "保存未完成，已撤回修改", e)
                 }
             }
         }
     }
 
-    suspend fun addManualCandidate(docId: String, kind: CandidateKind): List<ParsedCandidate>? {
+    suspend fun addManualCandidate(docId: String, kind: CandidateKind, candidateId: String? = null): List<ParsedCandidate>? {
         return candidateWriteMutex.withLock {
             withContext(Dispatchers.IO) {
                 db.withTransaction<List<ParsedCandidate>?> {
                     val doc = db.documentDao().byId(docId) ?: return@withTransaction null
+                    val decoded = decodeCandidates(doc)
+                    if (candidateId != null && decoded.any { it.id == candidateId }) return@withTransaction decoded
                     val fresh = when (kind) {
                         CandidateKind.OBSERVATION -> ParsedCandidate(kind = kind, provider = "manual_add", name = "", valueText = "")
                         CandidateKind.MEDICATION -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
@@ -647,9 +691,10 @@ class ArchiveRepository(private val context: Context) {
                         CandidateKind.DATE -> ParsedCandidate(kind = kind, provider = "manual_add", dateString = todayIso())
                         CandidateKind.HOSPITAL -> ParsedCandidate(kind = kind, provider = "manual_add", hospital = doc.hospital ?: "")
                         CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN -> ParsedCandidate(kind = kind, provider = "manual_add", name = "")
-                    }
-                    val list = decodeCandidates(doc) + fresh
-                    db.documentDao().updateManualCandidateJson(docId, encodeCandidates(list))
+                    }.let { if (candidateId != null) it.copy(id = candidateId) else it }
+                    val list = decoded + fresh
+                    val rows = db.documentDao().updateManualCandidateJson(docId, encodeCandidates(list))
+                    if (rows != 1) throw IllegalStateException("手录补录写入失败：$rows")
                     list
                 }
             }

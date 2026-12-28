@@ -111,4 +111,21 @@ class DocumentUxRulesTest {
         assertNull(p.dateUtcMillis)
         assertNull(p.hospital)
     }
+
+    @Test
+    fun slashMonthDayDoesNotBreakTextSearchInNonDocumentContexts() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        val mar31Utc = CalendarDates.parseIsoToUtcMillis("2026-03-31")!!
+
+        assertTrue(SearchContextRules.textAndDateTokensMatch("4/18", listOf("4/18 复查提醒"), null, dateIsUtcCalendar = true, zone = zone))
+        assertTrue(SearchContextRules.textAndDateTokensMatch("1/2", listOf("每次1/2片"), mar31Utc, dateIsUtcCalendar = true, zone = zone))
+        // 4/18 在看病记录与指标组也能按 4月18日 日期召回（与「4月18日」口径一致）
+        assertTrue(SearchContextRules.textAndDateTokensMatch("4/18", listOf("内分泌科"), CalendarDates.parseIsoToUtcMillis("2026-04-18"), dateIsUtcCalendar = true, zone = zone))
+        assertTrue(SearchContextRules.observationMatches(
+            "4/18", "空腹血糖", emptyList(), "7.8",
+            LocalDateTime.of(2026, 4, 18, 9, 0).atZone(zone).toInstant().toEpochMilli(), zone
+        ))
+        // 日期为 null 时斜杠文本仍能按文本兜底命中
+        assertTrue(SearchContextRules.textAndDateTokensMatch("1/2", listOf("每次1/2片"), null, dateIsUtcCalendar = true, zone = zone))
+    }
 }

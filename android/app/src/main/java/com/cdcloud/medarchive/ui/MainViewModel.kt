@@ -276,10 +276,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val attachCandidateIds: List<String> = emptyList(),
         val confirmedIds: List<String> = emptyList(),
         val skippedIds: List<String> = emptyList(),
-        val ignoredIds: List<String> = emptyList()
+        val ignoredIds: List<String> = emptyList(),
+        val deletedIds: List<String> = emptyList()
     )
 
     val reviewQueue = MutableStateFlow<ReviewQueue?>(null)
+
+    /** 核对草稿与步骤协调器放在 ViewModel：跨屏幕旋转/锁屏保留本地 dirty、版本、冲突与归档后待存草稿状态，协程不随组合销毁 */
+    val reviewDraftCoordinator = com.cdcloud.medarchive.core.flow.ReviewDraftCoordinator()
+    val reviewDraftState = MutableStateFlow(reviewDraftCoordinator.state)
+    private var reviewDraftSessionId: String? = null
+    private var reviewDraftShownDocId: String? = null
+
+    fun syncReviewDraftState() {
+        reviewDraftState.value = reviewDraftCoordinator.state
+    }
+
+    fun onReviewSessionOrDocShown(sessionId: String?, docId: String?) {
+        if (reviewDraftSessionId != sessionId || reviewDraftShownDocId != docId) {
+            reviewDraftCoordinator.resetForDocumentSwitch()
+            reviewDraftSessionId = sessionId
+            reviewDraftShownDocId = docId
+            syncReviewDraftState()
+        }
+    }
 
     // 待整理搜索词与分组偏好跨页面往返保留
     val inboxQuery = MutableStateFlow("")
@@ -353,6 +373,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 删除当前单据原件成功后的队列簿记：只移出当前张并记录 deletedIds，绝不计入确认/跳过，也不清空原批次或关闭弹窗 */
+    fun markReviewDeleted(id: String) {
+        reviewQueue.update { q ->
+            if (q == null) null else q.copy(
+                remainingIds = q.remainingIds.filterNot { it == id },
+                deletedIds = (q.deletedIds + id).distinct(),
+                confirmedIds = q.confirmedIds.filterNot { it == id },
+                skippedIds = q.skippedIds.filterNot { it == id },
+                ignoredIds = q.ignoredIds.filterNot { it == id }
+            )
+        }
+    }
+
     /** 静默剔除已删除或改放的剩余项，不改变分母与来源 */
     fun pruneReviewRemaining(remaining: List<String>) {
         reviewQueue.update { q -> if (q == null || q.remainingIds == remaining) q else q.copy(remainingIds = remaining) }
@@ -361,6 +394,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissReview() {
         reviewDocIds.value = emptyList()
         reviewQueue.value = null
+        reviewDraftCoordinator.resetForDocumentSwitch()
+        reviewDraftSessionId = null
+        reviewDraftShownDocId = null
+        syncReviewDraftState()
     }
 
     /** 手动记就诊原子等待落库（不可取消保证返回真实新 ID），失败返回 Result.failure 供表单保留输入重试 */

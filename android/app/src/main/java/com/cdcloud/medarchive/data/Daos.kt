@@ -95,6 +95,9 @@ interface DocumentDao {
     @Query("UPDATE documents SET candidatesJson = :candidatesJson WHERE id = :docId")
     suspend fun updateCandidatesJson(docId: String, candidatesJson: String): Int
 
+    @Query("SELECT id FROM documents WHERE id IN (:ids) AND encounterId IS NULL")
+    suspend fun unfiledIdsAmong(ids: List<String>): List<String>
+
     @Query("UPDATE documents SET title = :title WHERE id = :docId")
     suspend fun updateTitle(docId: String, title: String): Int
 

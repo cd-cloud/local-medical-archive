@@ -52,10 +52,12 @@ object DocumentSearchEngine {
     )
 
     private val fullDateRegex = Regex("^(\\d{4})[-/年.](\\d{1,2})[-/月.](\\d{1,2})[日号]?$")
-    private val yearMonthRegex = Regex("^(\\d{4})[-/年.](\\d{1,2})月?$")
+    private val yearMonthRegex = Regex("^(\\d{4})[-/年.](\\d{1,2})(?:月(?:份)?)?$")
     private val monthDayRegex = Regex("^(\\d{1,2})月(\\d{1,2})[日号]$")
+    private val monthDaySlashRegex = Regex("^(\\d{1,2})/(\\d{1,2})$")
     private val yearOnlyRegex = Regex("^(\\d{4})年?$")
     private val monthOnlyRegex = Regex("^(\\d{1,2})月(份)?$")
+    private val maxDaysInMonth = intArrayOf(31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
     // 粘连日期前缀（长模式放前面优先匹配）：4月血常规 / 4月份血常规 / 3月18日血常规 / 2026年3月血糖 / 2026-03-18血常规
     private val stuckDatePrefixRegex = Regex(
         "^(\\d{4}年\\d{1,2}月\\d{1,2}[日号]|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}|\\d{4}年\\d{1,2}月份?|\\d{1,2}月\\d{1,2}[日号]|\\d{1,2}月份|\\d{1,2}月)(?=\\S)"
@@ -70,14 +72,26 @@ object DocumentSearchEngine {
         SharedResources.medicalSuggestions.departments
             .flatMap { listOf(it.name) + it.aliases }
             .map { it.trim() }
-            .filter { it.length >= 3 && (it.endsWith("科") || it.endsWith("门诊")) && it != "内科" && it != "外科" }
+            .filter { it.length >= 3 && (it.endsWith("科") || it.endsWith("门诊") || it.endsWith("中心")) && it != "内科" && it != "外科" }
             .distinct()
             .sortedByDescending { it.length }
     }
 
-    private fun isDateToken(raw: String): Boolean =
-        fullDateRegex.matches(raw) || yearMonthRegex.matches(raw) ||
-            monthDayRegex.matches(raw) || yearOnlyRegex.matches(raw) || monthOnlyRegex.matches(raw)
+    private val hospitalSplitPrefixes: List<String> by lazy {
+        SharedResources.medicalSuggestions.hospitals
+            .flatMap { listOf(it.name) + it.aliases }
+            .map { it.trim() }
+            .filter { it.length >= 4 }
+            .distinct()
+            .sortedByDescending { it.length }
+    }
+
+    private val genericHospitalPrefixRegex = Regex("^(.{1,16}?(?:卫生服务中心|卫生院|医院|门诊部|诊所))(?=\\S)")
+
+    private fun isValidSlashMonthDay(month: Int, day: Int): Boolean =
+        month in 1..12 && day in 1..maxDaysInMonth[month - 1]
+
+    private fun isDateToken(raw: String): Boolean = parseDateMatcher(raw) != null
 
     private fun isMedicalOrExamTerm(token: String): Boolean {
         if (token.length < 2 || token.length > 16 || token.any { it.isWhitespace() } || isDateToken(token)) return false
@@ -86,13 +100,20 @@ object DocumentSearchEngine {
         return examSuffixRegex.containsMatchIn(token)
     }
 
+    private fun isCleanTermAfterHospital(rest: String, restParts: List<String>): Boolean {
+        if (restParts.size > 1) return true
+        if (expandTerms(rest).size > 1 || departmentSearchTerms(rest).isNotEmpty()) return true
+        if (SharedResources.indicators.any { ind -> ind.canonical == rest || rest in ind.aliases }) return true
+        return rest.length in 2..4 && examSuffixRegex.containsMatchIn(rest)
+    }
+
     private fun splitCompoundToken(raw: String): List<String> {
         if (raw.isEmpty() || isDateToken(raw)) return if (raw.isEmpty()) emptyList() else listOf(raw)
         val mPrefix = stuckDatePrefixRegex.find(raw)
         if (mPrefix != null) {
             val prefix = mPrefix.value
             val rest = raw.substring(prefix.length)
-            if (rest.isNotEmpty()) return listOf(prefix) + splitCompoundToken(rest)
+            if (rest.isNotEmpty() && isDateToken(prefix)) return listOf(prefix) + splitCompoundToken(rest)
         }
         val mSuffix = stuckDateSuffixRegex.find(raw)
         if (mSuffix != null) {
@@ -100,6 +121,17 @@ object DocumentSearchEngine {
             val head = raw.substring(0, raw.length - suffix.length)
             if (head.isNotEmpty() && head.any { !it.isDigit() } && !isDateToken(head)) {
                 return splitCompoundToken(head) + listOf(suffix)
+            }
+        }
+        val hospCandidates = buildList {
+            genericHospitalPrefixRegex.find(raw)?.groupValues?.get(1)?.let { add(it) }
+            hospitalSplitPrefixes.filterTo(this) { p -> raw.startsWith(p) && raw.length > p.length }
+        }.distinct().sortedByDescending { it.length }
+        for (h in hospCandidates) {
+            val rest = raw.substring(h.length)
+            val restParts = splitCompoundToken(rest)
+            if (isCleanTermAfterHospital(rest, restParts)) {
+                return listOf(h) + restParts
             }
         }
         val dept = departmentSplitPrefixes.firstOrNull { p -> raw.startsWith(p) && raw.length > p.length }
@@ -232,7 +264,10 @@ object DocumentSearchEngine {
             matchSource(doc, reportDate, encDate, savedDate) != null
     }
 
-    fun isDateQueryToken(token: String): Boolean = buildMatcher(token) is DateMatcher
+    fun isDateQueryToken(token: String): Boolean = parseDateMatcher(token) != null
+
+    /** 斜杠月日（如 4/18）在单据组合搜索里按日期处理，但在用药剂量比值（1/2片）等非单据文本里保持原匹配语义 */
+    fun isSlashMonthDayToken(token: String): Boolean = monthDaySlashRegex.matches(token)
 
     fun dateTokenMatchesDate(token: String, date: LocalDate?): Boolean {
         if (date == null) return false
@@ -240,7 +275,7 @@ object DocumentSearchEngine {
         return dm.matchesDate(date)
     }
 
-    private fun buildMatcher(token: String): TokenMatcher {
+    private fun parseDateMatcher(token: String): DateMatcher? {
         fullDateRegex.matchEntire(token)?.let { m ->
             val (y, mo, d) = Triple(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
             if (y in 1900..2100 && mo in 1..12 && d in 1..31) return DateMatcher(token, y, mo, d)
@@ -248,6 +283,10 @@ object DocumentSearchEngine {
         monthDayRegex.matchEntire(token)?.let { m ->
             val (mo, d) = m.groupValues[1].toInt() to m.groupValues[2].toInt()
             if (mo in 1..12 && d in 1..31) return DateMatcher(token, null, mo, d)
+        }
+        monthDaySlashRegex.matchEntire(token)?.let { m ->
+            val (mo, d) = m.groupValues[1].toInt() to m.groupValues[2].toInt()
+            if (isValidSlashMonthDay(mo, d)) return DateMatcher(token, null, mo, d)
         }
         yearMonthRegex.matchEntire(token)?.let { m ->
             val (y, mo) = m.groupValues[1].toInt() to m.groupValues[2].toInt()
@@ -261,8 +300,10 @@ object DocumentSearchEngine {
             val y = m.groupValues[1].toInt()
             if (y in 1900..2100) return DateMatcher(token, y, null, null)
         }
-        return TextMatcher(token)
+        return null
     }
+
+    private fun buildMatcher(token: String): TokenMatcher = parseDateMatcher(token) ?: TextMatcher(token)
 
     private fun docReportDate(doc: SearchableDocument): LocalDate? =
         doc.documentDateEpochMillis?.let { com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(it) }

@@ -5,6 +5,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.cdcloud.medarchive.data.ArchiveRepository
 import com.cdcloud.medarchive.ui.screens.planShareExportNames
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -106,6 +108,48 @@ class ReviewQueueAndShareTest {
         assertTrue("x1" !in qm.confirmedIds)
         assertEquals(listOf("x1"), qm.skippedIds)
         assertTrue(qm.confirmedIds.toSet().intersect(qm.skippedIds.toSet()).isEmpty())
+    }
+
+    @Test
+    fun removeReviewDeletedKeepsOriginalBatchAndDoesNotCountAsConfirmedOrCloseDialog() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MainViewModel(app)
+        val batch9 = listOf("r1") + (2..9).map { "n$it" }
+        vm.enqueueReview(listOf("r1"), originEncounterId = null, attachCandidateIds = batch9)
+
+        vm.markReviewDeleted("r1")
+        val q = vm.reviewQueue.value
+        assertNotNull(q)
+        q!!
+        assertEquals(emptyList<String>(), q.remainingIds)
+        assertEquals(listOf("r1"), q.deletedIds)
+        assertEquals(emptyList<String>(), q.confirmedIds)
+        assertEquals(emptyList<String>(), q.skippedIds)
+        assertEquals(emptyList<String>(), q.ignoredIds)
+        assertEquals(listOf("r1"), q.initialIds)
+        assertEquals(batch9, q.attachCandidateIds)
+        assertEquals(listOf("r1"), vm.reviewDocIds.value)
+
+        // Idempotent double mark and mutual exclusion with earlier skip
+        vm.dequeueReviewCurrent("n2", confirmed = false)
+        vm.markReviewDeleted("n2")
+        vm.markReviewDeleted("n2")
+        val q2 = vm.reviewQueue.value!!
+        assertEquals(2, q2.deletedIds.size)
+        assertEquals(1, q2.deletedIds.count { it == "n2" })
+        assertTrue("n2" !in q2.skippedIds)
+        assertTrue(q2.confirmedIds.toSet().intersect(q2.deletedIds.toSet()).isEmpty())
+
+        // Starting another round preserves original attach batch and resets per-round deletedIds
+        vm.startReviewRound(listOf("n3", "n4"))
+        val q3 = vm.reviewQueue.value!!
+        assertEquals(batch9, q3.attachCandidateIds)
+        assertEquals(emptyList<String>(), q3.deletedIds)
+        assertEquals(emptyList<String>(), q3.confirmedIds)
+        assertTrue(vm.reviewDocIds.value.isNotEmpty())
+
+        vm.dismissReview()
+        assertNull(vm.reviewQueue.value)
     }
 }
 

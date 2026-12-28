@@ -33,7 +33,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import com.cdcloud.medarchive.core.flow.DraftSaveResult
 import com.cdcloud.medarchive.core.flow.ReviewCompletionPolicy
+import com.cdcloud.medarchive.core.flow.ReviewDraftCoordinator
+import com.cdcloud.medarchive.core.flow.ReviewStepCommand
+import com.cdcloud.medarchive.core.flow.ReviewStepKind
 import com.cdcloud.medarchive.core.model.CandidateKind
 import com.cdcloud.medarchive.core.model.DocumentKind
 import com.cdcloud.medarchive.core.model.ParsedCandidate
@@ -72,17 +77,6 @@ fun ReviewDialog(
         if (vm.reviewQueue.value == null && docIds.isNotEmpty()) vm.enqueueReview(docIds)
     }
 
-    LaunchedEffect(documents, documentsLoaded, queue?.remainingIds, queue?.originEncounterId) {
-        if (!documentsLoaded) return@LaunchedEffect
-        val q = queue ?: return@LaunchedEffect
-        val byId = documents.associateBy { it.id }
-        val valid = q.remainingIds.filter { id ->
-            val d = byId[id]
-            d != null && (q.originEncounterId == null || d.encounterId == q.originEncounterId)
-        }
-        if (valid != q.remainingIds) vm.pruneReviewRemaining(valid)
-    }
-
     val currentId = queue?.remainingIds?.firstOrNull()
     val doc = currentId?.let { id -> documents.firstOrNull { it.id == id } }
     val ownerMemberName = allMembers.firstOrNull { it.id == doc?.memberId }?.displayName ?: member?.displayName ?: "当前家人"
@@ -90,6 +84,9 @@ fun ReviewDialog(
     val initialIds = queue?.initialIds ?: docIds
     val totalCount = initialCountSafe(initialIds.size)
     val roundFinished = queue != null && queue?.remainingIds?.isEmpty() == true && queue?.initialIds?.isNotEmpty() == true
+
+    val controller = vm.reviewDraftCoordinator
+    val draftState by vm.reviewDraftState.collectAsStateWithLifecycle()
 
     val candidatesSaver: androidx.compose.runtime.saveable.Saver<List<ParsedCandidate>, String> = remember {
         object : androidx.compose.runtime.saveable.Saver<List<ParsedCandidate>, String> {
@@ -101,18 +98,17 @@ fun ReviewDialog(
         }
     }
     val candidatesHolder: androidx.compose.runtime.MutableState<List<ParsedCandidate>> = androidx.compose.runtime.saveable.rememberSaveable(
-        doc?.id, doc?.isReady, stateSaver = candidatesSaver
+        doc?.id, stateSaver = candidatesSaver
     ) {
         mutableStateOf(doc?.let { vm.repo.decodeCandidates(it) } ?: emptyList())
     }
     var candidates by candidatesHolder
-    var dirtyLocal by rememberSaveable(doc?.id) { mutableStateOf(false) }
-    LaunchedEffect(doc?.candidatesJson) {
-        val d = doc
-        if (d != null && !dirtyLocal) {
-            candidates = vm.repo.decodeCandidates(d)
-        }
+    var baselineCandidates by rememberSaveable(doc?.id, stateSaver = candidatesSaver) {
+        mutableStateOf(doc?.let { vm.repo.decodeCandidates(it) } ?: emptyList())
     }
+    val dirtyLocal = draftState.dirtyLocal
+    val stepBusy = draftState.inFlight
+
     var editingId by rememberSaveable(doc?.id) { mutableStateOf<String?>(null) }
     var confirmError by remember(doc?.id) { mutableStateOf<String?>(null) }
     var errorCandidateId by remember(doc?.id) { mutableStateOf<String?>(null) }
@@ -125,30 +121,61 @@ fun ReviewDialog(
     var showPdfCopyPreview by remember { mutableStateOf(false) }
     var showMetaEdit by remember(doc?.id) { mutableStateOf(false) }
     var showRetryConfirm by remember(doc?.id) { mutableStateOf(false) }
-    var closingDraft by remember { mutableStateOf(false) }
     var pdfPassword by remember(doc?.id) { mutableStateOf("") }
     var pdfShowPassword by remember(doc?.id) { mutableStateOf(false) }
     var pdfUnlocking by remember(doc?.id) { mutableStateOf(false) }
     var pdfError by remember(doc?.id) { mutableStateOf<String?>(null) }
-    var confirmingStep by remember { mutableStateOf(false) }
     var scrollTick by remember { mutableIntStateOf(0) }
     var revealPair by remember(doc?.id) { mutableStateOf<Pair<String, Int>?>(null) }
 
-    LaunchedEffect(currentId, roundFinished, queue?.sessionId) {
-        confirmingStep = false
+    LaunchedEffect(doc?.id, doc?.isReady, doc?.candidatesJson, draftState.dirtyLocal, draftState.inFlight) {
+        val d = doc
+        if (d != null && controller.shouldReloadFromDb()) {
+            val decoded = vm.repo.decodeCandidates(d)
+            candidates = decoded
+            baselineCandidates = decoded
+        }
+    }
+
+    LaunchedEffect(currentId, queue?.sessionId) {
+        vm.onReviewSessionOrDocShown(queue?.sessionId, currentId)
+    }
+
+    LaunchedEffect(documents, documentsLoaded, queue?.remainingIds, queue?.originEncounterId, draftState.dirtyLocal, draftState.postAttachDocId, draftState.inFlight, draftState.documentMissing) {
+        if (!documentsLoaded || draftState.inFlight) return@LaunchedEffect
+        val q = queue ?: return@LaunchedEffect
+        val byId = documents.associateBy { it.id }
+        val protectId = when {
+            draftState.postAttachDocId != null -> draftState.postAttachDocId
+            draftState.dirtyLocal -> q.remainingIds.firstOrNull()
+            else -> null
+        }
+        val valid = q.remainingIds.filter { id ->
+            val d = byId[id]
+            if (d == null) {
+                draftState.documentMissing && id == currentId && id == protectId
+            } else {
+                id == protectId || q.originEncounterId == null || d.encounterId == q.originEncounterId
+            }
+        }
+        if (valid != q.remainingIds) vm.pruneReviewRemaining(valid)
     }
 
     val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val latestDoc by rememberUpdatedState(doc)
+    val latestCandidates by rememberUpdatedState(candidates)
+    val latestDirty by rememberUpdatedState(draftState.dirtyLocal)
 
-    DisposableEffect(lifecycleOwner, doc?.id, candidates) {
+    DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-                val d = doc
-                if (d != null && d.isReady && candidates.isNotEmpty()) {
+                val d = latestDoc
+                val snapshot = latestCandidates
+                if (d != null && latestDirty && snapshot.isNotEmpty()) {
                     (appContext as com.cdcloud.medarchive.MedArchiveApp).appScope.launch(Dispatchers.IO) {
-                        runCatching { vm.repo.saveDrafts(d.id, candidates) }
+                        vm.repo.saveDrafts(d.id, snapshot)
                     }
                 }
             }
@@ -162,31 +189,6 @@ fun ReviewDialog(
         onClose()
     }
 
-    fun saveDraftsSnapshotAsync() {
-        val d = doc
-        val snapshot = candidates
-        if (d != null && d.isReady && snapshot.isNotEmpty()) {
-            (appContext as com.cdcloud.medarchive.MedArchiveApp).appScope.launch(Dispatchers.IO) {
-                runCatching { vm.repo.saveDrafts(d.id, snapshot) }
-            }
-        }
-    }
-
-    fun requestSafeClose() {
-        if (closingDraft || confirmingStep) return
-        val d = doc
-        if (d == null || !d.isReady || candidates.isEmpty()) { closeSession(); return }
-        closingDraft = true
-        val snapshot = candidates
-        scope.launch {
-            val ok = runCatching { vm.repo.saveDrafts(d.id, snapshot) }.isSuccess
-            closingDraft = false
-            if (ok) { dirtyLocal = false; closeSession() } else confirmError = "草稿保存失败，请检查存储后重试（也可直接继续核对）"
-        }
-    }
-
-    val lastStepAtMs = remember { longArrayOf(0L) }
-
     fun handleStepCompleted(targetDocId: String, confirmed: Boolean) {
         vm.dequeueReviewCurrent(targetDocId, confirmed = confirmed)
         val after = vm.reviewQueue.value ?: run { closeSession(); return }
@@ -196,8 +198,7 @@ fun ReviewDialog(
         }
     }
 
-    fun handlePureAdvance(targetDocId: String) {
-        saveDraftsSnapshotAsync()
+    fun pureAdvanceQueueLocal(targetDocId: String) {
         vm.advanceReviewQueue(targetDocId)
         val after = vm.reviewQueue.value ?: return
         val batchCount = after.attachCandidateIds.ifEmpty { after.initialIds }.size
@@ -213,8 +214,21 @@ fun ReviewDialog(
         documents.firstOrNull { it.id == pid }
     }
 
-    val confirmedSet = doc?.confirmedIndices?.toSet() ?: emptySet()
-    val rejectedSet = doc?.rejectedIndices?.toSet() ?: emptySet()
+    val dbDecoded = remember(doc?.id, doc?.candidatesJson, doc?.confirmedIndices, doc?.rejectedIndices) {
+        doc?.let { com.cdcloud.medarchive.core.model.CandidateListCodec.decode(it.candidatesJson, it.confirmedIndices, it.rejectedIndices) }
+    }
+    val confirmedIdsDb = remember(dbDecoded) {
+        dbDecoded?.let { d -> d.confirmedIndices.mapNotNull { i -> d.candidates.getOrNull(i)?.id }.toSet() } ?: emptySet()
+    }
+    val rejectedIdsDb = remember(dbDecoded) {
+        dbDecoded?.let { d -> d.rejectedIndices.mapNotNull { i -> d.candidates.getOrNull(i)?.id }.toSet() } ?: emptySet()
+    }
+    val confirmedSet = remember(candidates, confirmedIdsDb) {
+        candidates.indices.filter { candidates[it].id in confirmedIdsDb }.toSet()
+    }
+    val rejectedSet = remember(candidates, rejectedIdsDb) {
+        candidates.indices.filter { candidates[it].id in rejectedIdsDb }.toSet()
+    }
     val visibleIdx = candidates.indices.filter { it !in rejectedSet }
     val keyOrder = listOf(CandidateKind.DOCUMENT_TYPE, CandidateKind.DATE, CandidateKind.HOSPITAL, CandidateKind.EXPENSE)
     val prioritized = visibleIdx.sortedWith(compareBy({ idx ->
@@ -292,6 +306,154 @@ fun ReviewDialog(
         return null
     }
 
+    fun runStepCommands(cmds: List<ReviewStepCommand>) {
+        vm.syncReviewDraftState()
+        for (cmd in cmds) {
+            when (cmd) {
+                is ReviewStepCommand.SaveDrafts -> {
+                    vm.viewModelScope.launch {
+                        val res = try {
+                            vm.repo.saveDrafts(cmd.docId, cmd.snapshot)
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            DraftSaveResult.WriteFailed(e.message ?: "保存失败", e)
+                        }
+                        runStepCommands(controller.onSaveResult(cmd.seq, cmd.docId, res))
+                    }
+                }
+                is ReviewStepCommand.ConfirmAll -> {
+                    vm.viewModelScope.launch {
+                        val res = try {
+                            vm.repo.confirmReviewDrafts(cmd.docId, cmd.snapshot)
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            DraftSaveResult.WriteFailed(e.message ?: "保存失败", e)
+                        }
+                        if (res is DraftSaveResult.Invalid) {
+                            errorCandidateId = findErrorCandidateIndex()?.let { candidates.getOrNull(it)?.id }
+                            errorCandidateId?.let { revealCandidate(it) }
+                        }
+                        runStepCommands(controller.onConfirmResult(cmd.seq, res))
+                    }
+                }
+                is ReviewStepCommand.AddManual -> {
+                    vm.viewModelScope.launch {
+                        val r = com.cdcloud.medarchive.ui.runCancellableCatching {
+                            vm.repo.addManualCandidate(cmd.docId, cmd.kind, candidateId = cmd.candidateId)
+                        }
+                        r.onSuccess { list ->
+                            runStepCommands(controller.onManualResult(cmd.seq, list, null))
+                        }.onFailure { e ->
+                            runStepCommands(controller.onManualResult(cmd.seq, null, e.message ?: "写入失败"))
+                        }
+                    }
+                }
+                is ReviewStepCommand.RestoreRejected -> {
+                    vm.viewModelScope.launch {
+                        val r = com.cdcloud.medarchive.ui.runCancellableCatching {
+                            vm.repo.restoreRejectedIndicesRaw(cmd.docId, emptyList())
+                        }
+                        runStepCommands(controller.onRestoreResult(cmd.seq, r.isSuccess, r.exceptionOrNull()?.message))
+                    }
+                }
+                is ReviewStepCommand.RunExternal -> {
+                    vm.viewModelScope.launch {
+                        if (cmd.action == "delete") {
+                            val r = com.cdcloud.medarchive.ui.runCancellableCatching { vm.repo.deleteDocument(cmd.docId) }
+                            r.onSuccess {
+                                vm.markReviewDeleted(cmd.docId)
+                                runStepCommands(controller.onExternalResult(cmd.seq, null))
+                                val qAfter = vm.reviewQueue.value
+                                val originId = qAfter?.originEncounterId
+                                val deletedSet = qAfter?.deletedIds.orEmpty().toSet()
+                                val batchIds = qAfter?.attachCandidateIds?.takeIf { it.isNotEmpty() } ?: qAfter?.initialIds.orEmpty()
+                                val currentDocs = vm.documents.value
+                                val survivingUnfiled = if (originId == null) {
+                                    try {
+                                        vm.repo.unfiledIdsAmong(batchIds).filter { it !in deletedSet }
+                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                        throw ce
+                                    } catch (e: Exception) {
+                                        val batchSet = batchIds.toSet()
+                                        currentDocs.filter { it.id in batchSet && it.encounterId == null && it.id !in deletedSet }.map { it.id }
+                                    }
+                                } else emptyList()
+                                val hasLate = if (qAfter != null) {
+                                    ReviewCompletionPolicy.computeLateReviewable(
+                                        scopeIds = if (originId != null) currentDocs.filter { it.encounterId == originId }.map { it.id } else survivingUnfiled,
+                                        initialIds = qAfter.initialIds,
+                                        isReady = { id -> id !in deletedSet && currentDocs.any { docItem -> docItem.id == id && docItem.isReady } },
+                                        isReviewComplete = { id -> currentDocs.firstOrNull { it.id == id }?.let { vm.repo.isReviewComplete(it) } ?: true }
+                                    ).lateIds.isNotEmpty()
+                                } else false
+                                val action = ReviewCompletionPolicy.decideAfterDelete(
+                                    remainingQueueIds = qAfter?.remainingIds.orEmpty(),
+                                    survivingUnfiledIds = survivingUnfiled,
+                                    originEncounterId = originId,
+                                    hasLateReviewable = hasLate
+                                )
+                                if (action == ReviewCompletionPolicy.AfterDeleteAction.CLOSE_SESSION) {
+                                    closeSession()
+                                }
+                            }.onFailure { e ->
+                                runStepCommands(controller.onExternalResult(cmd.seq, "删除原件失败：${e.message ?: "请稍后重试"}（原件与数据未删，可点下方重试删除原件）"))
+                            }
+                        } else {
+                            val r = com.cdcloud.medarchive.ui.runCancellableCatching { vm.repo.ignoreAllUnconfirmed(cmd.docId) }
+                            r.onSuccess {
+                                runStepCommands(controller.onExternalResult(cmd.seq, null))
+                                vm.ignoreReviewCurrent(cmd.docId)
+                            }.onFailure { e ->
+                                runStepCommands(controller.onExternalResult(cmd.seq, "忽略操作未完成：${e.message ?: "请稍后重试"}（可点下方重试）"))
+                            }
+                        }
+                    }
+                }
+                ReviewStepCommand.CloseSession -> closeSession()
+                is ReviewStepCommand.SkipCurrent -> handleStepCompleted(cmd.docId, confirmed = false)
+                is ReviewStepCommand.AdvancePure -> pureAdvanceQueueLocal(cmd.docId)
+                is ReviewStepCommand.AdvanceQueueOnly -> vm.advanceReviewQueue(cmd.docId)
+                is ReviewStepCommand.ConfirmSucceeded -> handleStepCompleted(cmd.docId, confirmed = true)
+                is ReviewStepCommand.OpenEncounterAndClose -> {
+                    closeSession()
+                    onOpenEncounter(cmd.encounterId)
+                }
+                ReviewStepCommand.CollapseEditorUi -> editingId = null
+                is ReviewStepCommand.ApplyManualSuccess -> {
+                    val localById = candidates.associateBy { it.id }
+                    val baseById = baselineCandidates.associateBy { it.id }
+                    val merged = cmd.updatedFromRepo.map { repoItem ->
+                        if (cmd.keepLocalDirty) {
+                            val li = localById[repoItem.id]
+                            val bi = baseById[repoItem.id]
+                            if (li != null && (bi == null || bi != li)) li else repoItem
+                        } else repoItem
+                    }
+                    candidates = merged
+                    baselineCandidates = cmd.updatedFromRepo
+                    revealCandidate(cmd.newCandidateId)
+                }
+                is ReviewStepCommand.ReplaceRebasedCandidates -> {
+                    candidates = cmd.rebased
+                    baselineCandidates = cmd.latestBaseline
+                    if (cmd.droppedEditedCount > 0) {
+                        vm.toast("有 ${cmd.droppedEditedCount} 项原先手改的内容在新识别中已移除")
+                    }
+                }
+                ReviewStepCommand.OpenMetaEditorUi -> showMetaEdit = true
+                is ReviewStepCommand.RetryOcrUi -> vm.retryRecognition(cmd.docId)
+            }
+        }
+    }
+
+    fun requestSafeClose() {
+        if (roundFinished) { closeSession(); return }
+        if (stepBusy) return
+        runStepCommands(controller.request(ReviewStepKind.CLOSE, doc?.id, doc?.isReady == true, candidates.toList()))
+    }
+
     fun hasUserWork(): Boolean =
         confirmedSet.isNotEmpty() || rejectedSet.isNotEmpty() || candidates.any { it.provider in setOf("manual_add", "user_picked", "user_cleared") }
 
@@ -321,7 +483,7 @@ fun ReviewDialog(
                 TopAppBar(
                     title = { Text(if (roundFinished) "核对完成" else "核对单据") },
                     navigationIcon = {
-                        IconButton(onClick = { if (roundFinished) closeSession() else requestSafeClose() }, enabled = !closingDraft && !confirmingStep) {
+                        IconButton(onClick = { if (roundFinished) closeSession() else requestSafeClose() }, enabled = !stepBusy) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "退出核对")
                         }
                     },
@@ -338,22 +500,16 @@ fun ReviewDialog(
                                     Icon(Icons.Default.MoreVert, contentDescription = "更多")
                                 }
                                 DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                    DropdownMenuItem(text = { Text("修改名称/日期/医院…") }, onClick = {
+                                    DropdownMenuItem(text = { Text("修改名称/日期/医院…") }, enabled = !stepBusy, onClick = {
                                         showMoreMenu = false
-                                        val dId = doc.id
-                                        val snapshot = candidates
-                                        scope.launch {
-                                            if (doc.isReady) vm.repo.saveDrafts(dId, snapshot)
-                                            dirtyLocal = false
-                                            showMetaEdit = true
-                                        }
+                                        runStepCommands(controller.request(ReviewStepKind.OPEN_META, doc.id, doc.isReady, candidates.toList()))
                                     })
                                     DropdownMenuItem(text = { Text("全屏查看原件") }, onClick = {
                                         showMoreMenu = false
                                         showViewer = true
                                     })
                                     if (doc.encounterId == null && doc.memberId != null) {
-                                        DropdownMenuItem(text = { Text("只把本张添加到就诊…") }, onClick = {
+                                        DropdownMenuItem(text = { Text("只把本张添加到就诊…") }, enabled = !stepBusy && draftState.postAttachDocId == null, onClick = {
                                             showMoreMenu = false
                                             showDocEncounterPicker = true
                                         })
@@ -364,41 +520,17 @@ fun ReviewDialog(
                                             showPdfCopyPreview = true
                                         })
                                     }
-                                    DropdownMenuItem(text = { Text("重新识别文字…") }, onClick = {
+                                    DropdownMenuItem(text = { Text("重新识别文字…") }, enabled = !stepBusy, onClick = {
                                         showMoreMenu = false
                                         if (hasUserWork()) showRetryConfirm = true
-                                        else {
-                                            val dId = doc.id
-                                            val snapshot = candidates
-                                            scope.launch {
-                                                if (doc.isReady) vm.repo.saveDrafts(dId, snapshot)
-                                                dirtyLocal = false
-                                                vm.retryRecognition(dId)
-                                            }
-                                        }
+                                        else runStepCommands(controller.request(ReviewStepKind.RETRY_OCR, doc.id, doc.isReady, candidates.toList()))
                                     })
                                     DropdownMenuItem(
                                         text = { Text("忽略本张识别内容（保留原件）") },
-                                        enabled = !confirmingStep,
+                                        enabled = !stepBusy,
                                         onClick = {
-                                            if (confirmingStep) return@DropdownMenuItem
-                                            confirmingStep = true
                                             showMoreMenu = false
-                                            val d = doc
-                                            scope.launch {
-                                                try {
-                                                    vm.repo.ignoreAllUnconfirmed(d.id)
-                                                    dirtyLocal = false
-                                                    vm.ignoreReviewCurrent(d.id)
-                                                    confirmingStep = false
-                                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                                    confirmingStep = false
-                                                    throw e
-                                                } catch (e: Exception) {
-                                                    confirmingStep = false
-                                                    confirmError = "忽略操作未完成：${e.message ?: "请重试"}"
-                                                }
-                                            }
+                                            runStepCommands(controller.startExternal("ignore_all", doc.id))
                                         }
                                     )
                                     DropdownMenuItem(
@@ -412,133 +544,150 @@ fun ReviewDialog(
                 )
             },
             bottomBar = {
-                if (!roundFinished && doc != null) {
-                    val linkedEnc = encounters.firstOrNull { it.id == doc.encounterId && it.memberId == doc.memberId }
+                if (!roundFinished && (doc != null || draftState.error != null)) {
                     Surface(tonalElevation = 4.dp) {
                         Column(
                             Modifier.fillMaxWidth().then(if (!imeVisible) Modifier.navigationBarsPadding() else Modifier).padding(horizontal = 14.dp, vertical = if (imeVisible) 6.dp else 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (!imeVisible) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        if (linkedEnc != null) "档案：$ownerMemberName · ${encounterDisplayTitle(linkedEnc)}" else "档案：$ownerMemberName · 尚未添加到就诊",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (linkedEnc != null) {
-                                        TextButton(
-                                            onClick = {
-                                                val eid = linkedEnc.id
-                                                scope.launch {
-                                                    runCatching { if (candidates.isNotEmpty()) vm.repo.saveDrafts(doc.id, candidates) }
-                                                    closeSession()
-                                                    onOpenEncounter(eid)
-                                                }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 4.dp)
-                                        ) { Text("去就诊 ›", style = MaterialTheme.typography.bodySmall) }
+                            val currentDoc = doc
+                            if (currentDoc != null) {
+                                val linkedEnc = encounters.firstOrNull { it.id == currentDoc.encounterId && it.memberId == currentDoc.memberId }
+                                if (!imeVisible) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            if (linkedEnc != null) "档案：$ownerMemberName · ${encounterDisplayTitle(linkedEnc)}" else "档案：$ownerMemberName · 尚未添加到就诊",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (linkedEnc != null) {
+                                            TextButton(
+                                                onClick = {
+                                                    runStepCommands(controller.request(ReviewStepKind.OPEN_ENCOUNTER, currentDoc.id, currentDoc.isReady, candidates.toList(), extraId = linkedEnc.id))
+                                                },
+                                                enabled = !stepBusy,
+                                                contentPadding = PaddingValues(horizontal = 4.dp)
+                                            ) { Text("去就诊 ›", style = MaterialTheme.typography.bodySmall) }
+                                        }
                                     }
                                 }
                             }
-                            confirmError?.let { err ->
+                            val bannerError = draftState.error ?: confirmError
+                            bannerError?.let { err ->
                                 Text(
                                     err, color = Brand.abnormal, style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.fillMaxWidth().clickable {
+                                    modifier = Modifier.fillMaxWidth().clickable(enabled = errorCandidateId != null) {
                                         val targetId = errorCandidateId
                                         if (targetId != null) revealCandidate(targetId)
                                     }
                                 )
                             }
-                            val primaryEnabled = when {
-                                confirmingStep -> false
-                                !doc.isReady -> false
-                                pendingConfirmCount == 0 -> true
-                                else -> true
-                            }
-                            Button(
-                                onClick = {
-                                    if (confirmingStep || !doc.isReady) return@Button
-                                    val nowMs = System.currentTimeMillis()
-                                    if (nowMs - lastStepAtMs[0] < 700) return@Button
-                                    lastStepAtMs[0] = nowMs
-                                    if (pendingConfirmCount == 0 && confirmedSet.isEmpty() && rejectedSet.isNotEmpty()) {
-                                        confirmingStep = true
-                                        scope.launch {
-                                            runCatching { vm.repo.restoreRejectedIndicesRaw(doc.id, emptyList()) }
-                                            dirtyLocal = false
-                                            confirmError = null
-                                            confirmingStep = false
-                                        }
-                                        return@Button
-                                    }
-                                    if (pendingConfirmCount == 0) {
-                                        dirtyLocal = false
-                                        handlePureAdvance(doc.id)
-                                        return@Button
-                                    }
-                                    confirmingStep = true
-                                    val targetId = doc.id
-                                    scope.launch {
-                                        confirmError = null
-                                        com.cdcloud.medarchive.ui.runCancellableCatching {
-                                            vm.repo.confirmAll(targetId, candidates)
-                                        }.onSuccess { err ->
-                                            if (err != null) {
-                                                confirmError = err
-                                                confirmingStep = false
-                                                if (err.contains("识别候选刚有更新")) {
-                                                    dirtyLocal = false
-                                                } else {
-                                                    errorCandidateId = findErrorCandidateIndex()?.let { candidates[it].id }
-                                                    errorCandidateId?.let { revealCandidate(it) }
-                                                }
-                                            } else {
-                                                dirtyLocal = false
-                                                handleStepCompleted(targetId, confirmed = true)
-                                            }
-                                        }.onFailure {
-                                            confirmingStep = false
-                                            confirmError = "保存失败：${it.message ?: "请稍后重试"}"
-                                        }
-                                    }
-                                },
-                                enabled = primaryEnabled,
-                                modifier = Modifier.fillMaxWidth().height(if (imeVisible) 44.dp else 48.dp),
-                                shape = MaterialTheme.shapes.large
-                            ) {
-                                Text(
+                            if (draftState.error != null && !stepBusy) {
+                                val leaveKinds = setOf(ReviewStepKind.CLOSE, ReviewStepKind.SKIP, ReviewStepKind.PURE_ADVANCE, ReviewStepKind.OPEN_ENCOUNTER)
+                                Column(Modifier.fillMaxWidth()) {
                                     when {
-                                        confirmingStep -> "正在确认…"
-                                        !doc.isReady && doc.recognitionError == "PDF_ENCRYPTED" -> "解锁 PDF 后可确认指标"
-                                        !doc.isReady -> "识别完成后可确认指标（可先跳过）"
-                                        pendingConfirmCount == 0 && confirmedSet.isEmpty() && rejectedSet.isNotEmpty() -> "恢复识别内容并核对（${rejectedSet.size} 项已忽略）"
-                                        pendingConfirmCount == 0 && doc.isReady && candidates.isEmpty() -> if (remainingCount > 1) "无待核对指标，下一张（${remainingCount - 1}）" else "完成本张"
-                                        pendingConfirmCount == 0 -> if (remainingCount > 1) "本张已核对过，下一张（${remainingCount - 1}）" else "完成本张核对"
-                                        pendingDetailCount == 0 -> if (remainingCount > 1) "确认基础信息并下一张（${remainingCount - 1}）" else "确认基础信息（无指标明细）"
-                                        remainingCount > 1 -> "确认并核对下一张（${remainingCount - 1}）"
-                                        else -> "确认指标"
-                                    },
-                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                                )
+                                        draftState.conflictLatest != null -> {
+                                            TextButton(onClick = {
+                                                runStepCommands(controller.rebaseConflictAndRetry(candidates.toList(), baselineCandidates))
+                                            }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                                                Text("合并我的修改并继续", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            TextButton(onClick = {
+                                                runStepCommands(controller.discardLocalAndProceed())
+                                            }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                                                Text(
+                                                    if (draftState.kind in leaveKinds || draftState.postAttachDocId != null) "放弃本地草稿并继续" else "放弃本地修改，载入最新候选",
+                                                    style = MaterialTheme.typography.bodySmall, color = Brand.abnormal
+                                                )
+                                            }
+                                        }
+                                        draftState.documentMissing -> {
+                                            TextButton(onClick = {
+                                                runStepCommands(controller.discardLocalAndProceed())
+                                            }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                                                Text(
+                                                    if (draftState.kind == ReviewStepKind.CLOSE || draftState.kind == ReviewStepKind.OPEN_ENCOUNTER) "放弃本地草稿并离开" else "放弃这张并继续处理",
+                                                    style = MaterialTheme.typography.bodySmall, color = Brand.abnormal
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            TextButton(onClick = {
+                                                runStepCommands(controller.retry(candidates.toList()))
+                                            }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                                                val retryLabel = when {
+                                                    draftState.kind == ReviewStepKind.EXTERNAL && draftState.externalAction == "delete" -> "重试删除原件"
+                                                    draftState.kind == ReviewStepKind.EXTERNAL && draftState.externalAction == "ignore_all" -> "重试忽略本张"
+                                                    draftState.postAttachDocId != null -> "重试保存草稿并继续"
+                                                    else -> "重试"
+                                                }
+                                                Text(retryLabel, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            if (draftState.postAttachDocId != null || draftState.kind in leaveKinds) {
+                                                TextButton(onClick = {
+                                                    runStepCommands(controller.discardLocalAndProceed())
+                                                }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                                                    Text("放弃本地草稿并继续", style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (!draftState.documentMissing) {
+                                        TextButton(
+                                            onClick = {
+                                                controller.dismissBanner()
+                                                confirmError = null
+                                                vm.syncReviewDraftState()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                        ) { Text("继续核对，暂不离开", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                    }
+                                }
                             }
-                            if (!imeVisible) {
-                                TextButton(
+                            if (currentDoc != null) {
+                                Button(
                                     onClick = {
-                                        if (confirmingStep) return@TextButton
-                                        val nowMs = System.currentTimeMillis()
-                                        if (nowMs - lastStepAtMs[0] < 700) return@TextButton
-                                        lastStepAtMs[0] = nowMs
-                                        confirmingStep = true
-                                        saveDraftsSnapshotAsync()
-                                        handleStepCompleted(doc.id, confirmed = false)
+                                        if (stepBusy || !currentDoc.isReady) return@Button
+                                        when {
+                                            pendingConfirmCount == 0 && confirmedSet.isEmpty() && rejectedSet.isNotEmpty() ->
+                                                runStepCommands(controller.request(ReviewStepKind.RESTORE_IGNORED, currentDoc.id, currentDoc.isReady, candidates.toList()))
+                                            pendingConfirmCount == 0 ->
+                                                runStepCommands(controller.request(ReviewStepKind.PURE_ADVANCE, currentDoc.id, currentDoc.isReady, candidates.toList()))
+                                            else ->
+                                                runStepCommands(controller.request(ReviewStepKind.CONFIRM, currentDoc.id, currentDoc.isReady, candidates.toList()))
+                                        }
                                     },
-                                    enabled = !confirmingStep,
-                                    modifier = Modifier.fillMaxWidth().height(42.dp)
-                                ) { Text("暂时跳过") }
+                                    enabled = !stepBusy && currentDoc.isReady,
+                                    modifier = Modifier.fillMaxWidth().height(if (imeVisible) 44.dp else 48.dp),
+                                    shape = MaterialTheme.shapes.large
+                                ) {
+                                    Text(
+                                        when {
+                                            stepBusy -> if (draftState.kind == ReviewStepKind.CONFIRM) "正在确认…" else "正在处理…"
+                                            !currentDoc.isReady && currentDoc.recognitionError == "PDF_ENCRYPTED" -> "解锁 PDF 后可确认指标"
+                                            !currentDoc.isReady -> "识别完成后可确认指标（可先跳过）"
+                                            pendingConfirmCount == 0 && confirmedSet.isEmpty() && rejectedSet.isNotEmpty() -> "恢复识别内容并核对（${rejectedSet.size} 项已忽略）"
+                                            pendingConfirmCount == 0 && currentDoc.isReady && candidates.isEmpty() -> if (remainingCount > 1) "无待核对指标，下一张（${remainingCount - 1}）" else "完成本张"
+                                            pendingConfirmCount == 0 -> if (remainingCount > 1) "本张已核对过，下一张（${remainingCount - 1}）" else "完成本张核对"
+                                            pendingDetailCount == 0 -> if (remainingCount > 1) "确认基础信息并下一张（${remainingCount - 1}）" else "确认基础信息（无指标明细）"
+                                            remainingCount > 1 -> "确认并核对下一张（${remainingCount - 1}）"
+                                            else -> "确认指标"
+                                        },
+                                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (!imeVisible) {
+                                    TextButton(
+                                        onClick = {
+                                            runStepCommands(controller.request(ReviewStepKind.SKIP, currentDoc.id, currentDoc.isReady, candidates.toList()))
+                                        },
+                                        enabled = !stepBusy,
+                                        modifier = Modifier.fillMaxWidth().height(42.dp)
+                                    ) { Text("暂时跳过") }
+                                }
                             }
                         }
                     }
@@ -549,9 +698,17 @@ fun ReviewDialog(
                 val q = queue!!
                 val originEncId = q.originEncounterId
                 val attachCandidates = q.attachCandidateIds.ifEmpty { q.initialIds }
-                val scopeIds = remember(documents, originEncId, attachCandidates) {
-                    if (originEncId != null) documents.filter { it.encounterId == originEncId }.map { it.id }
-                    else attachCandidates.filter { id -> documents.any { it.id == id && it.encounterId == null } }
+                val aliveInitialIds = remember(documents, attachCandidates, q.deletedIds) {
+                    ReviewCompletionPolicy.survivingBatchUnfiledIds(
+                        attachCandidateIds = attachCandidates,
+                        initialIds = q.initialIds,
+                        aliveUnfiledIds = documents.filter { it.encounterId == null }.map { it.id },
+                        deletedIds = q.deletedIds
+                    )
+                }
+                val scopeIds = remember(originEncId, aliveInitialIds, documents, q.deletedIds) {
+                    if (originEncId != null) documents.filter { it.encounterId == originEncId && it.id !in q.deletedIds }.map { it.id }
+                    else aliveInitialIds
                 }
                 val lateReview = remember(documents, scopeIds, q.initialIds) {
                     val byId = documents.associateBy { it.id }
@@ -563,11 +720,10 @@ fun ReviewDialog(
                     )
                 }
                 val lateReadyIds = lateReview.lateIds
-                val aliveInitialIds = remember(documents, attachCandidates) {
-                    attachCandidates.filter { id -> documents.any { it.id == id && it.encounterId == null } }
-                }
-                val ownerMemberId = remember(documents, attachCandidates, member?.id) {
-                    documents.firstOrNull { it.id == attachCandidates.firstOrNull() }?.memberId ?: member?.id
+                val ownerMemberId = remember(documents, aliveInitialIds, attachCandidates, member?.id) {
+                    aliveInitialIds.firstOrNull()?.let { aid -> documents.firstOrNull { it.id == aid }?.memberId }
+                        ?: attachCandidates.firstOrNull()?.let { aid -> documents.firstOrNull { it.id == aid }?.memberId }
+                        ?: member?.id
                 }
 
                 Column(
@@ -579,8 +735,11 @@ fun ReviewDialog(
                     Text("本轮核对已完成", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                     if (q.confirmedIds.isNotEmpty() || q.skippedIds.isNotEmpty()) {
                         Text("本轮确认 ${q.confirmedIds.size} 份，跳过 ${q.skippedIds.size} 份", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    } else {
+                    } else if (q.deletedIds.isEmpty()) {
                         Text("本批所选文件均已处理过，无需重复确认", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    }
+                    if (q.deletedIds.isNotEmpty()) {
+                        Text("已删除 ${q.deletedIds.size} 份（未计入确认）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (q.ignoredIds.isNotEmpty()) {
                         Text("另忽略识别内容 ${q.ignoredIds.size} 份（原件已保留，未计入确认）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -597,7 +756,7 @@ fun ReviewDialog(
                                     Text("刚识别完成 ${lateReview.newlyReadyCount} 份", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 OutlinedButton(onClick = { vm.startReviewRound(lateReadyIds) }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("再核对剩余 ${lateReadyIds.size} 份")
+                                    Text("继续核对这 ${lateReadyIds.size} 份")
                                 }
                             }
                         }
@@ -611,7 +770,6 @@ fun ReviewDialog(
                         if (canAttach) {
                             Button(
                                 onClick = {
-                                    saveDraftsSnapshotAsync()
                                     if (ownerMemberId != null && aliveInitialIds.isNotEmpty()) {
                                         vm.dismissReview()
                                         onBatchAttachToEncounter?.invoke(ownerMemberId, aliveInitialIds)
@@ -635,7 +793,13 @@ fun ReviewDialog(
             }
 
             if (doc == null) {
-                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    if (draftState.documentMissing) {
+                        Text("这张单据已被移除，请在下方选择放弃草稿并离开或继续处理", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        CircularProgressIndicator()
+                    }
+                }
                 return@Scaffold
             }
             Column(Modifier.fillMaxSize().padding(padding)) {
@@ -736,16 +900,19 @@ fun ReviewDialog(
                                     if (doc.recognitionError != null && doc.recognitionError != "PDF_ENCRYPTED") {
                                         Text("原件已安全保存，可点右上角「展开原图」随时查看。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(onClick = { if (hasUserWork()) showRetryConfirm = true else vm.retryRecognition(doc.id) }) { Text("重新识别") }
-                                            TextButton(onClick = {
-                                                scope.launch {
-                                                    val updated = vm.repo.addManualCandidate(doc.id, CandidateKind.OBSERVATION)
-                                                    if (updated != null) {
-                                                        candidates = updated
-                                                        updated.lastOrNull()?.id?.let { revealCandidate(it) }
-                                                    }
-                                                }
-                                            }) { Text("手动补录") }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (hasUserWork()) showRetryConfirm = true
+                                                    else runStepCommands(controller.request(ReviewStepKind.RETRY_OCR, doc.id, doc.isReady, candidates.toList()))
+                                                },
+                                                enabled = !stepBusy
+                                            ) { Text("重新识别") }
+                                            TextButton(
+                                                onClick = {
+                                                    runStepCommands(controller.request(ReviewStepKind.MANUAL_ADD, doc.id, doc.isReady, candidates.toList(), manualKind = CandidateKind.OBSERVATION))
+                                                },
+                                                enabled = !stepBusy
+                                            ) { Text("手动补录") }
                                         }
                                     }
                                 }
@@ -780,43 +947,54 @@ fun ReviewDialog(
                             candidate = cand,
                             isConfirmed = isConfirmedCand,
                             isEditing = !isConfirmedCand && editingId == cand.id,
+                            enabled = !stepBusy,
                             onToggle = {
-                                val dId = doc.id
-                                when {
-                                    isConfirmedCand -> vm.toast(
-                                        if (cand.kind in listOf(CandidateKind.DOCUMENT_TYPE, CandidateKind.DATE, CandidateKind.HOSPITAL))
-                                            "已确认项可在右上角「⋮ → 修改名称/日期/医院」调整"
-                                        else "已确认指标请到就诊详情「检验指标」行点「修改」调整"
-                                    )
-                                    editingId == cand.id -> {
-                                        val snapshot = candidates
-                                        scope.launch { vm.repo.saveDrafts(dId, snapshot); dirtyLocal = false }
-                                        editingId = null
+                                if (!stepBusy) {
+                                    when {
+                                        isConfirmedCand -> vm.toast(
+                                            if (cand.kind in listOf(CandidateKind.DOCUMENT_TYPE, CandidateKind.DATE, CandidateKind.HOSPITAL))
+                                                "已确认项可在右上角「⋮ → 修改名称/日期/医院」调整"
+                                            else "已确认指标请到就诊详情「检验指标」行点「修改」调整"
+                                        )
+                                        editingId == cand.id ->
+                                            runStepCommands(controller.request(ReviewStepKind.COLLAPSE, doc.id, doc.isReady, candidates.toList()))
+                                        else -> revealCandidate(cand.id)
                                     }
-                                    else -> revealCandidate(cand.id)
                                 }
                             },
                             onChange = { updated ->
-                                if (idx in candidates.indices && updated != candidates[idx]) {
-                                    dirtyLocal = true
+                                if (!stepBusy && idx in candidates.indices && updated != candidates[idx]) {
+                                    candidates = candidates.toMutableList().also { it[idx] = updated.copy(provider = "user_picked") }
+                                    controller.onLocalEdited()
+                                    vm.syncReviewDraftState()
                                     confirmError = null
                                     errorCandidateId = null
-                                    candidates = candidates.toMutableList().also { it[idx] = updated.copy(provider = "user_picked") }
                                 }
                             },
                             onIgnore = {
-                                val dId = doc.id
-                                val candId = cand.id
-                                editingId = null
-                                scope.launch {
-                                    vm.repo.setCandidateIgnoredById(dId, candId, true)
-                                    reviewSnackbar.currentSnackbarData?.dismiss()
-                                    val r = reviewSnackbar.showSnackbar(
-                                        message = "已忽略该项", actionLabel = "撤销",
-                                        duration = SnackbarDuration.Long
-                                    )
-                                    if (r == SnackbarResult.ActionPerformed) {
-                                        runCatching { vm.repo.setCandidateIgnoredById(dId, candId, false) }
+                                if (!stepBusy) {
+                                    val dId = doc.id
+                                    val candId = cand.id
+                                    editingId = null
+                                    vm.viewModelScope.launch {
+                                        val ignoreRes = com.cdcloud.medarchive.ui.runCancellableCatching {
+                                            vm.repo.setCandidateIgnoredById(dId, candId, true)
+                                        }
+                                        if (ignoreRes.isFailure) {
+                                            confirmError = "忽略失败：${ignoreRes.exceptionOrNull()?.message ?: "请重试"}"
+                                            return@launch
+                                        }
+                                        reviewSnackbar.currentSnackbarData?.dismiss()
+                                        val r = reviewSnackbar.showSnackbar(
+                                            message = "已忽略该项", actionLabel = "撤销",
+                                            duration = SnackbarDuration.Long
+                                        )
+                                        if (r == SnackbarResult.ActionPerformed) {
+                                            val undoRes = com.cdcloud.medarchive.ui.runCancellableCatching {
+                                                vm.repo.setCandidateIgnoredById(dId, candId, false)
+                                            }
+                                            if (undoRes.isFailure) confirmError = "撤销忽略失败，请重试"
+                                        }
                                     }
                                 }
                             }
@@ -824,7 +1002,11 @@ fun ReviewDialog(
                     }
                     item {
                         Box {
-                            OutlinedButton(onClick = { showManualMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { showManualMenu = true },
+                                enabled = !stepBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Text("+ 手动补一条")
                             }
                             DropdownMenu(expanded = showManualMenu, onDismissRequest = { showManualMenu = false }) {
@@ -834,19 +1016,9 @@ fun ReviewDialog(
                                     CandidateKind.EXPENSE to "补一条费用",
                                     CandidateKind.CONDITION_LINK to "补一条诊断"
                                 ).forEach { (kind, label) ->
-                                    DropdownMenuItem(text = { Text(label) }, onClick = {
+                                    DropdownMenuItem(text = { Text(label) }, enabled = !stepBusy, onClick = {
                                         showManualMenu = false
-                                        val dId = doc.id
-                                        val snapshot = candidates
-                                        scope.launch {
-                                            if (doc.isReady) vm.repo.saveDrafts(dId, snapshot)
-                                            dirtyLocal = false
-                                            val updated = vm.repo.addManualCandidate(dId, kind)
-                                            if (updated != null) {
-                                                candidates = updated
-                                                updated.lastOrNull()?.id?.let { revealCandidate(it) }
-                                            }
-                                        }
+                                        runStepCommands(controller.request(ReviewStepKind.MANUAL_ADD, doc.id, doc.isReady, candidates.toList(), manualKind = kind))
                                     })
                                 }
                             }
@@ -867,10 +1039,15 @@ fun ReviewDialog(
                                 }
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(rejLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                    TextButton(onClick = {
+                                    TextButton(enabled = !stepBusy, onClick = {
                                         val dId = doc.id
                                         val candId = candidates[idx].id
-                                        scope.launch { vm.repo.setCandidateIgnoredById(dId, candId, false) }
+                                        vm.viewModelScope.launch {
+                                            val r = com.cdcloud.medarchive.ui.runCancellableCatching {
+                                                vm.repo.setCandidateIgnoredById(dId, candId, false)
+                                            }
+                                            if (r.isFailure) confirmError = "恢复失败：${r.exceptionOrNull()?.message ?: "请重试"}"
+                                        }
                                     }) { Text("恢复") }
                                 }
                             }
@@ -894,7 +1071,7 @@ fun ReviewDialog(
 
     if (showMetaEdit && doc != null) {
         val freshDoc = documents.firstOrNull { it.id == doc.id } ?: doc
-        DocumentMetaEditDialog(vm = vm, doc = freshDoc, onDismiss = { showMetaEdit = false; dirtyLocal = false })
+        DocumentMetaEditDialog(vm = vm, doc = freshDoc, onDismiss = { showMetaEdit = false })
     }
 
     if (showRetryConfirm && doc != null) {
@@ -905,13 +1082,7 @@ fun ReviewDialog(
             confirmButton = {
                 TextButton(onClick = {
                     showRetryConfirm = false
-                    val dId = doc.id
-                    val snapshot = candidates
-                    scope.launch {
-                        if (doc.isReady) vm.repo.saveDrafts(dId, snapshot)
-                        dirtyLocal = false
-                        vm.retryRecognition(dId)
-                    }
+                    runStepCommands(controller.request(ReviewStepKind.RETRY_OCR, doc.id, doc.isReady, candidates.toList()))
                 }) { Text("重新识别") }
             },
             dismissButton = { TextButton(onClick = { showRetryConfirm = false }) { Text("取消") } }
@@ -928,9 +1099,7 @@ fun ReviewDialog(
                 showDocEncounterPicker = false
                 if (res.status != com.cdcloud.medarchive.data.ArchiveRepository.AttachStatus.FAILED && res.encounterId.isNotEmpty()) {
                     if (wasUnfiledInQueue) {
-                        saveDraftsSnapshotAsync()
-                        vm.advanceReviewQueue(targetDoc.id)
-                        vm.toast("本张已添加到就诊，继续处理剩余项")
+                        runStepCommands(controller.requestPostAttach(targetDoc.id, candidates.toList(), advanceAfter = true, nextAction = "advance"))
                     } else {
                         vm.toast("已添加到就诊")
                     }
@@ -942,31 +1111,18 @@ fun ReviewDialog(
     if (showDeleteConfirm && doc != null) {
         val d = doc
         AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
+            onDismissRequest = { if (!stepBusy) showDeleteConfirm = false },
             title = { Text("删除这份原件？") },
             text = {
-                Text("将从「$ownerMemberName」的档案中永久删除 ${d.originalFilename}（${d.title}），删除后无法恢复。\n\n如果只是不需要识别出的文字，可选择「更多 → 忽略本张识别内容」，原件会继续保留。")
+                Text("将从「$ownerMemberName」的档案中永久删除 ${d.originalFilename}（${d.title}），原件删除后无法恢复。已确认保存的指标、费用与用药记录会保留并从本张解绑。\n\n如果只是不需要识别出的文字，可选择「更多 → 忽略本张识别内容」，原件会继续保留。")
             },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !stepBusy, onClick = {
                     showDeleteConfirm = false
-                    scope.launch {
-                        com.cdcloud.medarchive.ui.runCancellableCatching { vm.repo.deleteDocument(d.id) }
-                            .onSuccess {
-                                val q = vm.reviewQueue.value
-                                if (q != null) {
-                                    val rest = q.remainingIds.filterNot { it == d.id }
-                                    vm.pruneReviewRemaining(rest)
-                                    if (rest.isEmpty()) closeSession()
-                                } else closeSession()
-                            }
-                            .onFailure {
-                                confirmError = "删除原件失败：${it.message ?: "请稍后重试"}"
-                            }
-                    }
+                    runStepCommands(controller.startExternal("delete", d.id))
                 }) { Text("删除原件", color = Brand.abnormal) }
             },
-            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") } }
+            dismissButton = { TextButton(enabled = !stepBusy, onClick = { showDeleteConfirm = false }) { Text("取消") } }
         )
     }
 
@@ -1120,7 +1276,8 @@ private fun CandidateCard(
     isEditing: Boolean,
     onToggle: () -> Unit,
     onChange: (ParsedCandidate) -> Unit,
-    onIgnore: () -> Unit
+    onIgnore: () -> Unit,
+    enabled: Boolean = true
 ) {
     val isAbnormal = candidate.kind == CandidateKind.OBSERVATION &&
         ObservationAbnormality.isAbnormal(candidate.valueNumeric, candidate.valueText, candidate.referenceLow, candidate.referenceHigh, candidate.flag)
@@ -1149,7 +1306,7 @@ private fun CandidateCard(
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onToggle, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) {
+                TextButton(onClick = onToggle, enabled = enabled, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) {
                     Surface(shape = MaterialTheme.shapes.small, color = Brand.primarySoft) {
                         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
                     }
@@ -1167,7 +1324,7 @@ private fun CandidateCard(
                     Icon(Icons.Default.CheckCircle, contentDescription = "已确认", tint = androidx.compose.ui.graphics.Color(0xFF43A047), modifier = Modifier.size(24.dp))
                 } else {
                     Spacer(Modifier.width(8.dp))
-                    IconButton(onClick = onIgnore) {
+                    IconButton(onClick = onIgnore, enabled = enabled) {
                         Icon(Icons.Default.Cancel, contentDescription = "忽略此项", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -1177,7 +1334,7 @@ private fun CandidateCard(
                 when (candidate.kind) {
                     CandidateKind.DOCUMENT_TYPE -> {
                         var showTypePicker by remember { mutableStateOf(false) }
-                        OutlinedButton(onClick = { showTypePicker = true }, modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { showTypePicker = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
                             Text("类型：${DocumentKind.fromRaw(candidate.documentType)?.label ?: "未分类"}")
                         }
                         if (showTypePicker) {
@@ -1192,12 +1349,12 @@ private fun CandidateCard(
                         var showDatePicker by remember { mutableStateOf(false) }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box(Modifier.weight(1f)) {
-                                EditField("单据日期（如 2026-03-18）", candidate.dateString.orEmpty()) { onChange(candidate.copy(dateString = it)) }
+                                EditField("单据日期（如 2026-03-18）", candidate.dateString.orEmpty(), enabled = enabled) { onChange(candidate.copy(dateString = it)) }
                             }
-                            TextButton(onClick = { showDatePicker = true }) { Text("选日期", maxLines = 1) }
+                            TextButton(onClick = { showDatePicker = true }, enabled = enabled) { Text("选日期", maxLines = 1) }
                         }
                         if (candidate.dateString?.isNotBlank() == true) {
-                            TextButton(onClick = { onChange(candidate.copy(dateString = "")) }, contentPadding = PaddingValues(0.dp)) {
+                            TextButton(onClick = { onChange(candidate.copy(dateString = "")) }, enabled = enabled, contentPadding = PaddingValues(0.dp)) {
                                 Text("清空日期（标为日期待补）", style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -1219,44 +1376,44 @@ private fun CandidateCard(
                             ) { DatePicker(dpState) }
                         }
                     }
-                    CandidateKind.HOSPITAL -> EditField("医院", candidate.hospital.orEmpty()) { onChange(candidate.copy(hospital = it)) }
+                    CandidateKind.HOSPITAL -> EditField("医院", candidate.hospital.orEmpty(), enabled = enabled) { onChange(candidate.copy(hospital = it)) }
                     CandidateKind.OBSERVATION -> {
-                        EditField("指标名称", candidate.name.orEmpty()) { onChange(candidate.copy(name = it)) }
+                        EditField("指标名称", candidate.name.orEmpty(), enabled = enabled) { onChange(candidate.copy(name = it)) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(Modifier.weight(1f)) {
-                                EditField("检测结果", candidate.valueText ?: candidate.valueNumeric?.toString().orEmpty()) { raw ->
+                                ResultTextField("检测结果", candidate.valueText, candidate.valueNumeric, enabled = enabled) { raw ->
                                     val parsed = com.cdcloud.medarchive.core.parser.ObservationValueParser.parse(raw)
                                     onChange(candidate.copy(valueNumeric = parsed.numeric, valueText = parsed.text))
                                 }
                             }
-                            Box(Modifier.weight(1f)) { EditField("单位", candidate.unit.orEmpty()) { onChange(candidate.copy(unit = it)) } }
+                            Box(Modifier.weight(1f)) { EditField("单位", candidate.unit.orEmpty(), enabled = enabled) { onChange(candidate.copy(unit = it)) } }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.weight(1f)) { ReferenceNumberField("参考下限", candidate.referenceLow) { onChange(candidate.copy(referenceLow = it)) } }
-                            Box(Modifier.weight(1f)) { ReferenceNumberField("参考上限", candidate.referenceHigh, doneIme = true) { onChange(candidate.copy(referenceHigh = it)) } }
+                            Box(Modifier.weight(1f)) { ReferenceNumberField("参考下限", candidate.referenceLow, enabled = enabled) { onChange(candidate.copy(referenceLow = it)) } }
+                            Box(Modifier.weight(1f)) { ReferenceNumberField("参考上限", candidate.referenceHigh, doneIme = true, enabled = enabled) { onChange(candidate.copy(referenceHigh = it)) } }
                         }
                     }
                     CandidateKind.EXPENSE -> {
-                        EditField("总费用（元）", candidate.amountYuan.orEmpty(), true) { onChange(candidate.copy(amountYuan = it)) }
+                        EditField("总费用（元）", candidate.amountYuan.orEmpty(), true, enabled = enabled) { onChange(candidate.copy(amountYuan = it)) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.weight(1f)) { EditField("自付（可选）", candidate.selfPayYuan.orEmpty(), true) { onChange(candidate.copy(selfPayYuan = it)) } }
-                            Box(Modifier.weight(1f)) { EditField("医保（可选）", candidate.insurancePaidYuan.orEmpty(), true, doneIme = true) { onChange(candidate.copy(insurancePaidYuan = it)) } }
+                            Box(Modifier.weight(1f)) { EditField("自付（可选）", candidate.selfPayYuan.orEmpty(), true, enabled = enabled) { onChange(candidate.copy(selfPayYuan = it)) } }
+                            Box(Modifier.weight(1f)) { EditField("医保（可选）", candidate.insurancePaidYuan.orEmpty(), true, doneIme = true, enabled = enabled) { onChange(candidate.copy(insurancePaidYuan = it)) } }
                         }
                     }
-                    CandidateKind.CONDITION_LINK -> EditField("诊断名称", candidate.name.orEmpty(), doneIme = true) { onChange(candidate.copy(name = it)) }
+                    CandidateKind.CONDITION_LINK -> EditField("诊断名称", candidate.name.orEmpty(), doneIme = true, enabled = enabled) { onChange(candidate.copy(name = it)) }
                     CandidateKind.MEDICATION -> {
-                        EditField("药品名称", candidate.name.orEmpty()) { onChange(candidate.copy(name = it)) }
+                        EditField("药品名称", candidate.name.orEmpty(), enabled = enabled) { onChange(candidate.copy(name = it)) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.weight(1f)) { EditField("每次剂量", candidate.dosage.orEmpty()) { onChange(candidate.copy(dosage = it)) } }
-                            Box(Modifier.weight(1f)) { EditField("频次与用法", candidate.frequency.orEmpty(), doneIme = true) { onChange(candidate.copy(frequency = it)) } }
+                            Box(Modifier.weight(1f)) { EditField("每次剂量", candidate.dosage.orEmpty(), enabled = enabled) { onChange(candidate.copy(dosage = it)) } }
+                            Box(Modifier.weight(1f)) { EditField("频次与用法", candidate.frequency.orEmpty(), doneIme = true, enabled = enabled) { onChange(candidate.copy(frequency = it)) } }
                         }
                     }
                     CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN ->
-                        EditField("内容", (candidate.snippet ?: candidate.name).orEmpty(), doneIme = true) { onChange(candidate.copy(snippet = it)) }
+                        EditField("内容", (candidate.snippet ?: candidate.name).orEmpty(), doneIme = true, enabled = enabled) { onChange(candidate.copy(snippet = it)) }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = onIgnore) { Text("忽略此项") }
-                    TextButton(onClick = onToggle) { Text("收起并保存草稿") }
+                    TextButton(onClick = onIgnore, enabled = enabled) { Text("忽略此项") }
+                    TextButton(onClick = onToggle, enabled = enabled) { Text("收起并保存草稿") }
                 }
             }
         }
@@ -1268,14 +1425,38 @@ private fun formatDecimalDraft(v: Double): String =
     else java.math.BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
 
 @Composable
-private fun ReferenceNumberField(label: String, number: Double?, doneIme: Boolean = false, onNumber: (Double?) -> Unit) {
+private fun ResultTextField(
+    label: String,
+    valueText: String?,
+    valueNumeric: Double?,
+    enabled: Boolean = true,
+    onRaw: (String) -> Unit
+) {
+    val externalStr = valueText ?: valueNumeric?.let(::formatDecimalDraft).orEmpty()
+    var text by remember { mutableStateOf(externalStr) }
+    LaunchedEffect(externalStr) {
+        val localParsed = com.cdcloud.medarchive.core.parser.ObservationValueParser.parse(text)
+        val extParsed = com.cdcloud.medarchive.core.parser.ObservationValueParser.parse(externalStr)
+        val same = if (text.trim().isEmpty() && externalStr.isEmpty()) true
+            else if (localParsed.numeric != null && extParsed.numeric != null) localParsed.numeric == extParsed.numeric
+            else text == externalStr
+        if (!same) text = externalStr
+    }
+    EditField(label, text, enabled = enabled) { raw ->
+        text = raw
+        onRaw(raw)
+    }
+}
+
+@Composable
+private fun ReferenceNumberField(label: String, number: Double?, doneIme: Boolean = false, enabled: Boolean = true, onNumber: (Double?) -> Unit) {
     var text by remember { mutableStateOf(number?.let(::formatDecimalDraft).orEmpty()) }
     LaunchedEffect(number) {
         if (text.trim().toDoubleOrNull() != number) {
             text = number?.let(::formatDecimalDraft).orEmpty()
         }
     }
-    EditField(label, text, true, doneIme) { raw ->
+    EditField(label, text, true, doneIme, enabled = enabled) { raw ->
         val cleaned = raw.trim()
         if (cleaned.isEmpty() || cleaned.matches(Regex("-?\\d*\\.?\\d*"))) {
             text = raw
@@ -1285,11 +1466,12 @@ private fun ReferenceNumberField(label: String, number: Double?, doneIme: Boolea
 }
 
 @Composable
-private fun EditField(label: String, value: String, decimal: Boolean = false, doneIme: Boolean = false, onValue: (String) -> Unit) {
+private fun EditField(label: String, value: String, decimal: Boolean = false, doneIme: Boolean = false, enabled: Boolean = true, onValue: (String) -> Unit) {
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     val imeAction = if (doneIme) androidx.compose.ui.text.input.ImeAction.Done else androidx.compose.ui.text.input.ImeAction.Next
     OutlinedTextField(
         value = value,
+        enabled = enabled,
         onValueChange = onValue,
         label = { Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1) },
         singleLine = true,

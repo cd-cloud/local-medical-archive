@@ -61,6 +61,32 @@ object ReviewCompletionPolicy {
         val skipped = late.count { it in initialSet }
         return LateReviewable(lateIds = late, skippedCount = skipped, newlyReadyIds = newly)
     }
+
+    enum class AfterDeleteAction { ADVANCE_NEXT, SHOW_SUMMARY, CLOSE_SESSION }
+
+    fun decideAfterDelete(
+        remainingQueueIds: List<String>,
+        survivingUnfiledIds: List<String>,
+        originEncounterId: String?,
+        hasLateReviewable: Boolean = false
+    ): AfterDeleteAction = when {
+        remainingQueueIds.isNotEmpty() -> AfterDeleteAction.ADVANCE_NEXT
+        originEncounterId != null -> if (hasLateReviewable) AfterDeleteAction.SHOW_SUMMARY else AfterDeleteAction.CLOSE_SESSION
+        survivingUnfiledIds.isNotEmpty() || hasLateReviewable -> AfterDeleteAction.SHOW_SUMMARY
+        else -> AfterDeleteAction.CLOSE_SESSION
+    }
+
+    fun survivingBatchUnfiledIds(
+        attachCandidateIds: List<String>,
+        initialIds: List<String>,
+        aliveUnfiledIds: List<String>,
+        deletedIds: List<String>
+    ): List<String> {
+        val base = attachCandidateIds.ifEmpty { initialIds }.distinct()
+        val alive = aliveUnfiledIds.toSet()
+        val deleted = deletedIds.toSet()
+        return base.filter { it in alive && it !in deleted }
+    }
 }
 
 object InboxQueryHelper {

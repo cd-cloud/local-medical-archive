@@ -193,4 +193,142 @@ class SearchAndBatchHelpersTest {
         assertEquals(listOf("n6"), res.newlyReadyIds)
         assertEquals(1, res.newlyReadyCount)
     }
+
+    private fun reviewReportSample(): SearchableDocument = SearchableDocument(
+        id = "review-doc", title = "复查报告", hospital = "市第一医院",
+        documentTypeLabel = "检验报告", originalFilename = "回访原单.pdf",
+        ocrText = "血细胞分析 葡萄糖",
+        documentDateEpochMillis = utcDayMillis("2026-04-18"),
+        createdAtEpochMillis = localNoonMillis(2026, 5, 1), memberId = "mom",
+        encounterHospital = "市第一医院", encounterDiagnosis = null,
+        encounterDateEpochMillis = utcDayMillis("2026-03-31"), encounterDepartment = "内分泌科"
+    )
+
+    @Test
+    fun reviewAppendixThirtyPositiveQueriesAllHit() {
+        val positives = listOf(
+            "3月 血常规", "4月 血常规", "5月 血常规", "内分泌科 血常规", "市第一医院 内分泌科",
+            "3月 血糖", "回访原单", "4月血常规", "血常规", "市第一医院 血常规", "4月18日 血常规", "内分泌科",
+            "2026-04-18", "2026/04/18", "2026年4月18日", "3月31日 血常规", "4月份血常规",
+            "4月18日血常规", "内分泌科血常规", "3月内分泌科血常规", "血常规4月",
+            "2026-04", "2026年4月18日血常规", "4月18号血常规", "3月份 血常规",
+            "2026年3月31日", "4月18日 复查报告",
+            "市第一医院血常规", "4/18 血常规", "2026年4月份血常规"
+        )
+        assertEquals(30, positives.size)
+        for (tz in listOf("UTC", "Asia/Shanghai", "America/Los_Angeles")) {
+            val z = ZoneId.of(tz)
+            val doc = reviewReportSample().copy(
+                createdAtEpochMillis = LocalDateTime.of(2026, 5, 1, 12, 0).atZone(z).toInstant().toEpochMilli()
+            )
+            for (q in positives) {
+                assertEquals("在 $tz 下搜「$q」应命中 1 份", listOf("review-doc"),
+                    DocumentSearchEngine.search(listOf(doc), q, memberId = "mom", zone = z).map { it.id })
+            }
+        }
+    }
+
+    @Test
+    fun reviewAppendixNegativesAndSavedDayFallbackDesignStayZero() {
+        val otherHospital = reviewReportSample().copy(
+            id = "other-hosp", hospital = "市第二医院", encounterHospital = "市第二医院",
+            createdAtEpochMillis = localNoonMillis(2026, 6, 1)
+        )
+        val docs = listOf(reviewReportSample(), otherHospital)
+        fun hits(q: String) = DocumentSearchEngine.search(docs, q, memberId = "mom").map { it.id }
+
+        assertEquals(emptyList<String>(), hits("4月19日"))
+        assertEquals(emptyList<String>(), hits("2026-04-19"))
+        assertEquals(emptyList<String>(), hits("5月1日 血常规"))
+        assertEquals(emptyList<String>(), hits("5/1 血常规"))
+        assertEquals(listOf("review-doc"), hits("5月 血常规"))
+        assertEquals(DocumentSearchEngine.DateMatchSource.SAVED_DATE,
+            DocumentSearchEngine.dateMatchSource(reviewReportSample(), "5月 血常规"))
+        assertEquals(DocumentSearchEngine.DateMatchSource.REPORT_DATE,
+            DocumentSearchEngine.dateMatchSource(reviewReportSample(), "4/18 血常规"))
+        assertEquals(null, DocumentSearchEngine.matchSourceLabel(reviewReportSample(), "4/18 血常规"))
+
+        assertEquals(listOf("review-doc"), hits("市第一医院血常规"))
+    }
+
+    @Test
+    fun dateShorthandTokensAndHospitalCompoundSplittingBoundaries() {
+        assertEquals(listOf("4/18", "血常规"), DocumentSearchEngine.tokenize("4/18 血常规"))
+        assertEquals(listOf("2026年4月份", "血常规"), DocumentSearchEngine.tokenize("2026年4月份血常规"))
+        assertEquals(listOf("2026年4月份"), DocumentSearchEngine.tokenize("2026年4月份"))
+        assertEquals(listOf("市第一医院", "血常规"), DocumentSearchEngine.tokenize("市第一医院血常规"))
+        assertEquals(listOf("市第一医院"), DocumentSearchEngine.tokenize("市第一医院"))
+        assertEquals(listOf("市第一医院", "内分泌科"), DocumentSearchEngine.tokenize("市第一医院内分泌科"))
+        assertEquals(listOf("市第一医院", "4月", "血常规"), DocumentSearchEngine.tokenize("市第一医院4月血常规"))
+        assertEquals(listOf("北医三院", "血常规"), DocumentSearchEngine.tokenize("北医三院血常规"))
+        assertEquals(listOf("北医三院"), DocumentSearchEngine.tokenize("北医三院"))
+        assertEquals(listOf("内分泌科"), DocumentSearchEngine.tokenize("内分泌科"))
+        assertEquals(listOf("内分泌科", "血常规"), DocumentSearchEngine.tokenize("内分泌科血常规"))
+        assertEquals(listOf("内科血常规"), DocumentSearchEngine.tokenize("内科血常规"))
+        assertEquals(listOf("外科病理"), DocumentSearchEngine.tokenize("外科病理"))
+
+        assertTrue(DocumentSearchEngine.isDateQueryToken("4/18"))
+        assertTrue(DocumentSearchEngine.isDateQueryToken("2026年4月份"))
+        assertTrue(DocumentSearchEngine.isDateQueryToken("2026年4月"))
+        for (bad in listOf("4/31", "2/30", "13/1", "0/5", "5/0", "4-18", "5.5", "5.6", "7.2", "1.2.3", "13月")) {
+            assertFalse("$bad 不应是日期 token", DocumentSearchEngine.isDateQueryToken(bad))
+        }
+        assertEquals(listOf("5.5"), DocumentSearchEngine.tokenize("5.5"))
+        assertTrue(DocumentSearchEngine.isDateQueryToken("4/19"))
+        assertEquals(emptyList<SearchableDocument>(),
+            DocumentSearchEngine.search(listOf(reviewReportSample()), "4/19 血常规", memberId = "mom"))
+        val withDecimal = reviewReportSample().copy(ocrText = "血细胞分析 葡萄糖 5.6")
+        assertEquals(listOf("review-doc"),
+            DocumentSearchEngine.search(listOf(withDecimal), "5.6", memberId = "mom").map { it.id })
+    }
+
+    @Test
+    fun hospitalAliasMustNotTruncateFullHospitalNameAndInnerCenterSplits() {
+        assertEquals(listOf("北大口腔医院", "血常规"), DocumentSearchEngine.tokenize("北大口腔医院血常规"))
+        assertEquals(listOf("北京同仁医院", "血常规"), DocumentSearchEngine.tokenize("北京同仁医院血常规"))
+        assertEquals(listOf("北京同仁医院", "内科"), DocumentSearchEngine.tokenize("北京同仁医院内科"))
+        assertEquals(listOf("北大口腔", "血常规"), DocumentSearchEngine.tokenize("北大口腔血常规"))
+        assertEquals(listOf("市第一医院", "体检中心", "血常规"), DocumentSearchEngine.tokenize("市第一医院体检中心血常规"))
+
+        val tjDoc = reviewReportSample().copy(hospital = "北京同仁医院", encounterHospital = "北京同仁医院", encounterDepartment = "内科")
+        assertEquals(listOf("review-doc"), DocumentSearchEngine.search(listOf(tjDoc), "北京同仁医院血常规", memberId = "mom").map { it.id })
+        assertEquals(listOf("review-doc"), DocumentSearchEngine.search(listOf(tjDoc), "北京同仁医院内科", memberId = "mom").map { it.id })
+
+        val centerDoc = reviewReportSample().copy(encounterDepartment = "体检中心")
+        assertEquals(listOf("review-doc"), DocumentSearchEngine.search(listOf(centerDoc), "市第一医院体检中心血常规", memberId = "mom").map { it.id })
+        assertEquals(listOf("review-doc"), DocumentSearchEngine.search(listOf(centerDoc), "市第一医院体检中心 血常规", memberId = "mom").map { it.id })
+    }
+
+    @Test
+    fun slashMonthDaySourceLabelsForEncounterAndSavedDateFallback() {
+        val z = ZoneId.of("Asia/Shanghai")
+        val encOnly = reviewReportSample().copy(
+            documentDateEpochMillis = utcDayMillis("2026-05-02"),
+            encounterDateEpochMillis = utcDayMillis("2026-04-18")
+        )
+        assertEquals(DocumentSearchEngine.DateMatchSource.ENCOUNTER_DATE,
+            DocumentSearchEngine.dateMatchSource(encOnly, "4/18 血常规", zone = z))
+        assertEquals("4 月 18 日就诊 · 5 月 2 日报告",
+            DocumentSearchEngine.matchSourceLabel(encOnly, "4/18 血常规", zone = z))
+
+        val noReportDate = reviewReportSample().copy(
+            documentDateEpochMillis = null,
+            encounterDateEpochMillis = utcDayMillis("2026-03-31"),
+            createdAtEpochMillis = LocalDateTime.of(2026, 4, 18, 12, 0).atZone(z).toInstant().toEpochMilli()
+        )
+        assertEquals(DocumentSearchEngine.DateMatchSource.SAVED_DATE,
+            DocumentSearchEngine.dateMatchSource(noReportDate, "4/18", zone = z))
+        assertTrue(DocumentSearchEngine.matchedBySavedDateOnly(noReportDate, "4/18", zone = z))
+        assertEquals("按 4 月 18 日保存找到", DocumentSearchEngine.matchSourceLabel(noReportDate, "4/18", zone = z))
+    }
+
+    @Test
+    fun reviewAppendixFootnoteOnlyItemIsRecordedSeparately() {
+        assertEquals(emptyList<SearchableDocument>(),
+            DocumentSearchEngine.search(listOf(reviewReportSample()), "糖代谢复查 血常规", memberId = "mom"))
+        assertEquals(listOf("糖代谢复查", "血常规"), DocumentSearchEngine.tokenize("糖代谢复查 血常规"))
+        val named = reviewReportSample().copy(title = "糖代谢复查")
+        assertEquals(listOf("review-doc"),
+            DocumentSearchEngine.search(listOf(named), "糖代谢复查 血常规", memberId = "mom").map { it.id })
+    }
 }

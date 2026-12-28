@@ -143,7 +143,7 @@ object SearchContextRules {
         }
     }
 
-    /** 非单据文本字段（就诊/用药/费用）匹配：日期 token 校验真实日历日期字段，文字 token 支持同义词 OR */
+    /** 非单据文本字段（就诊/用药/费用）匹配：日期 token 校验真实日历日期字段，文字 token 支持同义词 OR；斜杠月日同时兼容文本比值 */
     fun textAndDateTokensMatch(
         query: String,
         textFields: List<String?>,
@@ -158,7 +158,9 @@ object SearchContextRules {
             else java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate()
         }
         return tokens.all { tok ->
-            if (DocumentSearchEngine.isDateQueryToken(tok)) {
+            if (DocumentSearchEngine.isSlashMonthDayToken(tok)) {
+                DocumentSearchEngine.dateTokenMatchesDate(tok, d) || textFields.any { f -> f?.contains(tok, ignoreCase = true) == true }
+            } else if (DocumentSearchEngine.isDateQueryToken(tok)) {
                 DocumentSearchEngine.dateTokenMatchesDate(tok, d)
             } else {
                 DocumentSearchEngine.expandTerms(tok).any { term -> textFields.any { f -> f?.contains(term, ignoreCase = true) == true } }
