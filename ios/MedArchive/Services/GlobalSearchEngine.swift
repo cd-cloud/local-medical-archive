@@ -146,8 +146,20 @@ enum GlobalSearchEngine {
         "全科", "老年科", "康复科", "感染科", "风湿科",
     ].sorted { $0.count > $1.count }
 
-    nonisolated static func tokenize(_ rawQuery: String) -> [String] {
-        let rawParts = rawQuery
+    /// 医院+项目连写后缀白名单补充：medicalTermGroups 之外的明确检查项目与常见单据词（统一小写存储）
+    private static let extraExamItemTerms: Set<String> = Set([
+        "胃镜", "肠镜", "内镜", "胶囊内镜", "无痛胃镜", "无痛肠镜", "验血", "抽血", "血象",
+        "肝功", "肾功", "甲功", "甲功五项", "甲功三项", "糖化", "便常规", "大便常规", "生化全套",
+        "CT", "胸部CT", "头颅CT", "肺部CT", "核磁", "核磁共振", "磁共振", "MRI",
+        "B超", "彩超", "腹部B超", "泌尿系B超", "甲状腺B超", "乳腺B超", "妇科B超", "心脏彩超",
+        "心电图", "动态心电图", "胸片", "胸透", "X光", "DR", "DR胸片", "肺功能", "骨密度",
+        "病理", "病理检查", "病理活检", "活检", "呼气试验", "碳13", "碳14", "C13", "C14",
+        "眼底检查", "阴道镜", "支气管镜", "喉镜", "鼻内镜", "牙片", "口腔全景片",
+        "门诊病历", "住院病历", "病历", "处方", "出院小结", "入院记录", "体检报告", "化验单", "检验单",
+    ].map { $0.lowercased() })
+
+    private nonisolated static func rawTokenParts(_ rawQuery: String) -> [String] {
+        rawQuery
             .replacingOccurrences(of: "　", with: " ")
             .replacingOccurrences(of: "，", with: " ")
             .replacingOccurrences(of: "、", with: " ")
@@ -157,33 +169,82 @@ enum GlobalSearchEngine {
             .split(whereSeparator: \.isWhitespace)
             .map { $0.trimmingCharacters(in: .punctuationCharacters) }
             .filter { !$0.isEmpty }
-        return rawParts.flatMap { splitCompoundToken($0, depth: 0) }
     }
 
-    /// 支持「4月血常规」「血常规4月」「内分泌科血常规」连写自动拆成独立线索；纯科室或纯日期词保持原样
-    nonisolated static func splitCompoundToken(_ token: String, depth: Int) -> [String] {
+    nonisolated static func tokenize(_ rawQuery: String, knownHospitals: [String] = []) -> [String] {
+        rawTokenParts(rawQuery).flatMap { splitCompoundToken($0, depth: 0, knownHospitals: knownHospitals) }
+    }
+
+    private nonisolated static func isExamItemSuffix(_ suffix: String) -> Bool {
+        let s = suffix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, datePrefixes(for: s) == nil else { return false }
+        if expandedTerms(for: s).count > 1 { return true }
+        return extraExamItemTerms.contains(s.lowercased())
+    }
+
+    private nonisolated static func knownHospitalNames(in snapshot: GlobalSearchSnapshot) -> [String] {
+        let candidates = snapshot.encounters.compactMap(\.hospital)
+            + snapshot.documents.compactMap(\.hospital)
+            + snapshot.documents.compactMap(\.encounterHospital)
+        let invalid: Set<String> = ["未知", "未知医院", "其他", "暂无", "无"]
+        var seen = Set<String>()
+        var names: [String] = []
+        for raw in candidates {
+            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name.count >= 2, !invalid.contains(name), !seen.contains(name) else { continue }
+            seen.insert(name)
+            names.append(name)
+        }
+        return names
+    }
+
+    /// 仅在「已知医院全名前缀（或「…医院」等机构名前缀）+ 明确检查项目后缀」同时满足时切一刀，完整医院名与科室后缀不拆
+    private nonisolated static func splitHospitalPrefixToken(_ token: String, knownHospitals: [String]) -> [String]? {
+        var candidates: [String] = []
+        for hosp in knownHospitals where hosp.count >= 2 && token.count > hosp.count && token.hasPrefix(hosp) {
+            if !candidates.contains(hosp) { candidates.append(hosp) }
+        }
+        for m in token.matches(of: #/(?:医院|卫生院|保健院|诊所)/#) {
+            let head = String(token[..<m.range.upperBound])
+            if head.count >= 3, !candidates.contains(head) { candidates.append(head) }
+        }
+        candidates.sort { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+        for hosp in candidates {
+            let suffix = String(token.dropFirst(hosp.count)).trimmingCharacters(in: .punctuationCharacters)
+            guard isExamItemSuffix(suffix) else { continue }
+            return [hosp, suffix]
+        }
+        return nil
+    }
+
+    /// 支持「4月份血常规」「4月血常规」「血常规4月」「内分泌科血常规」「已知医院+项目」连写拆分；纯科室、纯日期、完整日期保持原样
+    nonisolated static func splitCompoundToken(_ token: String, depth: Int, knownHospitals: [String] = []) -> [String] {
         guard depth < 3, token.count > 2 else { return [token] }
         // 完整日期本身绝不拆分（防「4月18日」拆成「4月」+「18日」、「2026-04-18」拆成「2026-04」+「18」）
         if datePrefixes(for: token) != nil { return [token] }
-        if let m = token.firstMatch(of: #/^((?:20\d{2}年\d{1,2}月(?:\d{1,2}[日号])?)|(?:20\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?)|(?:\d{1,2}月(?:\d{1,2}[日号])?))(.+)$/#) {
+        // 月头内「份」优先于空日后缀，保证「4月份」作为完整日期线索切出而不遗留「份…」碎片
+        if let m = token.firstMatch(of: #/^((?:20\d{2}年\d{1,2}月(?:份|(?:\d{1,2}[日号])?))|(?:20\d{2}[-/.]\d{1,2}(?:[-/.]\d{1,2})?)|(?:\d{1,2}月(?:份|(?:\d{1,2}[日号])?)))(.+)$/#) {
             let head = String(m.1)
             let rest = String(m.2).trimmingCharacters(in: .punctuationCharacters)
             if !rest.isEmpty, datePrefixes(for: head) != nil, datePrefixes(for: rest) == nil {
-                return [head] + splitCompoundToken(rest, depth: depth + 1)
+                return [head] + splitCompoundToken(rest, depth: depth + 1, knownHospitals: knownHospitals)
             }
         }
         for dept in knownDepartmentPrefixes where token.hasPrefix(dept) && token.count > dept.count {
             let rest = String(token.dropFirst(dept.count)).trimmingCharacters(in: .punctuationCharacters)
             if !rest.isEmpty {
-                return [dept] + splitCompoundToken(rest, depth: depth + 1)
+                return [dept] + splitCompoundToken(rest, depth: depth + 1, knownHospitals: knownHospitals)
             }
         }
-        if token.count > 3, let m = token.wholeMatch(of: #/^(.+?)((?:20\d{2}年)?(?:1[0-2]|0?[1-9])月(?:(?:3[01]|[12]\d|0?[1-9])[日号])?)$/#) {
+        if token.count > 3, let m = token.wholeMatch(of: #/^(.+?)((?:20\d{2}年)?(?:1[0-2]|0?[1-9])月(?:份|(?:(?:3[01]|[12]\d|0?[1-9])[日号])?))$/#) {
             let head = String(m.1)
             let tail = String(m.2)
             if !head.isEmpty, datePrefixes(for: tail) != nil, datePrefixes(for: head) == nil {
-                return splitCompoundToken(head, depth: depth + 1) + [tail]
+                return splitCompoundToken(head, depth: depth + 1, knownHospitals: knownHospitals) + [tail]
             }
+        }
+        if let hospitalSplit = splitHospitalPrefixToken(token, knownHospitals: knownHospitals) {
+            return hospitalSplit
         }
         return [token]
     }
@@ -388,7 +449,11 @@ enum GlobalSearchEngine {
         hospitalSynonymsByToken: [[String]] = [],
         filter: DocumentFilter = DocumentFilter()
     ) -> GlobalSearchResult {
-        let tokens = tokenize(rawQuery)
+        let rawParts = rawTokenParts(rawQuery)
+        let knownHospitals = knownHospitalNames(in: snapshot)
+        let basePieces = rawParts.map { splitCompoundToken($0, depth: 0) }
+        let tokenPieces = rawParts.map { splitCompoundToken($0, depth: 0, knownHospitals: knownHospitals) }
+        let tokens = tokenPieces.flatMap { $0 }
         let filterClues = filter.yearMonth.map {
             [(year: String?.none, yearMonth: $0, fullDate: String?.none, month: String?.none)]
         } ?? []
@@ -408,6 +473,21 @@ enum GlobalSearchEngine {
             return result
         }
 
+        // 医院连写拆出的新分词不复用外部按未拆 token 算出的医院别名，避免索引错位污染 AND 约束
+        let canAlignSynonyms = hospitalSynonymsByToken.count == basePieces.reduce(0) { $0 + $1.count }
+        var builtHospitalSynonyms: [[String]] = []
+        builtHospitalSynonyms.reserveCapacity(tokens.count)
+        var baseCursor = 0
+        for (basePiece, piece) in zip(basePieces, tokenPieces) {
+            if basePiece == piece, canAlignSynonyms {
+                builtHospitalSynonyms.append(contentsOf: hospitalSynonymsByToken[baseCursor..<(baseCursor + basePiece.count)])
+            } else {
+                builtHospitalSynonyms.append(contentsOf: repeatElement([], count: piece.count))
+            }
+            baseCursor += basePiece.count
+        }
+        let alignedHospitalSynonyms = builtHospitalSynonyms
+
         let dateClues = tokens.compactMap { datePrefixes(for: $0) } + filterClues
         let expandedByToken: [[String]] = tokens.map { token in
             datePrefixes(for: token) == nil ? expandedTerms(for: token) : [token]
@@ -420,7 +500,7 @@ enum GlobalSearchEngine {
                     || fields.contains { ($0 ?? "").localizedStandardContains(token) }
             }
             let terms = expandedByToken[idx]
-            let tokenHospitalSynonyms = idx < hospitalSynonymsByToken.count ? hospitalSynonymsByToken[idx] : []
+            let tokenHospitalSynonyms = idx < alignedHospitalSynonyms.count ? alignedHospitalSynonyms[idx] : []
             for field in fields {
                 guard let field, !field.isEmpty else { continue }
                 if terms.contains(where: { field.localizedStandardContains($0) }) { return true }

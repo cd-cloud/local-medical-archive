@@ -9,6 +9,7 @@ APP="$ROOT/ios/MedArchive"
 bash "$ROOT/scripts/sync_shared_resources.sh" --check
 xcrun swiftc \
   "$APP/Models/MedicalTypes.swift" "$APP/Models/CandidateModels.swift" "$APP/Models/ExamItemPair.swift" \
+  "$APP/Services/ExpenseAmountValidator.swift" \
   "$APP/Services/AppConfig.swift" "$APP/Services/IndicatorCatalogFallback.swift" "$APP/Services/IndicatorCatalog.swift" \
   "$APP/Services/MedicalTextParser.swift" "$APP/Services/ObservationValueParser.swift" \
   "$APP/Services/TextRedactor.swift" "$APP/Services/AIEndpointPolicy.swift" \

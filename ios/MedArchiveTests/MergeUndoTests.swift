@@ -278,7 +278,7 @@ struct MergeUndoTests {
         #expect(undoSnapshot.targetID == originals[0].id)
         #expect(undoSnapshot.sourceIDs == [originals[1].id, originals[2].id])
         #expect(toastMessage == "已将 3 页合并为一份单据")
-        #expect(undoSnapshot.mergedStoredNames.count == 2, "两次合并产生两个不同的目标 PDF 文件名快照")
+        #expect(undoSnapshot.mergedStoredNames.count == 1, "原子合并一次生成最终合并 PDF，仅记录一个合并文件名快照")
 
         let targetAfterMerge = try #require(context.fetch(FetchDescriptor<MedicalDocument>()).first)
         let finalMergedStored = targetAfterMerge.storedFileName

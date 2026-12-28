@@ -654,31 +654,41 @@ final class DocumentReviewViewModel {
         showCustomOrganize = true
     }
 
+    /// 与上一张原子合并：草稿/名称先落库并确保 context 干净，任一原件/快照/拼页/事务失败时原有单据均未改动。
     func mergeWithPrevious(
         context: ModelContext,
         documentStore: DocumentStore? = nil,
         onUndoableMerge: ((MergeUndoSnapshot, String) -> Void)? = nil,
+        beforeCaptureSourceHook: ((Int) throws -> Void)? = nil,
+        beforeCommitHook: ((Int) throws -> Void)? = nil,
+        draftSaveHook: ((ModelContext) -> Bool)? = nil,
         onToast: (String) -> Void
     ) {
-        guard canMergeWithPrevious, saveDrafts(context: context) else { return }
+        guard canMergeWithPrevious else { return }
         let source = currentDoc
         let target = session.docs[currentIndex - 1]
+        guard !source.isDeleted, source.modelContext != nil, !target.isDeleted, target.modelContext != nil else {
+            onToast("合并未完成：所选单据已变动，原有单据均未改动")
+            return
+        }
         let sourceID = source.id
         let targetID = target.id
         let targetIndex = currentIndex - 1
+        guard prepareDraftsForAtomicMerge(
+            involvesCurrentDoc: true,
+            context: context,
+            draftSaveHook: draftSaveHook,
+            onToast: onToast
+        ) else { return }
+
         let repo = documentStore.map { ArchiveRepository(context: context, store: $0) } ?? ArchiveRepository(context: context)
-        var undoSnapshot: MergeUndoSnapshot?
-        if onUndoableMerge != nil, let candidate = MergeUndoSnapshot(target: target, store: repo.store),
-           let captured = try? candidate.captureSource(source, context: context) {
-            candidate.addMergedSource(captured)
-            undoSnapshot = candidate
-        } else {
-            undoSnapshot = nil
-        }
-        if Persistence.update(context, {
-            try repo.mergeDocument(source, into: target)
-        }) {
-            undoSnapshot?.recordMergedFile(target.storedFileName)
+        do {
+            let (_, undoSnapshot) = try repo.mergeDocumentsAtomically(
+                sources: [source],
+                into: target,
+                beforeCaptureSourceHook: beforeCaptureSourceHook,
+                beforeCommitHook: beforeCommitHook
+            )
             deletedIDs.insert(sourceID)
             processedDocIDs.remove(targetID)
             processedDocIDs.remove(sourceID)
@@ -689,11 +699,57 @@ final class DocumentReviewViewModel {
             draftTitleDocID = nil
             currentIndex = targetIndex
             loadCandidates(context: context)
-            if let onUndoableMerge, let undoSnapshot {
+            if let onUndoableMerge {
                 onUndoableMerge(undoSnapshot, "已与上一张合并为同一份单据")
             } else {
                 onToast("已与上一张合并为同一份单据")
             }
+        } catch {
+            onToast("合并未完成：\(error.localizedDescription)，原有单据均未改动")
+        }
+    }
+
+    /// 合并写事务前落库当前页候选草稿与名称草稿，并把 context 保存干净，保证后续原子事务失败可走 `context.rollback()` 完整撤回。
+    func prepareDraftsForAtomicMerge(
+        involvesCurrentDoc: Bool,
+        context: ModelContext,
+        draftSaveHook: ((ModelContext) -> Bool)? = nil,
+        onToast: (String) -> Void
+    ) -> Bool {
+        if involvesCurrentDoc {
+            if currentDoc.isReady {
+                let draftsSaved: Bool
+                if let draftSaveHook {
+                    draftsSaved = draftSaveHook(context)
+                } else {
+                    draftsSaved = saveDrafts(context: context)
+                }
+                guard draftsSaved else {
+                    onToast("草稿保存失败，未执行合并，请重试")
+                    return false
+                }
+            }
+            if titleDirty {
+                let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.count <= 60 else {
+                    confirmError = "单据名称请控制在 60 字以内"
+                    confirmErrorIndex = nil
+                    onToast("名称超过 60 字，请先修改后再合并")
+                    return false
+                }
+                guard saveDraftTitleIfNeeded(context: context) else {
+                    onToast("名称保存失败，未执行合并，请重试")
+                    return false
+                }
+            }
+        }
+        guard context.hasChanges else { return true }
+        do {
+            try context.save()
+            return true
+        } catch {
+            onToast("草稿保存失败，未执行合并，请重试")
+            return false
         }
     }
 
@@ -894,6 +950,48 @@ final class DocumentReviewViewModel {
                 onToast(deletedLastDoc ? "单据已删除，其余已保存" : "已保存到档案，可随时查看或稍后整理")
             }
             onDismiss()
+        }
+    }
+}
+
+/// 合并撤销与重试的统一执行入口：成功恢复会话并弹普通短提示；可恢复写盘/保存失败保留快照并给「重试」按钮；状态失效提示不可撤销。
+@MainActor
+enum MergeUndoActions {
+    static func runUndo(
+        snapshot: MergeUndoSnapshot,
+        vm: DocumentReviewViewModel?,
+        context: ModelContext,
+        state: AppState,
+        fileSaveHook: ((Data, String) throws -> (storedFileName: String, sha256: String))? = nil,
+        onUndoSucceeded: (@MainActor () -> Void)? = nil
+    ) {
+        let repo = ArchiveRepository(context: context, store: snapshot.store)
+        let result = repo.undoDocumentMergeDetailed(snapshot, fileSaveHook: fileSaveHook)
+        switch result {
+        case .success:
+            vm?.restoreSessionAfterUndoMerge(
+                targetID: snapshot.targetID,
+                sourceIDs: snapshot.sourceIDs,
+                context: context
+            )
+            onUndoSucceeded?()
+            state.presentToast("已撤销合并", undo: nil)
+        case .retryableFailure:
+            state.presentToast(
+                "撤销未完成，原件与合并件均已保留，可重试",
+                undo: ToastUndoAction(label: "重试") {
+                    MergeUndoActions.runUndo(
+                        snapshot: snapshot,
+                        vm: vm,
+                        context: context,
+                        state: state,
+                        fileSaveHook: fileSaveHook,
+                        onUndoSucceeded: onUndoSucceeded
+                    )
+                }
+            )
+        case .invalidState:
+            state.presentToast("该合并已无法撤销（单据已变动或已恢复）", undo: nil)
         }
     }
 }

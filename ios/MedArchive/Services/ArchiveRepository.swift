@@ -49,6 +49,13 @@ struct OrganizeDraft: Sendable {
     var diagnosis: String?
 }
 
+/// 单据合并撤销结果：区分成功、可重试的写盘/数据库失败与不可重试的状态失效。
+enum MergeUndoResult: Sendable, Equatable {
+    case success
+    case retryableFailure
+    case invalidState
+}
+
 /// 单据合并前快照：保存目标单据原始字段与原件字节、每个被合并源单据的字段/原件字节/关联记录，
 /// 以及受影响疾病标签的原 `documentIDs`。合并提交后会清理无引用原文件，故必须在合并前捕获字节。
 @MainActor
@@ -436,12 +443,7 @@ struct ArchiveRepository {
     /// 将 source 单据并入 target（用于同一份多页报告）：原件按页合成 PDF，OCR 原文、候选与已确认的识别记录一并迁移
     func mergeDocument(_ source: MedicalDocument, into target: MedicalDocument) throws {
         guard source.id != target.id else { return }
-        if let sm = source.member, let tm = target.member, sm.id != tm.id {
-            throw RepositoryError.invalidInput("不同家庭成员的单据不能合并")
-        }
-        if source.encounter?.id != target.encounter?.id {
-            throw RepositoryError.invalidInput("两张单据的就诊归属不同（含一张已归档、一张待整理），请先统一归属后再合并")
-        }
+        try validateMergeCompatibility(source: source, target: target)
         let mergedData: Data
         do {
             guard let targetData = store.data(for: target.storedFileName),
@@ -456,8 +458,7 @@ struct ArchiveRepository {
             throw RepositoryError.invalidInput(error.localizedDescription)
         }
 
-        let baseName = (target.originalFileName as NSString).deletingPathExtension
-        let mergedFileName = (baseName.isEmpty ? "合并单据" : baseName) + ".pdf"
+        let mergedFileName = Self.mergedPDFFileName(for: target)
         let (newStoredName, newDigest) = try store.save(data: mergedData, originalFileName: mergedFileName)
         if let existing = findDocumentBySHA256(newDigest), existing.id != target.id, existing.id != source.id {
             // newStoredName 是按 newDigest 内容寻址的规范文件名，已归属 existing；撞重只报错，绝不删已有单据原件
@@ -469,120 +470,16 @@ struct ArchiveRepository {
         let oldTargetMime = target.mimeType
         let oldTargetOriginalName = target.originalFileName
         let sourceStored = source.storedFileName
-        let sourceID = source.id
 
-        let targetSnapshot = Self.decodeSnapshot(of: target)
-        let sourceSnapshot = Self.decodeSnapshot(of: source)
         do {
             try Persistence.transaction(context) {
-                try targetSnapshot.applyRepairIfNeeded(to: target)
-                try sourceSnapshot.applyRepairIfNeeded(to: source)
-                target.storedFileName = newStoredName
-                target.sha256 = newDigest
-                target.mimeType = "application/pdf"
-                target.originalFileName = mergedFileName
-
-                let tText = target.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let sText = source.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !sText.isEmpty {
-                    target.ocrText = tText.isEmpty ? sText : "\(tText)\n\n\(sText)"
-                }
-                if source.isReady { target.isReady = true }
-                if target.ocrEngine == "none" || target.ocrEngine == "failed" { target.ocrEngine = source.ocrEngine }
-                target.recognitionError = nil
-
-                // 候选合并：相同指纹（如两页相同的医院/日期）只保留一行并继承确认/忽略状态，其余候选依序追加
-                let tList = targetSnapshot.items
-                let sList = sourceSnapshot.items
-                var mergedList = tList
-                var confirmed = target.confirmedIndices
-                var rejected = target.rejectedIndices
-                var seenConfirmed = Set(confirmed.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
-                var seenRejected = Set(rejected.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
-                var indexByFingerprint: [String: Int] = [:]
-                var obsIndexByDedupKey: [String: Int] = [:]
-                let singletonKinds: Set<CandidateKind> = [.date, .hospital, .documentType]
-                var activeSingletonKinds = Set<CandidateKind>()
-                for (i, cand) in tList.enumerated() {
-                    if indexByFingerprint[cand.fingerprint] == nil {
-                        indexByFingerprint[cand.fingerprint] = i
-                    }
-                    if let obsKey = cand.observationDedupKey, obsIndexByDedupKey[obsKey] == nil {
-                        obsIndexByDedupKey[obsKey] = i
-                    }
-                    if !rejected.contains(i) && singletonKinds.contains(cand.kind) {
-                        activeSingletonKinds.insert(cand.kind)
-                    }
-                }
-
-                for (idx, cand) in sList.enumerated() {
-                    let fp = cand.fingerprint
-                    let isSourceConfirmed = source.confirmedIndices.contains(idx)
-                    let isSourceRejected = source.rejectedIndices.contains(idx)
-                    if let existingIdx = indexByFingerprint[fp] {
-                        if isSourceConfirmed && !rejected.contains(existingIdx) {
-                            if !confirmed.contains(existingIdx) { confirmed.append(existingIdx) }
-                        } else if isSourceRejected && !confirmed.contains(existingIdx) && !rejected.contains(existingIdx) {
-                            rejected.append(existingIdx)
-                        }
-                        continue
-                    }
-                    // 重叠截图合并：同指标同结果同单位只保留一条，并把另一侧更完整的参考范围/异常标记补齐进来
-                    if let obsKey = cand.observationDedupKey, let existingIdx = obsIndexByDedupKey[obsKey] {
-                        if mergedList[existingIdx].referenceLow == nil { mergedList[existingIdx].referenceLow = cand.referenceLow }
-                        if mergedList[existingIdx].referenceHigh == nil { mergedList[existingIdx].referenceHigh = cand.referenceHigh }
-                        if mergedList[existingIdx].referenceText == nil { mergedList[existingIdx].referenceText = cand.referenceText }
-                        if mergedList[existingIdx].flag == nil { mergedList[existingIdx].flag = cand.flag }
-                        if mergedList[existingIdx].loinc == nil { mergedList[existingIdx].loinc = cand.loinc }
-                        let mergedFP = mergedList[existingIdx].fingerprint
-                        indexByFingerprint[mergedFP] = existingIdx
-                        if isSourceConfirmed && !rejected.contains(existingIdx) {
-                            if !confirmed.contains(existingIdx) { confirmed.append(existingIdx) }
-                            seenConfirmed.insert(mergedFP)
-                        } else if isSourceRejected && !confirmed.contains(existingIdx) && !rejected.contains(existingIdx) {
-                            rejected.append(existingIdx)
-                            seenRejected.insert(mergedFP)
-                        }
-                        continue
-                    }
-                    // 日期、医院、单据类型属于单据级单值字段：以第一张的有效候选为准，不并列第二行导致确认时静默覆盖
-                    if singletonKinds.contains(cand.kind) && activeSingletonKinds.contains(cand.kind) && !isSourceRejected {
-                        continue
-                    }
-                    let newIdx = mergedList.count
-                    mergedList.append(cand)
-                    indexByFingerprint[fp] = newIdx
-                    if let obsKey = cand.observationDedupKey { obsIndexByDedupKey[obsKey] = newIdx }
-                    if singletonKinds.contains(cand.kind) && !isSourceRejected {
-                        activeSingletonKinds.insert(cand.kind)
-                    }
-                    if isSourceConfirmed && !seenRejected.contains(fp) {
-                        confirmed.append(newIdx)
-                        seenConfirmed.insert(fp)
-                    } else if isSourceRejected && !seenConfirmed.contains(fp) {
-                        rejected.append(newIdx)
-                        seenRejected.insert(fp)
-                    }
-                }
-                target.candidatesData = try JSONEncoder().encode(mergedList)
-                target.confirmedIndices = confirmed.sorted()
-                target.rejectedIndices = rejected.sorted()
-
-                if target.member == nil { target.member = source.member }
-                if target.encounter == nil { target.encounter = source.encounter }
-                if target.documentDate == nil { target.documentDate = source.documentDate }
-                if target.hospital == nil { target.hospital = source.hospital }
-
-                for obs in try observations(forDocumentID: sourceID) { obs.document = target }
-                for exp in try expenses(forDocumentID: sourceID) { exp.document = target }
-                for med in try medications(forDocumentID: sourceID) { med.document = target }
-                let tags = try context.fetch(FetchDescriptor<ConditionTag>())
-                for tag in tags where tag.documentIDs.contains(sourceID) {
-                    tag.documentIDs.removeAll { $0 == sourceID }
-                    if !tag.documentIDs.contains(target.id) { tag.documentIDs.append(target.id) }
-                }
-
-                context.delete(source)
+                try applyMergedSourceInCurrentTransaction(
+                    source,
+                    into: target,
+                    mergedStoredName: newStoredName,
+                    mergedDigest: newDigest,
+                    mergedFileName: mergedFileName
+                )
             }
         } catch {
             if !target.isDeleted {
@@ -609,112 +506,421 @@ struct ArchiveRepository {
         }
     }
 
+    /// 全有或全无原子合并：事务外完成原件读取、关联/标签快照捕获与整份 PDF 拼页并写盘，
+    /// 随后在单个 `Persistence.transaction` 内依次应用全部源合并并一次性提交；任一步失败整体回滚，
+    /// 物理旧文件仅在提交成功后经引用计数检查清理，本次新写合并文件在未提交时按无引用补偿删除。
+    /// - Parameters:
+    ///   - beforeCaptureSourceHook: 测试注入点，准备第 `index` 个源（0 起）撤销快照前调用，抛错即零写入中止。
+    ///   - beforeCommitHook: 测试注入点，事务内每应用完第 `index` 个源（0 起）后调用，抛错即整笔事务回滚。
+    ///   - fileSaveHook: 测试注入点，替代合并 PDF 的 `store.save` 写盘调用。
+    func mergeDocumentsAtomically(
+        sources: [MedicalDocument],
+        into target: MedicalDocument,
+        beforeCaptureSourceHook: ((Int) throws -> Void)? = nil,
+        beforeCommitHook: ((Int) throws -> Void)? = nil,
+        fileSaveHook: ((Data, String) throws -> (storedFileName: String, sha256: String))? = nil
+    ) throws -> (mergedStoredName: String, undoSnapshot: MergeUndoSnapshot) {
+        guard !sources.isEmpty else {
+            throw RepositoryError.invalidInput("至少需要一张源单据参与合并")
+        }
+        guard !target.isDeleted, target.modelContext != nil else {
+            throw RepositoryError.invalidInput("目标单据已被删除或不存在")
+        }
+        var seenIDs = Set<UUID>([target.id])
+        for source in sources {
+            guard !source.isDeleted, source.modelContext != nil else {
+                throw RepositoryError.invalidInput("所选单据已被删除或不存在")
+            }
+            guard source.id != target.id, seenIDs.insert(source.id).inserted else {
+                throw RepositoryError.invalidInput("所选单据包含重复页或目标本身")
+            }
+            try validateMergeCompatibility(source: source, target: target)
+        }
+
+        var payloads: [(data: Data, mimeType: String)] = []
+        do {
+            guard let targetData = store.data(for: target.storedFileName), !targetData.isEmpty else {
+                throw ScannedPDFAssembler.AssemblyError.invalidPayload
+            }
+            payloads.append((targetData, target.mimeType))
+            for source in sources {
+                guard let sourceData = store.data(for: source.storedFileName), !sourceData.isEmpty else {
+                    throw ScannedPDFAssembler.AssemblyError.invalidPayload
+                }
+                payloads.append((sourceData, source.mimeType))
+            }
+            guard let undoSnapshot = MergeUndoSnapshot(target: target, store: store) else {
+                throw RepositoryError.invalidInput("合并前撤销快照创建失败")
+            }
+            for (index, source) in sources.enumerated() {
+                try beforeCaptureSourceHook?(index)
+                let captured = try undoSnapshot.captureSource(source, context: context)
+                undoSnapshot.addMergedSource(captured)
+            }
+
+            let mergedData: Data
+            do {
+                mergedData = try ScannedPDFAssembler.combineDocumentsThrowing(payloads)
+            } catch let error as ScannedPDFAssembler.AssemblyError {
+                throw RepositoryError.invalidInput(error.localizedDescription)
+            }
+
+            let mergedFileName = Self.mergedPDFFileName(for: target)
+            let expectedDigest = store.sha256(of: mergedData)
+            let expectedExt = (mergedFileName as NSString).pathExtension.lowercased()
+            let expectedStoredName = expectedExt.isEmpty ? "\(expectedDigest).bin" : "\(expectedDigest).\(expectedExt)"
+            let existedBeforeSave = FileManager.default.fileExists(atPath: store.url(for: expectedStoredName).path)
+
+            let saved: (storedFileName: String, sha256: String)
+            if let fileSaveHook {
+                saved = try fileSaveHook(mergedData, mergedFileName)
+            } else {
+                saved = try store.save(data: mergedData, originalFileName: mergedFileName)
+            }
+            let newStoredName = saved.storedFileName
+            let newDigest = saved.sha256
+
+            do {
+                if let existing = findDocumentBySHA256(newDigest), existing.id != target.id,
+                   !sources.contains(where: { $0.id == existing.id }) {
+                    throw RepositoryError.duplicateDocument
+                }
+
+                let oldTargetStored = target.storedFileName
+                let sourceStoredNames = sources.map(\.storedFileName)
+                try Persistence.transaction(context) {
+                    for (index, source) in sources.enumerated() {
+                        try applyMergedSourceInCurrentTransaction(
+                            source,
+                            into: target,
+                            mergedStoredName: newStoredName,
+                            mergedDigest: newDigest,
+                            mergedFileName: mergedFileName
+                        )
+                        try beforeCommitHook?(index)
+                    }
+                    let store = self.store
+                    Persistence.afterCommit(context) {
+                        let repo = ArchiveRepository(context: context, store: store)
+                        for name in Set([oldTargetStored] + sourceStoredNames) where !repo.referencesStoredFile(name) {
+                            store.delete(storedFileName: name)
+                        }
+                    }
+                }
+            } catch {
+                var isDuplicate = false
+                if let repoError = error as? RepositoryError, case .duplicateDocument = repoError {
+                    isDuplicate = true
+                }
+                if !isDuplicate && !existedBeforeSave {
+                    let checkRepo = ArchiveRepository(context: context, store: store)
+                    if !checkRepo.referencesStoredFile(newStoredName) {
+                        store.delete(storedFileName: newStoredName)
+                    }
+                }
+                throw error
+            }
+
+            undoSnapshot.recordMergedFile(newStoredName)
+            return (newStoredName, undoSnapshot)
+        } catch let error as ScannedPDFAssembler.AssemblyError {
+            throw RepositoryError.invalidInput(error.localizedDescription)
+        }
+    }
+
+    private func validateMergeCompatibility(source: MedicalDocument, target: MedicalDocument) throws {
+        if let sm = source.member, let tm = target.member, sm.id != tm.id {
+            throw RepositoryError.invalidInput("不同家庭成员的单据不能合并")
+        }
+        if source.encounter?.id != target.encounter?.id {
+            throw RepositoryError.invalidInput("两张单据的就诊归属不同（含一张已归档、一张待整理），请先统一归属后再合并")
+        }
+    }
+
+    private static func mergedPDFFileName(for target: MedicalDocument) -> String {
+        let baseName = (target.originalFileName as NSString).deletingPathExtension
+        return (baseName.isEmpty ? "合并单据" : baseName) + ".pdf"
+    }
+
+    /// 事务内把单个源单据的字段/候选/关联记录合并进 target 并删除源记录；调用方负责外层事务与合并文件写盘。
+    private func applyMergedSourceInCurrentTransaction(
+        _ source: MedicalDocument,
+        into target: MedicalDocument,
+        mergedStoredName: String,
+        mergedDigest: String,
+        mergedFileName: String
+    ) throws {
+        let sourceID = source.id
+        let targetSnapshot = Self.decodeSnapshot(of: target)
+        let sourceSnapshot = Self.decodeSnapshot(of: source)
+        try targetSnapshot.applyRepairIfNeeded(to: target)
+        try sourceSnapshot.applyRepairIfNeeded(to: source)
+        target.storedFileName = mergedStoredName
+        target.sha256 = mergedDigest
+        target.mimeType = "application/pdf"
+        target.originalFileName = mergedFileName
+
+        let tText = target.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sText = source.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !sText.isEmpty {
+            target.ocrText = tText.isEmpty ? sText : "\(tText)\n\n\(sText)"
+        }
+        if source.isReady { target.isReady = true }
+        if target.ocrEngine == "none" || target.ocrEngine == "failed" { target.ocrEngine = source.ocrEngine }
+        target.recognitionError = nil
+
+        // 候选合并：相同指纹（如两页相同的医院/日期）只保留一行并继承确认/忽略状态，其余候选依序追加
+        let tList = targetSnapshot.items
+        let sList = sourceSnapshot.items
+        var mergedList = tList
+        var confirmed = target.confirmedIndices
+        var rejected = target.rejectedIndices
+        var seenConfirmed = Set(confirmed.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
+        var seenRejected = Set(rejected.compactMap { tList.indices.contains($0) ? tList[$0].fingerprint : nil })
+        var indexByFingerprint: [String: Int] = [:]
+        var obsIndexByDedupKey: [String: Int] = [:]
+        let singletonKinds: Set<CandidateKind> = [.date, .hospital, .documentType]
+        var activeSingletonKinds = Set<CandidateKind>()
+        for (i, cand) in tList.enumerated() {
+            if indexByFingerprint[cand.fingerprint] == nil {
+                indexByFingerprint[cand.fingerprint] = i
+            }
+            if let obsKey = cand.observationDedupKey, obsIndexByDedupKey[obsKey] == nil {
+                obsIndexByDedupKey[obsKey] = i
+            }
+            if !rejected.contains(i) && singletonKinds.contains(cand.kind) {
+                activeSingletonKinds.insert(cand.kind)
+            }
+        }
+
+        for (idx, cand) in sList.enumerated() {
+            let fp = cand.fingerprint
+            let isSourceConfirmed = source.confirmedIndices.contains(idx)
+            let isSourceRejected = source.rejectedIndices.contains(idx)
+            if let existingIdx = indexByFingerprint[fp] {
+                if isSourceConfirmed && !rejected.contains(existingIdx) {
+                    if !confirmed.contains(existingIdx) { confirmed.append(existingIdx) }
+                } else if isSourceRejected && !confirmed.contains(existingIdx) && !rejected.contains(existingIdx) {
+                    rejected.append(existingIdx)
+                }
+                continue
+            }
+            // 重叠截图合并：同指标同结果同单位只保留一条，并把另一侧更完整的参考范围/异常标记补齐进来
+            if let obsKey = cand.observationDedupKey, let existingIdx = obsIndexByDedupKey[obsKey] {
+                if mergedList[existingIdx].referenceLow == nil { mergedList[existingIdx].referenceLow = cand.referenceLow }
+                if mergedList[existingIdx].referenceHigh == nil { mergedList[existingIdx].referenceHigh = cand.referenceHigh }
+                if mergedList[existingIdx].referenceText == nil { mergedList[existingIdx].referenceText = cand.referenceText }
+                if mergedList[existingIdx].flag == nil { mergedList[existingIdx].flag = cand.flag }
+                if mergedList[existingIdx].loinc == nil { mergedList[existingIdx].loinc = cand.loinc }
+                let mergedFP = mergedList[existingIdx].fingerprint
+                indexByFingerprint[mergedFP] = existingIdx
+                if isSourceConfirmed && !rejected.contains(existingIdx) {
+                    if !confirmed.contains(existingIdx) { confirmed.append(existingIdx) }
+                    seenConfirmed.insert(mergedFP)
+                } else if isSourceRejected && !confirmed.contains(existingIdx) && !rejected.contains(existingIdx) {
+                    rejected.append(existingIdx)
+                    seenRejected.insert(mergedFP)
+                }
+                continue
+            }
+            // 日期、医院、单据类型属于单据级单值字段：以第一张的有效候选为准，不并列第二行导致确认时静默覆盖
+            if singletonKinds.contains(cand.kind) && activeSingletonKinds.contains(cand.kind) && !isSourceRejected {
+                continue
+            }
+            let newIdx = mergedList.count
+            mergedList.append(cand)
+            indexByFingerprint[fp] = newIdx
+            if let obsKey = cand.observationDedupKey { obsIndexByDedupKey[obsKey] = newIdx }
+            if singletonKinds.contains(cand.kind) && !isSourceRejected {
+                activeSingletonKinds.insert(cand.kind)
+            }
+            if isSourceConfirmed && !seenRejected.contains(fp) {
+                confirmed.append(newIdx)
+                seenConfirmed.insert(fp)
+            } else if isSourceRejected && !seenConfirmed.contains(fp) {
+                rejected.append(newIdx)
+                seenRejected.insert(fp)
+            }
+        }
+        target.candidatesData = try JSONEncoder().encode(mergedList)
+        target.confirmedIndices = confirmed.sorted()
+        target.rejectedIndices = rejected.sorted()
+
+        if target.member == nil { target.member = source.member }
+        if target.encounter == nil { target.encounter = source.encounter }
+        if target.documentDate == nil { target.documentDate = source.documentDate }
+        if target.hospital == nil { target.hospital = source.hospital }
+
+        for obs in try observations(forDocumentID: sourceID) { obs.document = target }
+        for exp in try expenses(forDocumentID: sourceID) { exp.document = target }
+        for med in try medications(forDocumentID: sourceID) { med.document = target }
+        let tags = try context.fetch(FetchDescriptor<ConditionTag>())
+        for tag in tags where tag.documentIDs.contains(sourceID) {
+            tag.documentIDs.removeAll { $0 == sourceID }
+            if !tag.documentIDs.contains(target.id) { tag.documentIDs.append(target.id) }
+        }
+
+        context.delete(source)
+    }
+
     /// 撤销单据合并：单事务恢复目标单据合并前字段与原件、按原 UUID 重建源单据并指回被迁移的指标/费用/用药与标签；
     /// 物理合并文件仅在最外层提交成功后且无其它单据引用时才删除。快照只可消费一次；目标已删或源 UUID 已存在时安全返回 false。
     @discardableResult
     func undoDocumentMerge(_ snapshot: MergeUndoSnapshot) -> Bool {
-        guard !snapshot.consumed, !snapshot.sources.isEmpty else { return false }
+        undoDocumentMergeDetailed(snapshot) == .success
+    }
+
+    /// 带详细结果的撤销：写盘或数据库保存失败（不触发 `PersistenceErrors` 全局弹窗）时回滚数据库，
+    /// 并补偿删除本次新写且无其它单据引用的物理文件（绝不误删原本已存在或被共享的文件），快照保持未消费可重试；
+    /// `consumed` 仅在事务提交成功后置位。`fileSaveHook` 供测试注入写盘失败。
+    func undoDocumentMergeDetailed(
+        _ snapshot: MergeUndoSnapshot,
+        fileSaveHook: ((Data, String) throws -> (storedFileName: String, sha256: String))? = nil
+    ) -> MergeUndoResult {
+        guard !snapshot.consumed, !snapshot.sources.isEmpty else { return .invalidState }
         let target = snapshot.target
-        guard !target.isDeleted, let targetContext = target.modelContext else { return false }
+        guard !target.isDeleted, let targetContext = target.modelContext else { return .invalidState }
+        if targetContext.hasChanges {
+            do {
+                try targetContext.save()
+            } catch {
+                return .retryableFailure
+            }
+        }
 
         for s in snapshot.sources {
             let sid = s.id
-            let existing = (try? targetContext.fetch(FetchDescriptor<MedicalDocument>(
-                predicate: #Predicate { $0.id == sid }
-            ))) ?? []
+            let existing: [MedicalDocument]
+            do {
+                existing = try targetContext.fetch(FetchDescriptor<MedicalDocument>(
+                    predicate: #Predicate { $0.id == sid }
+                ))
+            } catch {
+                return .retryableFailure
+            }
             if existing.contains(where: { !$0.isDeleted && $0.modelContext != nil }) {
-                return false
+                return .invalidState
             }
         }
 
         let store = snapshot.store
-        let ok = Persistence.update(targetContext) {
-            let savedTarget = try store.save(
-                data: snapshot.targetFileData,
-                originalFileName: snapshot.targetFields.originalFileName
-            )
-            var savedSourceFiles: [(storedName: String, digest: String)] = []
-            for s in snapshot.sources {
-                let saved = try store.save(data: s.fileData, originalFileName: s.fields.originalFileName)
-                savedSourceFiles.append((saved.storedFileName, saved.sha256))
-            }
-
-            let fields = snapshot.targetFields
-            target.storedFileName = savedTarget.storedFileName
-            target.sha256 = savedTarget.sha256
-            target.mimeType = fields.mimeType
-            target.originalFileName = fields.originalFileName
-            target.title = fields.title
-            target.kindRaw = fields.kindRaw
-            target.documentDate = fields.documentDate
-            target.hospital = fields.hospital
-            target.ocrText = fields.ocrText
-            target.ocrEngine = fields.ocrEngine
-            target.isReady = fields.isReady
-            target.recognitionError = fields.recognitionError
-            target.candidatesData = fields.candidatesData
-            target.confirmedIndices = Array(fields.confirmedIndices)
-            target.rejectedIndices = Array(fields.rejectedIndices)
-
-            for (s, file) in zip(snapshot.sources, savedSourceFiles) {
-                let f = s.fields
-                let sourceMember: FamilyMember? = {
-                    if let m = f.member, !m.isDeleted, m.modelContext != nil { return m }
-                    return target.member
-                }()
-                let restored = MedicalDocument(
-                    member: sourceMember,
-                    title: f.title,
-                    storedFileName: file.storedName,
-                    originalFileName: f.originalFileName,
-                    mimeType: f.mimeType,
-                    sha256: file.digest,
-                    ocrEngine: f.ocrEngine
-                )
-                restored.id = s.id
-                restored.createdAt = s.createdAt
-                restored.kindRaw = f.kindRaw
-                restored.documentDate = f.documentDate
-                restored.hospital = f.hospital
-                restored.ocrText = f.ocrText
-                restored.isReady = f.isReady
-                restored.recognitionError = f.recognitionError
-                restored.candidatesData = f.candidatesData
-                restored.confirmedIndices = Array(f.confirmedIndices)
-                restored.rejectedIndices = Array(f.rejectedIndices)
-                if let enc = f.encounter, !enc.isDeleted, enc.modelContext != nil {
-                    restored.encounter = enc
-                }
-                targetContext.insert(restored)
-
-                for obs in s.observations where !obs.isDeleted && obs.modelContext != nil {
-                    obs.document = restored
-                }
-                for exp in s.expenses where !exp.isDeleted && exp.modelContext != nil {
-                    exp.document = restored
-                }
-                for med in s.medications where !med.isDeleted && med.modelContext != nil {
-                    med.document = restored
-                }
-            }
-
-            for (tagID, originalIDs) in snapshot.tagOriginalDocumentIDs {
-                if let tag = snapshot.tagsByID[tagID], !tag.isDeleted, tag.modelContext != nil {
-                    tag.documentIDs = Array(originalIDs)
-                }
-            }
-
-            let protectedNames = Set([savedTarget.storedFileName] + savedSourceFiles.map(\.storedName))
-            let namesToClean = snapshot.mergedStoredNames.filter { !protectedNames.contains($0) }
-            Persistence.afterCommit(targetContext) {
-                let repo = ArchiveRepository(context: targetContext, store: store)
-                for name in namesToClean where !repo.referencesStoredFile(name) {
-                    store.delete(storedFileName: name)
-                }
-            }
+        let filesToRestore: [(data: Data, originalFileName: String)] =
+            [(snapshot.targetFileData, snapshot.targetFields.originalFileName)]
+            + snapshot.sources.map { ($0.fileData, $0.fields.originalFileName) }
+        let existedBefore: [Bool] = filesToRestore.map { item in
+            let digest = store.sha256(of: item.data)
+            let ext = (item.originalFileName as NSString).pathExtension.lowercased()
+            let canonicalName = ext.isEmpty ? "\(digest).bin" : "\(digest).\(ext)"
+            return FileManager.default.fileExists(atPath: store.url(for: canonicalName).path)
         }
-        if ok { snapshot.consumed = true }
-        return ok
+        var newlyWrittenFiles: [String] = []
+        let preUndoTargetStoredName = target.storedFileName
+        let mergedCandidatesToClean = Array(Set(snapshot.mergedStoredNames + [preUndoTargetStoredName]))
+
+        do {
+            try Persistence.transaction(targetContext) {
+                var savedFiles: [(storedFileName: String, sha256: String)] = []
+                for (index, item) in filesToRestore.enumerated() {
+                    let saved: (storedFileName: String, sha256: String)
+                    if let fileSaveHook {
+                        saved = try fileSaveHook(item.data, item.originalFileName)
+                    } else {
+                        saved = try store.save(data: item.data, originalFileName: item.originalFileName)
+                    }
+                    savedFiles.append((saved.storedFileName, saved.sha256))
+                    if !existedBefore[index],
+                       !newlyWrittenFiles.contains(saved.storedFileName),
+                       FileManager.default.fileExists(atPath: store.url(for: saved.storedFileName).path) {
+                        newlyWrittenFiles.append(saved.storedFileName)
+                    }
+                }
+
+                let savedTarget = savedFiles[0]
+                let savedSourceFiles = Array(savedFiles.dropFirst())
+                let fields = snapshot.targetFields
+                target.storedFileName = savedTarget.storedFileName
+                target.sha256 = savedTarget.sha256
+                target.mimeType = fields.mimeType
+                target.originalFileName = fields.originalFileName
+                target.title = fields.title
+                target.kindRaw = fields.kindRaw
+                target.documentDate = fields.documentDate
+                target.hospital = fields.hospital
+                target.ocrText = fields.ocrText
+                target.ocrEngine = fields.ocrEngine
+                target.isReady = fields.isReady
+                target.recognitionError = fields.recognitionError
+                target.candidatesData = fields.candidatesData
+                target.confirmedIndices = Array(fields.confirmedIndices)
+                target.rejectedIndices = Array(fields.rejectedIndices)
+
+                for (s, file) in zip(snapshot.sources, savedSourceFiles) {
+                    let f = s.fields
+                    let sourceMember: FamilyMember? = {
+                        if let m = f.member, !m.isDeleted, m.modelContext != nil { return m }
+                        return target.member
+                    }()
+                    let restored = MedicalDocument(
+                        member: sourceMember,
+                        title: f.title,
+                        storedFileName: file.storedFileName,
+                        originalFileName: f.originalFileName,
+                        mimeType: f.mimeType,
+                        sha256: file.sha256,
+                        ocrEngine: f.ocrEngine
+                    )
+                    restored.id = s.id
+                    restored.createdAt = s.createdAt
+                    restored.kindRaw = f.kindRaw
+                    restored.documentDate = f.documentDate
+                    restored.hospital = f.hospital
+                    restored.ocrText = f.ocrText
+                    restored.isReady = f.isReady
+                    restored.recognitionError = f.recognitionError
+                    restored.candidatesData = f.candidatesData
+                    restored.confirmedIndices = Array(f.confirmedIndices)
+                    restored.rejectedIndices = Array(f.rejectedIndices)
+                    if let enc = f.encounter, !enc.isDeleted, enc.modelContext != nil {
+                        restored.encounter = enc
+                    }
+                    targetContext.insert(restored)
+
+                    for obs in s.observations where !obs.isDeleted && obs.modelContext != nil {
+                        obs.document = restored
+                    }
+                    for exp in s.expenses where !exp.isDeleted && exp.modelContext != nil {
+                        exp.document = restored
+                    }
+                    for med in s.medications where !med.isDeleted && med.modelContext != nil {
+                        med.document = restored
+                    }
+                }
+
+                for (tagID, originalIDs) in snapshot.tagOriginalDocumentIDs {
+                    if let tag = snapshot.tagsByID[tagID], !tag.isDeleted, tag.modelContext != nil {
+                        tag.documentIDs = Array(originalIDs)
+                    }
+                }
+
+                let protectedNames = Set(savedFiles.map(\.storedFileName))
+                let namesToClean = mergedCandidatesToClean.filter { !protectedNames.contains($0) }
+                Persistence.afterCommit(targetContext) {
+                    let repo = ArchiveRepository(context: targetContext, store: store)
+                    for name in namesToClean where !repo.referencesStoredFile(name) {
+                        store.delete(storedFileName: name)
+                    }
+                }
+            }
+        } catch {
+            let cleanupRepo = ArchiveRepository(context: targetContext, store: store)
+            for name in newlyWrittenFiles where !cleanupRepo.referencesStoredFile(name) {
+                store.delete(storedFileName: name)
+            }
+            return .retryableFailure
+        }
+
+        snapshot.consumed = true
+        return .success
     }
 
     /// 删除就诊：原始单据移回待整理；单据派生的指标/费用/用药保留并解除就诊关联；

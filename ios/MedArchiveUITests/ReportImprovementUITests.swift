@@ -271,6 +271,46 @@ final class ReportImprovementUITests: XCTestCase {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '复查报告'")).firstMatch.exists)
     }
 
+    func testSearchMonthWordAndHospitalCompoundQueries() {
+        let app = launch(seedArgument: "-UITestSeedSearchReportCase")
+        XCTAssertTrue(app.navigationBars["查找文件"].waitForExistence(timeout: 6))
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+
+        func replaceQuery(_ q: String) {
+            field.tap()
+            let clearCN = app.buttons["清除文本"].firstMatch
+            let clearEN = app.buttons["Clear text"].firstMatch
+            if clearCN.exists { clearCN.tap() } else if clearEN.exists { clearEN.tap() } else {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
+            }
+            if !q.isEmpty { field.typeText(q) }
+            usleep(700_000)
+        }
+
+        let hitPredicate = NSPredicate(format: "label CONTAINS '复查报告'")
+        for q in ["4月份血常规", "2026年4月份血常规", "市一医院血常规", "血常规4月份"] {
+            replaceQuery(q)
+            let hits = app.buttons.matching(hitPredicate)
+            XCTAssertTrue(hits.firstMatch.waitForExistence(timeout: 4), "查询「\(q)」应命中复查报告")
+            XCTAssertEqual(hits.count, 1, "查询「\(q)」只应命中 1 份复查报告，实际 \(hits.count)")
+            if q == "4月份血常规" {
+                shot(app, "search_month_word_hit")
+            }
+            hits.firstMatch.tap()
+            let closeBtn = app.buttons["close_document_viewer"]
+            XCTAssertTrue(closeBtn.waitForExistence(timeout: 5), "查询「\(q)」命中后应能打开原件")
+            closeBtn.tap()
+            XCTAssertTrue(closeBtn.waitForNonExistence(timeout: 4))
+            XCTAssertEqual(app.searchFields.firstMatch.value as? String, q)
+        }
+
+        replaceQuery("4月19日血常规")
+        usleep(500_000)
+        XCTAssertEqual(app.buttons.matching(hitPredicate).count, 0, "相邻日期 4月19日 不得误命中 4月18日 报告")
+        shot(app, "search_compound_negative_april19")
+    }
+
     func testMultiShareSelectionPreviewCancelRetryAndUnreadableBlock() {
         // A. 选 4 份中 3 份（含两份同名血常规），预览外发名重名加序号、取消两次均保留勾选
         let app = launch(seedArgument: "-UITestSeedShareMultiDocs")

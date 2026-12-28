@@ -651,12 +651,16 @@ extension DocumentReviewViewModel {
         return true
     }
 
-    /// 把勾选的若干页按批次原顺序合并到第一张：原件合成多页 PDF、候选去重合并、派生记录迁移；
-    /// 同步修正会话内的已删除/已处理/去向/名称草稿记账，避免合并后误跳或跳过目标张。
+    /// 把勾选的若干页按批次原顺序原子合并到第一张（全有或全无）：先落库草稿与名称，再在事务外备好原件/快照/合成 PDF，
+    /// 单个事务提交全部字段、候选与派生记录迁移并删除源记录；任一步失败原有单据与归属完全不变且不产生部分合并。
     @discardableResult
     func mergeSelectedDocuments(
         ids: [UUID], context: ModelContext, documentStore: DocumentStore? = nil,
-        onUndoableMerge: ((MergeUndoSnapshot, String) -> Void)? = nil, onToast: (String) -> Void
+        onUndoableMerge: ((MergeUndoSnapshot, String) -> Void)? = nil,
+        beforeCaptureSourceHook: ((Int) throws -> Void)? = nil,
+        beforeCommitHook: ((Int) throws -> Void)? = nil,
+        draftSaveHook: ((ModelContext) -> Bool)? = nil,
+        onToast: (String) -> Void
     ) -> Bool {
         let idSet = Set(ids)
         let orderedIDs = session.docs.map(\.id).filter { idSet.contains($0) }
@@ -665,84 +669,62 @@ extension DocumentReviewViewModel {
             onToast("请选择同一位家人、同一归属下已识别完成的几页单据合并")
             return false
         }
-        if currentDoc.id == targetID || idSet.contains(currentDoc.id) {
-            if currentDoc.isReady { _ = saveDrafts(context: context) }
-            if titleDirty, draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
-                _ = saveDraftTitleIfNeeded(context: context)
-            }
-        }
-
-        let repo = documentStore.map { ArchiveRepository(context: context, store: $0) } ?? ArchiveRepository(context: context)
-        let undoSnapshot: MergeUndoSnapshot? = onUndoableMerge != nil
-            ? MergeUndoSnapshot(target: target, store: repo.store)
-            : nil
-        var snapshotComplete = undoSnapshot != nil
-        var mergedSourceIDs: [UUID] = []
-        var firstError: String?
-        for sourceID in orderedIDs.dropFirst() {
-            guard let source = session.docs.first(where: { $0.id == sourceID }), source.modelContext != nil else { continue }
-            var capturedSource: MergeUndoSnapshot.SourceSnapshot?
-            if snapshotComplete, let undoSnapshot {
-                do {
-                    capturedSource = try undoSnapshot.captureSource(source, context: context)
-                } catch {
-                    snapshotComplete = false
-                }
-            }
-            do {
-                try repo.mergeDocument(source, into: target)
-                mergedSourceIDs.append(sourceID)
-                if let undoSnapshot, let capturedSource {
-                    undoSnapshot.addMergedSource(capturedSource)
-                    undoSnapshot.recordMergedFile(target.storedFileName)
-                }
-            } catch {
-                firstError = error.localizedDescription
-                break
-            }
-        }
-
-        guard !mergedSourceIDs.isEmpty else {
-            onToast("合并未完成：\(firstError ?? "原件读取失败")")
+        let sourceIDs = Array(orderedIDs.dropFirst())
+        let sources = sourceIDs.compactMap { sid in session.docs.first(where: { $0.id == sid }) }
+        guard sources.count == sourceIDs.count else {
+            onToast("请选择同一位家人、同一归属下已识别完成的几页单据合并")
             return false
         }
+        guard prepareDraftsForAtomicMerge(
+            involvesCurrentDoc: currentDoc.id == targetID || idSet.contains(currentDoc.id),
+            context: context,
+            draftSaveHook: draftSaveHook,
+            onToast: onToast
+        ) else { return false }
 
-        let removedSet = Set(mergedSourceIDs)
-        deletedIDs.formUnion(removedSet)
-        processedDocIDs.remove(targetID)
-        processedDocIDs.subtract(removedSet)
-        perDocChoices.removeValue(forKey: targetID)
-        perDocNewClusterKeys.removeValue(forKey: targetID)
-        userTouchedChoiceDocIDs.remove(targetID)
-        for sid in removedSet {
-            perDocChoices.removeValue(forKey: sid)
-            perDocNewClusterKeys.removeValue(forKey: sid)
-            userTouchedChoiceDocIDs.remove(sid)
-            autoAIAttempted.remove(sid)
-            for (encID, docIDs) in archivedDocIDsByEncounter {
-                archivedDocIDsByEncounter[encID] = docIDs.filter { $0 != sid }
+        let repo = documentStore.map { ArchiveRepository(context: context, store: $0) } ?? ArchiveRepository(context: context)
+        do {
+            let (_, undoSnapshot) = try repo.mergeDocumentsAtomically(
+                sources: sources,
+                into: target,
+                beforeCaptureSourceHook: beforeCaptureSourceHook,
+                beforeCommitHook: beforeCommitHook
+            )
+
+            let removedSet = Set(sourceIDs)
+            deletedIDs.formUnion(removedSet)
+            processedDocIDs.remove(targetID)
+            processedDocIDs.subtract(removedSet)
+            perDocChoices.removeValue(forKey: targetID)
+            perDocNewClusterKeys.removeValue(forKey: targetID)
+            userTouchedChoiceDocIDs.remove(targetID)
+            for sid in removedSet {
+                perDocChoices.removeValue(forKey: sid)
+                perDocNewClusterKeys.removeValue(forKey: sid)
+                userTouchedChoiceDocIDs.remove(sid)
+                autoAIAttempted.remove(sid)
+                for (encID, docIDs) in archivedDocIDsByEncounter {
+                    archivedDocIDsByEncounter[encID] = docIDs.filter { $0 != sid }
+                }
             }
-        }
-        autoAIAttempted.remove(targetID)
-        draftTitleDocID = nil
-        if let targetIdx = session.docs.firstIndex(where: { $0.id == targetID }) {
-            currentIndex = targetIdx
-        }
-        loadCandidates(context: context)
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            autoAIAttempted.remove(targetID)
+            draftTitleDocID = nil
+            if let targetIdx = session.docs.firstIndex(where: { $0.id == targetID }) {
+                currentIndex = targetIdx
+            }
+            loadCandidates(context: context)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 
-        let message: String
-        if let firstError {
-            message = "已合并 \(mergedSourceIDs.count + 1) 页，后续页未完成：\(firstError)"
-        } else {
-            message = "已将 \(mergedSourceIDs.count + 1) 页合并为一份单据"
+            let message = "已将 \(sources.count + 1) 页合并为一份单据"
+            if let onUndoableMerge {
+                onUndoableMerge(undoSnapshot, message)
+            } else {
+                onToast(message)
+            }
+            return true
+        } catch {
+            onToast("合并未完成：\(error.localizedDescription)，原有单据均未改动")
+            return false
         }
-        if let onUndoableMerge, snapshotComplete, let undoSnapshot,
-           undoSnapshot.sources.count == mergedSourceIDs.count {
-            onUndoableMerge(undoSnapshot, message)
-        } else {
-            onToast(message)
-        }
-        return true
     }
 }

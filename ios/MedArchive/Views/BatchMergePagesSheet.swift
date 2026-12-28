@@ -113,18 +113,9 @@ struct BatchMergePagesSheet: View {
     }
 
     private func presentMergeUndoToast(snapshot: MergeUndoSnapshot, toastMessage: String) {
-        let targetID = snapshot.targetID
-        let sourceIDs = snapshot.sourceIDs
         let context = self.context
-        let store = snapshot.store
         state.presentToast(toastMessage, undo: ToastUndoAction(label: "撤销") {
-            let ok = ArchiveRepository(context: context, store: store).undoDocumentMerge(snapshot)
-            if ok {
-                vm.restoreSessionAfterUndoMerge(targetID: targetID, sourceIDs: sourceIDs, context: context)
-                state.presentToast("已撤销合并", undo: nil)
-            } else {
-                state.presentToast("撤销未完成，请稍后重试", undo: nil)
-            }
+            MergeUndoActions.runUndo(snapshot: snapshot, vm: vm, context: context, state: state)
         })
     }
 

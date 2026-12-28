@@ -1502,26 +1502,44 @@ final class TestPlanFunctionalUITests: XCTestCase {
         openFileViewerFromAllFiles(app, titleKeyword: "已存血糖报告A")
         XCTAssertTrue(app.buttons["edit_from_viewer"].waitForExistence(timeout: 4))
 
-        // 第一次：手动点 toast 立即关闭
+        let toastQuery = app.staticTexts.matching(NSPredicate(format: "label == '单据信息已更新'"))
+        func visibleToast() -> XCUIElement? {
+            toastQuery.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable })
+        }
+        func anyToastExists() -> Bool {
+            toastQuery.allElementsBoundByIndex.contains(where: { $0.exists })
+        }
+        func waitVisibleToast(timeout: TimeInterval) -> XCUIElement? {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if let v = visibleToast() { return v }
+                usleep(30_000)
+            }
+            return visibleToast()
+        }
+
+        // 第一次：手动点真实可见（isHittable）的 toast 文本立即关闭（避开 sheet 转场期间在 AX 树残留的不可点同名 toast）
         app.buttons["edit_from_viewer"].tap()
         popoverItem(app, label: "修改名称 / 日期 / 医院 / 类型").tap()
         XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
         app.buttons["save_doc_meta_button"].tap()
-        let toastText = app.staticTexts["单据信息已更新"].firstMatch
-        XCTAssertTrue(toastText.waitForExistence(timeout: 3), "保存单据信息后应弹出 toast 提示")
+        let visibleToastEl = waitVisibleToast(timeout: 3)
+        XCTAssertNotNil(visibleToastEl, "保存单据信息后应弹出可见 toast 提示")
         let tTap0 = Date()
-        toastText.tap()
-        XCTAssertTrue(toastText.waitForNonExistence(timeout: 2), "点 toast 应能立即关闭提示")
-        XCTAssertLessThan(Date().timeIntervalSince(tTap0), 1.6, "手动点关闭应快速完成")
+        visibleToastEl?.tap()
+        while anyToastExists(), Date().timeIntervalSince(tTap0) < 2 { usleep(30_000) }
+        XCTAssertFalse(anyToastExists(), "点可见 toast 后所有同名 toast 应立即消失")
+        XCTAssertLessThan(Date().timeIntervalSince(tTap0), 1.5, "手动点关闭应快速完成（实测 \(Date().timeIntervalSince(tTap0))s）")
 
         // 第二次：不点也应默认约 2 秒自动消失（旧短文案为 3 秒）
         app.buttons["edit_from_viewer"].tap()
         popoverItem(app, label: "修改名称 / 日期 / 医院 / 类型").tap()
         XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
         app.buttons["save_doc_meta_button"].tap()
-        XCTAssertTrue(toastText.waitForExistence(timeout: 3), "再次保存应再弹 toast")
+        XCTAssertNotNil(waitVisibleToast(timeout: 3), "再次保存应再弹可见 toast")
         let tAuto0 = Date()
-        XCTAssertTrue(toastText.waitForNonExistence(timeout: 4), "toast 应自动消失")
+        while anyToastExists(), Date().timeIntervalSince(tAuto0) < 4 { usleep(30_000) }
+        XCTAssertFalse(anyToastExists(), "toast 应自动消失")
         let elapsed = Date().timeIntervalSince(tAuto0)
         XCTAssertLessThan(elapsed, 2.8, "短文案默认留存应已缩短（实测自动消失间隔 \(elapsed)s）")
     }
@@ -1608,6 +1626,178 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["已撤销合并"].firstMatch.waitForExistence(timeout: 5), "点撤销后应提示已撤销合并并恢复原单据")
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertFalse(undoQuery.allElementsBoundByIndex.contains(where: { $0.exists && $0.isHittable }), "撤销后不再残留可点的撤销按钮")
+    }
+
+    func testMergeWithPreviousUndoAndOverlongTitleGuard() {
+        let app = launchWithArgs(["-UITestSeedBatchReview4"])
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 6))
+
+        let fourPages = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '/ 4 张'")).firstMatch
+        let threePages = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '/ 3 张'")).firstMatch
+        XCTAssertTrue(fourPages.waitForExistence(timeout: 4))
+
+        let mergeBtn = app.buttons["merge_with_previous_doc"]
+        if !mergeBtn.exists { app.buttons["next_review_doc"].tap() }
+        XCTAssertTrue(mergeBtn.waitForExistence(timeout: 3), "非首张应提供「合并上一张」入口")
+
+        mergeBtn.tap()
+        let undoBtn = app.buttons.matching(identifier: "toast_undo_button").firstMatch
+        XCTAssertTrue(undoBtn.waitForExistence(timeout: 5), "单张并入上一张成功后应弹出可撤销提示")
+        XCTAssertTrue(threePages.waitForExistence(timeout: 3), "合并后本批应为 3 张")
+        shot(app, "merge_with_previous_undo_toast")
+
+        undoBtn.tap()
+        XCTAssertTrue(app.staticTexts["已撤销合并"].firstMatch.waitForExistence(timeout: 5), "撤销后应提示已撤销合并")
+        XCTAssertTrue(fourPages.waitForExistence(timeout: 4), "撤销合并后应恢复为 4 张")
+
+        if !mergeBtn.exists { app.buttons["next_review_doc"].tap() }
+        XCTAssertTrue(mergeBtn.waitForExistence(timeout: 3))
+        let titleField = app.textFields["review_doc_title_field"]
+        XCTAssertTrue(titleField.waitForExistence(timeout: 3))
+        titleField.tap()
+        let existing = titleField.value as? String ?? ""
+        titleField.typeText(String(repeating: "\u{8}", count: existing.count + 2) + String(repeating: "长", count: 65))
+        let kbDone = app.buttons["keyboard_dismiss_done"]
+        if kbDone.waitForExistence(timeout: 2) && kbDone.isHittable { kbDone.tap() }
+
+        mergeBtn.tap()
+        XCTAssertTrue(app.staticTexts["名称超过 60 字，请先修改后再合并"].waitForExistence(timeout: 4), "超长名称应拦截合并并提示先改名")
+        XCTAssertTrue(app.buttons["confirm_error_locator"].waitForExistence(timeout: 2))
+        XCTAssertTrue(fourPages.exists, "名称超长拦截后不得发生合并")
+        XCTAssertFalse(threePages.exists)
+        XCTAssertFalse(undoBtn.exists)
+        shot(app, "merge_overlong_title_blocked")
+    }
+
+    func testExpenseOverTotalBlockedAndDifferenceHintNonBlocking() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 4))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 4))
+
+        app.buttons["记费用"].firstMatch.tap()
+        let saveBtn = app.buttons["save_new_expense_button"]
+        XCTAssertTrue(saveBtn.waitForExistence(timeout: 4))
+
+        let totalField = app.textFields["总费用（元）"]
+        let insField = app.textFields["医保支付（元，可选）"]
+        let selfField = app.textFields["个人自付（元，可选）"]
+
+        // 1. 总费用 100、医保 120 → 红字点明医保支付且保存按钮禁用
+        totalField.tap(); totalField.typeText("100")
+        insField.tap(); insField.typeText("120")
+        let errText = app.staticTexts["new_expense_validation_error"]
+        XCTAssertTrue(errText.waitForExistence(timeout: 3), "医保超总额应显示红字校验错误")
+        XCTAssertTrue(errText.label.contains("医保支付") && errText.label.contains("总费用"), "报错应标明具体字段，实际：\(errText.label)")
+        for _ in 0..<15 where saveBtn.isEnabled { usleep(100_000) }
+        XCTAssertFalse(saveBtn.isEnabled, "医保超总额时保存按钮必须禁用")
+        let kbDone0 = app.buttons["keyboard_dismiss_done"]
+        if kbDone0.waitForExistence(timeout: 2) && kbDone0.isHittable { kbDone0.tap() }
+        usleep(200_000)
+        shot(app, "expense_over_total_blocked")
+
+        // 2. 先填医保再下调总额场景：重设总费用为 200（医保 120 合法），再把总费用下调到 100（仍阻断）
+        totalField.tap()
+        let clearStr = String(repeating: "\u{8}", count: (totalField.value as? String ?? "").count + 2)
+        totalField.typeText(clearStr)
+        totalField.typeText("200")
+        for _ in 0..<20 where saveBtn.isEnabled == false { usleep(100_000) }
+        XCTAssertTrue(saveBtn.isEnabled, "总费用调到 200 后医保 120 不再超总额，保存恢复可用")
+        totalField.tap()
+        totalField.typeText(String(repeating: "\u{8}", count: (totalField.value as? String ?? "").count + 2))
+        totalField.typeText("100")
+        for _ in 0..<20 where saveBtn.isEnabled { usleep(100_000) }
+        XCTAssertFalse(saveBtn.isEnabled, "下调总额到 100 后医保 120 再次超总额应禁用保存")
+
+        // 3. 改医保为 80、手改自付为 10 → 合计 90 小于总额 100 仅提示核对差额，不阻止保存
+        insField.tap()
+        insField.typeText(String(repeating: "\u{8}", count: (insField.value as? String ?? "").count + 2))
+        insField.typeText("80")
+        selfField.tap()
+        selfField.typeText(String(repeating: "\u{8}", count: (selfField.value as? String ?? "").count + 2))
+        selfField.typeText("10")
+        let diffHint = app.staticTexts["new_expense_difference_hint"]
+        XCTAssertTrue(diffHint.waitForExistence(timeout: 3), "合计小于总额应出现差额核对提示")
+        XCTAssertFalse(errText.exists, "非阻断差额提示时不显示红字阻断错误")
+        for _ in 0..<20 where !saveBtn.isEnabled { usleep(100_000) }
+        XCTAssertTrue(saveBtn.isEnabled, "合计小于总额（可能有其它支付方式）不应阻止保存")
+        let kbDone1 = app.buttons["keyboard_dismiss_done"]
+        if kbDone1.waitForExistence(timeout: 2) && kbDone1.isHittable { kbDone1.tap() }
+        usleep(200_000)
+        shot(app, "expense_difference_hint_nonblocking")
+
+        // 4. 自付单项超总额（手改自付 120 > 总 100）→ 阻断并标明个人自付
+        selfField.tap()
+        selfField.typeText(String(repeating: "\u{8}", count: (selfField.value as? String ?? "").count + 2))
+        selfField.typeText("120")
+        for _ in 0..<20 where (errText.exists ? errText.label.contains("个人自付") : false) == false { usleep(100_000) }
+        XCTAssertTrue(errText.exists && errText.label.contains("个人自付"), "手改自付超总额也应标明个人自付并阻止")
+        XCTAssertFalse(saveBtn.isEnabled)
+        app.buttons["取消"].firstMatch.tap()
+        XCTAssertTrue(saveBtn.waitForNonExistence(timeout: 3))
+    }
+
+    func testExpenseEditSheetOverTotalAndDifferenceHint() {
+        let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
+        app.buttons["tab_more"].tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 4))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS '费用与报销'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["费用与报销"].waitForExistence(timeout: 4))
+
+        func dismissKeyboard() {
+            let kbDone = app.buttons["keyboard_dismiss_done"]
+            if kbDone.waitForExistence(timeout: 2) && kbDone.isHittable { kbDone.tap() }
+            usleep(200_000)
+        }
+        func replaceField(_ field: XCUIElement, _ text: String) {
+            field.tap()
+            let current = (field.value as? String).flatMap { $0 == field.placeholderValue ? "" : $0 } ?? ""
+            field.typeText(String(repeating: "\u{8}", count: current.count + 2) + text)
+        }
+
+        app.buttons["记费用"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["save_new_expense_button"].waitForExistence(timeout: 4))
+        app.textFields["总费用（元）"].tap(); app.textFields["总费用（元）"].typeText("100")
+        app.textFields["医保支付（元，可选）"].tap(); app.textFields["医保支付（元，可选）"].typeText("30")
+        dismissKeyboard()
+        app.buttons["save_new_expense_button"].tap()
+        XCTAssertTrue(app.buttons["save_new_expense_button"].waitForNonExistence(timeout: 4))
+
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '自付' AND label CONTAINS '30'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 4), "新建费用后明细列表应出现该记录")
+        row.tap()
+        XCTAssertTrue(app.navigationBars["编辑费用记录"].waitForExistence(timeout: 4))
+
+        let insField = app.textFields["医保支付"]
+        let selfField = app.textFields["个人自付"]
+        let err = app.staticTexts["expense_validation_error"]
+        let saveEdit = app.buttons["保存修改"]
+
+        replaceField(insField, "120")
+        dismissKeyboard()
+        XCTAssertTrue(err.waitForExistence(timeout: 3) && err.label.contains("医保支付"), "编辑页医保超总额应显示红字错误，实际：\(err.label)")
+        XCTAssertFalse(saveEdit.isEnabled, "编辑页医保超总额必须禁用保存修改")
+        shot(app, "expense_edit_over_total_blocked")
+
+        replaceField(insField, "40")
+        dismissKeyboard()
+        XCTAssertTrue(err.waitForExistence(timeout: 3) && err.label.contains("合计"), "编辑页自付 70 + 医保 40 合计超总额 100 应阻断合计，实际：\(err.label)")
+        XCTAssertFalse(saveEdit.isEnabled)
+
+        replaceField(selfField, "20")
+        dismissKeyboard()
+        let hint = app.staticTexts["edit_expense_difference_hint"]
+        XCTAssertTrue(hint.waitForExistence(timeout: 3), "合计小于总额应显示差额提示")
+        XCTAssertFalse(err.exists)
+        XCTAssertTrue(saveEdit.isEnabled)
+        shot(app, "expense_edit_difference_hint")
+
+        for _ in 0..<5 where !saveEdit.isHittable { app.swipeUp() }
+        saveEdit.tap()
+        XCTAssertTrue(app.navigationBars["编辑费用记录"].waitForNonExistence(timeout: 4))
+        let updatedRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '自付' AND label CONTAINS '20' AND label CONTAINS '40'")).firstMatch
+        XCTAssertTrue(updatedRow.waitForExistence(timeout: 4), "保存修改后明细应更新为自付 20、医保 40")
     }
 
     func testEmptyCandidateFormShowsHonestUnclassifiedAndOptionalDate() {

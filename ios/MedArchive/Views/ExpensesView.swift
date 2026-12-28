@@ -213,6 +213,10 @@ struct NewExpenseSheet: View {
     @State private var lastAutoSelfPay = ""
     @State private var validationError: String?
 
+    private var validationResult: ExpenseAmountValidationResult {
+        ExpenseAmountValidator.validate(total: total, selfPay: selfPay, insurance: insurance)
+    }
+
     private func autoFillSelfPayIfNeeded() {
         guard !selfPayEditedByUser, let totalCents = MoneyParser.toCents(total) else { return }
         let insuranceCents = MoneyParser.toCents(insurance) ?? 0
@@ -224,23 +228,18 @@ struct NewExpenseSheet: View {
     }
 
     private func saveExpense() {
-        guard let enc = encounters.first(where: { $0.id == encounterID }),
-              let cents = MoneyParser.toCents(total) else {
-            validationError = "总费用格式不正确"
+        let result = validationResult
+        guard result.blockingMessage == nil, let cents = result.totalCents,
+              let enc = encounters.first(where: { $0.id == encounterID }) else {
+            validationError = result.blockingMessage ?? (encounterID == nil ? "请选择一次看病" : "总费用格式不正确")
             return
-        }
-        for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance)] {
-            if !raw.trimmingCharacters(in: .whitespaces).isEmpty, MoneyParser.toCents(raw) == nil {
-                validationError = "\(label)金额格式不正确"
-                return
-            }
         }
         validationError = nil
         guard Persistence.update(context, {
             context.insert(ExpenseRecord(
                 encounter: enc, expenseDate: enc.encounterDate,
-                totalCents: cents, selfPayCents: MoneyParser.toCents(selfPay),
-                insurancePaidCents: MoneyParser.toCents(insurance),
+                totalCents: cents, selfPayCents: result.selfPayCents,
+                insurancePaidCents: result.insuranceCents,
                 reimbursedCents: nil,
                 status: .notRequired
             ))
@@ -271,11 +270,16 @@ struct NewExpenseSheet: View {
                         TextField("总费用（元）", text: $total).keyboardType(.decimalPad)
                         TextField("医保支付（元，可选）", text: $insurance).keyboardType(.decimalPad)
                         TextField("个人自付（元，可选）", text: $selfPay).keyboardType(.decimalPad)
-                        if let validationError {
-                            Text(validationError)
+                        if let errorMessage = validationResult.blockingMessage ?? validationError {
+                            Text(errorMessage)
                                 .font(.caption)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(AppTheme.abnormal)
                                 .accessibilityIdentifier("new_expense_validation_error")
+                        } else if let differenceHint = validationResult.differenceHint {
+                            Text(differenceHint)
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.warning)
+                                .accessibilityIdentifier("new_expense_difference_hint")
                         }
                     }
                 }
@@ -307,7 +311,7 @@ struct NewExpenseSheet: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("保存费用", action: saveExpense)
                             .accessibilityIdentifier("save_new_expense_button")
-                            .disabled(encounterID == nil || MoneyParser.toCents(total) == nil)
+                            .disabled(encounterID == nil || validationResult.blockingMessage != nil)
                     }
                 }
                 KeyboardBarToolbar.dismissItem()
@@ -346,6 +350,31 @@ struct ExpenseEditSheet: View {
         _notes = State(initialValue: exp.notes ?? "")
     }
 
+    private var validationResult: ExpenseAmountValidationResult {
+        ExpenseAmountValidator.validate(total: total, selfPay: selfPay, insurance: insurance)
+    }
+
+    private func saveChanges() {
+        let result = validationResult
+        guard result.blockingMessage == nil, let cents = result.totalCents else {
+            validationError = result.blockingMessage ?? "总费用格式不正确"
+            return
+        }
+        validationError = nil
+        let cleanedNotes = notes.trimmingCharacters(in: .whitespaces)
+        guard Persistence.update(context, {
+            exp.expenseDate = date
+            exp.totalCents = cents
+            exp.selfPayCents = result.selfPayCents
+            exp.insurancePaidCents = result.insuranceCents
+            exp.notes = cleanedNotes.isEmpty ? nil : cleanedNotes
+            exp.encounter = selectedEncounterID.flatMap { id in memberEncounters.first { $0.id == id } }
+            if exp.member == nil { exp.member = exp.encounter?.member ?? exp.document?.member }
+        }) else { return }
+        state.toastMessage = "费用记录已更新"
+        onDone()
+    }
+
     var body: some View {
         @Bindable var state = state
         NavigationStack {
@@ -364,39 +393,21 @@ struct ExpenseEditSheet: View {
                     }
                     .pickerStyle(.navigationLink)
                     .accessibilityIdentifier("expense_encounter_picker")
-                    if let validationError {
-                        Text(validationError)
+                    if let errorMessage = validationResult.blockingMessage ?? validationError {
+                        Text(errorMessage)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(AppTheme.abnormal)
                             .accessibilityIdentifier("expense_validation_error")
+                    } else if let differenceHint = validationResult.differenceHint {
+                        Text(differenceHint)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.warning)
+                            .accessibilityIdentifier("edit_expense_difference_hint")
                     }
                 }
                 Section {
-                    Button("保存修改") {
-                        guard let cents = MoneyParser.toCents(total) else {
-                            validationError = "总费用格式不正确"
-                            return
-                        }
-                        for (label, raw) in [("个人自付", selfPay), ("医保支付", insurance)] {
-                            if !raw.trimmingCharacters(in: .whitespaces).isEmpty, MoneyParser.toCents(raw) == nil {
-                                validationError = "\(label)金额格式不正确"
-                                return
-                            }
-                        }
-                        validationError = nil
-                        let cleanedNotes = notes.trimmingCharacters(in: .whitespaces)
-                        guard Persistence.update(context, {
-                            exp.expenseDate = date
-                            exp.totalCents = cents
-                            exp.selfPayCents = MoneyParser.toCents(selfPay)
-                            exp.insurancePaidCents = MoneyParser.toCents(insurance)
-                            exp.notes = cleanedNotes.isEmpty ? nil : cleanedNotes
-                            exp.encounter = selectedEncounterID.flatMap { id in memberEncounters.first { $0.id == id } }
-                            if exp.member == nil { exp.member = exp.encounter?.member ?? exp.document?.member }
-                        }) else { return }
-                        state.toastMessage = "费用记录已更新"
-                        onDone()
-                    }
+                    Button("保存修改", action: saveChanges)
+                        .disabled(validationResult.blockingMessage != nil)
                     Button("删除此费用记录", role: .destructive) { showDeleteConfirm = true }
                 }
             }
