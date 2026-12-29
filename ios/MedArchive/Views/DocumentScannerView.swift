@@ -95,6 +95,8 @@ struct PDFKitView: UIViewRepresentable {
     var currentPage: Binding<Int>? = nil
     var onPageCount: ((Int) -> Void)? = nil
     var onReviewDrag: ((ViewerReviewDragEvent) -> Void)? = nil
+    var bottomContentInset: CGFloat = 0
+    var onReady: (() -> Void)? = nil
 
     @MainActor final class Coordinator: NSObject {
         var loadedData: Data?
@@ -231,6 +233,11 @@ struct PDFKitView: UIViewRepresentable {
         if let count = doc?.pageCount {
             DispatchQueue.main.async { onPageCount?(count) }
         }
+        Task { @MainActor in
+            view.layoutIfNeeded()
+            Self.applyBottomInset(to: view, inset: bottomContentInset)
+            onReady?()
+        }
         return view
     }
 
@@ -245,12 +252,39 @@ struct PDFKitView: UIViewRepresentable {
             uiView.document = doc
             context.coordinator.loadedData = data
             if let count = doc?.pageCount { onPageCount?(count) }
+            Task { @MainActor in
+                uiView.layoutIfNeeded()
+                Self.applyBottomInset(to: uiView, inset: bottomContentInset)
+                onReady?()
+            }
+        } else {
+            Self.applyBottomInset(to: uiView, inset: bottomContentInset)
         }
         if paged, let currentPage, let doc = uiView.document, !doc.isLocked, doc.pageCount > 0 {
             let target = min(max(currentPage.wrappedValue - 1, 0), doc.pageCount - 1)
             if let current = uiView.currentPage ?? doc.page(at: 0),
                doc.index(for: current) != target, let page = doc.page(at: target) {
                 uiView.go(to: page)
+            }
+        }
+    }
+
+    private static func applyBottomInset(to view: UIView, inset: CGFloat) {
+        guard inset > 0 else { return }
+        for sub in view.subviews {
+            if let scroll = sub as? UIScrollView {
+                if abs(scroll.contentInset.bottom - inset) > 0.5 {
+                    var contentInset = scroll.contentInset
+                    contentInset.bottom = inset
+                    scroll.contentInset = contentInset
+                }
+                if abs(scroll.verticalScrollIndicatorInsets.bottom - inset) > 0.5 {
+                    var indicatorInsets = scroll.verticalScrollIndicatorInsets
+                    indicatorInsets.bottom = inset
+                    scroll.verticalScrollIndicatorInsets = indicatorInsets
+                }
+            } else {
+                applyBottomInset(to: sub, inset: inset)
             }
         }
     }
@@ -278,6 +312,7 @@ struct ZoomableImageView: UIViewRepresentable {
     let image: UIImage
     var fitWidth: Bool = false
     var onReviewDrag: ((ViewerReviewDragEvent) -> Void)? = nil
+    var bottomContentInset: CGFloat = 0
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
@@ -289,6 +324,9 @@ struct ZoomableImageView: UIViewRepresentable {
         scroll.showsVerticalScrollIndicator = false
         scroll.backgroundColor = .clear
         scroll.contentInsetAdjustmentBehavior = .never
+        let initialBottomInset = fitWidth ? bottomContentInset : 0
+        scroll.contentInset.bottom = initialBottomInset
+        scroll.verticalScrollIndicatorInsets.bottom = initialBottomInset
 
         let imageView = UIImageView(image: image)
         imageView.contentMode = .scaleAspectFit
@@ -315,6 +353,11 @@ struct ZoomableImageView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIScrollView, context: Context) {
         context.coordinator.onReviewDrag = onReviewDrag
+        let targetBottomInset = fitWidth ? bottomContentInset : 0
+        if abs(uiView.contentInset.bottom - targetBottomInset) > 0.5 {
+            uiView.contentInset.bottom = targetBottomInset
+            uiView.verticalScrollIndicatorInsets.bottom = targetBottomInset
+        }
         let imageChanged = context.coordinator.imageView?.image !== image
         let modeChanged = context.coordinator.fitWidth != fitWidth
         if imageChanged {
@@ -452,6 +495,9 @@ struct DocumentPreview: View {
     var cornerRadius: CGFloat = 12
     var onReviewDrag: ((ViewerReviewDragEvent) -> Void)? = nil
     var onLongImageDetected: ((Bool) -> Void)? = nil
+    var showsInternalLoadingPlaceholder: Bool = true
+    var onFirstFrameReady: (() -> Void)? = nil
+    var bottomContentInset: CGFloat = 0
 
     @State private var loadedKey: String?
     @State private var decodedImage: UIImage?
@@ -505,28 +551,54 @@ struct DocumentPreview: View {
         }
     }
 
+    nonisolated private static func isLongImageByHeader(_ data: Data) -> Bool {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let wNum = props[kCGImagePropertyPixelWidth] as? NSNumber,
+              let hNum = props[kCGImagePropertyPixelHeight] as? NSNumber,
+              wNum.doubleValue > 0 else { return false }
+        return hNum.doubleValue / wNum.doubleValue > 1.9
+    }
+
     var body: some View {
         let key = contentKey
         Group {
             if let data {
                 if mimeType == "application/pdf" {
                     if loadedKey != key {
-                        ProgressView("正在加载 PDF…")
+                        if showsInternalLoadingPlaceholder {
+                            ProgressView("正在加载 PDF…")
+                        } else {
+                            AppTheme.bg
+                        }
                     } else if isLockedPDF {
                         ContentUnavailableView(
                             "PDF 已加密", systemImage: "lock.doc.fill",
                             description: Text("请先输入打开密码解锁后查看")
                         )
                     } else {
-                        PDFKitView(data: data, paged: pagedPDF, currentPage: currentPDFPage, onPageCount: onPDFPageCount, onReviewDrag: onReviewDrag)
+                        PDFKitView(
+                            data: data, paged: pagedPDF, currentPage: currentPDFPage,
+                            onPageCount: onPDFPageCount, onReviewDrag: onReviewDrag,
+                            bottomContentInset: bottomContentInset,
+                            onReady: { onFirstFrameReady?() }
+                        )
                     }
                 } else if let image = overrideImage ?? (loadedKey == key ? decodedImage : nil) {
                     let isLong = image.size.width > 0 && (image.size.height / image.size.width) > 1.9
-                    ZoomableImageView(image: image, fitWidth: longImageFitWidth && isLong, onReviewDrag: onReviewDrag)
+                    let fitWidth = longImageFitWidth && isLong
+                    ZoomableImageView(
+                        image: image, fitWidth: fitWidth, onReviewDrag: onReviewDrag,
+                        bottomContentInset: fitWidth ? bottomContentInset : 0
+                    )
                 } else if loadedKey == key && decodeFailed {
                     ContentUnavailableView("暂不支持预览此格式", systemImage: "doc.questionmark")
                 } else {
-                    ProgressView("正在加载图片…")
+                    if showsInternalLoadingPlaceholder {
+                        ProgressView("正在加载图片…")
+                    } else {
+                        AppTheme.bg
+                    }
                 }
             } else {
                 ContentUnavailableView("原件读取失败", systemImage: "exclamationmark.triangle")
@@ -536,17 +608,24 @@ struct DocumentPreview: View {
         .background(AppTheme.bg)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .task(id: key) {
+            decodeFailed = false
             guard let data else {
                 loadedKey = key
                 decodedImage = nil
                 decodeFailed = true
                 onLongImageDetected?(false)
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                onFirstFrameReady?()
                 return
             }
             if let overrideImage {
                 loadedKey = key
                 decodeFailed = false
                 onLongImageDetected?(overrideImage.size.width > 0 && (overrideImage.size.height / overrideImage.size.width) > 1.9)
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                onFirstFrameReady?()
                 return
             }
             if mimeType == "application/pdf" {
@@ -557,18 +636,33 @@ struct DocumentPreview: View {
                 guard !Task.isCancelled else { return }
                 isLockedPDF = locked
                 loadedKey = key
+                if locked {
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    onFirstFrameReady?()
+                }
                 return
             }
             let limit = maxPreviewPixelSize
-            let img = await Task.detached(priority: .userInitiated) {
+            async let headerLong: Bool = Task.detached(priority: .userInitiated) {
+                Self.isLongImageByHeader(data)
+            }.value
+            async let decoded: UIImage? = Task.detached(priority: .userInitiated) {
                 Self.decodePreviewImage(from: data, maxPixelSize: limit)
             }.value
+            let earlyLong = await headerLong
+            guard !Task.isCancelled else { return }
+            onLongImageDetected?(earlyLong)
+            let img = await decoded
             guard !Task.isCancelled else { return }
             decodedImage = img
             decodeFailed = (img == nil)
             loadedKey = key
             let isLong = img.map { $0.size.width > 0 && ($0.size.height / $0.size.width) > 1.9 } ?? false
             onLongImageDetected?(isLong)
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            onFirstFrameReady?()
         }
     }
 }

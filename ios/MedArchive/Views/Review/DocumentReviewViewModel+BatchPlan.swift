@@ -152,37 +152,20 @@ extension DocumentReviewViewModel {
         }
     }
 
-    /// 底部去向下方的简短说明：解释「为什么去这里」，消除自动归档的不确定性
+    /// 底部去向下方的极短补充说明：只保留非自明的歧义/分簇原因，去向行已自明时不占行
     func archiveHintText(summary: ArchiveRepository.BatchSummary, encounters: [Encounter]) -> String? {
         _ = summary
         let amb = ambiguousCandidates(for: currentDoc, encounters: encounters)
         if !amb.isEmpty {
-            let labels = amb.prefix(3).map { enc -> String in
-                var parts: [String] = []
-                if let d = enc.encounterDate {
-                    let h = Calendar.current.component(.hour, from: d)
-                    let m = Calendar.current.component(.minute, from: d)
-                    if h != 0 || m != 0 { parts.append(String(format: "%02d:%02d", h, m)) }
-                }
-                let dept = enc.department?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? enc.kind.label
-                parts.append(dept)
-                return parts.joined(separator: " · ")
-            }.joined(separator: " / ")
-            return "同日有 \(amb.count) 次可能对应的就诊（\(labels)），暂不替你选，点「去向」选择"
+            return "同日有 \(amb.count) 次候选就诊，暂不替你选"
+        }
+        let currentChoice = choice(for: currentDoc, encounters: encounters)
+        if case .leaveInInbox = currentChoice, !isChoiceExplicitlySet(for: currentDoc) {
+            return "未识别到报告日期，先留在待整理"
         }
         let plan = buildClusterPlan(encounters: encounters)
-        let currentChoice = choice(for: currentDoc, encounters: encounters)
-        if !isChoiceExplicitlySet(for: currentDoc), case .existingEncounter = currentChoice {
-            return "已按日期和医院匹配到这次已有就诊，如需改请点「去向」切换"
-        }
-        if plan.count > 1 {
-            return "本批不同日期/医院已自动分成 \(plan.count) 组，不会混进同一次就诊；可点「分组添加」按组添加"
-        }
-        if case .leaveInInbox = currentChoice {
-            if isChoiceExplicitlySet(for: currentDoc) {
-                return "你已选择这份留在待整理（不放入就诊）；点主按钮仍会确认本张指标，随后保留在待整理"
-            }
-            return "没有识别到可靠报告日期，默认先留在待整理（不会乱填今天）；点主按钮仍会确认本张指标并保留在待整理"
+        if plan.count > 1, case .newEncounter = currentChoice {
+            return "不同日期/医院已分成 \(plan.count) 组"
         }
         return nil
     }

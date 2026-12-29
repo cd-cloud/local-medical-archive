@@ -45,6 +45,8 @@ struct EncounterEditSheet: View {
     @State private var mergingSource: Encounter?
     @State private var showMergeConfirm = false
     @State private var showMergePicker = false
+    @State private var mergeQuery = ""
+    @State private var didLoadInitialForm = false
     @State private var showMemberTransferSheet = false
     @State private var pendingNewOwner: FamilyMember?
     @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
@@ -102,89 +104,15 @@ struct EncounterEditSheet: View {
     var body: some View {
         @Bindable var state = state
         NavigationStack {
-            Form {
-                kindSelectionSection
-                basicInfoSection
-                if kind == .exam {
-                    examPairsSection
+            Group {
+                if showMergePicker {
+                    mergePickerList
+                } else {
+                    editForm
                 }
-
-                if showsQuickExtras {
-                    quickExtrasSection
-                }
-
-                let otherMembers = allMembers.filter { $0.id != existing?.member?.id }
-                if existing != nil, !mergeableEncounters.isEmpty || !otherMembers.isEmpty {
-                    Section {
-                        if !mergeableEncounters.isEmpty {
-                                                        Button {
-                                guard validateExtras() else { return }
-                                showMergePicker = true
-                            } label: {
-                                Label("合并其他看病到本次", systemImage: "arrow.triangle.merge")
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("edit_encounter_merge")
-                        }
-                        if !otherMembers.isEmpty {
-                                                        Button {
-                                showMemberTransferSheet = true
-                            } label: {
-                                Label("转到其他家庭成员…", systemImage: "person.crop.circle.badge.arrow.right")
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("reassign_encounter_member")
-                        }
-                    } header: {
-                        Text("更多管理")
-                    } footer: {
-                        if !mergeableEncounters.isEmpty {
-                            Text("合并后，所选看病的单据、指标、用药与费用会并入本次看病。")
-                        }
-                    }
-                }
-            }
-            .appListBackground()
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(existing == nil ? (submitTitle == "新建并添加" ? "新建就诊" : "添加就诊") : "编辑看病记录")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { if let onCancel { onCancel() } else { onDone() } }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(submitTitle ?? "保存", action: saveEncounter)
-                        .fontWeight(.semibold)
-                        .disabled(saved)
-                        .accessibilityIdentifier("save_encounter_nav")
-                }
-                KeyboardBarToolbar.suggestionItem(model: keyboardBar)
             }
             .toast($state.toastMessage)
-            .onAppear {
-                if let existing {
-                    hasDate = existing.encounterDate != nil
-                    date = existing.encounterDate ?? Date()
-                    hospital = existing.hospital ?? ""
-                    department = existing.department ?? ""
-                    kind = existing.kind
-                    diagnosis = existing.diagnosisText ?? ""
-                    summary = existing.summaryText ?? ""
-                    examItems = existing.examItemsText ?? ""
-                    examPairs = kind == .exam ? existing.initialExamPairsForEditing() : []
-                }
-                hospitalHist = SmartSuggestionService.hospitalHistory(encounters: encounters, documents: documents, observations: observations)
-                deptHist = SmartSuggestionService.departmentHistory(encounters: encounters)
-                condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
-                var exHist: [String: SuggestionHistoryStat] = [:]
-                for item in encounters {
-                    guard let raw = item.examItemsText, !raw.isEmpty else { continue }
-                    for part in raw.components(separatedBy: CharacterSet(charactersIn: "、,，;；/\n")) {
-                        SmartSuggestionService.record(part, into: &exHist, at: item.createdAt)
-                    }
-                }
-                examItemsHist = exHist
-            }
+            .onAppear { loadInitialFormIfNeeded() }
             .confirmationDialog(
                 "确定将「\(mergingSource?.encounterDate?.medicalDateString ?? "未定日期") \(mergingSource?.hospital ?? "")」并入本次就诊吗？",
                 isPresented: $showMergeConfirm,
@@ -218,20 +146,6 @@ struct EncounterEditSheet: View {
                     }
                 )
             }
-            .sheet(isPresented: $showMergePicker) {
-                EncounterPickerSheet(
-                    title: "合并哪次看病到本次？",
-                    encounters: mergeableEncounters,
-                    onPick: { enc in
-                        showMergePicker = false
-                        mergingSource = enc
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                            showMergeConfirm = true
-                        }
-                    },
-                    onCancel: { showMergePicker = false }
-                )
-            }
             .alert("转到其他家庭成员", isPresented: Binding(
                 get: { pendingNewOwner != nil },
                 set: { if !$0 { pendingNewOwner = nil } }
@@ -263,6 +177,178 @@ struct EncounterEditSheet: View {
                 }
             }
         }
+    }
+
+    private var editForm: some View {
+        Form {
+            kindSelectionSection
+            basicInfoSection
+            if kind == .exam {
+                examPairsSection
+            }
+            collectionPickerSection
+
+            if showsQuickExtras {
+                quickExtrasSection
+            }
+
+            let otherMembers = allMembers.filter { $0.id != existing?.member?.id }
+            if existing != nil, !mergeableEncounters.isEmpty || !otherMembers.isEmpty {
+                Section {
+                    if !mergeableEncounters.isEmpty {
+                        Button {
+                            guard validateExtras() else { return }
+                            hideKeyboard()
+                            mergeQuery = ""
+                            showMergePicker = true
+                        } label: {
+                            Label("合并其他看病到本次", systemImage: "arrow.triangle.merge")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("edit_encounter_merge")
+                    }
+                    if !otherMembers.isEmpty {
+                        Button {
+                            showMemberTransferSheet = true
+                        } label: {
+                            Label("转到其他家庭成员…", systemImage: "person.crop.circle.badge.arrow.right")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("reassign_encounter_member")
+                    }
+                } header: {
+                    Text("更多管理")
+                } footer: {
+                    if !mergeableEncounters.isEmpty {
+                        Text("合并后，所选看病的单据、指标、用药与费用会并入本次看病。")
+                    }
+                }
+            }
+        }
+        .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(existing == nil ? (submitTitle == "新建并添加" ? "新建就诊" : "添加就诊") : "编辑看病记录")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消") { if let onCancel { onCancel() } else { onDone() } }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(submitTitle ?? "保存", action: saveEncounter)
+                    .fontWeight(.semibold)
+                    .disabled(saved)
+                    .accessibilityIdentifier("save_encounter_nav")
+            }
+            KeyboardBarToolbar.suggestionItem(model: keyboardBar)
+        }
+    }
+
+    private var filteredMergeCandidates: [Encounter] {
+        let q = mergeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return mergeableEncounters }
+        return mergeableEncounters.filter { enc in
+            (enc.encounterDate?.medicalDateString ?? "").localizedStandardContains(q)
+                || EncounterFormatting.shortDay(enc.encounterDate).localizedStandardContains(q)
+                || (enc.hospital ?? "").localizedStandardContains(q)
+                || (enc.department ?? "").localizedStandardContains(q)
+                || (enc.diagnosisText ?? "").localizedStandardContains(q)
+                || (enc.summaryText ?? "").localizedStandardContains(q)
+        }
+    }
+
+    private var mergePickerList: some View {
+        let candidates = filteredMergeCandidates
+        return List {
+            if candidates.isEmpty {
+                Section {
+                    Text(mergeQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "没有可合并的其他就诊" : "没有匹配的就诊")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            } else {
+                Section {
+                    ForEach(candidates, id: \.id) { enc in
+                        Button {
+                            hideKeyboard()
+                            mergingSource = enc
+                            showMergePicker = false
+                            showMergeConfirm = true
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(enc.encounterDate?.medicalDateString ?? "未定日期")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.ink)
+                                        Text(enc.kind.label)
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                    }
+                                    Text("\(enc.hospital ?? "未知医院")\(enc.department.map { " · \($0)" } ?? "")")
+                                        .font(.subheadline)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .lineLimit(1)
+                                    if let diag = enc.diagnosisText?.nilIfEmpty {
+                                        Text(diag.medicalDiagnosisDisplay)
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("encounter_picker_row_\(enc.id.uuidString)")
+                    }
+                }
+            }
+        }
+        .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
+        .searchable(text: $mergeQuery, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索日期、医院、科室或诊断")
+        .navigationTitle("合并哪次看病到本次？")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消") { showMergePicker = false }
+            }
+            KeyboardBarToolbar.dismissItem()
+        }
+    }
+
+    private func loadInitialFormIfNeeded() {
+        guard !didLoadInitialForm else { return }
+        didLoadInitialForm = true
+        if let existing {
+            hasDate = existing.encounterDate != nil
+            date = existing.encounterDate ?? Date()
+            hospital = existing.hospital ?? ""
+            department = existing.department ?? ""
+            kind = existing.kind
+            diagnosis = existing.diagnosisText ?? ""
+            summary = existing.summaryText ?? ""
+            examItems = existing.examItemsText ?? ""
+            examPairs = kind == .exam ? existing.initialExamPairsForEditing() : []
+        }
+        hospitalHist = SmartSuggestionService.hospitalHistory(encounters: encounters, documents: documents, observations: observations)
+        deptHist = SmartSuggestionService.departmentHistory(encounters: encounters)
+        condHist = SmartSuggestionService.conditionHistory(encounters: encounters, conditions: conditions)
+        var exHist: [String: SuggestionHistoryStat] = [:]
+        for item in encounters {
+            guard let raw = item.examItemsText, !raw.isEmpty else { continue }
+            for part in raw.components(separatedBy: CharacterSet(charactersIn: "、,，;；/\n")) {
+                SmartSuggestionService.record(part, into: &exHist, at: item.createdAt)
+            }
+        }
+        examItemsHist = exHist
     }
 
     private var isExamGroup: Bool { kind == .exam || kind == .checkup }
@@ -366,6 +452,7 @@ struct EncounterEditSheet: View {
         Section {
             HStack(spacing: 8) {
                 Text("归属家人")
+                    .font(.subheadline)
                     .foregroundStyle(AppTheme.ink)
                 Spacer(minLength: 8)
                 Text(member.displayName)
@@ -376,6 +463,7 @@ struct EncounterEditSheet: View {
             .accessibilityIdentifier("encounter_owner_row")
             HStack(spacing: 8) {
                 Text("就诊日期")
+                    .font(.subheadline)
                     .foregroundStyle(AppTheme.ink)
                 Spacer(minLength: 8)
                 if hasDate {
@@ -387,46 +475,41 @@ struct EncounterEditSheet: View {
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
                 }
-                Button(hasDate ? "设为未知" : "选日期") {
+                Button {
                     hasDate.toggle()
+                } label: {
+                    Text(hasDate ? "设为未知" : "选日期")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(AppTheme.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
                 }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(AppTheme.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("encounter_date_unknown_toggle")
             }
             SmartSuggestField(placeholder: hospitalPlaceholder, text: $hospital, kind: .hospital, history: hospitalHist, barModel: keyboardBar)
             if kind == .checkup {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("体检类型")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                    PhraseChipsView(
-                        phrases: EncounterQuickPhrases.checkupType,
-                        isSelected: { examItems.trimmingCharacters(in: .whitespacesAndNewlines) == $0 },
-                        onTap: { examItems = EncounterQuickPhrases.singleSelectPhrase($0, in: examItems) },
-                        identifierPrefix: "checkup_type_chip"
-                    )
-                }
-                .padding(.vertical, 2)
                 SmartSuggestField(placeholder: "检查项目", text: $examItems, kind: .examItem, history: examItemsHist, barModel: keyboardBar, allowsMultiple: true)
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("体检结果")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                    PhraseChipsView(
-                        phrases: EncounterQuickPhrases.checkupResult,
-                        isSelected: { diagnosis.trimmingCharacters(in: .whitespacesAndNewlines) == $0 },
-                        onTap: { diagnosis = EncounterQuickPhrases.singleSelectPhrase($0, in: diagnosis) },
-                        identifierPrefix: "checkup_result_chip"
-                    )
-                }
+                PhraseChipsView(
+                    phrases: EncounterQuickPhrases.checkupType,
+                    isSelected: { examItems.trimmingCharacters(in: .whitespacesAndNewlines) == $0 },
+                    onTap: { examItems = EncounterQuickPhrases.singleSelectPhrase($0, in: examItems) },
+                    identifierPrefix: "checkup_type_chip"
+                )
                 .padding(.vertical, 2)
                 SmartSuggestField(placeholder: "检查结果", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar, allowsMultiple: true, axis: .vertical)
+                PhraseChipsView(
+                    phrases: EncounterQuickPhrases.checkupResult,
+                    isSelected: { diagnosis.trimmingCharacters(in: .whitespacesAndNewlines) == $0 },
+                    onTap: { diagnosis = EncounterQuickPhrases.singleSelectPhrase($0, in: diagnosis) },
+                    identifierPrefix: "checkup_result_chip"
+                )
+                .padding(.vertical, 2)
             } else if !isExamGroup {
                 SmartSuggestField(placeholder: "科室", text: $department, kind: .department, history: deptHist, barModel: keyboardBar)
+                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar, allowsMultiple: true, axis: .vertical)
                 PhraseChipsView(
                     phrases: EncounterQuickPhrases.carePhrases(kind: kind, department: department),
                     isSelected: { EncounterQuickPhrases.hasPhrase($0, in: diagnosis) },
@@ -434,8 +517,14 @@ struct EncounterEditSheet: View {
                     identifierPrefix: "care_phrase_chip"
                 )
                 .padding(.vertical, 2)
-                SmartSuggestField(placeholder: "诊断", text: $diagnosis, kind: .condition, history: condHist, barModel: keyboardBar, allowsMultiple: true, axis: .vertical)
             }
+        } header: {
+            Text("基础信息")
+        }
+    }
+
+    private var collectionPickerSection: some View {
+        Section {
             NavigationLink {
                 EncounterCollectionPickerPage(
                     member: member,
@@ -454,8 +543,6 @@ struct EncounterEditSheet: View {
                 }
             }
             .accessibilityIdentifier("encounter_collection_picker")
-        } header: {
-            Text("基础信息")
         }
     }
 
@@ -564,7 +651,7 @@ struct EncounterEditSheet: View {
 
     @ViewBuilder
     private var extrasFieldsSection: some View {
-        Section("费用") {
+        Section(existing == nil ? "费用（可选）" : "补记新费用（保存后另加一笔）") {
             TextField("总费用（元，如 86.50）", text: $extras.totalYuan)
                 .keyboardType(.decimalPad)
                 .accessibilityIdentifier("encounter_quick_expense_total")
@@ -590,7 +677,7 @@ struct EncounterEditSheet: View {
     private func fieldError(_ message: String, identifier: String) -> some View {
         Text(message)
             .font(.caption)
-            .foregroundStyle(.red)
+            .foregroundStyle(AppTheme.abnormal)
             .accessibilityIdentifier(identifier)
     }
 
@@ -599,7 +686,7 @@ struct EncounterEditSheet: View {
         extrasIssues = issues
         if !issues.isEmpty {
             extrasExpanded = true
-            state.toastMessage = issues.firstMessage ?? "请检查费用与用药"
+            state.toastMessage = issues.firstMessage ?? "请检查费用金额填写"
             // 数字键盘无「完成」键，校验失败时主动收起键盘，确保输入框下方的错误提示不被遮挡
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             return false
@@ -672,7 +759,7 @@ struct EncounterEditSheet: View {
 
 
 /// 「归入事项」推入选择页：用系统标准 push/pop 替代 .menu 气泡缩放菜单，点选即返回表单；
-/// 新建事项内联在本页完成并自动选中带回，表单里只占一行。
+/// 新建事项在本页同一 NavigationStack 内原地切换表单完成（不叠 modal sheet），保存后自动选中并退回表单。
 struct EncounterCollectionPickerPage: View {
     let member: FamilyMember
     let collections: [CareCollection]
@@ -682,7 +769,6 @@ struct EncounterCollectionPickerPage: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var showCreate = false
-    @State private var pendingCreatedID: UUID?
 
     private var selectableCollections: [CareCollection] {
         let base = collections.filter { !$0.isDeleted && (!$0.isDone || $0.id == currentID) }
@@ -780,9 +866,14 @@ struct EncounterCollectionPickerPage: View {
         }
         .appListBackground()
         .scrollDismissesKeyboard(.interactively)
+        .navigationTitle("归入事项")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            KeyboardBarToolbar.dismissItem()
+        }
     }
 
-    var body: some View {
+    private var pickerContent: some View {
         Group {
             if hasSelectableItems {
                 pickerList.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索事项名称")
@@ -790,29 +881,26 @@ struct EncounterCollectionPickerPage: View {
                 pickerList
             }
         }
-        .navigationTitle("归入事项")
-        .navigationBarTitleDisplayMode(.inline)
         .navigationBarHidden(false)
-        .toolbar {
-            KeyboardBarToolbar.dismissItem()
-        }
-        .sheet(isPresented: $showCreate) {
-            CollectionEditSheet(
-                member: member,
-                initialName: query.trimmingCharacters(in: .whitespacesAndNewlines),
-                onCreated: { created in pendingCreatedID = created.id },
-                onDone: {
-                    let newID = pendingCreatedID
-                    pendingCreatedID = nil
-                    showCreate = false
-                    if let newID {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                            onSelect(newID)
-                            dismiss()
-                        }
+    }
+
+    var body: some View {
+        Group {
+            if showCreate {
+                CollectionEditFormContent(
+                    member: member,
+                    initialName: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                    showsFooter: false,
+                    onCancel: { showCreate = false },
+                    onSaved: { created in
+                        showCreate = false
+                        onSelect(created.id)
+                        dismiss()
                     }
-                }
-            )
+                )
+            } else {
+                pickerContent
+            }
         }
     }
 }

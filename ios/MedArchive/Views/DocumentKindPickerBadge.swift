@@ -7,6 +7,7 @@ struct DocumentKindOptionSheetContent: View {
     let encounterKind: EncounterKind?
     let current: DocumentKind?
     let onSelect: (DocumentKind) -> Void
+    var closeOverride: (() -> Void)? = nil
 
     @State private var showMore = false
 
@@ -45,7 +46,7 @@ struct DocumentKindOptionSheetContent: View {
                 }
             }
         }
-        return OptionListSheet(title: title, sections: [OptionListSection(id: "kinds", header: nil, items: rows)], initialLarge: true)
+        return OptionListSheet(title: title, sections: [OptionListSection(id: "kinds", header: nil, items: rows)], initialLarge: true, closeOverride: closeOverride)
     }
 }
 
@@ -116,27 +117,46 @@ struct DocumentKindBatchSheet: View {
     var encounterKind: EncounterKind? = nil
     let onClose: () -> Void
 
+    private enum KindTarget: Equatable {
+        case all
+        case doc(UUID)
+    }
+
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
-    @State private var showBatchKindSheet = false
+    @State private var kindTarget: KindTarget? = nil
 
     var body: some View {
+        Group {
+            if let kindTarget {
+                kindSubpage(kindTarget)
+            } else {
+                batchList
+            }
+        }
+        .testForcedDynamicTypeSizeIfNeeded()
+    }
+
+    private var batchList: some View {
         NavigationStack {
             List {
                 if docs.count > 1 {
                     Section {
                         Button {
-                            showBatchKindSheet = true
+                            kindTarget = .all
                         } label: {
                             HStack {
                                 Text("全部设为…")
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(AppTheme.primary)
                                 Spacer()
-                                Image(systemName: "chevron.up.chevron.down")
+                                Image(systemName: "chevron.right")
                                     .font(.caption)
-                                    .foregroundStyle(AppTheme.primary)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .accessibilityHidden(true)
                             }
+                            .padding(.vertical, 4)
+                            .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -144,20 +164,35 @@ struct DocumentKindBatchSheet: View {
                     }
                 }
 
-                Section("逐张选择（点右侧标签修改）") {
+                Section("逐张选择") {
                     ForEach(docs, id: \.id) { doc in
-                        HStack(spacing: 10) {
-                            DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                                .frame(width: 36, height: 46)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                            Text(doc.title)
-                                .font(.subheadline)
-                                .foregroundStyle(AppTheme.ink)
-                                .lineLimit(2)
-                            Spacer(minLength: 8)
-                            DocumentKindPickerBadge(doc: doc, tint: tintFor(doc.kind))
+                        Button {
+                            kindTarget = .doc(doc.id)
+                        } label: {
+                            HStack(spacing: 10) {
+                                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                                    .frame(width: 36, height: 46)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                Text(doc.title)
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.ink)
+                                    .lineLimit(2)
+                                Spacer(minLength: 8)
+                                Text(doc.kind?.label ?? "未分类")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(tintFor(doc.kind))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                            .padding(.vertical, 8)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 2)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("batch_doc_kind_row_\(doc.id.uuidString)")
                     }
                 }
             }
@@ -169,13 +204,48 @@ struct DocumentKindBatchSheet: View {
                     Button("完成", action: onClose)
                 }
             }
-            .sheet(isPresented: $showBatchKindSheet) {
-                DocumentKindOptionSheetContent(
-                    title: "全部设为",
-                    encounterKind: encounterKind,
-                    current: nil,
-                    onSelect: applyToAll
+        }
+    }
+
+    private func kindSubpage(_ target: KindTarget) -> some View {
+        let currentKind: DocumentKind?
+        switch target {
+        case .all:
+            currentKind = nil
+        case .doc(let id):
+            currentKind = docs.first(where: { $0.id == id })?.kind ?? nil
+        }
+        return NavigationStack {
+            KindOptionsPlainList(
+                encounterKind: encounterKind,
+                current: currentKind,
+                onSelect: { kind in select(kind, for: target) }
+            )
+            .appListBackground()
+            .navigationTitle(target == .all ? "全部设为" : "单据类型")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("返回") { kindTarget = nil }
+                }
+            }
+        }
+    }
+
+    private func select(_ kind: DocumentKind, for target: KindTarget) {
+        switch target {
+        case .all:
+            applyToAll(kind)
+        case .doc(let id):
+            kindTarget = nil
+            guard let doc = docs.first(where: { $0.id == id }), doc.modelContext != nil, doc.kind != kind,
+                  state.guardWritableArchive() else { return }
+            if Persistence.update(context, {
+                try ArchiveRepository(context: context).updateDocumentMetadata(
+                    doc, date: doc.documentDate, hospital: doc.hospital, kind: kind
                 )
+            }) {
+                state.toastMessage = "已设为「\(kind.label)」"
             }
         }
     }
@@ -191,5 +261,83 @@ struct DocumentKindBatchSheet: View {
             state.toastMessage = "已将 \(docs.count) 份单据设为「\(kind.label)」"
             onClose()
         }
+    }
+}
+
+/// 批量类型页内嵌子页专用纯列表：不带 NavigationStack / presentationDetents，绝不内层套栈。
+private struct KindOptionsPlainList: View {
+    let encounterKind: EncounterKind?
+    let current: DocumentKind?
+    let onSelect: (DocumentKind) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var showMore = false
+
+    var body: some View {
+        let primary = DocumentKindMenuOptions.primaryKinds(encounterKind: encounterKind, current: current)
+        let more = DocumentKindMenuOptions.moreKinds(encounterKind: encounterKind, current: current)
+        return List {
+            Section {
+                ForEach(primary) { kind in
+                    kindRow(kind)
+                }
+                if !more.isEmpty {
+                    Button {
+                        showMore.toggle()
+                    } label: {
+                        rowLabel(
+                            title: showMore ? "收起更多类型" : "更多单据类型",
+                            icon: showMore ? "chevron.up.circle" : "ellipsis.circle",
+                            isSelected: false
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(showMore ? "收起更多类型" : "更多单据类型")
+                    .accessibilityIdentifier("doc_kind_more_menu")
+
+                    if showMore {
+                        ForEach(more) { kind in
+                            kindRow(kind)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func kindRow(_ kind: DocumentKind) -> some View {
+        Button {
+            onSelect(kind)
+        } label: {
+            rowLabel(title: kind.label, icon: kind.iconName, isSelected: current == kind)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(kind.label)
+        .accessibilityIdentifier("doc_kind_option_\(kind.rawValue)")
+    }
+
+    private func rowLabel(title: String, icon: String?, isSelected: Bool) -> some View {
+        HStack(spacing: 10) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.subheadline)
+                    .foregroundStyle(isSelected ? AppTheme.primary : AppTheme.secondary)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+            }
+            Text(title)
+                .font(.body.weight(isSelected ? .semibold : .regular))
+                .foregroundStyle(AppTheme.ink)
+                .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 4 : 2)
+            Spacer(minLength: 8)
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(AppTheme.primary)
+                    .fixedSize()
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(Rectangle())
     }
 }

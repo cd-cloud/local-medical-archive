@@ -264,10 +264,42 @@ struct EncounterDetailView: View {
         encounter.kind == .exam || encounter.kind == .checkup
     }
 
+    private var trimmedExamItemsText: String {
+        encounter.examItemsText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var trimmedDiagnosisText: String {
+        encounter.diagnosisText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var promotesExamItemsToTitle: Bool {
+        encounter.examPairs.isEmpty && !trimmedExamItemsText.isEmpty
+    }
+
+    private var promotesDiagnosisToTitle: Bool {
+        encounter.examPairs.isEmpty && trimmedExamItemsText.isEmpty && !trimmedDiagnosisText.isEmpty
+    }
+
+    private var summaryTitleCaption: String? {
+        promotesDiagnosisToTitle ? (isExamGroup ? "检查结果" : "诊断") : nil
+    }
+
+    private var fallbackSummaryTitleText: String {
+        if !encounter.examPairs.isEmpty, !trimmedExamItemsText.isEmpty {
+            return trimmedExamItemsText
+        }
+        return navigationTitleText
+    }
+
     @ViewBuilder
     private func summarySection() -> some View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
+                if let summaryTitleCaption {
+                    Text(summaryTitleCaption)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
                 if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 10) {
                         summaryTitleText
@@ -307,23 +339,14 @@ struct EncounterDetailView: View {
                         .accessibilityIdentifier("encounter_exam_pair_\(pair.id.uuidString)")
                     }
                 }
-            } else {
-                if let items = encounter.examItemsText, !items.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text("检查项目：\(items)")
-                        .font(.subheadline.weight(.semibold))
+            } else if !promotesDiagnosisToTitle, !trimmedDiagnosisText.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(isExamGroup ? "检查结果" : "诊断")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                    Text(encounter.diagnosisText?.medicalDiagnosisDisplay ?? trimmedDiagnosisText)
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("encounter_exam_items_text")
-                }
-                if let diag = encounter.diagnosisText, !diag.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(isExamGroup ? "检查结果" : "诊断")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
-                        Text(diag.medicalDiagnosisDisplay)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.ink)
-                    }
                 }
             }
             if let sum = encounter.summaryText, !sum.isEmpty {
@@ -336,6 +359,8 @@ struct EncounterDetailView: View {
                         .foregroundStyle(AppTheme.ink)
                 }
             }
+            summaryActionButtons
+                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))
             if let coll = encounter.collection, !coll.isDeleted {
                 NavigationLink(destination: CollectionDetailView(collection: coll)) {
                     HStack(spacing: 8) {
@@ -352,8 +377,6 @@ struct EncounterDetailView: View {
                 }
                 .accessibilityIdentifier("encounter_collection_link")
             }
-            summaryActionButtons
-                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))
             if encounter.kind == .checkup {
                 NavigationLink {
                     CheckupComparisonView(member: encounter.member, initialCurrentID: encounter.id)
@@ -367,12 +390,31 @@ struct EncounterDetailView: View {
         }
     }
 
+    @ViewBuilder
     private var summaryTitleText: some View {
-        Text(navigationTitleText)
-            .font(.title3.weight(.semibold))
-            .foregroundStyle(AppTheme.ink)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if promotesExamItemsToTitle {
+            Text("检查项目：\(trimmedExamItemsText)")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(AppTheme.ink)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("encounter_exam_items_text")
+        } else if promotesDiagnosisToTitle {
+            Text(encounter.diagnosisText?.medicalDiagnosisDisplay ?? trimmedDiagnosisText)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(AppTheme.ink)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(fallbackSummaryTitleText)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(AppTheme.ink)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var summaryKindCapsule: some View {
@@ -469,7 +511,7 @@ struct EncounterDetailView: View {
                     .minimumScaleFactor(0.85)
             }
             .foregroundStyle(prominent ? AppTheme.onPrimary : AppTheme.primary)
-            .frame(maxWidth: .infinity, minHeight: 38)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .background(prominent ? AppTheme.primary : AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
@@ -695,9 +737,9 @@ struct EncounterDetailView: View {
                                     Image(systemName: "pills.fill").foregroundStyle(AppTheme.primary).font(.caption)
                                     Text(med.drugName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
                                     if !med.isActive {
-                                        Text("已停药").font(.caption2).foregroundStyle(.secondary)
-                                            .padding(.horizontal, 5).padding(.vertical, 1)
-                                            .background(AppTheme.line.opacity(0.3), in: Capsule())
+                                        Text("已停药")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
                                     }
                                 }
                                 let detail = [med.dosage, med.frequency, med.durationText]
@@ -706,11 +748,11 @@ struct EncounterDetailView: View {
                                         return s
                                     }.joined(separator: " · ")
                                 if !detail.isEmpty {
-                                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                                    Text(detail).font(.caption).foregroundStyle(AppTheme.secondary)
                                 }
                             }
                             Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.secondary)
                         }
                     }
                     .buttonStyle(.plain)
@@ -722,41 +764,40 @@ struct EncounterDetailView: View {
     @ViewBuilder
     private func expensesSection() -> some View {
         if !encExpenses.isEmpty {
-            Section("费用汇总(\(encExpenses.count) 笔)· 点击可编辑") {
+            Section("费用汇总（\(encExpenses.count) 笔）") {
                 let totals = ArchiveSummary.expenseTotals(encExpenses)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                    VStack(alignment: .leading) {
-                        Text("总费用").font(.caption).foregroundStyle(.secondary)
+                let columns = [GridItem](
+                    repeating: GridItem(.flexible(), alignment: .leading),
+                    count: effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 1 : 3
+                )
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("总费用").font(.caption).foregroundStyle(AppTheme.secondary)
                         Text(MoneyParser.formatYuan(totals.total)).font(.headline).foregroundStyle(AppTheme.primary)
                     }
-                    VStack(alignment: .leading) {
-                        Text("个人自付").font(.caption).foregroundStyle(.secondary)
-                        Text(MoneyParser.formatYuan(totals.selfPay)).font(.headline)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("个人自付").font(.caption).foregroundStyle(AppTheme.secondary)
+                        Text(MoneyParser.formatYuan(totals.selfPay)).font(.headline).foregroundStyle(AppTheme.ink)
                     }
-                    VStack(alignment: .leading) {
-                        Text("医保支付").font(.caption).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("医保支付").font(.caption).foregroundStyle(AppTheme.secondary)
                         Text(MoneyParser.formatYuan(totals.insurancePaid)).font(.headline).foregroundStyle(AppTheme.info)
                     }
                 }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if encExpenses.count == 1 { editingExp = encExpenses[0] }
-                }
-                if encExpenses.count > 1 {
-                    ForEach(encExpenses, id: \.id) { exp in
-                        Button { editingExp = exp } label: {
-                            HStack {
-                                Text(exp.expenseDate?.medicalDateString ?? "未定日期")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Spacer()
-                                Text(MoneyParser.formatYuan(exp.totalCents))
-                                    .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.gray)
-                            }
-                            .contentShape(Rectangle())
+                ForEach(encExpenses, id: \.id) { exp in
+                    Button { editingExp = exp } label: {
+                        HStack(spacing: 8) {
+                            Text(exp.expenseDate?.medicalDateString ?? "未定日期")
+                                .font(.subheadline).foregroundStyle(AppTheme.secondary)
+                            Spacer(minLength: 8)
+                            Text(MoneyParser.formatYuan(exp.totalCents))
+                                .font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.secondary)
+                                .accessibilityHidden(true)
                         }
-                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -886,7 +927,6 @@ struct EncounterDetailView: View {
                 HStack(spacing: 6) {
                     ForEach(groups.kindCounts, id: \.kind?.rawValue) { entry in
                         let kind = entry.kind
-                        let tint = documentTint(for: kind)
                         Button {
                             kindBatchFilter = KindBatchFilter(kind: kind)
                         } label: {
@@ -900,12 +940,12 @@ struct EncounterDetailView: View {
                                         .font(.system(size: 8, weight: .semibold))
                                 }
                             }
-                            .foregroundStyle(tint)
+                            .foregroundStyle(kind == nil ? AppTheme.warning : AppTheme.secondary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(tint.opacity(0.1), in: Capsule())
+                            .background(AppTheme.surface, in: Capsule())
                             .overlay(
-                                Capsule().stroke(tint.opacity(kind == nil ? 0.4 : 0), style: StrokeStyle(lineWidth: 0.8, dash: kind == nil ? [2, 2] : []))
+                                Capsule().stroke(kind == nil ? AppTheme.warning.opacity(0.45) : AppTheme.line, lineWidth: 1)
                             )
                         }
                         .buttonStyle(.plain)
@@ -1092,7 +1132,7 @@ struct EncounterDetailView: View {
                                 .lineLimit(1)
                             Text(subtitleLine(for: doc))
                                 .font(.caption2)
-                                .foregroundStyle(doc.recognitionError != nil ? AppTheme.warning : AppTheme.secondary)
+                                .foregroundStyle(AppTheme.secondary)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
@@ -1157,19 +1197,11 @@ struct EncounterDetailView: View {
                 AttachmentActions.registerNonReceiptChange(state: state)
                 state.toastMessage = "已移出本次就诊，原件保留在待整理"
             }
-            .tint(.orange)
+            .tint(AppTheme.warning)
         }
     }
 
     private func subtitleLine(for doc: MedicalDocument) -> String {
-        var parts: [String] = []
-        if let d = doc.documentDate { parts.append(d.medicalDateString) }
-        if !doc.isReady && doc.recognitionError == nil {
-            parts.append("识别中")
-        } else if doc.recognitionError != nil {
-            parts.append("识别未完成")
-        }
-        if doc.recognitionError == nil && doc.isReady { parts.insert("点击查看原图", at: 0) }
-        return parts.isEmpty ? "点击查看原图" : parts.joined(separator: " · ")
+        doc.documentDate?.medicalDateString ?? "日期待补"
     }
 }

@@ -228,7 +228,7 @@ final class AdaptiveQaUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["分组添加预览"].waitForExistence(timeout: 5))
 
         let confirm = app.buttons["confirm_cluster_plan_button"]
-        let back = app.buttons["back_to_review_from_plan_button"]
+        let back = app.buttons["close_archive_plan_button"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 3) && confirm.isHittable)
         XCTAssertTrue(back.waitForExistence(timeout: 3) && back.isHittable)
         assertInsideWindow(confirm, app, "分组总览主按钮")

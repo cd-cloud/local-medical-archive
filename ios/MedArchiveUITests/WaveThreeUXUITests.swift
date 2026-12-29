@@ -111,7 +111,8 @@ final class WaveThreeUXUITests: XCTestCase {
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'encounter_doc_row_'")).firstMatch
         for _ in 0..<4 where !(row.exists && row.isHittable) { app.swipeUp() }
         XCTAssertTrue(row.waitForExistence(timeout: 3))
-        XCTAssertTrue(row.label.contains("点击查看原图"), "文件行副标题应可见「点击查看原图」，实际 \(row.label)")
+        XCTAssertFalse(row.label.contains("点击查看原图"), "文件行副标题不再重复「点击查看原图」引导词，实际 \(row.label)")
+        XCTAssertTrue(row.label.contains("，") && row.label.contains("2026-"), "文件行副标题应含单据日期，实际 \(row.label)")
     }
 
     func testExamDetailEditInfoHasExamItemsAndResultLabels() {

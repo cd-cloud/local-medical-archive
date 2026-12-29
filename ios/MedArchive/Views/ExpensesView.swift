@@ -89,7 +89,7 @@ struct ExpensesView: View {
                     EmptyStateView(
                         icon: "yensign.circle",
                         title: "暂无费用明细",
-                        hint: "扫描发票或缴费凭条会自动汇总，也可点右上角「记费用」手动记一笔。",
+                        hint: "扫描发票或缴费凭条会自动汇总到这里。",
                         buttonTitle: "记一笔费用",
                         action: { showNew = true }
                     )
@@ -103,7 +103,7 @@ struct ExpensesView: View {
                         .foregroundStyle(AppTheme.secondary)
                 }
             } else {
-                Section("明细(\(filteredItems.count)) · 点击可编辑") {
+                Section("明细（\(filteredItems.count)）") {
                     ForEach(filteredItems, id: \.id) { x in
                         let place = x.encounter?.hospital ?? x.document?.hospital ?? "手动记录"
                         let diag = x.encounter?.diagnosisText?.nilIfEmpty?.medicalDiagnosisDisplay
@@ -114,24 +114,31 @@ struct ExpensesView: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(AppTheme.ink)
                                         .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(x.expenseDate?.medicalDateString ?? "未定日期")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                        if x.encounter == nil {
+                                            BadgeView(text: "未关联就诊", tint: AppTheme.warning)
+                                        }
+                                    }
                                     if let diag {
                                         Text(diag)
                                             .font(.caption)
                                             .foregroundStyle(AppTheme.secondary)
                                             .lineLimit(1)
                                     }
-                                    HStack(spacing: 6) {
-                                        Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption2).foregroundStyle(.secondary)
-                                        if x.encounter == nil {
-                                            BadgeView(text: "未关联就诊", tint: AppTheme.warning)
-                                        }
-                                    }
                                 }
                                 Spacer(minLength: 8)
                                 VStack(alignment: .trailing, spacing: 2) {
-                                    Text(MoneyParser.formatYuan(x.totalCents)).font(.headline).foregroundStyle(AppTheme.ink)
+                                    Text(MoneyParser.formatYuan(x.totalCents))
+                                        .font(.headline)
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.ink)
                                     Text("自付 \(MoneyParser.formatYuan(x.selfPayCents)) · 医保 \(MoneyParser.formatYuan(x.insurancePaidCents))")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .multilineTextAlignment(.trailing)
                                 }
                             }
                             .padding(.vertical, 2)
@@ -183,16 +190,19 @@ struct ExpensesView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(active ? AppTheme.onPrimary : AppTheme.primary)
                 .padding(.horizontal, 11)
-                .padding(.vertical, 6)
+                .padding(.vertical, 9)
+                .frame(minHeight: 36)
+                .contentShape(Capsule())
                 .background(active ? AppTheme.primary : AppTheme.primarySoft, in: Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("expense_year_\(year.map(String.init) ?? "all")")
     }
 
     private func summaryItem(_ label: String, _ cents: Decimal, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(AppTheme.secondary)
             Text(MoneyParser.formatYuan(cents)).font(.headline).monospacedDigit().foregroundStyle(tint)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -259,7 +269,7 @@ struct NewExpenseSheet: View {
                             .foregroundStyle(AppTheme.secondary)
                     }
                 } else {
-                    Section("关联看病与金额") {
+                    Section {
                         Picker("关联看病", selection: $encounterID) {
                             Text("请选择一次看病").tag(UUID?.none)
                             ForEach(encounters, id: \.id) { enc in
@@ -267,9 +277,10 @@ struct NewExpenseSheet: View {
                             }
                         }
                             .pickerStyle(.navigationLink)
-                        TextField("总费用（元）", text: $total).keyboardType(.decimalPad)
-                        TextField("医保支付（元，可选）", text: $insurance).keyboardType(.decimalPad)
-                        TextField("个人自付（元，可选）", text: $selfPay).keyboardType(.decimalPad)
+                            .accessibilityIdentifier("expense_encounter_picker")
+                        expenseAmountRow(title: "总费用", identifier: "总费用（元）", text: $total)
+                        expenseAmountRow(title: "医保支付", identifier: "医保支付（元，可选）", text: $insurance)
+                        expenseAmountRow(title: "个人自付", identifier: "个人自付（元，可选）", text: $selfPay)
                         if let errorMessage = validationResult.blockingMessage ?? validationError {
                             Text(errorMessage)
                                 .font(.caption)
@@ -334,6 +345,7 @@ struct ExpenseEditSheet: View {
     @State private var notes: String
     @State private var validationError: String?
     @State private var showDeleteConfirm = false
+    @State private var dateEditedByUser = false
     @State private var selectedEncounterID: UUID?
     @Query private var memberEncounters: [Encounter]
 
@@ -363,7 +375,7 @@ struct ExpenseEditSheet: View {
         validationError = nil
         let cleanedNotes = notes.trimmingCharacters(in: .whitespaces)
         guard Persistence.update(context, {
-            exp.expenseDate = date
+            if dateEditedByUser { exp.expenseDate = date }
             exp.totalCents = cents
             exp.selfPayCents = result.selfPayCents
             exp.insurancePaidCents = result.insuranceCents
@@ -375,15 +387,22 @@ struct ExpenseEditSheet: View {
         onDone()
     }
 
+    private func deleteExpense() {
+        guard Persistence.update(context, { context.delete(exp) }) else { return }
+        state.toastMessage = "费用记录已删除"
+        onDone()
+    }
+
     var body: some View {
         @Bindable var state = state
         NavigationStack {
             Form {
-                Section("金额（元）") {
+                Section {
                     DatePicker("费用日期", selection: $date, displayedComponents: .date)
-                    TextField("总费用", text: $total).keyboardType(.decimalPad)
-                    TextField("医保支付", text: $insurance).keyboardType(.decimalPad)
-                    TextField("个人自付", text: $selfPay).keyboardType(.decimalPad)
+                        .onChange(of: date) { _, _ in dateEditedByUser = true }
+                    expenseAmountRow(title: "总费用", identifier: "总费用", text: $total)
+                    expenseAmountRow(title: "医保支付", identifier: "医保支付", text: $insurance)
+                    expenseAmountRow(title: "个人自付", identifier: "个人自付", text: $selfPay)
                     TextField("备注（可选）", text: $notes)
                     Picker("关联就诊", selection: $selectedEncounterID) {
                         Text("暂不关联就诊").tag(UUID?.none)
@@ -406,9 +425,41 @@ struct ExpenseEditSheet: View {
                     }
                 }
                 Section {
-                    Button("保存修改", action: saveChanges)
-                        .disabled(validationResult.blockingMessage != nil)
-                    Button("删除此费用记录", role: .destructive) { showDeleteConfirm = true }
+                    if showDeleteConfirm {
+                        Text("确定删除这条费用记录吗？此操作不可恢复。")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.abnormal)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(role: .destructive, action: deleteExpense) {
+                            Text("删除")
+                                .foregroundStyle(AppTheme.abnormal)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("expense_delete_confirm_button")
+                        Button {
+                            showDeleteConfirm = false
+                        } label: {
+                            Text("取消")
+                                .foregroundStyle(AppTheme.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("expense_delete_cancel_button")
+                    } else {
+                        Button(role: .destructive) { showDeleteConfirm = true } label: {
+                            Text("删除此费用记录")
+                                .foregroundStyle(AppTheme.abnormal)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
             .appListBackground()
@@ -416,17 +467,30 @@ struct ExpenseEditSheet: View {
             .navigationTitle("编辑费用记录")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存修改", action: saveChanges)
+                        .disabled(validationResult.blockingMessage != nil)
+                }
                 KeyboardBarToolbar.dismissItem()
             }
             .toast($state.toastMessage)
-            .confirmationDialog("确定删除这条费用记录吗？此操作不可恢复。", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    guard Persistence.update(context, { context.delete(exp) }) else { return }
-                    state.toastMessage = "费用记录已删除"
-                    onDone()
-                }
-                Button("取消", role: .cancel) {}
-            }
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+
+private func expenseAmountRow(title: String, identifier: String, text: Binding<String>) -> some View {
+    HStack(spacing: 12) {
+        Text(title)
+            .foregroundStyle(AppTheme.ink)
+        Spacer(minLength: 8)
+        TextField("0.00", text: text)
+            .keyboardType(.decimalPad)
+            .multilineTextAlignment(.trailing)
+            .foregroundStyle(AppTheme.ink)
+            .accessibilityLabel(title)
+            .accessibilityIdentifier(identifier)
     }
 }

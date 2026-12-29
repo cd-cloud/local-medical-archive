@@ -1588,6 +1588,8 @@ final class TestPlanFunctionalUITests: XCTestCase {
         // 走真实合并入口：批量核对 4 份种子 -> 打开多选合并或直接单份并入上一张
         let app = launchWithArgs(["-UITestSeedBatchReview4"])
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 6))
+        let beforeCount = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 ' AND label CONTAINS '/ 4 张'")).firstMatch
+        XCTAssertTrue(beforeCount.waitForExistence(timeout: 4), "合并前批次应显示为 4 张")
         // 核对页有更多菜单「多选合并几页…」或上一张并入：用工具栏 open_batch_merge_pages
         let mergeEntry = app.buttons["open_batch_merge_pages"].firstMatch
         if mergeEntry.exists {
@@ -1598,11 +1600,9 @@ final class TestPlanFunctionalUITests: XCTestCase {
             XCTAssertTrue(menuMerge.waitForExistence(timeout: 3))
             menuMerge.tap()
         }
-        // 弹 BatchMergePagesSheet 后找确认合并按钮（先探测标识）
+        // 进入内嵌合并子页后找确认合并按钮（同容器切换，底层页码栏此时不在树中）
         let confirmMerge = app.buttons["confirm_batch_merge"].firstMatch
-        XCTAssertTrue(confirmMerge.waitForExistence(timeout: 4), "应打开多选合并弹层")
-        let beforeCountLabel = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '第 ' AND label CONTAINS '/ 4 张'")).firstMatch.label
-        XCTAssertTrue(beforeCountLabel.contains("4"), "合并前批次为 4 张")
+        XCTAssertTrue(confirmMerge.waitForExistence(timeout: 4), "应打开多选合并页")
         confirmMerge.tap()
 
         let undoQuery = app.buttons.matching(identifier: "toast_undo_button")
@@ -1669,6 +1669,32 @@ final class TestPlanFunctionalUITests: XCTestCase {
         shot(app, "merge_overlong_title_blocked")
     }
 
+    private func setAmountField(_ field: XCUIElement, _ text: String, app: XCUIApplication) {
+        for attempt in 0..<4 {
+            for _ in 0..<4 where !field.isHittable {
+                let a = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+                let b = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.60))
+                a.press(forDuration: 0.05, thenDragTo: b)
+                usleep(200_000)
+            }
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+                field.tap()
+                usleep(300_000)
+            }
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+            usleep(150_000)
+            field.typeText(String(repeating: "\u{8}", count: 50))
+            if !text.isEmpty { field.typeText(text) }
+            usleep(200_000)
+            if (field.value as? String) == text { return }
+            if attempt == 3 {
+                XCTFail("金额输入框 \(field) 值未写入预期 \(text)，实际 \(String(describing: field.value))")
+                return
+            }
+        }
+    }
+
     func testExpenseOverTotalBlockedAndDifferenceHintNonBlocking() {
         let app = launchWithArgs(["-UITestSeedVisitAttachBase"])
         app.buttons["tab_more"].tap()
@@ -1685,8 +1711,8 @@ final class TestPlanFunctionalUITests: XCTestCase {
         let selfField = app.textFields["个人自付（元，可选）"]
 
         // 1. 总费用 100、医保 120 → 红字点明医保支付且保存按钮禁用
-        totalField.tap(); totalField.typeText("100")
-        insField.tap(); insField.typeText("120")
+        setAmountField(totalField, "100", app: app)
+        setAmountField(insField, "120", app: app)
         let errText = app.staticTexts["new_expense_validation_error"]
         XCTAssertTrue(errText.waitForExistence(timeout: 3), "医保超总额应显示红字校验错误")
         XCTAssertTrue(errText.label.contains("医保支付") && errText.label.contains("总费用"), "报错应标明具体字段，实际：\(errText.label)")
@@ -1698,25 +1724,16 @@ final class TestPlanFunctionalUITests: XCTestCase {
         shot(app, "expense_over_total_blocked")
 
         // 2. 先填医保再下调总额场景：重设总费用为 200（医保 120 合法），再把总费用下调到 100（仍阻断）
-        totalField.tap()
-        let clearStr = String(repeating: "\u{8}", count: (totalField.value as? String ?? "").count + 2)
-        totalField.typeText(clearStr)
-        totalField.typeText("200")
+        setAmountField(totalField, "200", app: app)
         for _ in 0..<20 where saveBtn.isEnabled == false { usleep(100_000) }
         XCTAssertTrue(saveBtn.isEnabled, "总费用调到 200 后医保 120 不再超总额，保存恢复可用")
-        totalField.tap()
-        totalField.typeText(String(repeating: "\u{8}", count: (totalField.value as? String ?? "").count + 2))
-        totalField.typeText("100")
+        setAmountField(totalField, "100", app: app)
         for _ in 0..<20 where saveBtn.isEnabled { usleep(100_000) }
         XCTAssertFalse(saveBtn.isEnabled, "下调总额到 100 后医保 120 再次超总额应禁用保存")
 
         // 3. 改医保为 80、手改自付为 10 → 合计 90 小于总额 100 仅提示核对差额，不阻止保存
-        insField.tap()
-        insField.typeText(String(repeating: "\u{8}", count: (insField.value as? String ?? "").count + 2))
-        insField.typeText("80")
-        selfField.tap()
-        selfField.typeText(String(repeating: "\u{8}", count: (selfField.value as? String ?? "").count + 2))
-        selfField.typeText("10")
+        setAmountField(insField, "80", app: app)
+        setAmountField(selfField, "10", app: app)
         let diffHint = app.staticTexts["new_expense_difference_hint"]
         XCTAssertTrue(diffHint.waitForExistence(timeout: 3), "合计小于总额应出现差额核对提示")
         XCTAssertFalse(errText.exists, "非阻断差额提示时不显示红字阻断错误")
@@ -1728,9 +1745,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         shot(app, "expense_difference_hint_nonblocking")
 
         // 4. 自付单项超总额（手改自付 120 > 总 100）→ 阻断并标明个人自付
-        selfField.tap()
-        selfField.typeText(String(repeating: "\u{8}", count: (selfField.value as? String ?? "").count + 2))
-        selfField.typeText("120")
+        setAmountField(selfField, "120", app: app)
         for _ in 0..<20 where (errText.exists ? errText.label.contains("个人自付") : false) == false { usleep(100_000) }
         XCTAssertTrue(errText.exists && errText.label.contains("个人自付"), "手改自付超总额也应标明个人自付并阻止")
         XCTAssertFalse(saveBtn.isEnabled)
@@ -1751,15 +1766,13 @@ final class TestPlanFunctionalUITests: XCTestCase {
             usleep(200_000)
         }
         func replaceField(_ field: XCUIElement, _ text: String) {
-            field.tap()
-            let current = (field.value as? String).flatMap { $0 == field.placeholderValue ? "" : $0 } ?? ""
-            field.typeText(String(repeating: "\u{8}", count: current.count + 2) + text)
+            setAmountField(field, text, app: app)
         }
 
         app.buttons["记费用"].firstMatch.tap()
         XCTAssertTrue(app.buttons["save_new_expense_button"].waitForExistence(timeout: 4))
-        app.textFields["总费用（元）"].tap(); app.textFields["总费用（元）"].typeText("100")
-        app.textFields["医保支付（元，可选）"].tap(); app.textFields["医保支付（元，可选）"].typeText("30")
+        setAmountField(app.textFields["总费用（元）"], "100", app: app)
+        setAmountField(app.textFields["医保支付（元，可选）"], "30", app: app)
         dismissKeyboard()
         app.buttons["save_new_expense_button"].tap()
         XCTAssertTrue(app.buttons["save_new_expense_button"].waitForNonExistence(timeout: 4))
@@ -2055,7 +2068,15 @@ final class TestPlanFunctionalUITests: XCTestCase {
         menuItem.tap()
         XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
 
-        XCTAssertTrue(app.staticTexts["未分类"].waitForExistence(timeout: 3), "修改单据信息里未分类类型应如实显示「未分类」而非「其他」或「门诊病历」")
+        func unclassifiedKindVisible() -> Bool {
+            if app.staticTexts["未分类"].exists { return true }
+            return app.buttons.matching(NSPredicate(format: "label == '单据类型'")).allElementsBoundByIndex
+                .contains(where: { $0.exists && ($0.value as? String) == "未分类" })
+        }
+        XCTAssertTrue(unclassifiedKindVisible() || {
+            usleep(500_000)
+            return unclassifiedKindVisible()
+        }(), "修改单据信息里未分类类型应如实显示「未分类」而非「其他」或「门诊病历」")
 
         let titleField = app.textFields["doc_meta_title_field"]
         XCTAssertTrue(titleField.waitForExistence(timeout: 3))
@@ -2077,7 +2098,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         menuItem2.tap()
         XCTAssertTrue(app.navigationBars["修改单据信息"].waitForExistence(timeout: 4))
         XCTAssertTrue((app.textFields["doc_meta_title_field"].value as? String) == "查血传染四项")
-        XCTAssertTrue(app.staticTexts["未分类"].exists, "仅改名保存后单据类型不得被改成「其他」，应仍为未分类")
+        XCTAssertTrue(unclassifiedKindVisible(), "仅改名保存后单据类型不得被改成「其他」，应仍为未分类")
         shot(app, "fix-meta-edit-unclassified-and-rename")
     }
 
@@ -2200,7 +2221,7 @@ final class TestPlanFunctionalUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["从微信聊天导入"].waitForExistence(timeout: 4))
         app.buttons["wechat_guide_pick_files"].tap()
         let systemCancel = app.buttons.matching(NSPredicate(format: "label IN {'取消', 'Cancel'}")).firstMatch
-        XCTAssertTrue(systemCancel.waitForExistence(timeout: 8), "点击从文件 App 选择后应弹出系统文件选择器")
+        XCTAssertTrue(systemCancel.waitForExistence(timeout: 20), "点击从文件 App 选择后应弹出系统文件选择器（高负载下允许系统选择器启动耗时超过 8s）")
         systemCancel.tap()
         usleep(500_000)
         XCTAssertTrue(app.buttons["tab_add"].waitForExistence(timeout: 4) || app.buttons["member_switcher"].firstMatch.waitForExistence(timeout: 4), "取消系统选择器后正常回到 App")

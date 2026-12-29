@@ -67,20 +67,21 @@ struct IndicatorUnitChart: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let sp = selectedPoint {
-                HStack(spacing: 8) {
-                    Text(sp.observedAt.medicalDateString).font(.caption).monospacedDigit().foregroundStyle(AppTheme.secondary)
+            HStack(spacing: 8) {
+                if let sp = selectedPoint {
+                    Text(sp.observedAt.medicalDateString).font(.caption).monospacedDigit().foregroundStyle(AppTheme.secondary).lineLimit(1)
                     Text("\(sp.valueText ?? sp.valueNumeric?.cleanNumberString ?? "") \(unit == "(无单位)" ? "" : unit)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(pointColor(sp))
+                        .lineLimit(1)
                     if let h = sp.hospitalOrLab, !h.isEmpty {
                         Text(h).font(.caption2).foregroundStyle(AppTheme.secondary).lineLimit(1)
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(AppTheme.primarySoft, in: Capsule())
             }
+            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24, alignment: .leading)
+            .dynamicTypeSize(...DynamicTypeSize.large)
+            .clipped()
             Chart {
                 if let ref = uniformReference {
                     if let low = ref.low, let high = ref.high {

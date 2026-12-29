@@ -43,14 +43,8 @@ struct MedicationEditSheet: View {
                     Toggle("目前仍在服用", isOn: $isActive)
                     TextField("备注（可选，如 随餐服用）", text: $notes, axis: .vertical).lineLimit(2...4)
                 }
-                Section {
-                    Button(action: save) {
-                        Text("保存")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if existing != nil {
+                if existing != nil {
+                    Section {
                         Button("删除此用药记录", role: .destructive) { showDeleteConfirm = true }
                     }
                 }
@@ -63,6 +57,7 @@ struct MedicationEditSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存", action: save)
                         .disabled(saved || drugName.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .accessibilityIdentifier("save_medication_button")
                 }
                 KeyboardBarToolbar.dismissItem()
             }

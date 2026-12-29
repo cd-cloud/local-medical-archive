@@ -181,7 +181,7 @@ struct InboxView: View {
                     EmptyStateView(
                         icon: "checkmark.circle",
                         title: "所有单据都已整理完",
-                        hint: "拍照或导入后原件会立即存好，可随时来这里核对或添加到就诊。",
+                        hint: "拍照或导入后原件会立即保存在这里。",
                         buttonTitle: "添加新单据",
                         action: { state.showCaptureSheet = true }
                     )
@@ -399,20 +399,14 @@ struct InboxView: View {
             .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.line.opacity(0.4)))
 
-            HStack {
-                Text("分组")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
-                Spacer(minLength: 8)
-                Picker("分组方式", selection: $groupByReportDate) {
-                    Text("按添加时间").tag(false)
-                    Text("按报告日期").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 196)
-                .accessibilityIdentifier("inbox_group_mode_picker")
+            Picker("分组方式", selection: $groupByReportDate) {
+                Text("按添加时间").tag(false)
+                Text("按报告日期").tag(true)
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("inbox_group_mode_picker")
         }
     }
 
@@ -486,7 +480,7 @@ struct InboxView: View {
 
     private func statusText(for doc: MedicalDocument, reviewed: Bool) -> String {
         if reviewed { return "已核对 · 待归档" }
-        if doc.recognitionError != nil { return "识别未完成，点此处理" }
+        if doc.recognitionError != nil { return "识别失败" }
         return doc.isReady ? "待核对" : "识别中…"
     }
 
@@ -511,7 +505,7 @@ struct InboxView: View {
                     .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                 let statusLabel = Text(statusText(for: doc, reviewed: reviewed))
                     .font(.caption2)
-                    .foregroundStyle(reviewed ? AppTheme.primary : AppTheme.secondary)
+                    .foregroundStyle(!reviewed && doc.recognitionError != nil ? AppTheme.warning : AppTheme.secondary)
                 let addedLabel = Text(InboxDisplayLogic.addedTimeText(for: doc.createdAt))
                     .font(.caption2)
                     .foregroundStyle(AppTheme.secondary)
@@ -650,165 +644,5 @@ struct InboxView: View {
         let orderedIDs = orderedInboxDocs.map(\.id).filter { live.contains($0) }
         guard !orderedIDs.isEmpty else { return }
         attachRequest = AttachDocumentsRequest(memberID: member.id, documentIDs: orderedIDs)
-    }
-}
-
-struct OrganizeSheet: View {
-    let member: FamilyMember
-    let docs: [MedicalDocument]
-    var isAutoPresented: Bool = false
-    var onDone: () -> Void
-    var onCancel: () -> Void
-    @Environment(\.modelContext) private var context
-    @Environment(AppState.self) private var state
-    @Query private var allEncounters: [Encounter]
-    @Query private var allDocuments: [MedicalDocument]
-    @Query private var observations: [ObservationRecord]
-    @Query private var conditions: [ConditionTag]
-
-    @State private var date: Date
-    @State private var hasDate: Bool
-    @State private var hospital: String
-    @State private var department = ""
-    @State private var diagnosis = ""
-    @State private var selectedExistingID: UUID?
-    @State private var showEncounterPicker = false
-    @State private var hospitalHist: [String: SuggestionHistoryStat] = [:]
-    @State private var deptHist: [String: SuggestionHistoryStat] = [:]
-    @State private var condHist: [String: SuggestionHistoryStat] = [:]
-
-    private let distinctDates: [Date]
-    private let distinctHospitals: [String]
-
-    private var memberEncounters: [Encounter] {
-        allEncounters.sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
-    }
-
-    init(member: FamilyMember, docs: [MedicalDocument], isAutoPresented: Bool = false,
-         onDone: @escaping () -> Void, onCancel: @escaping () -> Void = {}) {
-        self.member = member
-        self.docs = docs
-        self.isAutoPresented = isAutoPresented
-        self.onDone = onDone
-        self.onCancel = onCancel
-        let mid = member.id
-        _allEncounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
-        _allDocuments = Query(filter: #Predicate<MedicalDocument> { $0.member?.id == mid })
-        _observations = Query(filter: #Predicate<ObservationRecord> { $0.member?.id == mid })
-        let summary = ArchiveRepository.summarizeBatchFromSnapshots(docs)
-        self.distinctDates = summary.distinctDates.compactMap { ArchiveRepository.parseISODate($0) }
-        self.distinctHospitals = summary.distinctHospitals
-        _date = State(initialValue: summary.date ?? Date())
-        _hasDate = State(initialValue: summary.date != nil)
-        _hospital = State(initialValue: summary.hospital ?? "")
-        _diagnosis = State(initialValue: summary.diagnosis ?? "")
-    }
-
-    var body: some View {
-        @Bindable var state = state
-        NavigationStack {
-            Form {
-                if distinctDates.count > 1 || distinctHospitals.count > 1 {
-                    Section {
-                        Label("所选单据包含不同日期或医院，如非同一次看病建议分批归档", systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.warning)
-                    }
-                }
-                Section("这次看病的基本信息（已自动带出）") {
-                    HStack(spacing: 8) {
-                        Text("就诊日期")
-                        Spacer(minLength: 8)
-                        if hasDate {
-                            DatePicker("就诊日期", selection: $date, displayedComponents: .date)
-                                .labelsHidden()
-                                .accessibilityIdentifier("encounter_date_picker")
-                        } else {
-                            Text("日期未知")
-                                .font(.subheadline)
-                                .foregroundStyle(AppTheme.secondary)
-                        }
-                        Button(hasDate ? "设为未知" : "选日期") {
-                            hasDate.toggle()
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(AppTheme.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .accessibilityIdentifier("encounter_date_unknown_toggle")
-                    }
-                    SmartSuggestField(placeholder: "医院", text: $hospital, kind: .hospital, history: hospitalHist)
-                    SmartSuggestField(placeholder: "科室（可选）", text: $department, kind: .department, history: deptHist)
-                    SmartSuggestField(placeholder: "诊断（可选）", text: $diagnosis, kind: .condition, history: condHist)
-                }
-                if !memberEncounters.isEmpty {
-                    Section("或并入已有看病记录（可选）") {
-                        Picker("已有看病记录", selection: $selectedExistingID) {
-                            Text("不并入，新建一次看病").tag(UUID?.none)
-                            ForEach(memberEncounters.prefix(10), id: \.id) { enc in
-                                Text("\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")").tag(UUID?.some(enc.id))
-                            }
-                        }
-                            .pickerStyle(.navigationLink)
-                        Button("搜索全部 \(memberEncounters.count) 次看病记录…") {
-                            showEncounterPicker = true
-                        }
-                        .accessibilityIdentifier("organize_search_all_encounters")
-                    }
-                }
-                Section {
-                    Button {
-                        save()
-                    } label: {
-                        Text("保存并归档（\(docs.count) 份单据）")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-            }
-            .appListBackground()
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("记为一次看病")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(isAutoPresented ? "稍后" : "取消", action: onCancel)
-                }
-                KeyboardBarToolbar.dismissItem()
-            }
-            .toast($state.toastMessage)
-            .sheet(isPresented: $showEncounterPicker) {
-                EncounterPickerSheet(
-                    title: "并入哪次看病？",
-                    encounters: memberEncounters,
-                    onPick: { enc in
-                        selectedExistingID = enc.id
-                        showEncounterPicker = false
-                    },
-                    onCancel: { showEncounterPicker = false }
-                )
-            }
-            .onAppear {
-                hospitalHist = SmartSuggestionService.hospitalHistory(encounters: allEncounters, documents: allDocuments, observations: observations)
-                deptHist = SmartSuggestionService.departmentHistory(encounters: allEncounters)
-                condHist = SmartSuggestionService.conditionHistory(encounters: allEncounters, conditions: conditions)
-            }
-        }
-    }
-
-    private func save() {
-        guard Persistence.update(context, {
-            _ = try ArchiveRepository(context: context).organize(
-                documents: docs, member: member,
-                draft: OrganizeDraft(
-                    encounterID: selectedExistingID,
-                    date: hasDate ? date : nil, hospital: hospital,
-                    department: department, diagnosis: diagnosis
-                )
-            )
-        }) else { return }
-        state.toastMessage = "已归入看病时间线"
-        onDone()
     }
 }

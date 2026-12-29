@@ -54,42 +54,45 @@ struct CollectionListContent: View {
 
     private func card(_ coll: CareCollection) -> some View {
         let summary = coll.summaryInfo
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(coll.name)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(AppTheme.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                Text(summary.statusLabel)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(coll.isDone ? AppTheme.secondary : AppTheme.primary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(coll.isDone ? AppTheme.line.opacity(0.3) : AppTheme.primarySoft, in: Capsule())
-            }
-            if summary.encounterCount == 0 {
-                Text("0 次就诊 · 暂未归入")
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
-            } else {
-                HStack(spacing: 6) {
-                    Text(summary.dateRangeText)
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(coll.name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(AppTheme.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(summary.statusLabel)
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
-                    Text("· \(summary.encounterCount) 次就诊 · \(summary.documentCount) 份单据")
+                }
+                if summary.encounterCount == 0 {
+                    Text("0 次就诊")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                } else {
+                    HStack(spacing: 6) {
+                        Text(summary.dateRangeText)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                        Text("· \(summary.encounterCount) 次就诊 · \(summary.documentCount) 份单据")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
+                if let note = coll.note, !note.isEmpty {
+                    Text(note)
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                 }
             }
-            if let note = coll.note, !note.isEmpty {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(AppTheme.secondary)
-                    .lineLimit(1)
-            }
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(AppTheme.secondary)
+                .accessibilityHidden(true)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -176,12 +179,9 @@ struct CollectionDetailView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         Text(summary.statusLabel)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(collection.isDone ? AppTheme.secondary : AppTheme.primary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(collection.isDone ? AppTheme.line.opacity(0.3) : AppTheme.primarySoft, in: Capsule())
-                        Text("\(summary.dateRangeText) · \(summary.encounterCount) 次就诊 · \(summary.documentCount) 份单据")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                        Text(summary.encounterCount == 0 ? "0 次就诊" : "\(summary.dateRangeText) · \(summary.encounterCount) 次就诊 · \(summary.documentCount) 份单据")
                             .font(.caption)
                             .foregroundStyle(AppTheme.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -204,7 +204,7 @@ struct CollectionDetailView: View {
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .foregroundStyle(AppTheme.onPrimary)
                     }
@@ -219,15 +219,81 @@ struct CollectionDetailView: View {
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .foregroundStyle(AppTheme.primary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("collection_new_encounter_button")
                 }
+            }
 
-                if summary.documentCount > 0 {
+            Section {
+                if list.isEmpty {
+                    Text("还没有就诊")
+                        .font(.subheadline)
+                        .foregroundStyle(AppTheme.secondary)
+                } else {
+                    ForEach(list, id: \.id) { enc in
+                        let docCount = enc.documents.filter { !$0.isDeleted }.count
+                        HStack(spacing: 8) {
+                            NavigationLink(value: RecordsDestination.encounter(enc.id)) {
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("\(enc.hospital ?? "未知医院")\(enc.department.map { " · \($0)" } ?? "")")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.ink)
+                                            .lineLimit(1)
+                                        Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.kind.label)")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .lineLimit(1)
+                                        if let brief = encounterBriefText(enc) {
+                                            Text(brief)
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.secondary)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                    Spacer(minLength: 4)
+                                    Text("\(docCount) 份单据")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .lineLimit(1)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .accessibilityHidden(true)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("collection_encounter_row_\(enc.id.uuidString)")
+
+                            Button {
+                                removeEncounter(enc)
+                            } label: {
+                                Text("移出")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("collection_remove_enc_\(enc.id.uuidString)")
+                        }
+                    }
+                }
+            } header: {
+                Text("事项内的就诊（按时间先后）")
+            } footer: {
+                Text("每次就诊的日期、医院和单据仍然各自独立，移出事项不会删除任何材料。")
+            }
+
+            if summary.documentCount > 0 {
+                Section {
                     Button {
                         showShareFiles = true
                     } label: {
@@ -249,82 +315,14 @@ struct CollectionDetailView: View {
             }
 
             Section {
-                if list.isEmpty {
-                    Text("还没有就诊。点上方「关联已有就诊」把已有的几次勾选进来，或点「新建就诊加入」直接记一次。")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    ForEach(Array(list.enumerated()), id: \.element.id) { idx, enc in
-                        let docCount = enc.documents.filter { !$0.isDeleted }.count
-                        HStack(spacing: 8) {
-                            NavigationLink(value: RecordsDestination.encounter(enc.id)) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text("\(idx + 1). \(enc.encounterDate?.medicalDateString ?? "未定日期")")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(AppTheme.secondary)
-                                        Text(enc.kind.label)
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundStyle(AppTheme.primary)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(AppTheme.primarySoft, in: Capsule())
-                                    }
-                                    Text("\(enc.hospital ?? "未知医院")\(enc.department.map { " · \($0)" } ?? "")")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(AppTheme.ink)
-                                        .lineLimit(2)
-                                    if let items = enc.examItemsText, !items.isEmpty {
-                                        Text("检查项目：\(items)")
-                                            .font(.caption)
-                                            .foregroundStyle(AppTheme.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    if let diag = enc.diagnosisText, !diag.isEmpty {
-                                        Text(diag)
-                                            .font(.caption)
-                                            .foregroundStyle(AppTheme.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Text("\(docCount) 份单据 · 点查看当次材料")
-                                        .font(.caption2)
-                                        .foregroundStyle(AppTheme.secondary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("collection_encounter_row_\(enc.id.uuidString)")
-
-                            Button {
-                                removeEncounter(enc)
-                            } label: {
-                                Text("移出")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(AppTheme.secondary)
-                                    .frame(minWidth: 44, minHeight: 34)
-                                    .background(AppTheme.bg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("collection_remove_enc_\(enc.id.uuidString)")
-                        }
-                    }
-                }
-            } header: {
-                Text("事项内的就诊（按时间先后）")
-            } footer: {
-                Text("每次就诊的日期、医院和单据仍然各自独立，移出事项不会删除任何材料。")
-            }
-
-            Section {
                 Button(collection.isDone ? "重新标为进行中" : "标为已完成") {
                     toggleDone()
                 }
                 .foregroundStyle(AppTheme.primary)
                 .accessibilityIdentifier("collection_toggle_done_button")
+            }
 
+            Section {
                 Button("解散事项（不删除就诊）", role: .destructive) {
                     showDeleteAlert = true
                 }
@@ -332,6 +330,16 @@ struct CollectionDetailView: View {
             }
         }
         .appListBackground()
+    }
+
+    private func encounterBriefText(_ enc: Encounter) -> String? {
+        if let items = enc.examItemsText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            return items
+        }
+        if let diag = enc.diagnosisText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            return diag.medicalDiagnosisDisplay
+        }
+        return nil
     }
 
     private func removeEncounter(_ enc: Encounter) {
@@ -367,12 +375,47 @@ struct CollectionDetailView: View {
     }
 }
 
-/// 新建 / 编辑事项表单：名称必填（≤30 字）、备注可选、完成状态可切换；保存按钮在导航栏并支持一键收键盘。
+/// 新建 / 编辑事项外壳：自带 NavigationStack，供首页与事项详情单层弹窗使用。
 struct CollectionEditSheet: View {
     let member: FamilyMember
     let existing: CareCollection?
+    let initialName: String
     let onCreated: ((CareCollection) -> Void)?
     let onDone: () -> Void
+
+    init(member: FamilyMember, existing: CareCollection? = nil, initialName: String = "", onCreated: ((CareCollection) -> Void)? = nil, onDone: @escaping () -> Void) {
+        self.member = member
+        self.existing = existing
+        self.initialName = initialName
+        self.onCreated = onCreated
+        self.onDone = onDone
+    }
+
+    var body: some View {
+        NavigationStack {
+            CollectionEditFormContent(
+                member: member,
+                existing: existing,
+                initialName: initialName,
+                onCancel: onDone,
+                onSaved: { saved in
+                    if existing == nil { onCreated?(saved) }
+                    onDone()
+                }
+            )
+        }
+    }
+}
+
+/// 新建 / 编辑事项可内嵌表单内容（不自带 NavigationStack）：名称必填（≤30 字）、备注可选、完成状态可切换；
+/// 保存按钮在所在导航栈导航栏并支持一键收键盘，失败保留输入并展示错误。
+struct CollectionEditFormContent: View {
+    let member: FamilyMember
+    let existing: CareCollection?
+    let initialName: String
+    let showsFooter: Bool
+    let onCancel: () -> Void
+    let onSaved: (CareCollection) -> Void
 
     @Environment(\.modelContext) private var context
     @Environment(AppState.self) private var state
@@ -382,11 +425,20 @@ struct CollectionEditSheet: View {
     @State private var isDone: Bool
     @State private var errorText: String?
 
-    init(member: FamilyMember, existing: CareCollection? = nil, initialName: String = "", onCreated: ((CareCollection) -> Void)? = nil, onDone: @escaping () -> Void) {
+    init(
+        member: FamilyMember,
+        existing: CareCollection? = nil,
+        initialName: String = "",
+        showsFooter: Bool = true,
+        onCancel: @escaping () -> Void,
+        onSaved: @escaping (CareCollection) -> Void
+    ) {
         self.member = member
         self.existing = existing
-        self.onCreated = onCreated
-        self.onDone = onDone
+        self.initialName = initialName
+        self.showsFooter = showsFooter
+        self.onCancel = onCancel
+        self.onSaved = onSaved
         _name = State(initialValue: existing?.name ?? initialName)
         _note = State(initialValue: existing?.note ?? "")
         _isDone = State(initialValue: existing?.isDone ?? false)
@@ -397,49 +449,49 @@ struct CollectionEditSheet: View {
     private var canSave: Bool { !trimmedName.isEmpty && !exceedsLimit }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("事项名称（如：拔智齿、体检异常复查）", text: $name)
-                        .submitLabel(.done)
-                        .onSubmit { dismissKeyboard() }
-                        .accessibilityIdentifier("collection_name_field")
-                    if exceedsLimit {
-                        Text("名称最长 30 字，当前 \(trimmedName.count) 字，请删减后保存")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.abnormal)
-                            .accessibilityIdentifier("collection_name_limit_hint")
-                    } else if let errorText {
-                        Text(errorText)
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.abnormal)
-                            .accessibilityIdentifier("collection_save_error")
-                    }
-                    TextField("备注（可选，如：初诊到复查这几趟）", text: $note, axis: .vertical)
-                        .lineLimit(2...4)
-                        .accessibilityIdentifier("collection_note_field")
-                    Toggle("标为已完成（事情办完，收起事项）", isOn: $isDone)
-                        .accessibilityIdentifier("collection_is_done_toggle")
-                } footer: {
+        Form {
+            Section {
+                TextField("事项名称（如：拔智齿、体检异常复查）", text: $name)
+                    .submitLabel(.done)
+                    .onSubmit { dismissKeyboard() }
+                    .accessibilityIdentifier("collection_name_field")
+                if exceedsLimit {
+                    Text("名称最长 30 字，当前 \(trimmedName.count) 字，请删减后保存")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.abnormal)
+                        .accessibilityIdentifier("collection_name_limit_hint")
+                } else if let errorText {
+                    Text(errorText)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.abnormal)
+                        .accessibilityIdentifier("collection_save_error")
+                }
+                TextField("备注（可选，如：初诊到复查这几趟）", text: $note, axis: .vertical)
+                    .lineLimit(2...4)
+                    .accessibilityIdentifier("collection_note_field")
+                Toggle("标为已完成", isOn: $isDone)
+                    .accessibilityIdentifier("collection_is_done_toggle")
+            } footer: {
+                if showsFooter {
                     Text("一位家人的事项只装这位家人的就诊；每次就诊和单据各自保留，不会被合并。")
                 }
             }
-            .appListBackground()
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(existing == nil ? "新建事项" : "编辑事项")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: onDone)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: save)
-                        .fontWeight(.semibold)
-                        .disabled(!canSave)
-                        .accessibilityIdentifier("save_collection_button")
-                }
-                KeyboardBarToolbar.dismissItem()
+        }
+        .appListBackground()
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(existing == nil ? "新建事项" : "编辑事项")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消", action: onCancel)
             }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存", action: save)
+                    .fontWeight(.semibold)
+                    .disabled(!canSave)
+                    .accessibilityIdentifier("save_collection_button")
+            }
+            KeyboardBarToolbar.dismissItem()
         }
     }
 
@@ -455,12 +507,12 @@ struct CollectionEditSheet: View {
             if let existing {
                 try repo.updateCollection(existing, name: name, note: note, isDone: isDone)
                 state.toastMessage = "事项已更新"
+                onSaved(existing)
             } else {
                 let created = try repo.createCollection(name: name, note: note, isDone: isDone, member: member)
-                onCreated?(created)
                 state.toastMessage = "已创建事项"
+                onSaved(created)
             }
-            onDone()
         } catch {
             errorText = error.localizedDescription
         }
@@ -617,14 +669,14 @@ struct CollectionLinkEncountersSheet: View {
 }
 
 
-/// 事项内跨就诊文件选择分享页：按就诊分组列出全部存活单据，默认零选中；复用 ShareDocumentsConfirmSheet 预检与取消保留重试。
+/// 事项内跨就诊文件选择分享页：按就诊分组列出全部存活单据，默认零选中；在同一弹窗栈内切换预检内容，取消保留勾选与重试。
 struct CollectionDocumentsShareSheet: View {
     let collection: CareCollection
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selectedIDs: Set<UUID> = []
-    @State private var multiShareRequest: MultiShareRequest?
+    @State private var confirmRequest: MultiShareRequest?
 
     private var groups: [(enc: Encounter, docs: [MedicalDocument])] {
         guard !collection.isDeleted, collection.modelContext != nil else { return [] }
@@ -638,119 +690,131 @@ struct CollectionDocumentsShareSheet: View {
     private var selectedDocs: [MedicalDocument] { allDocs.filter { selectedIDs.contains($0.id) } }
 
     var body: some View {
+        NavigationStack {
+            Group {
+                if let req = confirmRequest {
+                    ShareConfirmContent(
+                        request: req,
+                        memberName: collection.member?.displayName ?? "当前成员",
+                        onCancel: { confirmRequest = nil },
+                        onShareCompleted: {
+                            selectedIDs = []
+                            dismiss()
+                        }
+                    )
+                } else {
+                    selectionList
+                }
+            }
+            .testForcedDynamicTypeSizeIfNeeded()
+        }
+    }
+
+    private var selectionList: some View {
         let docGroups = groups
         let docs = allDocs
         let sel = selectedDocs
         let allSelected = !docs.isEmpty && sel.count == docs.count
-        NavigationStack {
-            List {
-                if docs.isEmpty {
-                    ContentUnavailableView("事项内还没有单据", systemImage: "doc", description: Text("各次就诊添加文件后可在这里跨次勾选分享"))
-                } else {
-                    ForEach(docGroups, id: \.enc.id) { group in
-                        let groupIDs = group.docs.map(\.id)
-                        let groupAllSelected = groupIDs.allSatisfy { selectedIDs.contains($0) }
-                        Section {
+        return List {
+            if docs.isEmpty {
+                ContentUnavailableView("事项内还没有单据", systemImage: "doc", description: Text("各次就诊添加文件后可在这里跨次勾选分享"))
+            } else {
+                ForEach(docGroups, id: \.enc.id) { group in
+                    let groupIDs = group.docs.map(\.id)
+                    let groupAllSelected = groupIDs.allSatisfy { selectedIDs.contains($0) }
+                    Section {
+                        Button {
+                            if groupAllSelected {
+                                selectedIDs.subtract(groupIDs)
+                            } else {
+                                selectedIDs.formUnion(groupIDs)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: groupAllSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption)
+                                Text(groupAllSelected ? "取消全选此次就诊" : "全选此次就诊（\(group.docs.count)）")
+                                    .font(.caption.weight(.medium))
+                                Spacer()
+                            }
+                            .foregroundStyle(AppTheme.primary)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("collection_pick_enc_\(group.enc.id.uuidString)")
+
+                        ForEach(group.docs, id: \.id) { doc in
+                            let selected = selectedIDs.contains(doc.id)
                             Button {
-                                if groupAllSelected {
-                                    selectedIDs.subtract(groupIDs)
-                                } else {
-                                    selectedIDs.formUnion(groupIDs)
-                                }
+                                if selected { selectedIDs.remove(doc.id) } else { selectedIDs.insert(doc.id) }
                             } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: groupAllSelected ? "checkmark.circle.fill" : "circle")
-                                        .font(.caption)
-                                    Text(groupAllSelected ? "取消全选此次就诊" : "全选此次就诊（\(group.docs.count)）")
-                                        .font(.caption.weight(.medium))
-                                    Spacer()
+                                HStack(spacing: 10) {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
+                                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                                        .frame(width: 36, height: 44)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(DocumentDisplayNaming.title(for: doc))
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(AppTheme.ink)
+                                            .lineLimit(2)
+                                        Text("\(doc.kind?.label ?? "未分类") · \(doc.documentDate?.medicalDateString ?? "日期待补")")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                                .foregroundStyle(AppTheme.primary)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityIdentifier("collection_pick_enc_\(group.enc.id.uuidString)")
-
-                            ForEach(group.docs, id: \.id) { doc in
-                                let selected = selectedIDs.contains(doc.id)
-                                Button {
-                                    if selected { selectedIDs.remove(doc.id) } else { selectedIDs.insert(doc.id) }
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                            .font(.title3)
-                                            .foregroundStyle(selected ? AppTheme.primary : AppTheme.secondary)
-                                        DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                                            .frame(width: 36, height: 44)
-                                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(DocumentDisplayNaming.title(for: doc))
-                                                .font(.subheadline.weight(.medium))
-                                                .foregroundStyle(AppTheme.ink)
-                                                .lineLimit(2)
-                                            Text("\(doc.kind?.label ?? "未分类") · \(doc.documentDate?.medicalDateString ?? "日期待补")")
-                                                .font(.caption)
-                                                .foregroundStyle(AppTheme.secondary)
-                                                .lineLimit(1)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("collection_share_row_\(doc.id.uuidString)")
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                            }
-                        } header: {
-                            Text("\(group.enc.encounterDate?.medicalDateString ?? "未定日期") · \(group.enc.hospital ?? "未知医院")\(group.enc.department.map { " · \($0)" } ?? "")")
+                            .accessibilityIdentifier("collection_share_row_\(doc.id.uuidString)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
+                    } header: {
+                        Text("\(group.enc.encounterDate?.medicalDateString ?? "未定日期") · \(group.enc.hospital ?? "未知医院")\(group.enc.department.map { " · \($0)" } ?? "")")
                     }
                 }
             }
-            .appListBackground()
-            .navigationTitle("选择文件分享")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .accessibilityIdentifier("collection_share_close")
-                }
+        }
+        .appListBackground()
+        .navigationTitle("选择文件分享")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消") { dismiss() }
+                    .accessibilityIdentifier("collection_share_close")
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !docs.isEmpty {
-                    VStack(spacing: 0) {
-                        Divider().opacity(0.5)
-                        Group {
-                            if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
-                                VStack(spacing: 8) {
-                                    HStack(spacing: 10) {
-                                        shareSelectAllButton(allSelected: allSelected, count: docs.count)
-                                        Spacer(minLength: 4)
-                                        shareSelectedCountLabel(count: sel.count)
-                                    }
-                                    shareConfirmButton(sel: sel, prominent: true)
-                                }
-                            } else {
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !docs.isEmpty {
+                VStack(spacing: 0) {
+                    Divider().opacity(0.5)
+                    Group {
+                        if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
+                            VStack(spacing: 8) {
                                 HStack(spacing: 10) {
                                     shareSelectAllButton(allSelected: allSelected, count: docs.count)
-                                    shareSelectedCountLabel(count: sel.count)
                                     Spacer(minLength: 4)
-                                    shareConfirmButton(sel: sel, prominent: false)
+                                    shareSelectedCountLabel(count: sel.count)
                                 }
+                                shareConfirmButton(sel: sel, prominent: true)
+                            }
+                        } else {
+                            HStack(spacing: 10) {
+                                shareSelectAllButton(allSelected: allSelected, count: docs.count)
+                                shareSelectedCountLabel(count: sel.count)
+                                Spacer(minLength: 4)
+                                shareConfirmButton(sel: sel, prominent: false)
                             }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(.bar)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(.bar)
                 }
-            }
-            .sheet(item: $multiShareRequest) { req in
-                ShareDocumentsConfirmSheet(
-                    request: req,
-                    memberName: collection.member?.displayName ?? "当前成员",
-                    onShareCompleted: { selectedIDs = []; dismiss() }
-                )
             }
         }
     }
@@ -775,7 +839,7 @@ struct CollectionDocumentsShareSheet: View {
     private func shareConfirmButton(sel: [MedicalDocument], prominent: Bool) -> some View {
         Button {
             guard !sel.isEmpty else { return }
-            multiShareRequest = MultiShareRequest(docs: sel)
+            confirmRequest = MultiShareRequest(docs: sel)
         } label: {
             Text(sel.isEmpty ? "分享原件" : "分享原件（\(sel.count)）")
                 .font(.subheadline.weight(.semibold))

@@ -30,9 +30,6 @@ struct ConditionsView: View {
         .appListBackground()
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle("疾病档案")
-        .safeAreaInset(edge: .bottom) {
-            footerHint
-        }
         .toolbar {
             KeyboardBarToolbar.dismissItem()
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member) }
@@ -43,7 +40,7 @@ struct ConditionsView: View {
                     Label(isAddingCondition ? "收起" : "新建", systemImage: isAddingCondition ? "xmark" : "plus")
                         .font(.subheadline.weight(.medium))
                 }
-                .accessibilityLabel(isAddingCondition ? "收起新建疾病" : "新建疾病分类")
+                .accessibilityLabel(isAddingCondition ? "收起" : "新建")
             }
         }
         .onAppear { refreshCondHistory() }
@@ -64,9 +61,16 @@ struct ConditionsView: View {
                         history: condHist,
                         onPick: addCondition
                     )
-                    Button("添加", action: addCondition)
-                        .padding(.top, 2)
-                        .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button(action: addCondition) {
+                        Text("添加")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }
@@ -91,18 +95,6 @@ struct ConditionsView: View {
         }
     }
 
-    @ViewBuilder
-    private var footerHint: some View {
-        if !activeConditions.isEmpty {
-            Text("把多次看病归到同一个疾病下，方便连续观察慢病变化；点疾病可查看历次看病与单据。")
-                .font(.caption2)
-                .foregroundStyle(AppTheme.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-        }
-    }
-
     private func encounterCount(for tag: ConditionTag) -> Int {
         guard member != nil else { return tag.encounterIDs.count }
         let ids = memberEncounterIDs
@@ -124,7 +116,7 @@ struct ConditionsView: View {
                 Text(tag.name).font(.headline)
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(AppTheme.secondary)
             }
         }
     }
@@ -178,7 +170,7 @@ struct ConditionDetailView: View {
         List {
             Section("关联就诊(\(linkedEncounters.count))") {
                 if linkedEncounters.isEmpty {
-                    Text("此标签暂无关联就诊（早期或仅单据关联的记录不显示在这里）").font(.caption).foregroundStyle(.secondary)
+                    Text("暂无关联就诊").font(.caption).foregroundStyle(AppTheme.secondary)
                 }
                 ForEach(linkedEncounters, id: \.id) { enc in
                     NavigationLink(destination: EncounterDetailView(encounter: enc)) {
@@ -186,7 +178,7 @@ struct ConditionDetailView: View {
                             Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
                                 .font(.subheadline.weight(.medium))
                             Text("\(enc.member?.displayName ?? "") \((enc.diagnosisText ?? "").medicalDiagnosisDisplay)")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(AppTheme.secondary)
                         }
                     }
                 }
@@ -197,10 +189,13 @@ struct ConditionDetailView: View {
                         HStack {
                             Text(doc.title).font(.subheadline).foregroundStyle(AppTheme.ink)
                             Spacer()
-                            Text(doc.documentDate?.medicalDateString ?? "").font(.caption).foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            Text(doc.documentDate?.medicalDateString ?? "").font(.caption).foregroundStyle(AppTheme.secondary)
+                            Image(systemName: "doc.text").font(.caption).foregroundStyle(AppTheme.secondary)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }

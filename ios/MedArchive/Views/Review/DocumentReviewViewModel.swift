@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Observation
 import SwiftData
 import UIKit
@@ -67,6 +68,7 @@ final class DocumentReviewViewModel {
     /// 原图默认展开，核对时同屏对照；键盘弹起时视图层自动收成紧凑条
     var showInlineOriginal = true
     var inlineOriginalData: Data?
+    var inlineOriginalLongAspect = false
     var showNormalObs = false
     var archiveChoice: ArchiveTarget = .newEncounter {
         didSet {
@@ -76,7 +78,6 @@ final class DocumentReviewViewModel {
     var legacyChoiceOverridden = false
     /// 批量单据日期或医院冲突时默认分开保存；仅用户主动确认「新建一次看病」才合并
     var userExplicitlyChoseArchiveTarget = false
-    var showCustomOrganize = false
     var showDocMetaEdit = false
     var showEncounterPicker = false
     var isDocEncryptedPDF = false
@@ -262,9 +263,7 @@ final class DocumentReviewViewModel {
     }
 
     func primaryActionTitle(context: ModelContext) -> String {
-        if analyzing { return "正在识别…" }
-        if aiExtracting { return "AI 正在重读…" }
-        return hasUnprocessedOtherDoc ? "确认并继续" : "确认并完成"
+        hasUnprocessedOtherDoc ? "确认并继续" : "确认并完成"
     }
 
     var canMergeWithPrevious: Bool {
@@ -480,24 +479,40 @@ final class DocumentReviewViewModel {
         let stored = currentDoc.storedFileName
         let mime = currentDoc.mimeType
         inlineOriginalData = nil
+        inlineOriginalLongAspect = false
         pdfPassword = ""
         pdfUnlockError = nil
         let docID = currentDoc.id
-        let loaded = await Task.detached(priority: .userInitiated) {
-            DocumentStore().data(for: stored)
+        let loadedPair = await Task.detached(priority: .userInitiated) { () -> (Data?, Bool) in
+            let data = DocumentStore().data(for: stored)
+            let isLong = mime != "application/pdf" && DocumentReviewViewModel.isLongImageData(data)
+            return (data, isLong)
         }.value
         guard !Task.isCancelled else { return }
         if mime == "application/pdf", let sessionPlain = UnlockedPDFSessionStore.data(for: docID) {
             inlineOriginalData = sessionPlain
+            inlineOriginalLongAspect = false
             isDocEncryptedPDF = false
             return
         }
-        inlineOriginalData = loaded
-        if let loaded, mime == "application/pdf" {
+        inlineOriginalData = loadedPair.0
+        inlineOriginalLongAspect = loadedPair.1
+        if let loaded = loadedPair.0, mime == "application/pdf" {
             isDocEncryptedPDF = OCRService.isLockedPDF(data: loaded)
         } else {
             isDocEncryptedPDF = false
         }
+    }
+
+    private nonisolated static func isLongImageData(_ data: Data?) -> Bool {
+        guard let data, !data.isEmpty,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+              let width = (props[kCGImagePropertyPixelWidth as String] as? NSNumber)?.doubleValue,
+              let height = (props[kCGImagePropertyPixelHeight as String] as? NSNumber)?.doubleValue,
+              width > 0 else { return false }
+        return height / width > 1.9
     }
 
     func unlockCurrentPDF(context: ModelContext, onToast: @escaping (String) -> Void) {
@@ -606,7 +621,7 @@ final class DocumentReviewViewModel {
         confirmErrorIndex = (first != nil && first! >= 0) ? first : nil
         let reason = errors.values.first.map { Self.friendlyValidationReason($0) } ?? "内容未填全"
         confirmError = confirmErrorIndex != nil
-            ? "\(errors.count) 项需修改：\(reason)，点这里定位 ›"
+            ? "\(errors.count) 项需修改：\(reason)"
             : reason
     }
 
@@ -629,29 +644,6 @@ final class DocumentReviewViewModel {
         } else {
             applyConfirmErrors(errors)
         }
-    }
-
-    func openCustomOrganize(context: ModelContext) {
-        let repo = ArchiveRepository(context: context)
-        if !pendingIndices.isEmpty {
-            guard saveDrafts(context: context) else { return }
-            let errors = repo.confirmAll(on: currentDoc, overrides: allOverrides())
-            if !errors.isEmpty {
-                applyConfirmErrors(errors)
-                return
-            }
-            confirmError = nil
-            confirmErrorIndex = nil
-            newlyAddedIndex = nil
-            editingCandidateID = nil
-        }
-        let otherUnreviewed = unfiledSessionDocs.filter { $0.id != currentDoc.id && !repo.isReviewComplete($0) }
-        guard otherUnreviewed.isEmpty else {
-            confirmErrorIndex = nil
-            confirmError = "还有 \(otherUnreviewed.count) 张未核对，请先确认完"
-            return
-        }
-        showCustomOrganize = true
     }
 
     /// 与上一张原子合并：草稿/名称先落库并确保 context 干净，任一原件/快照/拼页/事务失败时原有单据均未改动。

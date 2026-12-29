@@ -33,7 +33,7 @@ struct CaptureAndReviewModifier: ViewModifier {
     @Query private var members: [FamilyMember]
 
     private enum PendingCaptureAction {
-        case scan, photos, pdf, visit
+        case scan, photos, pdf
     }
 
     /// 同一视图层级只保留一个 `.fileImporter`，避免多个文档选择器在真机上互相覆盖导致点击无响应
@@ -114,6 +114,40 @@ struct CaptureAndReviewModifier: ViewModifier {
     @State private var showUnfiledPicker = false
     @State private var quickAttachResult: QuickAttachResultPayload?
     @State private var attachDocumentsRequest: AttachDocumentsRequest?
+    @State private var quickAttachResultRetryTask: Task<Void, Never>?
+    @State private var confirmationScheduleTask: Task<Void, Never>?
+    @State private var autoReviewScheduleTask: Task<Void, Never>?
+    @State private var demoImportBlockedAlertTask: Task<Void, Never>?
+    @State private var backupPasswordAlertTask: Task<Void, Never>?
+    @State private var isRestoringBackup = false
+    @State private var pendingSavedActionInFlight = false
+
+    private var hasBlockingPresentationModal: Bool {
+        state.showCaptureSheet || manualVisitInSheet || state.showAddMember
+            || showOnboarding || lockService.isLocked
+            || showScanner || showPhotoPicker || activeFileImporter != nil || showUnfiledPicker
+            || quickAttachContext != nil || isFinishingQuickAttach || pendingSavedActionInFlight
+            || attachDocumentsRequest != nil
+            || reviewSession != nil || groupPlanSession != nil
+            || savedConfirmation != nil || savedViewerRequest != nil || quickAttachResult != nil
+            || showImportPasswordAlert || showDemoImportBlockedAlert
+            || isRestoringBackup || PersistenceErrors.shared.message != nil
+    }
+
+    private var isQuickAttachResultBlocked: Bool {
+        state.showCaptureSheet || manualVisitInSheet || state.showAddMember
+            || showOnboarding || lockService.isLocked
+            || showScanner || showPhotoPicker || activeFileImporter != nil || showUnfiledPicker
+            || pendingSavedActionInFlight || attachDocumentsRequest != nil
+            || reviewSession != nil || groupPlanSession != nil
+            || savedConfirmation != nil || savedViewerRequest != nil || quickAttachResult != nil
+            || showImportPasswordAlert || showDemoImportBlockedAlert
+            || isRestoringBackup || PersistenceErrors.shared.message != nil
+    }
+
+    private var isAutoReviewBlocked: Bool {
+        hasBlockingPresentationModal || !confirmationQueue.isEmpty || !state.pendingSharedBatches.isEmpty
+    }
 
     private struct ActiveGroupPlan: Identifiable {
         let id = UUID()
@@ -173,10 +207,6 @@ struct CaptureAndReviewModifier: ViewModifier {
                         showPhotoPicker = true
                     case .pdf:
                         openFileImporter(.documents)
-                    case .visit:
-                        manualVisitInSheet = true
-                        captureSheetDetent = .large
-                        state.showCaptureSheet = true
                     }
                 }
             }) {
@@ -291,6 +321,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                 }
             }
             .sheet(item: $quickAttachResult, onDismiss: {
+                quickAttachResultRetryTask?.cancel()
                 scheduleNextConfirmation(delay: 0.35)
             }) { payload in
                 QuickAttachResultSheet(
@@ -441,29 +472,63 @@ struct CaptureAndReviewModifier: ViewModifier {
                 consumeAutoReviewIfNeeded()
                 consumeQuickAttachRequestIfNeeded()
             }
+            .onDisappear {
+                quickAttachResultRetryTask?.cancel()
+                confirmationScheduleTask?.cancel()
+                autoReviewScheduleTask?.cancel()
+                demoImportBlockedAlertTask?.cancel()
+                backupPasswordAlertTask?.cancel()
+            }
             .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
             .onChange(of: state.pendingOpenDocumentURL) { _, _ in handleIncomingOpenDocumentIfNeeded() }
             .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
+            .onChange(of: state.pendingReviewBatchIDs) { _, _ in consumeAutoReviewIfNeeded() }
             .onChange(of: state.pendingSharedBatches) { _, _ in drainSharedBatchesIntoQueue() }
             .onChange(of: state.showCaptureSheet) { _, showing in
-                if !showing, !confirmationQueue.isEmpty {
-                    scheduleNextConfirmation(delay: 0.35)
+                if !showing {
+                    if !confirmationQueue.isEmpty { scheduleNextConfirmation(delay: 0.35) }
+                    consumeAutoReviewIfNeeded()
+                }
+            }
+            .onChange(of: manualVisitInSheet) { _, inSheet in
+                if !inSheet {
+                    if !confirmationQueue.isEmpty { scheduleNextConfirmation(delay: 0.35) }
+                    consumeAutoReviewIfNeeded()
                 }
             }
             .onChange(of: confirmationQueue.count) { _, count in
-                guard count > 0 else { return }
-                if state.showCaptureSheet, pendingCaptureAction == nil {
-                    state.showCaptureSheet = false
+                if count > 0 {
+                    scheduleNextConfirmation(delay: 0.45)
+                } else {
+                    consumeAutoReviewIfNeeded()
                 }
-                scheduleNextConfirmation(delay: 0.45)
-                scheduleNextConfirmation(delay: 1.0)
             }
             .onChange(of: state.reviewInboxOpenToken) { _, _ in
-                if state.showCaptureSheet, pendingCaptureAction == nil {
+                if state.showCaptureSheet, pendingCaptureAction == nil, !manualVisitInSheet {
                     state.showCaptureSheet = false
                 }
+                drainSharedBatchesIntoQueue()
                 scheduleNextConfirmation(delay: 0.45)
-                scheduleNextConfirmation(delay: 1.0)
+            }
+            .onChange(of: showImportPasswordAlert) { _, showing in
+                if !showing {
+                    scheduleNextConfirmation(delay: 0.35)
+                    consumeAutoReviewIfNeeded()
+                    handleIncomingOpenDocumentIfNeeded()
+                }
+            }
+            .onChange(of: showDemoImportBlockedAlert) { _, showing in
+                if !showing {
+                    scheduleNextConfirmation(delay: 0.35)
+                    consumeAutoReviewIfNeeded()
+                }
+            }
+            .onChange(of: PersistenceErrors.shared.message) { _, message in
+                if message == nil {
+                    scheduleNextConfirmation(delay: 0.35)
+                    consumeAutoReviewIfNeeded()
+                    handleIncomingOpenDocumentIfNeeded()
+                }
             }
             .onChange(of: state.quickAttachRequest) { _, _ in consumeQuickAttachRequestIfNeeded() }
             .onChange(of: state.selectedMemberID) { _, newID in
@@ -480,6 +545,9 @@ struct CaptureAndReviewModifier: ViewModifier {
             }
             .onChange(of: lockService.isLocked) { _, isLocked in
                 if isLocked {
+                    quickAttachResultRetryTask?.cancel()
+                    confirmationScheduleTask?.cancel()
+                    autoReviewScheduleTask?.cancel()
                     clearQuickAttachContext()
                 } else {
                     handleIncomingBackupIfNeeded()
@@ -488,30 +556,57 @@ struct CaptureAndReviewModifier: ViewModifier {
                     consumeUITestGroupBridgesIfNeeded()
                     drainSharedBatchesIntoQueue()
                     consumeAutoReviewIfNeeded()
+                    scheduleNextConfirmation(delay: 0.35)
                 }
             }
             .onChange(of: showOnboarding) { _, showing in
-                if !showing {
+                if showing {
+                    confirmationScheduleTask?.cancel()
+                    autoReviewScheduleTask?.cancel()
+                } else {
                     handleIncomingBackupIfNeeded()
                     handleIncomingOpenDocumentIfNeeded()
                     recoverSandboxInboxFilesIfNeeded()
                     consumeUITestGroupBridgesIfNeeded()
                     consumePendingSharedInboxAfterOnboarding()
                     drainSharedBatchesIntoQueue()
+                    consumeAutoReviewIfNeeded()
+                    scheduleNextConfirmation(delay: 0.45)
                 }
             }
             .onChange(of: state.showAddMember) { _, showing in
-                if !showing, let member = currentMember, !ArchiveRepository.isDemoMember(member) {
-                    handleIncomingOpenDocumentIfNeeded()
-                    recoverSandboxInboxFilesIfNeeded()
-                    consumePendingSharedInboxAfterOnboarding()
-                    drainSharedBatchesIntoQueue()
+                if !showing {
+                    if let member = currentMember, !ArchiveRepository.isDemoMember(member) {
+                        handleIncomingOpenDocumentIfNeeded()
+                        recoverSandboxInboxFilesIfNeeded()
+                        consumePendingSharedInboxAfterOnboarding()
+                        drainSharedBatchesIntoQueue()
+                    }
+                    consumeAutoReviewIfNeeded()
+                    scheduleNextConfirmation(delay: 0.35)
                 }
             }
             .onChange(of: members.isEmpty, initial: true) { _, isEmpty in
                 // 仅在冷启动且无成员时自动弹出首启引导；使用中删除最后一位成员或清空示例时，
                 // 由首页空态引导用户添加，避免全屏欢迎页突然盖住当前设置页
                 if isEmpty { checkInitialOnboarding() }
+            }
+            .overlay(alignment: .top) {
+                if isRestoringBackup {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在恢复备份，请稍候…")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(AppTheme.surface, in: Capsule())
+                    .overlay(Capsule().stroke(AppTheme.line, lineWidth: 1))
+                    .padding(.top, 8)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("backup_restore_progress_banner")
+                }
             }
             .overlay(alignment: .topLeading) {
                 #if DEBUG
@@ -533,7 +628,9 @@ struct CaptureAndReviewModifier: ViewModifier {
             return
         }
         savedActionAfterDismiss = nil
+        pendingSavedActionInFlight = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            defer { pendingSavedActionInFlight = false }
             switch action {
             case .view(let docs, let initialIndex):
                 savedViewerRequest = DocumentViewerRequest(docs: docs, initialIndex: initialIndex)
@@ -683,7 +780,12 @@ struct CaptureAndReviewModifier: ViewModifier {
         guard let member = currentMember, !ArchiveRepository.isDemoMember(member) else {
             showScanner = false
             state.isScannerActive = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            demoImportBlockedAlertTask?.cancel()
+            demoImportBlockedAlertTask = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                guard !Task.isCancelled else { return }
+                guard PersistenceErrors.shared.message == nil, !showImportPasswordAlert, !showDemoImportBlockedAlert,
+                      !lockService.isLocked, !showOnboarding, !isRestoringBackup else { return }
                 showDemoImportBlockedAlert = true
             }
             return nil
@@ -919,19 +1021,27 @@ struct CaptureAndReviewModifier: ViewModifier {
         return readFailureBundles + bundles
     }
 
-    private func handleImportedFiles(_ result: Result<[URL], Error>) {
+    private func handleImportedFiles(_ result: Result<[URL], Error>, onComplete: (@MainActor () -> Void)? = nil) {
         switch result {
         case .failure(let error):
             if (error as? CocoaError)?.code != .userCancelled {
                 state.toastMessage = "无法打开文件选择器：\(error.localizedDescription)"
             }
+            onComplete?()
             return
         case .success(let urls):
-            guard !urls.isEmpty else { return }
+            guard !urls.isEmpty else {
+                onComplete?()
+                return
+            }
             if quickAttachContext != nil { quickAttachPickerDidDeliver = true }
-            guard let member = realMemberForImport() else { return }
+            guard let member = realMemberForImport() else {
+                onComplete?()
+                return
+            }
             let quickID = quickAttachContext?.id
             Task { @MainActor in
+                defer { onComplete?() }
                 var batch: [MedicalDocument] = []
                 var outcome = ImportOutcomeSummary(retrySource: .files)
                 var totalStitchedSourceCount = 0
@@ -1009,7 +1119,7 @@ struct CaptureAndReviewModifier: ViewModifier {
 
     /// 冷启动 / 解锁 / 建档完成后兜底恢复沙盒 Documents/Inbox 里上次未来得及入库的外部文件副本（幂等去重、绝不丢原件）
     private func recoverSandboxInboxFilesIfNeeded() {
-        guard quickAttachContext == nil, !isRecoveringSandboxInbox,
+        guard quickAttachContext == nil, !isRecoveringSandboxInbox, !isRestoringBackup,
               !state.isInMemoryFallback, !lockService.isLocked, !showOnboarding, !state.showAddMember else { return }
         guard Date().timeIntervalSince(lastSandboxInboxRecoverAt) > 3 else { return }
         guard let member = currentMember, !ArchiveRepository.isDemoMember(member), state.guardWritableArchive() else { return }
@@ -1025,8 +1135,7 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
         lastSandboxInboxRecoverAt = Date()
         isRecoveringSandboxInbox = true
-        handleImportedFiles(.success(pendingURLs))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        handleImportedFiles(.success(pendingURLs)) {
             isRecoveringSandboxInbox = false
         }
     }
@@ -1214,29 +1323,40 @@ struct CaptureAndReviewModifier: ViewModifier {
             retrySource: outcome.retrySource,
             notices: notices
         )
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            presentQuickAttachResultWhenReady(payload, attempt: 0)
-        }
+        presentQuickAttachResultWhenReady(payload)
     }
 
-    private func presentQuickAttachResultWhenReady(_ payload: QuickAttachResultPayload, attempt: Int) {
-        let busyModal = showScanner || showPhotoPicker || activeFileImporter != nil || showUnfiledPicker
-            || savedConfirmation != nil || reviewSession != nil || savedViewerRequest != nil || groupPlanSession != nil
-        if busyModal, attempt < 8 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                presentQuickAttachResultWhenReady(payload, attempt: attempt + 1)
+    private func presentQuickAttachResultWhenReady(_ payload: QuickAttachResultPayload) {
+        quickAttachResultRetryTask?.cancel()
+        quickAttachResultRetryTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard !Task.isCancelled else { return }
+            var delayMs = 250
+            while !Task.isCancelled {
+                guard quickAttachResult == nil else { return }
+                if lockService.isLocked || showOnboarding {
+                    isFinishingQuickAttach = false
+                    if let count = payload.receipt?.addedDocumentIDs.count, count > 0 {
+                        state.toastMessage = "已添加 \(count) 份文件"
+                    }
+                    scheduleNextConfirmation(delay: 0.5)
+                    return
+                }
+                if !isQuickAttachResultBlocked {
+                    guard !Task.isCancelled, quickAttachResult == nil else { return }
+                    isFinishingQuickAttach = false
+                    self.quickAttachResult = payload
+                    return
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(delayMs))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                delayMs = min(delayMs * 2, 1000)
             }
-            return
         }
-        isFinishingQuickAttach = false
-        if lockService.isLocked || showOnboarding {
-            if let count = payload.receipt?.addedDocumentIDs.count, count > 0 {
-                state.toastMessage = "已添加 \(count) 份文件"
-            }
-            scheduleNextConfirmation(delay: 0.5)
-            return
-        }
-        self.quickAttachResult = payload
     }
 
     private func attachSingleExistingDocument(_ docID: UUID, to payload: QuickAttachResultPayload) -> AttachmentReceipt? {
@@ -1282,6 +1402,9 @@ struct CaptureAndReviewModifier: ViewModifier {
 
     private func drainSharedBatchesIntoQueue() {
         guard !state.pendingSharedBatches.isEmpty else { return }
+        if state.showCaptureSheet, pendingCaptureAction == nil, !manualVisitInSheet {
+            state.showCaptureSheet = false
+        }
         let incoming = state.pendingSharedBatches
         state.pendingSharedBatches = []
         for batch in incoming where !confirmationQueue.contains(where: { $0.id == batch.id }) && savedConfirmation?.id != batch.id {
@@ -1291,22 +1414,31 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func scheduleNextConfirmation(delay: TimeInterval = 0.3) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            presentNextConfirmationIfReady()
+        confirmationScheduleTask?.cancel()
+        confirmationScheduleTask = Task { @MainActor in
+            if delay > 0 {
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            }
+            var attempts = 0
+            while !Task.isCancelled, attempts < 8 {
+                if presentNextConfirmationIfReady() {
+                    break
+                }
+                attempts += 1
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            consumeAutoReviewIfNeeded()
         }
     }
 
-    /// 只有当前没有引导页、锁屏、确认页、原件查看器或核对页占用时才弹出下一批；队列中的批次绝不静默丢弃
-    private func presentNextConfirmationIfReady() {
+    /// 只有当前没有任何协调器 modal、录入/选择器、根或自身 alert、恢复任务或锁屏占用时才弹出下一批；
+    /// 出队与赋值 `savedConfirmation` 在同一同步块完成，守卫未过或展示中绝不丢队列批次。
+    @discardableResult
+    private func presentNextConfirmationIfReady() -> Bool {
         drainSharedBatchesIntoQueueWithoutScheduling()
-        guard !lockService.isLocked, !showOnboarding, !state.showAddMember,
-              !state.showCaptureSheet, !manualVisitInSheet,
-              !showScanner, !showPhotoPicker, activeFileImporter == nil,
-              !showUnfiledPicker, quickAttachResult == nil, !isFinishingQuickAttach,
-              quickAttachContext == nil,
-              attachDocumentsRequest == nil,
-              reviewSession == nil, savedViewerRequest == nil, savedConfirmation == nil, groupPlanSession == nil,
-              !confirmationQueue.isEmpty else { return }
+        guard !confirmationQueue.isEmpty else { return true }
+        guard !hasBlockingPresentationModal else { return false }
         let next = confirmationQueue.removeFirst()
         let docs = next.documentIDs.compactMap { id in
             try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == id })).first
@@ -1315,6 +1447,7 @@ struct CaptureAndReviewModifier: ViewModifier {
             state.selectedMemberID = ownerID
         }
         savedConfirmation = ActiveConfirmation(batch: next, docs: docs)
+        return savedConfirmation != nil
     }
 
     private func drainSharedBatchesIntoQueueWithoutScheduling() {
@@ -1369,33 +1502,46 @@ struct CaptureAndReviewModifier: ViewModifier {
         groupPlanSession = ActiveGroupPlan(vm: vm, memberID: live.first?.member?.id, originBatchDocIDs: originIDs)
     }
 
-    private func openBatchReview(_ docs: [MedicalDocument]) {
-        guard !docs.isEmpty, reviewSession == nil else { return }
+    @discardableResult
+    private func openBatchReview(_ docs: [MedicalDocument]) -> Bool {
+        guard !docs.isEmpty, reviewSession == nil else { return false }
         reviewSession = ReviewSession(docs: docs, isBatchImport: true)
+        return reviewSession != nil
     }
 
     private func consumeAutoReviewIfNeeded() {
-        guard !lockService.isLocked, !showOnboarding, reviewSession == nil,
-              let id = state.autoReviewDocID else { return }
-        let batchIDs = state.pendingReviewBatchIDs
-        state.pendingReviewBatchIDs = []
-        state.autoReviewDocID = nil
+        guard state.autoReviewDocID != nil else { return }
+        autoReviewScheduleTask?.cancel()
+        autoReviewScheduleTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard !Task.isCancelled else { return }
+            presentAutoReviewIfReady()
+        }
+    }
 
+    private func presentAutoReviewIfReady() {
+        guard !isAutoReviewBlocked, let id = state.autoReviewDocID else { return }
+        let batchIDs = state.pendingReviewBatchIDs
         let ids = batchIDs.isEmpty ? [id] : batchIDs
         let docs = ids.compactMap { targetID in
             try? context.fetch(FetchDescriptor<MedicalDocument>(predicate: #Predicate { $0.id == targetID })).first
         }
-        guard !docs.isEmpty else { return }
+        guard !docs.isEmpty else {
+            state.pendingReviewBatchIDs = []
+            state.autoReviewDocID = nil
+            return
+        }
         if let docOwner = docs.first?.member, docOwner.id != currentMember?.id {
             state.selectedMemberID = docOwner.id
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            openBatchReview(docs)
+        if openBatchReview(docs) {
+            state.pendingReviewBatchIDs = []
+            state.autoReviewDocID = nil
         }
     }
 
     private func handleIncomingBackupIfNeeded() {
-        guard AppConfig.isLocalBackupEnabled,
+        guard AppConfig.isLocalBackupEnabled, !isRestoringBackup,
               let url = state.pendingBackupURL, !showOnboarding, !lockService.isLocked else { return }
         guard state.guardWritableArchive() else { return }
         state.pendingBackupURL = nil
@@ -1411,10 +1557,12 @@ struct CaptureAndReviewModifier: ViewModifier {
 
     /// 处理系统「用其他应用打开」送来的 PDF/图片：非正式成员（如演示档）时保留 URL 待用户建好正式档案后再消费
     private func handleIncomingOpenDocumentIfNeeded() {
-        guard let url = state.pendingOpenDocumentURL,
+        guard let url = state.pendingOpenDocumentURL, !isRestoringBackup,
               !lockService.isLocked, !showOnboarding, !state.showAddMember, !state.isInMemoryFallback else { return }
         guard let member = currentMember, !ArchiveRepository.isDemoMember(member) else {
-            if !showDemoImportBlockedAlert { showDemoImportBlockedAlert = true }
+            if !showDemoImportBlockedAlert, !showImportPasswordAlert, PersistenceErrors.shared.message == nil {
+                showDemoImportBlockedAlert = true
+            }
             return
         }
         state.pendingOpenDocumentURL = nil
@@ -1423,12 +1571,24 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func beginBackupImport(data: Data) {
-        guard state.guardWritableArchive() else { return }
+        guard state.guardWritableArchive(), !isRestoringBackup else { return }
         if BackupService.needsPassword(for: data) {
             pendingImportData = data
             importPassword = ""
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                showImportPasswordAlert = true
+            backupPasswordAlertTask?.cancel()
+            backupPasswordAlertTask = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                var attempts = 0
+                while !Task.isCancelled, attempts < 20 {
+                    guard pendingImportData != nil else { return }
+                    if PersistenceErrors.shared.message == nil, !showDemoImportBlockedAlert, !showImportPasswordAlert,
+                       !lockService.isLocked, !showOnboarding {
+                        showImportPasswordAlert = true
+                        return
+                    }
+                    attempts += 1
+                    do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                }
             }
         } else {
             importBackupData(data, password: "")
@@ -1436,15 +1596,15 @@ struct CaptureAndReviewModifier: ViewModifier {
     }
 
     private func importBackupData(_ data: Data, password: String) {
+        guard !isRestoringBackup, state.guardWritableArchive() else { return }
+        isRestoringBackup = true
         Task { @MainActor in
+            defer { isRestoringBackup = false }
             do {
                 let report = try await BackupService(context: context).importBackupWithReport(archiveData: data, password: password)
                 var notices = report.warnings
                 if let warning = BackupService.legacyPrivacyWarning(for: data) {
                     notices.append(warning)
-                }
-                if !notices.isEmpty {
-                    PersistenceErrors.shared.message = notices.joined(separator: "\n")
                 }
                 if let src = pendingBackupInboxURL {
                     OpenURLRouting.removeSandboxInboxCopy(src)
@@ -1455,11 +1615,20 @@ struct CaptureAndReviewModifier: ViewModifier {
                 state.selectedTab = .records
                 state.recordsSubTab = .encounters
                 state.recordsPath = []
+                isRestoringBackup = false
+                if !notices.isEmpty {
+                    PersistenceErrors.shared.message = notices.joined(separator: "\n")
+                }
                 state.toastMessage = (report.importedDocumentCount == 0 && report.importedCount == 0)
                     ? "备份已核对：本机已有相同档案，无新增记录"
                     : "备份恢复完成：新增 \(report.importedDocumentCount) 份单据、\(report.importedCount) 条记录"
+                handleIncomingBackupIfNeeded()
+                handleIncomingOpenDocumentIfNeeded()
+                scheduleNextConfirmation(delay: 0.6)
             } catch {
+                isRestoringBackup = false
                 state.toastMessage = error.localizedDescription
+                scheduleNextConfirmation(delay: 0.5)
             }
         }
     }

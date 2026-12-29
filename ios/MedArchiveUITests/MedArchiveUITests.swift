@@ -366,17 +366,28 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(manualAdd.waitForExistence(timeout: 3), "核对页应保留轻量「手动补一条」入口")
         manualAdd.tap()
         XCTAssertTrue(app.buttons["补一条检验指标"].waitForExistence(timeout: 2), "点手动补一条应能展开补充菜单")
-        app.navigationBars["核对单据"].tap()
+        app.navigationBars["手动补一条"].buttons["关闭"].tap()
+        XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 3), "关闭手动补一条子页后应回到核对主页")
 
-        if !app.buttons["toggle_normal_observations"].isHittable { app.collectionViews.firstMatch.swipeDown() }
         let normalToggle = app.buttons["toggle_normal_observations"]
+        let inlineBar = app.buttons["inline_archive_target"]
+        for _ in 0..<6 where !(normalToggle.exists && normalToggle.isHittable && inlineBar.exists && normalToggle.frame.maxY < inlineBar.frame.minY - 8) { app.swipeUp(); usleep(150_000) }
+        for _ in 0..<4 where !(normalToggle.exists && normalToggle.isHittable && inlineBar.exists && normalToggle.frame.maxY < inlineBar.frame.minY - 8) { app.swipeDown(); usleep(150_000) }
+        XCTAssertTrue(normalToggle.exists && normalToggle.isHittable && normalToggle.frame.maxY < inlineBar.frame.minY - 8, "正常指标展开按钮应完整位于底栏上方")
         if normalToggle.waitForExistence(timeout: 2) {
-            normalToggle.tap()
-            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '肌酐'")).firstMatch.waitForExistence(timeout: 2),
-                          "正常指标默认折叠，展开后可查看")
+            if normalToggle.isHittable && !normalToggle.label.contains("收起") {
+                normalToggle.tap()
+                usleep(300_000)
+            }
+            XCTAssertTrue(normalToggle.label.contains("收起"), "点展开后按钮应切到收起态，实际：\(normalToggle.label)")
+            let list = app.collectionViews.firstMatch
+            let crAny = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '肌酐'")).firstMatch
+            for _ in 0..<5 where !crAny.exists { if list.exists { list.swipeUp() } else { app.swipeUp() }; usleep(150_000) }
+            for _ in 0..<5 where !crAny.exists { if list.exists { list.swipeDown() } else { app.swipeDown() }; usleep(150_000) }
+            XCTAssertTrue(crAny.exists, "正常指标展开后应可见肌酐行（Button 或 Text）")
         }
 
-        app.buttons["更多操作"].tap()
+        app.buttons["review_more_menu"].tap()
         let compareBtn = app.buttons["open_compare_preview"]
         XCTAssertTrue(compareBtn.waitForExistence(timeout: 2))
         compareBtn.tap()
@@ -658,7 +669,7 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["检验指标(3)"].waitForExistence(timeout: 3))
         app.swipeDown()
         XCTAssertFalse(app.staticTexts["检验报告 1"].exists, "只有 1 份单据时不重复显示类型汇总胶囊")
-        let docRow = app.buttons.matching(NSPredicate(format: "label CONTAINS '点击查看原图'")).firstMatch
+        let docRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'encounter_doc_row_'")).firstMatch
         XCTAssertTrue(docRow.waitForExistence(timeout: 3))
         // 点单据类型小标签应直接弹出类型菜单并一键改类型，无需层层进编辑页
         let kindBadge = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'doc_kind_badge_'")).firstMatch

@@ -21,11 +21,9 @@ struct OnboardingSheet: View {
     private let quickPresets = ["本人", "妈妈", "爸爸", "家人"]
 
     var body: some View {
-        Group {
-
         NavigationStack {
             if isInitial && showIntro {
-                OnboardingIntroPager {
+                OnboardingIntroPager(finishTitle: "返回填写称呼") {
                     withAnimation { showIntro = false }
                 }
                 .background(AppTheme.bg)
@@ -47,11 +45,9 @@ struct OnboardingSheet: View {
                 addMemberFormBody
             }
         }
-        }
         .testForcedDynamicTypeSizeIfNeeded()
     }
 
-    /// 首次打开 3 秒极简建档页：点一下预设称呼或填名字 → 点青绿主按钮立刻开始
     private var initialWelcomeBody: some View {
         ScrollView {
             VStack(spacing: 22) {
@@ -78,7 +74,7 @@ struct OnboardingSheet: View {
                             .padding(.vertical, 8)
                             .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                    Text("把全家人的医院资料随手存好，需要时马上找到\n全部仅存本机 · 无需注册")
+                    Text("全部资料仅保存在本机，无需注册账号")
                         .font(.subheadline)
                         .foregroundStyle(AppTheme.secondary)
                         .multilineTextAlignment(.center)
@@ -137,7 +133,7 @@ struct OnboardingSheet: View {
                     }
 
                     if let errorMessage {
-                        Text(errorMessage).font(.caption).foregroundStyle(.red)
+                        Text(errorMessage).font(.caption).foregroundStyle(AppTheme.abnormal)
                     }
                 }
 
@@ -175,33 +171,51 @@ struct OnboardingSheet: View {
                         .accessibilityIdentifier("onboarding_restore_pending_backup")
                     }
 
-                    if AppConfig.isLocalBackupEnabled, let onRestoreFromFiles {
-                        Button("换新手机？从备份包恢复档案", action: onRestoreFromFiles)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(AppTheme.primary)
-                            .accessibilityIdentifier("onboarding_restore_from_files")
-                    }
-
-                    Button("了解使用指引") {
-                        withAnimation { showIntro = true }
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.primary)
-                    .accessibilityIdentifier("onboarding_show_intro")
-
-                    Button("先看看演示效果") {
-                        guard state.guardWritableArchive() else { return }
-                        var demoMember: FamilyMember?
-                        guard Persistence.update(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
-                        if let demoMember {
-                            onCreated(demoMember)
-                        } else {
-                            onDone()
+                    if AppConfig.isLocalBackupEnabled, !hasPendingBackup, let onRestoreFromFiles {
+                        Button(action: onRestoreFromFiles) {
+                            Text("从备份包恢复档案")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(AppTheme.primary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("onboarding_restore_from_files")
                     }
-                    .accessibilityIdentifier("onboarding_try_demo")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
+
+                    HStack(spacing: 12) {
+                        Button {
+                            withAnimation { showIntro = true }
+                        } label: {
+                            Text("查看使用步骤")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.primary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("onboarding_show_intro")
+
+                        Button {
+                            guard state.guardWritableArchive() else { return }
+                            var demoMember: FamilyMember?
+                            guard Persistence.update(context, { demoMember = try ArchiveRepository(context: context).loadDemoIfNeeded() }) else { return }
+                            if let demoMember {
+                                onCreated(demoMember)
+                            } else {
+                                onDone()
+                            }
+                        } label: {
+                            Text("载入示例档案体验")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("onboarding_try_demo")
+                    }
+
                     if pendingSharedCount > 0 {
                         Text("演示仅展示虚构样本，不会导入或改动您分享的文件")
                             .font(.caption2)
@@ -214,16 +228,12 @@ struct OnboardingSheet: View {
                     .font(.caption2)
                     .foregroundStyle(AppTheme.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.top, 8)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(AppTheme.bg)
-        .navigationTitle("欢迎使用就诊档案")
-        .navigationBarTitleDisplayMode(.inline)
-        .interactiveDismissDisabled(true)
         .toolbar {
             KeyboardBarToolbar.dismissItem()
         }
@@ -232,21 +242,12 @@ struct OnboardingSheet: View {
     private var addMemberFormBody: some View {
         Form {
             Section {
-                Text("为家人建立独立档案，添加后将自动切换到该成员。")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
-            }
-            Section("家庭成员") {
                 TextField("姓名或称呼（如：本人 / 妈妈）", text: $name)
                 TextField("出生年份（可选，如：1958）", text: $birthYear).keyboardType(.numberPad)
                 TextField("备注（过敏史、血型等，可选）", text: $notes)
                 if let errorMessage {
-                    Text(errorMessage).font(.caption).foregroundStyle(.red)
+                    Text(errorMessage).font(.caption).foregroundStyle(AppTheme.abnormal)
                 }
-            }
-            Section {
-                Button("保存成员") { create() }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .appListBackground()
@@ -255,6 +256,10 @@ struct OnboardingSheet: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 Button("取消", action: onDone)
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存成员") { create() }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             KeyboardBarToolbar.dismissItem()
         }

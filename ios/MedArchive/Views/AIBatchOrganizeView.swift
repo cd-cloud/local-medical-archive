@@ -13,9 +13,9 @@ private struct ExternalEncounterRequest: Identifiable {
 }
 
 /// 已归档就诊 AI 整理:
-/// - 配置了 API Key:支持一键批量自动梳理;
-/// - 没有 API Key(只有 Kimi/ChatGPT 等 App 会员):支持单次就诊「免 Key 接力」整理。
-/// 所有草稿均需用户逐次点击「采用并写入」后才进入正式档案。
+/// - 配置了 API Key:支持一键批量自动生成待确认草稿;
+/// - 没有 API Key:支持单次就诊借本机 AI App 接力整理。
+/// 所有草稿均需用户点击「采用并写入」后才进入正式档案。
 struct AIBatchOrganizeView: View {
     let member: FamilyMember?
     @Environment(\.modelContext) private var context
@@ -31,7 +31,6 @@ struct AIBatchOrganizeView: View {
     @State private var running = false
     @State private var progressDone = 0
     @State private var progressTotal = 0
-    @State private var currentLabel = ""
     @State private var errorMessage: String?
     @State private var reviewItems: [EncounterDraftItem] = []
     @State private var cancelRequested = false
@@ -89,19 +88,10 @@ struct AIBatchOrganizeView: View {
         let organizedIDs = encounterIDsWithConfirmedData
         List {
             Section {
-                Toggle("只看还没整理完整的看病记录", isOn: $onlyIncomplete)
+                Toggle("只看需补全的记录", isOn: $onlyIncomplete)
                     .font(.subheadline)
                 if AISettingsStore.shared.isAPIReady {
-                    if running {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ProgressView(value: Double(progressDone), total: Double(max(progressTotal, 1)))
-                            Text("正在整理 \(progressDone)/\(progressTotal)：\(currentLabel)")
-                                .font(.caption)
-                                .foregroundStyle(AppTheme.secondary)
-                            Button("停止后续任务", role: .destructive) { cancelRequested = true }
-                                .font(.caption)
-                        }
-                    } else {
+                    ZStack {
                         Button {
                             startBatch()
                         } label: {
@@ -111,93 +101,94 @@ struct AIBatchOrganizeView: View {
                                     : "自动批量整理选中的 \(selectedIDs.count) 次看病",
                                 systemImage: "sparkles"
                             )
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        .disabled(visibleEncounters.isEmpty)
+                        .buttonStyle(.plain)
+                        .disabled(visibleEncounters.isEmpty || running)
+                        .opacity(running ? 0 : 1)
+                        .accessibilityHidden(running)
+                        .allowsHitTesting(!running)
+                        .accessibilityIdentifier("ai_batch_start")
+
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ProgressView(value: Double(progressDone), total: Double(max(progressTotal, 1)))
+                                Text(running ? "正在整理 \(progressDone)/\(progressTotal)" : " ")
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button {
+                                cancelRequested = true
+                            } label: {
+                                Text("停止")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primary)
+                                    .frame(minWidth: 56, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .opacity(running ? 1 : 0)
+                        .accessibilityHidden(!running)
+                        .allowsHitTesting(running)
                     }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 56)
+
+                    Text(errorMessage ?? " ")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.abnormal)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .topLeading)
+                        .accessibilityHidden(errorMessage == nil)
                 } else {
-                    Label("未配置 API Key。可点下方「用 AI 整理」临时借用手机里的 AI App 帮看（实验功能，需手动复制粘贴）。", systemImage: "info.circle")
+                    Label("未配置 API Key，可用本机 AI App 逐次整理（需手动复制粘贴）。", systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
-                    Button("去 AI 设置配置 API Key（推荐）") {
+                    Button {
                         state.morePath = [.settings, .aiSettings]
+                    } label: {
+                        Text("去「AI 辅助识别」配置 API Key")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.primary)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .font(.caption)
+                    .buttonStyle(.plain)
                     .accessibilityIdentifier("configure_ai_from_batch")
                 }
             } footer: {
-                Text("AI 只读已存单据文字，生成结果需你逐条点「采用并写入」后才保存。")
-            }
-
-            if let errorMessage {
-                Section {
-                    Text(errorMessage).font(.caption).foregroundStyle(.red)
-                }
+                Text("仅发送单据文字给 AI（不含原图），草稿确认后才写入档案。")
             }
 
             if !reviewItems.isEmpty {
-                Section("待确认草稿(\(reviewItems.count)) · 确认后写入档案") {
+                Section("待确认草稿（\(reviewItems.count)）") {
                     ForEach(reviewItems) { item in
                         draftCard(item)
                     }
                 }
             }
 
-            Section("已归档看病记录(\(visibleEncounters.count))") {
+            Section("已归档看病记录（\(visibleEncounters.count)）") {
                 if visibleEncounters.isEmpty {
-                    Text("没有需要补全的看病记录").font(.caption).foregroundStyle(.secondary)
+                    Text("没有需要补全的看病记录")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
                 }
                 ForEach(visibleEncounters, id: \.id) { enc in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 10) {
-                            if AISettingsStore.shared.isAPIReady {
-                                Button {
-                                    if selectedIDs.contains(enc.id) { selectedIDs.remove(enc.id) }
-                                    else { selectedIDs.insert(enc.id) }
-                                } label: {
-                                    Image(systemName: selectedIDs.contains(enc.id) ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(selectedIDs.contains(enc.id) ? AppTheme.primary : AppTheme.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            let incomplete = needsOrganizing(enc, organizedIDs: organizedIDs)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
-                                    .font(.subheadline.weight(.medium))
-                                Text("\(enc.documents.count) 份单据 · \(incomplete ? "待补全" : "较完整")")
-                                    .font(.caption)
-                                    .foregroundStyle(incomplete ? .orange : .secondary)
-                            }
-                            Spacer()
-                        }
-                        HStack {
-                            Spacer()
-                            if AISettingsStore.shared.isAPIReady {
-                                Button("自动整理") {
-                                    startBatch(targets: [enc])
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .disabled(running)
-                            } else {
-                                Button("用 AI 整理") {
-                                    guard !combinedText(for: enc).isEmpty else {
-                                        state.toastMessage = "这次看病的单据暂无可识别文字"
-                                        return
-                                    }
-                                    externalRequest = ExternalEncounterRequest(id: enc.id, encounter: enc)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 2)
+                    encounterRow(enc, organizedIDs: organizedIDs)
                 }
             }
         }
         .appListBackground()
         .navigationTitle("AI 批量整理")
+        .testForcedDynamicTypeSizeIfNeeded()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { MemberSwitcher(current: member, resetsNavigationStack: true) }
         }
@@ -221,6 +212,86 @@ struct AIBatchOrganizeView: View {
                 onDone: { externalRequest = nil }
             )
         }
+    }
+
+    @ViewBuilder
+    private func encounterRow(_ enc: Encounter, organizedIDs: Set<UUID>) -> some View {
+        let incomplete = needsOrganizing(enc, organizedIDs: organizedIDs)
+        if AISettingsStore.shared.isAPIReady {
+            HStack(spacing: 10) {
+                Button {
+                    if selectedIDs.contains(enc.id) { selectedIDs.remove(enc.id) }
+                    else { selectedIDs.insert(enc.id) }
+                } label: {
+                    Image(systemName: selectedIDs.contains(enc.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(selectedIDs.contains(enc.id) ? AppTheme.primary : AppTheme.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(selectedIDs.contains(enc.id) ? "取消选择该就诊" : "选择该就诊")
+                .accessibilityIdentifier("ai_batch_select_\(enc.id.uuidString)")
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(AppTheme.ink)
+                    Text(incomplete ? "\(enc.documents.count) 份单据 · 待补全" : "\(enc.documents.count) 份单据")
+                        .font(.caption)
+                        .foregroundStyle(incomplete ? AppTheme.warning : AppTheme.secondary)
+                }
+                Spacer(minLength: 8)
+
+                Button {
+                    startBatch(targets: [enc])
+                } label: {
+                    Text("生成草稿")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(running ? AppTheme.secondary : AppTheme.primary)
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(running)
+                .accessibilityIdentifier("ai_batch_organize_one_\(enc.id.uuidString)")
+            }
+        } else {
+            Button {
+                openExternalAI(for: enc)
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(AppTheme.ink)
+                        Text("\(enc.documents.count) 份单据")
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Text("用 AI App 整理")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(AppTheme.primary)
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("ai_external_organize_\(enc.id.uuidString)")
+        }
+    }
+
+    private func openExternalAI(for enc: Encounter) {
+        guard !combinedText(for: enc).isEmpty else {
+            state.toastMessage = "这次看病的单据暂无可识别文字"
+            return
+        }
+        externalRequest = ExternalEncounterRequest(id: enc.id, encounter: enc)
     }
 
     private func draftCard(_ item: EncounterDraftItem) -> some View {
@@ -275,18 +346,23 @@ struct AIBatchOrganizeView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 Spacer()
-                Button("忽略") {
+                Button {
                     reviewItems.removeAll { $0.id == item.id }
+                } label: {
+                    Text("忽略")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)
     }
 
     private func startBatch(targets explicit: [Encounter]? = nil) {
+        guard !running else { return }
         let targets = explicit ?? (selectedIDs.isEmpty
             ? visibleEncounters
             : visibleEncounters.filter { selectedIDs.contains($0.id) })
@@ -299,26 +375,42 @@ struct AIBatchOrganizeView: View {
         progressTotal = targets.count
         selectedIDs = []
 
+        let batchMemberID = member?.id
         Task { @MainActor in
             let service = AIService()
+            var generated: [EncounterDraftItem] = []
+            var failureCount = 0
             for enc in targets {
                 if cancelRequested { break }
-                currentLabel = "\(enc.encounterDate?.medicalDateString ?? "未定") \(enc.hospital ?? "")"
                 let combined = combinedText(for: enc)
                 if !combined.isEmpty {
                     do {
                         let draft = try await service.organizeEncounter(ocrText: combined)
                         guard draft.hasContent else { throw AIConfigError.invalidResponse }
-                        reviewItems.removeAll { $0.id == enc.id }
-                        reviewItems.append(EncounterDraftItem(id: enc.id, encounter: enc, draft: draft))
+                        generated.removeAll { $0.id == enc.id }
+                        generated.append(EncounterDraftItem(id: enc.id, encounter: enc, draft: draft))
                     } catch {
-                        errorMessage = "部分就诊梳理失败：\(error.localizedDescription)"
+                        failureCount += 1
                     }
                 }
                 progressDone += 1
             }
             running = false
-            state.toastMessage = "梳理完成：请到列表上方「待确认草稿」区逐次核对，点「采用并写入」后才会保存"
+            guard state.selectedMemberID == batchMemberID else { return }
+            for item in generated {
+                reviewItems.removeAll { $0.id == item.id }
+                reviewItems.append(item)
+            }
+            if failureCount > 0 {
+                errorMessage = "\(failureCount) 次就诊整理失败，可稍后重试"
+            }
+            if cancelRequested {
+                state.toastMessage = generated.isEmpty ? "已停止批量整理" : "已停止批量整理，本次新增 \(generated.count) 份草稿待核对"
+            } else if failureCount > 0 {
+                state.toastMessage = "批量整理结束：生成 \(generated.count) 份草稿，\(failureCount) 次失败"
+            } else {
+                state.toastMessage = generated.isEmpty ? "本次未生成新的整理草稿" : "已生成 \(generated.count) 份整理草稿，请核对后采用"
+            }
         }
     }
 }

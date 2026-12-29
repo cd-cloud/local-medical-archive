@@ -1,7 +1,7 @@
 import SwiftData
 import SwiftUI
 
-/// 统一查找入口：首行明确「正在查谁」，切换成员保留搜索词与筛选；支持多词组合、时间/医院/类型筛选及无关键词浏览。
+/// 统一查找入口：成员范围与时间/医院/类型筛选合并在同一行横向 chips；切换成员保留搜索词与筛选；支持多词组合筛选及无关键词浏览。
 struct GlobalSearchView: View {
     @Query(sort: \FamilyMember.createdAt) private var allMembers: [FamilyMember]
     @Environment(AppState.self) private var state
@@ -29,8 +29,13 @@ struct GlobalSearchView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            memberScopeBar
-            filterBar
+            GlobalSearchFilterBar(
+                memberID: currentMember?.id,
+                memberTitle: currentMember?.displayName ?? "未选择成员",
+                filter: $filter,
+                onSelectMemberScope: { showMemberScopeSheet = true }
+            )
+            .id(currentMember?.id)
             GlobalSearchMemberResults(
                 member: currentMember,
                 allMembers: realMembers,
@@ -57,6 +62,15 @@ struct GlobalSearchView: View {
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: "找报告、病历、发票（如：3月 市一医院 血常规）"
         )
+        .sheet(isPresented: $showMemberScopeSheet) {
+            OptionListSheet(
+                title: "选择查找成员",
+                items: realMembers.map { m in
+                    OptionListItem(id: m.id.uuidString, title: m.displayName, icon: nil,
+                                   isSelected: m.id == currentMember?.id, action: { selectMember(m) })
+                }
+            )
+        }
         .sheet(item: $viewerRequest, onDismiss: {
             if let target = pendingViewerEditDoc {
                 pendingViewerEditDoc = nil
@@ -77,72 +91,31 @@ struct GlobalSearchView: View {
         }
     }
 
-    private var memberScopeBar: some View {
-        HStack(spacing: 8) {
-            Text("正在查")
-                .font(.subheadline)
-                .foregroundStyle(AppTheme.secondary)
-            Button {
-                showMemberScopeSheet = true
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "person.crop.circle.fill")
-                    Text(currentMember?.displayName ?? "未选择成员")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                }
-                .foregroundStyle(AppTheme.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(AppTheme.primarySoft, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("search_member_scope")
-            Spacer()
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
-        .sheet(isPresented: $showMemberScopeSheet) {
-            OptionListSheet(
-                title: "选择查找成员",
-                items: realMembers.map { m in
-                    OptionListItem(id: m.id.uuidString, title: m.displayName, icon: nil,
-                                   isSelected: m.id == currentMember?.id, action: { selectMember(m) })
-                }
-            )
-        }
-    }
-
-    @ViewBuilder
-    private var filterBar: some View {
-        if currentMember != nil {
-            GlobalSearchFilterBar(
-                memberID: currentMember?.id,
-                filter: $filter
-            )
-            .id(currentMember?.id)
-        }
-    }
-
     private func selectMember(_ m: FamilyMember) {
         activeMemberID = m.id
     }
 }
 
-/// 三个轻量筛选（时间 / 医院 / 类型）；无结果时可在空态卡片单独清除关键词或筛选
+/// 成员范围与三个轻量筛选（时间 / 医院 / 类型）同一行 chips；无结果时可在空态卡片单独清除关键词或筛选
 private struct GlobalSearchFilterBar: View {
     let memberID: UUID?
+    let memberTitle: String
     @Binding var filter: GlobalSearchEngine.DocumentFilter
+    let onSelectMemberScope: () -> Void
 
     @Query private var encounters: [Encounter]
     @Query private var allDocuments: [MedicalDocument]
 
-    init(memberID: UUID?, filter: Binding<GlobalSearchEngine.DocumentFilter>) {
+    init(
+        memberID: UUID?,
+        memberTitle: String,
+        filter: Binding<GlobalSearchEngine.DocumentFilter>,
+        onSelectMemberScope: @escaping () -> Void
+    ) {
         self.memberID = memberID
+        self.memberTitle = memberTitle
         _filter = filter
+        self.onSelectMemberScope = onSelectMemberScope
         let mid: UUID = memberID.orUnmatchable
         _encounters = Query(filter: #Predicate<Encounter> { $0.member?.id == mid })
     }
@@ -186,13 +159,19 @@ private struct GlobalSearchFilterBar: View {
 
     private var timeLabel: String {
         if let ym = filter.yearMonth { return Self.monthDisplayTitle(ym) }
-        if let days = filter.recentDays { return "近\(days)天" }
+        if let days = filter.recentDays { return "近\(days)天保存" }
         return "时间"
     }
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
+                Button(action: onSelectMemberScope) {
+                    filterChipLabel(title: memberTitle, active: false, icon: "person.crop.circle")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("search_member_scope")
+
                 Button {
                     activeFilterSheet = .time
                 } label: {
@@ -307,8 +286,12 @@ private struct GlobalSearchFilterBar: View {
         }
     }
 
-    private func filterChipLabel(title: String, active: Bool) -> some View {
+    private func filterChipLabel(title: String, active: Bool, icon: String? = nil) -> some View {
         HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+            }
             Text(title)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
@@ -320,6 +303,7 @@ private struct GlobalSearchFilterBar: View {
         .padding(.vertical, 6)
         .background(active ? AppTheme.primarySoft : AppTheme.surface, in: Capsule())
         .overlay(Capsule().stroke(active ? AppTheme.primary.opacity(0.35) : AppTheme.line.opacity(0.45)))
+        .contentShape(Capsule())
     }
 }
 
@@ -350,6 +334,16 @@ private struct GlobalSearchMemberResults: View {
     @State private var isSelectingShare = false
     @State private var shareSelectedIDs = Set<UUID>()
     @State private var multiShareRequest: MultiShareRequest?
+
+    private func filenameMatchNote(for doc: MedicalDocument) -> String? {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return nil }
+        let original = doc.originalFileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !original.isEmpty else { return nil }
+        let title = DocumentDisplayNaming.title(for: doc)
+        guard original.localizedCaseInsensitiveContains(q), !title.localizedCaseInsensitiveContains(q) else { return nil }
+        return "文件名：\(original)"
+    }
 
     init(
         member: FamilyMember?,
@@ -547,29 +541,27 @@ private struct GlobalSearchMemberResults: View {
                     .listRowBackground(Color.clear)
                 } else {
                     Section("最近保存") {
-                        ForEach(Array(browseDocs.prefix(3).enumerated()), id: \.element.id) { idx, doc in
+                        ForEach(Array(browseDocs.enumerated()), id: \.element.id) { idx, doc in
                             Button { onOpenDocuments(browseDocs, idx) } label: {
                                 DocumentRowCard(doc: doc)
                             }
                             .buttonStyle(.plain)
                         }
                     }
-                    if browseDocs.count > 3 {
-                        Section("更早保存（\(browseDocs.count - 3)）") {
-                            ForEach(Array(browseDocs.dropFirst(3).enumerated()), id: \.element.id) { offset, doc in
-                                Button { onOpenDocuments(browseDocs, offset + 3) } label: {
-                                    DocumentRowCard(doc: doc)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
                 }
             } else if !isBrowseMode && completedKey != currentKey {
-                ProgressView("正在查找…")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 28)
-                    .listRowBackground(Color.clear)
+                Section {
+                    VStack(spacing: 16) {
+                        ForEach(0..<5, id: \.self) { _ in
+                            searchSkeletonRow
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .allowsHitTesting(false)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("正在查找…")
+                    .accessibilityIdentifier("search_loading_skeleton")
+                }
             } else if searchResult.isEmpty {
                 Section {
                     VStack(alignment: .leading, spacing: 10) {
@@ -628,7 +620,8 @@ private struct GlobalSearchMemberResults: View {
                                             snippet: searchResult.documentSnippets[doc.id],
                                             dateNote: searchResult.documentCrossDateNotes[doc.id] ?? searchResult.documentDateNotes[doc.id],
                                             reasonNote: searchResult.documentReasonNotes[doc.id],
-                                            showsChevron: false
+                                            showsChevron: false,
+                                            filenameNote: filenameMatchNote(for: doc)
                                         )
                                     }
                                     .contentShape(Rectangle())
@@ -642,7 +635,8 @@ private struct GlobalSearchMemberResults: View {
                                         doc: doc,
                                         snippet: searchResult.documentSnippets[doc.id],
                                         dateNote: searchResult.documentCrossDateNotes[doc.id] ?? searchResult.documentDateNotes[doc.id],
-                                        reasonNote: searchResult.documentReasonNotes[doc.id]
+                                        reasonNote: searchResult.documentReasonNotes[doc.id],
+                                        filenameNote: filenameMatchNote(for: doc)
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -667,20 +661,38 @@ private struct GlobalSearchMemberResults: View {
                 if !matchedMembers.isEmpty {
                     Section("家庭成员（\(matchedMembers.count)）") {
                         ForEach(matchedMembers, id: \.id) { m in
-                            Button { onSwitchMember(m) } label: {
+                            if m.id == member?.id {
                                 HStack(spacing: 10) {
                                     Image(systemName: "person.crop.circle.fill").foregroundStyle(AppTheme.primary)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(m.displayName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
                                         if let notes = m.notes, !notes.isEmpty {
-                                            Text(notes).font(.caption).foregroundStyle(AppTheme.primary).lineLimit(2)
+                                            Text(notes).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(2)
                                         }
                                     }
-                                    Spacer()
-                                    Text(m.id == member?.id ? "当前" : "切换到TA").font(.caption).foregroundStyle(AppTheme.secondary)
+                                    Spacer(minLength: 8)
+                                    Text("当前").font(.caption).foregroundStyle(AppTheme.secondary)
                                 }
+                            } else {
+                                Button { onSwitchMember(m) } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "person.crop.circle.fill").foregroundStyle(AppTheme.primary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(m.displayName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
+                                            if let notes = m.notes, !notes.isEmpty {
+                                                Text(notes).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(2)
+                                            }
+                                        }
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .accessibilityHidden(true)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -692,10 +704,10 @@ private struct GlobalSearchMemberResults: View {
                                     Text("\(enc.encounterDate?.medicalDateString ?? "未定日期") · \(enc.hospital ?? "未知医院")")
                                         .font(.subheadline.weight(.medium))
                                     if let items = enc.examItemsText, !items.isEmpty {
-                                        Text("检查项目：\(items)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Text("检查项目：\(items)").font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
                                     }
                                     if let diag = enc.diagnosisText, !diag.isEmpty {
-                                        Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(diag.medicalDiagnosisDisplay).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
                                     }
                                 }
                             }
@@ -715,23 +727,28 @@ private struct GlobalSearchMemberResults: View {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(obs.indicator?.canonicalName ?? "指标").font(.subheadline).foregroundStyle(AppTheme.ink)
-                                            Text(obs.observedAt.medicalDateString).font(.caption).foregroundStyle(.secondary)
+                                            Text(obs.observedAt.medicalDateString).font(.caption).foregroundStyle(AppTheme.secondary)
                                         }
                                         Spacer()
                                         Text("\(obs.valueText ?? obs.valueNumeric?.cleanNumberString ?? "") \(obs.unit ?? "")\(flag.map { " \($0)" } ?? "")")
                                             .font(.subheadline.weight(.semibold)).foregroundStyle(tint)
                                     }
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 if let srcDoc = obs.document {
-                                    Button("看原件") {
+                                    Button {
                                         onOpenDocuments([srcDoc], 0)
+                                    } label: {
+                                        Text("看原件")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(AppTheme.primary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .frame(minHeight: 36)
+                                            .background(AppTheme.primarySoft, in: Capsule())
+                                            .contentShape(Capsule())
                                     }
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(AppTheme.primary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(AppTheme.primarySoft, in: Capsule())
                                     .buttonStyle(.plain)
                                 }
                             }
@@ -746,11 +763,16 @@ private struct GlobalSearchMemberResults: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(med.drugName).font(.subheadline.weight(.medium)).foregroundStyle(AppTheme.ink)
                                         Text([med.dosage, med.frequency].compactMap { $0 }.joined(separator: " · "))
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.caption).foregroundStyle(AppTheme.secondary)
                                     }
-                                    Spacer()
-                                    if !med.isActive { Text("已停药").font(.caption2).foregroundStyle(.secondary) }
+                                    Spacer(minLength: 8)
+                                    if !med.isActive { Text("已停药").font(.caption2).foregroundStyle(AppTheme.secondary) }
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .accessibilityHidden(true)
                                 }
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -760,12 +782,29 @@ private struct GlobalSearchMemberResults: View {
                     Section("费用与报销（\(matchedExps.count)）") {
                         ForEach(matchedExps, id: \.id) { x in
                             Button { onEditExpense(x) } label: {
-                                HStack {
-                                    Text(x.expenseDate?.medicalDateString ?? "未定日期").font(.caption).foregroundStyle(.secondary)
-                                    BadgeView(text: x.status.label)
-                                    Spacer()
-                                    Text(MoneyParser.formatYuan(x.totalCents)).font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(x.expenseDate?.medicalDateString ?? "未定日期")
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(AppTheme.ink)
+                                        let clue = expenseClue(for: x)
+                                        if !clue.isEmpty {
+                                            Text(clue)
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.secondary)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(MoneyParser.formatYuan(x.totalCents))
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.ink)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .accessibilityHidden(true)
                                 }
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -827,6 +866,34 @@ private struct GlobalSearchMemberResults: View {
             completedKey = currentKey
             isSearching = false
         }
+    }
+
+    private var searchSkeletonRow: some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(AppTheme.line)
+                .frame(width: 42, height: 54)
+            VStack(alignment: .leading, spacing: 8) {
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(AppTheme.line)
+                    .frame(width: 168, height: 12)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(AppTheme.line)
+                    .frame(width: 116, height: 10)
+            }
+            Spacer(minLength: 4)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(AppTheme.line)
+                .frame(width: 6, height: 12)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .allowsHitTesting(false)
+    }
+
+    private func expenseClue(for exp: ExpenseRecord) -> String {
+        let hospital = exp.encounter?.hospital?.nilIfEmpty
+        let notes = exp.notes?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        return [hospital, notes].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func searchShareBottomBar(matchedDocs: [MedicalDocument]) -> some View {

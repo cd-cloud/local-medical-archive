@@ -27,6 +27,16 @@ struct SettingsView: View {
                     }
                 }
 
+                if AppConfig.isLocalBackupEnabled {
+                    NavigationLink(value: MoreDestination.backupSettings) {
+                        Label("备份与恢复", systemImage: "externaldrive.badge.icloud")
+                    }
+                }
+
+                NavigationLink(value: MoreDestination.privacyAlerts) {
+                    Label("隐私锁", systemImage: "lock.shield")
+                }
+
                 NavigationLink(value: MoreDestination.aiSettings) {
                     HStack {
                         Label("AI 辅助识别", systemImage: "sparkles")
@@ -36,19 +46,9 @@ struct SettingsView: View {
                             .foregroundStyle(AppTheme.secondary)
                     }
                 }
-
-                NavigationLink(value: MoreDestination.privacyAlerts) {
-                    Label("隐私锁", systemImage: "lock.shield")
-                }
-
-                if AppConfig.isLocalBackupEnabled {
-                    NavigationLink(value: MoreDestination.backupSettings) {
-                        Label("备份与恢复", systemImage: "externaldrive.badge.icloud")
-                    }
-                }
             }
 
-            Section {
+            Section("示例档案") {
                 Button(hasDemo ? "清除示例档案" : "载入示例档案（体验用）", role: hasDemo ? .destructive : .none) {
                     if hasDemo {
                         showClearDemoConfirm = true
@@ -67,15 +67,14 @@ struct SettingsView: View {
                     state.toastMessage = "已切换到示例档案，体验完可在「设置」中一键清除"
                 }
                 .accessibilityIdentifier(hasDemo ? "clear_demo_archive" : "load_demo_archive")
+            }
+
+            Section("关于") {
                 Link(destination: AppConfig.sourceCodeURL) {
                     Label("开源代码与项目主页（GitHub）", systemImage: "chevron.left.forwardslash.chevron.right")
                 }
                 .accessibilityIdentifier("open_github_repo")
                 LabeledContent("版本", value: AppConfig.appVersionDisplay)
-            } header: {
-                Text("示例档案与关于")
-            } footer: {
-                Text("仅作个人病历整理，不做诊断或用药建议。数据仅存本机，卸载会删除，请定期备份。")
             }
 
             #if DEBUG
@@ -125,31 +124,43 @@ struct FamilyMembersSettingsView: View {
 
     var body: some View {
         Form {
-            Section("点击成员可编辑或删除") {
+            Section {
                 ForEach(members, id: \.id) { m in
                     Button { editingMember = m } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack {
+                                HStack(spacing: 6) {
                                     Text(m.displayName).foregroundStyle(AppTheme.ink)
                                     if m.id == state.selectedMemberID {
-                                        BadgeView(text: "当前", tint: AppTheme.primary)
+                                        Text("当前")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
                                     }
                                 }
                                 if let notes = m.notes, !notes.isEmpty {
-                                    Text(notes).font(.caption).foregroundStyle(.secondary)
+                                    Text(notes).font(.caption).foregroundStyle(AppTheme.secondary)
                                 }
                             }
                             Spacer()
-                            Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                                .accessibilityHidden(true)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
                 Button {
                     state.showAddMember = true
                 } label: {
                     Label("添加家庭成员", systemImage: "person.badge.plus")
+                        .foregroundStyle(AppTheme.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
         .appListBackground()

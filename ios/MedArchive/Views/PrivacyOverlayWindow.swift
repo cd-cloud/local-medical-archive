@@ -90,7 +90,7 @@ final class PrivacyOverlayWindowController: NSObject {
         let window = overlayWindow ?? UIWindow(windowScene: activeScene)
         overlayWindow = window
         window.windowLevel = .alert + 1
-        window.backgroundColor = .clear
+        window.backgroundColor = UIColor(AppTheme.bg)
         window.tintColor = UIColor(AppTheme.primary)
         let mainWindow = activeScene.windows.first(where: { $0 !== window && $0.windowLevel == .normal && !$0.isHidden })
         if let forced = lastForcedColorScheme {
@@ -118,9 +118,10 @@ final class PrivacyOverlayWindowController: NSObject {
 
         if let host = window.rootViewController as? UIHostingController<AnyView> {
             host.rootView = root
+            host.view.backgroundColor = UIColor(AppTheme.bg)
         } else {
             let host = UIHostingController(rootView: root)
-            host.view.backgroundColor = .clear
+            host.view.backgroundColor = UIColor(AppTheme.bg)
             window.rootViewController = host
         }
         // 显示期间（含 shield）一律拦截触摸，杜绝穿透点击下层删除/分享；hide() 已同步隐藏并归还 key window
@@ -233,9 +234,6 @@ struct AppLockScreen: View {
                     .foregroundStyle(AppTheme.primary)
                 Text("就诊档案已锁定")
                     .font(.title2.weight(.semibold))
-                Text("病历资料仅保存在本机，验证身份后继续")
-                    .font(.subheadline)
-                    .foregroundStyle(AppTheme.secondary)
                 Button {
                     lockService.unlock()
                 } label: {

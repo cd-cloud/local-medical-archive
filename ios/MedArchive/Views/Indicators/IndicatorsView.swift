@@ -13,6 +13,7 @@ struct IndicatorsView: View {
     @State private var showEntry = false
     @State private var editingObs: ObservationRecord?
     @State private var managingIndicator: IndicatorDefinition?
+    @State private var overviewSearch = ""
 
     init(member: FamilyMember?, initialIndicatorID: UUID? = nil) {
         self.member = member
@@ -45,9 +46,20 @@ struct IndicatorsView: View {
         }
         return map
     }
+    /// 总览排序：最新结果异常优先，其次最近有记录优先，再按本地化名称序
     private var memberIndicators: [IndicatorDefinition] {
         let byID = observationsByIndicator
-        return indicators.filter { byID[$0.id] != nil && $0.isActive }
+        return indicators.filter { byID[$0.id] != nil && $0.isActive }.sorted { a, b in
+            let ra = byID[a.id] ?? []
+            let rb = byID[b.id] ?? []
+            let abnA = ra.last.map { ObservationAbnormality.isAbnormal($0) } ?? false
+            let abnB = rb.last.map { ObservationAbnormality.isAbnormal($0) } ?? false
+            if abnA != abnB { return abnA }
+            let da = ra.last?.observedAt ?? .distantPast
+            let db = rb.last?.observedAt ?? .distantPast
+            if da != db { return da > db }
+            return a.canonicalName.localizedStandardCompare(b.canonicalName) == .orderedAscending
+        }
     }
     private var selected: IndicatorDefinition? {
         memberIndicators.first(where: { $0.id == state.selectedIndicatorID }) ?? defaultIndicator
@@ -116,6 +128,7 @@ struct IndicatorsView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(AppTheme.primarySoft, in: Capsule())
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     if !useOverview, let ind = selected {
@@ -169,7 +182,7 @@ struct IndicatorsView: View {
                             }
 
                             if unitGroups.isEmpty && textRecords.isEmpty {
-                                Text("暂无已确认的检测记录").font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 20)
+                                Text("暂无已确认的检测记录").font(.subheadline).foregroundStyle(AppTheme.secondary).padding(.vertical, 20)
                             }
 
                             ForEach(unitGroups, id: \.unit) { group in
@@ -180,26 +193,29 @@ struct IndicatorsView: View {
                                             .foregroundStyle(AppTheme.secondary)
                                         Spacer()
                                         if let delta = deltaText(for: group.points, unit: group.unit) {
-                                            BadgeView(text: delta.text, tint: delta.tint)
-                                        }
-                                    }
-                                    if group.points.count == 1 {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: "chart.line.uptrend.xyaxis")
-                                                .foregroundStyle(AppTheme.primary)
-                                            Text("已记录 1 次结果，下次复查录入后即可看到变化趋势")
+                                            Text(delta)
                                                 .font(.caption)
                                                 .foregroundStyle(AppTheme.secondary)
                                         }
-                                        .padding(.vertical, 10)
-                                        .padding(.horizontal, 12)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(AppTheme.primarySoft, in: RoundedRectangle(cornerRadius: 10))
+                                    }
+                                    if group.points.count == 1 {
+                                        Text("再记录 1 次可查看趋势")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .padding(.vertical, 8)
                                     } else {
                                         IndicatorUnitChart(unit: group.unit, points: group.points)
                                     }
-                                    ForEach(group.points.reversed(), id: \.id) { p in
-                                        observationRow(p)
+                                    let reversedPoints = Array(group.points.reversed())
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        Text("历史记录（\(reversedPoints.count) 次）")
+                                            .font(.caption)
+                                            .foregroundStyle(AppTheme.secondary)
+                                            .padding(.bottom, 4)
+                                        ForEach(Array(reversedPoints.enumerated()), id: \.element.id) { idx, p in
+                                            observationRow(p)
+                                            if idx < reversedPoints.count - 1 { Divider() }
+                                        }
                                     }
                                 }
                                 .padding(.vertical, 4)
@@ -221,7 +237,7 @@ struct IndicatorsView: View {
                         EmptyStateView(
                             icon: "chart.line.uptrend.xyaxis",
                             title: "还没有指标趋势",
-                            hint: "拍一张化验单确认后会自动绘制变化曲线，也可点上方「+ 手动记一项」补充。"
+                            hint: "拍一张化验单并确认指标后会自动生成变化曲线，也可手动补录。"
                         )
                     }
                 }
@@ -240,6 +256,7 @@ struct IndicatorsView: View {
         }
         .onChange(of: member?.id) { _, _ in
             initialIndicatorID = nil
+            overviewSearch = ""
             state.selectedIndicatorID = defaultIndicator?.id
             showChartDetail = false
         }
@@ -270,35 +287,55 @@ struct IndicatorsView: View {
         }
     }
 
-    /// 指标总览：异常指标置顶 + 全部指标最新值列表，点哪一项进哪一项的趋势详情
+    /// 指标总览：单份完整指标列表（异常项置顶且数值标色，不重复画两份全行列表），点哪一项进哪一项的趋势详情
     @ViewBuilder
     private func indicatorOverview(byIndicator: [UUID: [ObservationRecord]]) -> some View {
-        let abnormal = abnormalIndicators
-        if !abnormal.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("需要关注（\(abnormal.count) 项异常）")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.abnormal)
-                VStack(spacing: 0) {
-                    ForEach(Array(abnormal.enumerated()), id: \.element.id) { idx, ind in
-                        indicatorOverviewRow(ind, records: byIndicator[ind.id] ?? [])
-                        if idx < abnormal.count - 1 { Divider().padding(.leading, 4) }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 4)
-                .appCardBackground(cornerRadius: 14)
+        if memberIndicators.count >= 8 {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                    .accessibilityHidden(true)
+                TextField("搜索指标名称", text: $overviewSearch)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.ink)
+                    .accessibilityIdentifier("indicator_overview_search")
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+        }
+
+        let abnormalCount = abnormalIndicators.count
+        let query = overviewSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let visibleIndicators = query.isEmpty ? memberIndicators : memberIndicators.filter {
+            $0.canonicalName.lowercased().contains(query) || $0.aliases.contains { $0.lowercased().contains(query) }
         }
 
         VStack(alignment: .leading, spacing: 8) {
-            Text("全部指标（\(memberIndicators.count) 项）")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(AppTheme.secondary)
+            HStack {
+                Text("全部指标（\(memberIndicators.count) 项）")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.secondary)
+                Spacer()
+                if abnormalCount > 0 {
+                    Text("\(abnormalCount) 项需关注")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.abnormal)
+                }
+            }
             VStack(spacing: 0) {
-                ForEach(Array(memberIndicators.enumerated()), id: \.element.id) { idx, ind in
-                    indicatorOverviewRow(ind, records: byIndicator[ind.id] ?? [])
-                    if idx < memberIndicators.count - 1 { Divider().padding(.leading, 4) }
+                if visibleIndicators.isEmpty {
+                    Text("没有匹配的指标")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 10)
+                } else {
+                    ForEach(Array(visibleIndicators.enumerated()), id: \.element.id) { idx, ind in
+                        indicatorOverviewRow(ind, records: byIndicator[ind.id] ?? [])
+                        if idx < visibleIndicators.count - 1 { Divider().padding(.leading, 4) }
+                    }
                 }
             }
             .padding(.horizontal, 14)
@@ -325,9 +362,9 @@ struct IndicatorsView: View {
                                         .foregroundStyle(AppTheme.secondary)
                                 }
                                 Spacer()
-                                Text("点按修改或删除")
+                                Text("待补结果")
                                     .font(.caption)
-                                    .foregroundStyle(AppTheme.warning)
+                                    .foregroundStyle(AppTheme.secondary)
                                 Image(systemName: "chevron.right")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondary)
@@ -336,6 +373,7 @@ struct IndicatorsView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("suspect_obs_row_\(obs.id.uuidString)")
                         if idx < suspects.count - 1 { Divider().padding(.leading, 4) }
                     }
                 }
@@ -349,7 +387,6 @@ struct IndicatorsView: View {
     private func indicatorOverviewRow(_ ind: IndicatorDefinition, records: [ObservationRecord]) -> some View {
         let latest = records.last
         let status = latest.map { abnormalStatus($0) } ?? .normal
-        let abnormal = status != .normal
         return Button {
             state.selectedIndicatorID = ind.id
             withAnimation { showChartDetail = true }
@@ -359,7 +396,7 @@ struct IndicatorsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(ind.canonicalName)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(abnormal ? AppTheme.abnormal : AppTheme.ink)
+                            .foregroundStyle(AppTheme.ink)
                         Text("\(ind.categoryName) · \(records.count) 次记录\(latest.map { " · 最近 \($0.observedAt.medicalDateString)" } ?? "")")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.secondary)
@@ -385,7 +422,7 @@ struct IndicatorsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(ind.canonicalName)
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(abnormal ? AppTheme.abnormal : AppTheme.ink)
+                            .foregroundStyle(AppTheme.ink)
                         Text("\(ind.categoryName) · \(records.count) 次记录\(latest.map { " · 最近 \($0.observedAt.medicalDateString)" } ?? "")")
                             .font(.caption2)
                             .foregroundStyle(AppTheme.secondary)
@@ -416,35 +453,38 @@ struct IndicatorsView: View {
             if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
+                        Text(p.observedAt.medicalDateString).font(.subheadline).monospacedDigit()
                         Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.primary)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.secondary)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(p.valueText ?? p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")\(status.suffix)")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(status.tint)
-                        Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
+                        Text(refLabel(p)).font(.caption).foregroundStyle(AppTheme.secondary)
                     }
                 }
                 .foregroundStyle(AppTheme.ink)
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             } else {
                 HStack {
-                    Text(p.observedAt.medicalDateString).font(.caption).monospacedDigit()
+                    Text(p.observedAt.medicalDateString).font(.subheadline).monospacedDigit()
                     Spacer()
                     Text("\(p.valueText ?? p.valueNumeric?.cleanNumberString ?? "") \(p.unit ?? "")\(status.suffix)")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(status.tint)
-                    Text(refLabel(p)).font(.caption2).foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.primary)
+                    Text(refLabel(p)).font(.caption2).foregroundStyle(AppTheme.secondary)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.secondary)
                 }
                 .foregroundStyle(AppTheme.ink)
-                .padding(.vertical, 4)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
             }
         }
         .buttonStyle(.plain)
-        .accessibilityHint("查看原始单据、对应就诊和编辑记录")
+        .accessibilityIdentifier("observation_row_\(p.id.uuidString)")
+        .accessibilityHint("查看原始单据、来源就诊信息和编辑记录")
     }
 
     private enum AbnormalState {
@@ -480,15 +520,15 @@ struct IndicatorsView: View {
         }
     }
 
-    private func deltaText(for pts: [ObservationRecord], unit: String) -> (text: String, tint: Color)? {
+    private func deltaText(for pts: [ObservationRecord], unit: String) -> String? {
         guard pts.count >= 2, let last = pts.last?.valueNumeric, let prev = pts[pts.count - 2].valueNumeric else { return nil }
         let diff = last - prev
-        if abs(diff) < 1e-9 { return ("较上次持平", AppTheme.secondary) }
+        if abs(diff) < 1e-9 { return "较上次持平" }
         let arrow = diff > 0 ? "↑" : "↓"
         let formatted = String(format: "%.2f", abs(diff)).replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
         let u = unit == "(无单位)" ? "" : " \(unit)"
-        // 涨跌方向本身不代表好坏（下降往往是好转），变化徽标保持中性色，红色仅用于标识当前值异常
-        return ("较上次 \(arrow) \(formatted)\(u)", AppTheme.secondary)
+        // 涨跌方向本身不代表好坏（下降往往是好转），变化读数保持中性次要色，红色仅用于标识当前值异常
+        return "较上次 \(arrow) \(formatted)\(u)"
     }
 
     private func refLabel(_ p: ObservationRecord) -> String {

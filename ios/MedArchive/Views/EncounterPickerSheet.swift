@@ -38,12 +38,6 @@ struct EncounterPickerSheet: View {
                                 Text(encounters.isEmpty ? "还没有就诊记录" : "没有可选的就诊记录")
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(AppTheme.ink)
-                                if onNewEncounter != nil {
-                                    Text("可新建一次就诊，保存后这些文件会直接放进去")
-                                        .font(.caption)
-                                        .foregroundStyle(AppTheme.secondary)
-                                        .multilineTextAlignment(.center)
-                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .center)
                             .padding(.vertical, 20)
@@ -55,17 +49,19 @@ struct EncounterPickerSheet: View {
                 } else {
                     Section {
                         ForEach(filtered, id: \.id) { enc in
-                            HStack(spacing: 0) {
-                                Button {
-                                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                                    onPick(enc)
-                                } label: {
+                            Button {
+                                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                onPick(enc)
+                            } label: {
+                                HStack(spacing: 8) {
                                     VStack(alignment: .leading, spacing: 4) {
                                         HStack(spacing: 6) {
                                             Text(enc.encounterDate?.medicalDateString ?? "未定日期")
                                                 .font(.subheadline.weight(.semibold))
                                                 .foregroundStyle(AppTheme.ink)
-                                            BadgeView(text: enc.kind.label)
+                                            Text(enc.kind.label)
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.secondary)
                                         }
                                         Text([enc.hospital ?? "未知医院", enc.department].compactMap { $0?.nilIfEmpty }.joined(separator: " · "))
                                             .font(.subheadline)
@@ -76,12 +72,18 @@ struct EncounterPickerSheet: View {
                                             Text(sum).font(.caption).foregroundStyle(AppTheme.secondary).lineLimit(1)
                                         }
                                     }
-                                    .padding(.vertical, 2)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .contentShape(Rectangle())
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .accessibilityHidden(true)
                                 }
-                                .accessibilityIdentifier("encounter_picker_row_\(enc.id.uuidString)")
+                                .padding(.vertical, 2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("encounter_picker_row_\(enc.id.uuidString)")
                         }
                     }
                 }
@@ -95,7 +97,9 @@ struct EncounterPickerSheet: View {
                             Label("新建就诊", systemImage: "plus.circle")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(AppTheme.primary)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityIdentifier("picker_new_encounter")
                     }
                 }

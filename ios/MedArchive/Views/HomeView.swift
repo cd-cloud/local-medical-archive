@@ -153,12 +153,6 @@ struct HomeView: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
                 Spacer(minLength: 8)
-                if !effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
-                    Text("可按月份、医院、项目找")
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.secondary)
-                        .lineLimit(1)
-                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -319,7 +313,7 @@ struct HomeView: View {
                             guard state.guardWritableArchive() else { return }
                             state.showCaptureSheet = true
                         } label: {
-                            Label("拍第一张单据 / 传报告", systemImage: "plus.circle.fill")
+                            Label("拍第一张单据或传报告", systemImage: "plus.circle.fill")
                                 .font(.title3.weight(.semibold))
                                 .frame(maxWidth: .infinity, minHeight: 60)
                                 .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -332,7 +326,7 @@ struct HomeView: View {
                             guard state.guardWritableArchive() else { return }
                             showManualEncounter = true
                         } label: {
-                            Label("手动添加就诊 / 检查", systemImage: "square.and.pencil")
+                            Label("手动记一次就诊", systemImage: "square.and.pencil")
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(AppTheme.primary)
                                 .frame(maxWidth: .infinity, minHeight: 56)
@@ -439,8 +433,8 @@ struct HomeView: View {
                             .transition(.identity)
                         } else if memberEncounters.isEmpty {
                             HStack(spacing: 8) {
-                                Image(systemName: "lock.shield")
-                                    .foregroundStyle(AppTheme.primary)
+                                Image(systemName: "doc.text")
+                                    .foregroundStyle(AppTheme.secondary)
                                 Text("暂未归入就诊")
                                     .font(.subheadline)
                                     .foregroundStyle(AppTheme.secondary)
@@ -493,7 +487,9 @@ struct HomeView: View {
                         encounterHeaderDocCount(enc)
                     }
                     HStack(spacing: 8) {
-                        BadgeView(text: enc.kind.label)
+                        Text(enc.kind.label)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
                         if abnormal > 0 {
                             BadgeView(text: "\(abnormal) 项异常", tint: AppTheme.abnormal)
                         }
@@ -503,7 +499,9 @@ struct HomeView: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         encounterDateText(enc)
-                        BadgeView(text: enc.kind.label)
+                        Text(enc.kind.label)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
                         if abnormal > 0 {
                             BadgeView(text: "\(abnormal) 项异常", tint: AppTheme.abnormal)
                         }
@@ -517,7 +515,9 @@ struct HomeView: View {
                             encounterHeaderDocCount(enc)
                         }
                         HStack(spacing: 8) {
-                            BadgeView(text: enc.kind.label)
+                            Text(enc.kind.label)
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
                             if abnormal > 0 {
                                 BadgeView(text: "\(abnormal) 项异常", tint: AppTheme.abnormal)
                             }

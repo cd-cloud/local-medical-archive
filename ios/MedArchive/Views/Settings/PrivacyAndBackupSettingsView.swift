@@ -10,14 +10,14 @@ struct ExternalAIHandoffGuideView: View {
                     .font(.subheadline)
             }
             Section("使用步骤") {
-                Label("点左上角「返回」回到 AI 设置页，再点「AI 批量整理旧病历」进入「AI 批量整理」页", systemImage: "1.circle")
-                Label("点想整理的就诊下方的「用 AI 整理」，先打开「我已核对，允许复制或分享以上内容」开关，再点「确认并复制」", systemImage: "2.circle")
+                Label("打开「AI 批量整理旧病历」进入「AI 批量整理」，在要整理的就诊下点「用 AI App 整理」", systemImage: "1.circle")
+                Label("先打开「我已核对，允许复制或分享以上内容」开关，再点「确认并复制」", systemImage: "2.circle")
                 Label("切换到手机里的 AI App 粘贴并发送，等它回复后复制完整回复内容", systemImage: "3.circle")
-                Label("切回本 App 回到弹窗，点「粘贴」（或「或点这里从剪贴板读取」）；弹窗关闭后回到「AI 批量整理」页，在「待确认草稿」区点「采用并写入」", systemImage: "4.circle")
+                Label("回到本页点「粘贴」导入；回到「AI 批量整理」后，在「待确认草稿」区核对并点「采用并写入」", systemImage: "4.circle")
             }
             .font(.subheadline)
             Section {
-                Label("需要手动切换 App 与复制粘贴，适合偶尔补漏；经常整理建议配置 API Key 一键完成。", systemImage: "info.circle")
+                Text("手动复制粘贴适合偶尔补漏，无需配置 API Key。")
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondary)
             }
@@ -55,7 +55,7 @@ struct PrivacyAndAlertsSettingsView: View {
                 }
                 Link("打开系统权限设置", destination: URL(string: UIApplication.openSettingsURLString)!)
             } footer: {
-                Text("开启后，App 冷启动或离开前台进入后台再切回时需验证面容 ID / 锁屏密码（切入后台瞬间即锁定）。即使未开启密码锁，切到后台或多任务时也会自动盖上防偷窥遮罩，回到前台后自动消失、无需验证。资料默认仅存本机并随锁屏加密，无广告或统计 SDK，不申请通知或完整相册权限；用外部 AI 时只发你确认的脱敏文字。")
+                Text("未开启密码锁时，切到后台也会遮挡病历，回到前台自动恢复。使用外部 AI 时仅发送你确认后的脱敏文字。")
             }
         }
         .appListBackground()
@@ -93,25 +93,21 @@ struct BackupSettingsView: View {
             Section {
                 LabeledContent("当前本机档案", value: "\(members.count) 位成员 · \(encounters.count) 次看病 · \(documents.count) 份单据")
                     .font(.subheadline)
-                if lastExportTimestamp > 0 {
-                    LabeledContent("上次完成分享", value: Date(timeIntervalSince1970: lastExportTimestamp).medicalDateString)
-                        .font(.subheadline)
-                } else {
-                    Text("还没有导出过备份，建议导出一份加密备份保存到「文件」或 iCloud 云盘，防止换机或误删丢失。")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                }
+                LabeledContent("上次完成分享", value: lastExportTimestamp > 0
+                    ? Date(timeIntervalSince1970: lastExportTimestamp).medicalDateString
+                    : "还没备份过")
+                    .font(.subheadline)
             }
 
             Section {
                 HStack {
                     if showPassword {
-                        TextField("设置备份密码（恢复时需要）", text: $backupPassword)
+                        TextField("备份密码（留空则不加密）", text: $backupPassword)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .accessibilityIdentifier("backup_password_field")
                     } else {
-                        SecureField("设置备份密码（恢复时需要）", text: $backupPassword)
+                        SecureField("备份密码（留空则不加密）", text: $backupPassword)
                             .accessibilityIdentifier("backup_password_field")
                     }
                     Button {
@@ -119,6 +115,8 @@ struct BackupSettingsView: View {
                     } label: {
                         Image(systemName: showPassword ? "eye.slash" : "eye")
                             .foregroundStyle(AppTheme.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
@@ -133,43 +131,56 @@ struct BackupSettingsView: View {
                     }
                 } label: {
                     HStack {
-                        Text("导出加密备份包")
-                        if isExporting {
-                            Spacer()
-                            ProgressView().controlSize(.small)
+                        Text(isExporting
+                            ? "正在本机加密打包…"
+                            : (backupPassword.isEmpty ? "导出备份包（未加密）" : "导出加密备份包"))
+                        Spacer()
+                        ZStack {
+                            if isExporting {
+                                ProgressView().controlSize(.small)
+                            }
                         }
+                        .frame(width: 20, height: 20)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.primary)
                 .disabled(isBusy)
                 .accessibilityIdentifier("export_backup_button")
-                if isExporting {
-                    Text("正在本机加密打包病历与原始单据，请稍候…")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                }
+            } header: {
+                Text("导出备份")
+            } footer: {
+                Text("导出时选择「存储到文件」可保存到本机或 iCloud。")
+            }
+
+            Section {
                 Button {
                     guard state.guardWritableArchive() else { return }
                     showImporter = true
                 } label: {
                     HStack {
-                        Text("从备份包恢复")
-                        if isImporting {
-                            Spacer()
-                            ProgressView().controlSize(.small)
+                        Text(isImporting ? "正在后台解密…" : "从备份包恢复")
+                        Spacer()
+                        ZStack {
+                            if isImporting {
+                                ProgressView().controlSize(.small)
+                            }
                         }
+                        .frame(width: 20, height: 20)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.primary)
                 .disabled(isBusy)
                 .accessibilityIdentifier("import_backup_button")
-                if isImporting {
-                    Text("正在后台解密并校验备份包，请稍候…")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                }
             } header: {
-                Text("导出与恢复")
+                Text("恢复备份")
             } footer: {
-                Text("导出后选「存储到文件」可存 iCloud；请牢记密码（遗失无法解密）。换新机点开备份包即可自动去重恢复，不覆盖现有记录。")
+                Text("密码遗失无法解密；恢复会自动去重，不覆盖现有记录。")
             }
 
             #if DEBUG
@@ -226,10 +237,19 @@ struct BackupSettingsView: View {
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [
             UTType(exportedAs: "com.cdcloud.localmedicalarchive.backup"), .zip, .data
         ]) { result in
-            guard case .success(let url) = result else { return }
+            guard case .success(let url) = result else {
+                if case .failure(let error) = result,
+                   (error as? CocoaError)?.code != .userCancelled {
+                    state.toastMessage = "无法读取备份文件；若在 iCloud 云盘中，请先下载到本机"
+                }
+                return
+            }
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else { return }
+            guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
+                state.toastMessage = "无法读取备份文件；若在 iCloud 云盘中，请先下载到本机"
+                return
+            }
             if BackupService.needsPassword(for: data) {
                 pendingImportData = data
                 importPassword = ""
@@ -311,14 +331,14 @@ struct BackupSettingsView: View {
                 if let warning = BackupService.legacyPrivacyWarning(for: data) {
                     notices.append(warning)
                 }
+                DocumentIngestService.resumePending(context: context)
+                BackupService.focusMemberWithRestoredDocumentsIfNeeded(context: context, state: state)
                 if !notices.isEmpty {
                     PersistenceErrors.shared.message = notices.joined(separator: "\n")
                 }
-                DocumentIngestService.resumePending(context: context)
-                BackupService.focusMemberWithRestoredDocumentsIfNeeded(context: context, state: state)
                 state.toastMessage = (report.importedDocumentCount == 0 && report.importedCount == 0)
                     ? "备份已核对：本机已有相同档案，无新增记录"
-                    : "备份导入完成：新增 \(report.importedDocumentCount) 份单据、\(report.importedCount) 条记录"
+                    : "备份恢复完成：新增 \(report.importedDocumentCount) 份单据、\(report.importedCount) 条记录"
             } catch {
                 state.toastMessage = error.localizedDescription
             }

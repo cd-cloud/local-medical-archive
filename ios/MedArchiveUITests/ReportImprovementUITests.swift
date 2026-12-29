@@ -62,7 +62,9 @@ final class ReportImprovementUITests: XCTestCase {
         let kbDone = app.buttons["keyboard_dismiss_done"].firstMatch
         if kbDone.waitForExistence(timeout: 2) && kbDone.isHittable { kbDone.tap() }
         usleep(300_000)
-        XCTAssertTrue(app.buttons["encounter_expand_extras"].exists, "新建就诊默认应提供展开费用折叠行")
+        let extrasToggle = app.buttons["encounter_expand_extras"]
+        for _ in 0..<5 where !(extrasToggle.exists && extrasToggle.isHittable) { app.swipeUp(); usleep(150_000) }
+        XCTAssertTrue(extrasToggle.waitForExistence(timeout: 2), "新建就诊默认应提供展开费用折叠行（小屏可下滑找到）")
         XCTAssertFalse(app.textFields["encounter_quick_expense_total"].exists, "新建默认应收起费用输入区，先记一句话即可保存")
         let save = app.buttons["save_encounter_nav"]
         XCTAssertTrue(save.waitForExistence(timeout: 3))

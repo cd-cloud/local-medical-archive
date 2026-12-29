@@ -4,11 +4,20 @@ import SwiftUI
 /// 多选合并页：一份多页报告被拍成多张时，勾选同一位家人、同一归属下的若干页一次合成一份多页 PDF 单据。
 struct BatchMergePagesSheet: View {
     let vm: DocumentReviewViewModel
+    var closeOverride: (() -> Void)? = nil
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
     @State private var selectedIDs = Set<UUID>()
+
+    private func closeCurrent() {
+        if let closeOverride {
+            closeOverride()
+        } else {
+            dismiss()
+        }
+    }
 
     private var candidateDocs: [MedicalDocument] {
         let firstMemberID = vm.batchDocs.first?.member?.id
@@ -27,15 +36,10 @@ struct BatchMergePagesSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Text("一份多页报告被分开拍成多张时，勾选后按列表顺序合成一份 PDF 单据，重复的医院、日期与相同指标会自动去重。合并后仍停留在合并后的这一张继续核对。")
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.secondary)
-                }
-
-                Section("选择要合并的页（已选 \(selectedIDs.count) 页）") {
                     ForEach(Array(candidateDocs.enumerated()), id: \.element.id) { idx, doc in
                         let isSelected = selectedIDs.contains(doc.id)
                         let selectable = isSelected || canSelectAlongside(doc)
+                        let sub = subtitle(for: doc)
                         Button {
                             if isSelected {
                                 selectedIDs.remove(doc.id)
@@ -55,9 +59,11 @@ struct BatchMergePagesSheet: View {
                                         .font(.subheadline.weight(.medium))
                                         .foregroundStyle(AppTheme.ink)
                                         .lineLimit(2)
-                                    Text(subtitle(for: doc))
-                                        .font(.caption2)
-                                        .foregroundStyle(AppTheme.secondary)
+                                    if !sub.isEmpty {
+                                        Text(sub)
+                                            .font(.caption2)
+                                            .foregroundStyle(doc.isReady ? AppTheme.secondary : AppTheme.warning)
+                                    }
                                 }
                                 Spacer(minLength: 4)
                             }
@@ -68,6 +74,12 @@ struct BatchMergePagesSheet: View {
                         .accessibilityIdentifier("merge_select_\(doc.id.uuidString)")
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
+                } header: {
+                    Text("选择要合并的页（已选 \(selectedIDs.count) 页）")
+                } footer: {
+                    Text("按顺序合成一份 PDF；日期、医院以首张为准，相同指标只保留一条，合并后可在提示中撤销。")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
                 }
             }
             .appListBackground()
@@ -75,7 +87,7 @@ struct BatchMergePagesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") { closeCurrent() }
                         .accessibilityIdentifier("cancel_batch_merge")
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -88,7 +100,7 @@ struct BatchMergePagesSheet: View {
                             },
                             onToast: { state.presentToast($0, undo: nil) }
                         ) {
-                            dismiss()
+                            closeCurrent()
                         }
                     }
                     .disabled(!canSubmit)
@@ -133,7 +145,9 @@ struct BatchMergePagesSheet: View {
         var parts: [String] = []
         if let d = doc.documentDate { parts.append(d.medicalDateString) }
         if let h = doc.hospital, !h.isEmpty { parts.append(h) }
-        parts.append(doc.isReady ? "已识别" : (doc.recognitionError != nil ? "识别未完成，可先手动补录" : "识别中，完成后可合并"))
+        if !doc.isReady {
+            parts.append(doc.recognitionError != nil ? "识别未完成，暂不可合并" : "识别中，暂不可合并")
+        }
         return parts.joined(separator: " · ")
     }
 }

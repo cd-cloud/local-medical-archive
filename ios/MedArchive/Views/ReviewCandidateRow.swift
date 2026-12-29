@@ -62,10 +62,9 @@ struct CandidateRow: View {
                     }
                 } label: {
                     HStack(spacing: 8) {
-                        BadgeView(
-                            text: kindLabel,
-                            tint: isAbnormal ? AppTheme.abnormal : (candidate.kind == .observation ? AppTheme.info : AppTheme.primary)
-                        )
+                        Text(kindLabel)
+                            .font(.caption)
+                            .foregroundStyle(AppTheme.secondary)
                         Text(candidate.displaySummary.isEmpty ? "点击填写内容" : candidate.displaySummary)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(candidate.displaySummary.isEmpty ? AppTheme.secondary : (isAbnormal ? AppTheme.abnormal : AppTheme.ink))

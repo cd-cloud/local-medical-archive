@@ -221,8 +221,15 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS '去核对'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["核对单据"].waitForExistence(timeout: 5))
         shot(app, "31-深色-核对页")
-        let sugarAny = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '糖化血红蛋白'")).firstMatch
-        if sugarAny.waitForExistence(timeout: 3) { sugarAny.tap() }
+        let sugarAny = app.buttons.matching(NSPredicate(format: "label CONTAINS '糖化血红蛋白'")).firstMatch
+        let targetBar = app.buttons["inline_archive_target"]
+        XCTAssertTrue(sugarAny.waitForExistence(timeout: 3))
+        for _ in 0..<6 where !(sugarAny.isHittable && targetBar.exists && sugarAny.frame.maxY < targetBar.frame.minY - 8) {
+            app.swipeUp()
+            usleep(200_000)
+        }
+        XCTAssertTrue(sugarAny.isHittable && sugarAny.frame.maxY < targetBar.frame.minY - 8, "糖化血红蛋白候选行应滚到去向栏上方再点（实际行 frame \(sugarAny.frame)，去向栏 \(targetBar.frame)）")
+        sugarAny.tap()
         try? await Task.sleep(for: .milliseconds(600))
         shot(app, "32-深色-展开编辑指标")
         app.buttons["close_review"].tap()

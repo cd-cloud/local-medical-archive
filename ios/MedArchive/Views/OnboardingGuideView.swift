@@ -42,19 +42,24 @@ struct OnboardingIntroPager: View {
             .accessibilityIdentifier("onboarding_next")
             .padding(.horizontal, 24)
 
-            if page == 1 {
-                Button("返回上一页") {
-                    withAnimation { page = 0 }
-                }
-                .font(.subheadline)
-                .foregroundStyle(AppTheme.secondary)
-                .padding(.top, 12)
-            } else {
-                Text("无需注册账号 · 本软件不做诊断或用药建议")
-                    .font(.caption2)
+            ZStack {
+                if page == 1 {
+                    Button("返回上一页") {
+                        withAnimation { page = 0 }
+                    }
+                    .font(.subheadline)
                     .foregroundStyle(AppTheme.secondary)
-                    .padding(.top, 12)
+                    .buttonStyle(.plain)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                } else {
+                    Text("无需注册账号 · 本软件不做诊断或用药建议")
+                        .font(.caption2)
+                        .foregroundStyle(AppTheme.secondary)
+                }
             }
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.top, 4)
         }
         .padding(.bottom, 20)
     }
@@ -149,13 +154,9 @@ struct OnboardingIntroPager: View {
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(AppTheme.ink)
                     Spacer()
-                    Text("↓ 0.7")
-                        .font(.system(size: 10, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.primary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(AppTheme.primarySoft, in: Capsule())
+                    Text("↓ 1.0")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(AppTheme.secondary)
                 }
                 GeometryReader { geo in
                     let w = geo.size.width
@@ -179,7 +180,7 @@ struct OnboardingIntroPager: View {
                         .stroke(AppTheme.primary, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                         ForEach(0..<pts.count, id: \.self) { i in
                             Circle()
-                                .fill(i == pts.count - 1 ? AppTheme.primary : AppTheme.abnormal)
+                                .fill(i == pts.count - 1 ? AppTheme.abnormal : AppTheme.primary)
                                 .frame(width: 6, height: 6)
                                 .position(pts[i])
                         }
@@ -220,7 +221,7 @@ struct OnboardingIntroPager: View {
                     guideStep(
                         number: "2", icon: "calendar.badge.plus",
                         title: "归到对应就诊",
-                        detail: "拍完可直接加到已有就诊，也可稍后在待整理或最近保存里添加"
+                        detail: "拍完可直接加到已有就诊，也可稍后在「待整理」里归档"
                     )
                     guideStep(
                         number: "3", icon: "checkmark.circle.fill",
@@ -233,7 +234,7 @@ struct OnboardingIntroPager: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "lightbulb.fill")
                         .foregroundStyle(AppTheme.warning)
-                    Text("微信里的报告：点「… → 分享 / 用其他应用打开 → 就诊档案」即可导入")
+                    Text("微信里的报告：在聊天里点「… → 用其他应用打开」，选择「存入就诊档案」即可导入（部分位置显示「就诊档案」）。")
                         .font(.caption)
                         .foregroundStyle(AppTheme.secondary)
                 }
@@ -287,12 +288,12 @@ struct AppGuideView: View {
         NavigationStack {
             List {
                 Section("日常使用三步走") {
-                    guideRow("1. 拍照或导入", "点底部「+」拍照扫描、相册选图或「从文件导入」。微信文件可在「分享 → 更多」选「存入就诊档案」，或「用其他应用打开 → 就诊档案」。存好即可退出。")
-                    guideRow("2. 随时找到原件", "在首页「最近保存 / 全部文件」直接翻看，或点搜索框输入「3月 市一医院 血常规」等多条线索组合查找，点结果直接看原件并一键分享。")
-                    guideRow("3. 添加到就诊与核对", "打开就诊点「加文件」可补拍或勾选已存文件；待整理、最近保存和搜索里的文件也能直接「添加到就诊」。核对会确认识别出的指标并按所选去向归到就诊；只想存原件可选「留在待整理」。未确认的指标不计入趋势。")
+                    guideRow("1. 拍照或导入", "点底部「+」拍照扫描、相册选图或「从文件导入」。微信文件可在聊天里「用其他应用打开」选「存入就诊档案」（部分位置显示「就诊档案」）。存好即可退出。")
+                    guideRow("2. 随时找到原件", "点首页搜索框输入医院、日期或指标（如「3月 市一医院 血常规」）组合查找原件，点结果即可查看并分享；有未归类文件时首页显示「未归类文件」入口。")
+                    guideRow("3. 添加到就诊与核对", "打开就诊点「加文件」可补拍或选已有文件；「待整理」和搜索结果里的未归档文件也可添加到就诊。核对会确认识别出的指标并按所选去向归档；只想存原件可选「留在待整理」。未确认的指标不计入趋势。")
                 }
                 Section("输入小技巧") {
-                    guideRow("智能联想", "在医院、科室、诊断或检查项目输入框点一下，即可选择最近或高频选项；输入「北」「北京大学」或拼音首字母「bysy」都能联想「北京大学第三医院」。")
+                    guideRow("智能联想", "在医院、科室、诊断或检查项目输入框点一下，即可选择最近或高频选项，也支持输入拼音首字母联想。")
                     guideRow("多成员切换", "点「病历」左上角或「我的」右上角的成员名称，可为父母、孩子分别建立独立档案；点「我的」顶部成员卡片可编辑资料。")
                 }
                 Section("隐私与安全") {

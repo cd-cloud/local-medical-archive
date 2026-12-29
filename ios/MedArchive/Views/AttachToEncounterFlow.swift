@@ -28,25 +28,36 @@ extension View {
     }
 }
 
+private struct AttachCompletion {
+    let encounter: Encounter
+    let receipt: AttachmentReceipt
+}
+
 private struct AttachToEncounterFlowModifier: ViewModifier {
     @Binding var request: AttachDocumentsRequest?
     let onFinished: ((Encounter, AttachmentReceipt) -> Void)?
     @Environment(AppState.self) private var state
+    @State private var pendingCompletion: AttachCompletion?
 
     func body(content: Content) -> some View {
-        content.sheet(item: $request) { req in
+        content.sheet(item: $request, onDismiss: {
+            guard let result = pendingCompletion else { return }
+            pendingCompletion = nil
+            if let onFinished {
+                onFinished(result.encounter, result.receipt)
+            } else {
+                AttachmentActions.completeDefaultAttach(enc: result.encounter, receipt: result.receipt, state: state)
+            }
+        }) { req in
             AttachEncounterFlowView(
                 request: req,
-                onCancel: { self.request = nil },
-                onFinished: { enc, receipt in
+                onCancel: {
+                    pendingCompletion = nil
                     self.request = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        if let onFinished {
-                            onFinished(enc, receipt)
-                        } else {
-                            AttachmentActions.completeDefaultAttach(enc: enc, receipt: receipt, state: state)
-                        }
-                    }
+                },
+                onFinished: { enc, receipt in
+                    pendingCompletion = AttachCompletion(encounter: enc, receipt: receipt)
+                    self.request = nil
                 }
             )
             .environment(state)
@@ -59,7 +70,7 @@ private struct NewEncounterAttachSession: Identifiable {
     let prefill: EncounterPrefill
 }
 
-private struct AttachEncounterFlowView: View {
+struct AttachEncounterFlowView: View {
     let request: AttachDocumentsRequest
     let onCancel: () -> Void
     let onFinished: (Encounter, AttachmentReceipt) -> Void
@@ -100,29 +111,7 @@ private struct AttachEncounterFlowView: View {
     var body: some View {
         Group {
             if let member {
-                ZStack(alignment: .top) {
-                    EncounterPickerSheet(
-                        title: "添加到哪次就诊？",
-                        encounters: memberEncounters,
-                        onNewEncounter: { newFormSession = NewEncounterAttachSession(prefill: currentPrefill) },
-                        onPick: { enc in
-                            attachToExisting(enc.id)
-                        },
-                        onCancel: onCancel
-                    )
-                    if let errorMessage {
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(Color(red: 0.72, green: 0.13, blue: 0.13), in: RoundedRectangle(cornerRadius: 10))
-                            .padding(.horizontal, 20)
-                            .padding(.top, 90)
-                            .accessibilityIdentifier("attach_encounter_error")
-                    }
-                }
-                .sheet(item: $newFormSession) { session in
+                if let session = newFormSession {
                     EncounterEditSheet(
                         member: member,
                         submitTitle: "新建并添加",
@@ -140,23 +129,55 @@ private struct AttachEncounterFlowView: View {
                             createdEncounter = enc
                         },
                         onDone: {
-                            let savedEnc = createdEncounter
-                            let savedReceipt = createdReceipt
-                            createdEncounter = nil
-                            createdReceipt = nil
-                            newFormSession = nil
-                            if let savedEnc, let savedReceipt {
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                    onFinished(savedEnc, savedReceipt)
-                                }
-                            }
+                            finishNewEncounterIfNeeded()
                         }
+                    )
+                } else {
+                    EncounterPickerSheet(
+                        title: "添加到哪次就诊？",
+                        encounters: memberEncounters,
+                        onNewEncounter: {
+                            errorMessage = nil
+                            newFormSession = NewEncounterAttachSession(prefill: currentPrefill)
+                        },
+                        onPick: { enc in
+                            attachToExisting(enc.id)
+                        },
+                        onCancel: onCancel
                     )
                 }
             } else {
-                ContentUnavailableView("成员不存在或不可用", systemImage: "person.crop.circle.badge.exclamationmark")
+                VStack(spacing: 12) {
+                    ContentUnavailableView("成员不存在或不可用", systemImage: "person.crop.circle.badge.exclamationmark")
+                    Button("取消", action: onCancel)
+                        .buttonStyle(.bordered)
+                }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color(red: 0.72, green: 0.13, blue: 0.13), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 20)
+                    .padding(.top, 90)
+                    .accessibilityIdentifier("attach_encounter_error")
+            }
+        }
+        .testForcedDynamicTypeSizeIfNeeded()
+    }
+
+    private func finishNewEncounterIfNeeded() {
+        let savedEnc = createdEncounter
+        let savedReceipt = createdReceipt
+        createdEncounter = nil
+        createdReceipt = nil
+        guard let savedEnc, let savedReceipt else { return }
+        onFinished(savedEnc, savedReceipt)
     }
 
     private func attachToExisting(_ encounterID: UUID) {

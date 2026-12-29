@@ -24,7 +24,8 @@ private struct ConditionalToastModifier: ViewModifier {
 }
 
 /// 极简核对页（纯视图层）：状态与业务流转由 `DocumentReviewViewModel` 驱动。
-/// 第一屏直接呈现识别结果（异常与关键信息置顶、正常指标默认折叠），底部内嵌「保存到」一步完成核对归档。
+/// 第一屏直接呈现识别结果（异常与关键信息置顶、正常指标默认折叠），底部内嵌「去向」行与主按钮完成核对归档；
+/// 预览/元信息/去向/更多/合并/分组预览等子页在常驻外层 Group 内按单一 activeSubpage 同级分支切换，不叠 modal 也不嵌套 NavigationStack。
 struct DocumentReviewSheet: View {
     var onSingleFinished: (() -> Void)? = nil
     var onRequestClose: (() -> Void)? = nil
@@ -33,11 +34,25 @@ struct DocumentReviewSheet: View {
     var draftSaveBridge: ViewerReviewDraftBridge? = nil
     @State private var bridgeToken = UUID()
 
+    private enum LocalReviewSubpage: Equatable {
+        case archiveTarget
+        case more
+        case manualAdd
+        case emptyKind
+        case archivePlan
+        case batchMerge
+    }
+
+    private enum ActiveReviewSubpage: Equatable {
+        case compare
+        case metaEdit
+        case local(LocalReviewSubpage)
+    }
+
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @State private var showEmptyKindSheet = false
     @Query private var encounters: [Encounter]
     @Query private var documents: [MedicalDocument]
     @Query private var observations: [ObservationRecord]
@@ -51,11 +66,7 @@ struct DocumentReviewSheet: View {
     @State private var pdfPage = 1
     @State private var pdfPageCount = 0
     @State private var didLoadInlineOriginal = false
-    @State private var showArchivePlanSheet = false
-    @State private var showArchiveTargetSheet = false
-    @State private var showReviewMoreSheet = false
-    @State private var showManualAddSheet = false
-    @State private var showBatchMergeSheet = false
+    @State private var localSubpage: LocalReviewSubpage? = nil
     @State private var longImageDetected = false
 
     init(
@@ -148,23 +159,183 @@ struct DocumentReviewSheet: View {
         return true
     }
 
-    var body: some View {
-        Group {
+    private var activeSubpage: ActiveReviewSubpage? {
+        if vm.previewTab != nil { return .compare }
+        if vm.showDocMetaEdit { return .metaEdit }
+        if let localSubpage { return .local(localSubpage) }
+        return nil
+    }
 
-        if vm.session.docs.isEmpty {
-            NavigationStack {
-                ContentUnavailableView("单据已移除", systemImage: "doc.text.magnifyingglass", description: Text("这张单据已被删除或不在当前批次中"))
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { closePanelOnly() }
-                        }
-                    }
-            }
+    private var currentDocIsReady: Bool {
+        guard !vm.session.docs.isEmpty else { return false }
+        return currentDoc.isReady
+    }
+
+    private var dialogTitle: String {
+        guard !vm.session.docs.isEmpty else { return "删除单据？" }
+        return "删除单据「\(currentDoc.title)」？"
+    }
+
+    private var originalTaskKey: String {
+        guard let doc = vm.session.docs[safe: vm.currentIndex] else { return "empty" }
+        return "\(doc.id.uuidString)-\(doc.storedFileName)"
+    }
+
+    private func closeLocalSubpage() {
+        localSubpage = nil
+    }
+
+    private func handleMetaEditSubpageClosed() {
+        guard vm.showDocMetaEdit else { return }
+        vm.showDocMetaEdit = false
+        localSubpage = nil
+        if vm.shouldDismissAfterMetaEdit() {
+            dismissReview()
         } else {
-            reviewContent
+            vm.loadCandidates(context: context)
         }
+    }
+
+    var body: some View {
+        @Bindable var state = state
+        @Bindable var vm = vm
+        Group {
+            if vm.session.docs.isEmpty {
+                NavigationStack {
+                    ContentUnavailableView("单据已移除", systemImage: "doc.text.magnifyingglass", description: Text("这张单据已被删除或不在当前批次中"))
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("关闭") { closePanelOnly() }
+                            }
+                        }
+                }
+            } else if let activeSubpage {
+                subpageView(activeSubpage)
+            } else {
+                mainReviewStack
+            }
+        }
+        .background(AppTheme.bg)
+        .modifier(ConditionalToastModifier(
+            isEnabled: showsToast,
+            message: $state.toastMessage,
+            serial: state.toastSerial,
+            undoAction: state.toastUndoAction,
+            onClearUndo: { state.toastUndoAction = nil }
+        ))
+        .confirmationDialog(dialogTitle,
+                            isPresented: $vm.showDeleteConfirm, titleVisibility: .visible) {
+            Button("删除单据", role: .destructive) {
+                guard !vm.session.docs.isEmpty else { return }
+                vm.deleteCurrentDocument(context: context, onToast: showToast, onDismiss: { dismissReview() })
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("原件将从本机删除（不可恢复；已导出的备份包不受影响）。未确认的识别草稿会一并清除；已确认或手动补录的指标、费用、用药会保留。")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            isKeyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            isKeyboardVisible = false
+        }
+        .task(id: originalTaskKey) {
+            guard !vm.session.docs.isEmpty else { return }
+            pdfPage = 1
+            pdfPageCount = 0
+            didLoadInlineOriginal = false
+            longImageDetected = false
+            await vm.loadOriginalAndCheckEncryption()
+            guard !Task.isCancelled else { return }
+            longImageDetected = vm.inlineOriginalLongAspect
+            didLoadInlineOriginal = true
+        }
+        .onAppear {
+            if let draftSaveBridge {
+                draftSaveBridge.saveForCollapse = saveDraftsForPanelCollapse
+                draftSaveBridge.ownerToken = bridgeToken
+            }
+            guard !vm.session.docs.isEmpty else { return }
+            vm.loadCandidates(context: context)
+            refreshSuggestionHistory()
+            vm.maybeAutoRunAI(context: context, onToast: showToast)
+        }
+        .onChange(of: vm.currentIndex) { _, _ in
+            guard !vm.session.docs.isEmpty else { return }
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            vm.loadCandidates(context: context)
+            refreshSuggestionHistory()
+            vm.maybeAutoRunAI(context: context, onToast: showToast)
+        }
+        .onChange(of: observations.count) { _, _ in
+            refreshSuggestionHistory()
+        }
+        .onChange(of: currentDocIsReady) { _, ready in
+            guard ready, !vm.session.docs.isEmpty else { return }
+            // 用户正展开编辑某行候选时，晚到的 OCR 完成不得从库里重载冲掉该行尚未落库的内存草稿
+            if vm.editingCandidateID == nil {
+                vm.loadCandidates(context: context)
+            }
+            vm.maybeAutoRunAI(context: context, onToast: showToast)
+        }
+        .onDisappear {
+            if let draftSaveBridge, draftSaveBridge.ownerToken == bridgeToken {
+                draftSaveBridge.saveForCollapse = nil
+                draftSaveBridge.ownerToken = nil
+            }
+            vm.saveDraftsOnDisappear(context: context)
         }
         .testForcedDynamicTypeSizeIfNeeded()
+    }
+
+    @ViewBuilder
+    private func subpageView(_ subpage: ActiveReviewSubpage) -> some View {
+        switch subpage {
+        case .compare:
+            DocumentComparePreview(
+                doc: currentDoc,
+                initialTab: vm.previewTab ?? .image,
+                closeOverride: { vm.previewTab = nil }
+            )
+        case .metaEdit:
+            DocumentMetaEditSheet(
+                doc: currentDoc,
+                onDone: { handleMetaEditSubpageClosed() },
+                closeOverride: { handleMetaEditSubpageClosed() }
+            )
+        case .local(let local):
+            switch local {
+            case .archiveTarget:
+                makeArchiveTargetSheet()
+            case .more:
+                makeReviewMoreSheet()
+            case .manualAdd:
+                makeManualAddSheet()
+            case .emptyKind:
+                let doc = currentDoc
+                DocumentKindOptionSheetContent(
+                    title: "单据类型",
+                    encounterKind: doc.encounter?.kind,
+                    current: doc.kind,
+                    onSelect: { kind in
+                        vm.updateInlineMetadata(date: doc.documentDate, hospital: doc.hospital, kind: kind, context: context)
+                    },
+                    closeOverride: { closeLocalSubpage() }
+                )
+            case .archivePlan:
+                ReviewArchivePlanSheet(
+                    vm: vm,
+                    memberEncounters: memberEncounters,
+                    onFinish: { result in
+                        localSubpage = nil
+                        handleReviewFlowFinished(result)
+                    },
+                    closeOverride: { closeLocalSubpage() }
+                )
+            case .batchMerge:
+                BatchMergePagesSheet(vm: vm, closeOverride: { closeLocalSubpage() })
+            }
+        }
     }
 
     @ViewBuilder
@@ -265,7 +436,7 @@ struct DocumentReviewSheet: View {
         @Bindable var vm = vm
         if vm.isDocEncryptedPDF {
             Section("PDF 已加密，需输入密码") {
-                Text("输入这份 PDF 的打开密码（如身份证后 6 位或手机号）。密码仅在本机用于解锁，不会上传；解锁后原文件密码保护会移除并以沙盒保护保存。")
+                Text("密码仅在本机解锁，不会上传；解锁后原 PDF 密码保护将移除，改由本机沙盒保护。")
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondary)
                 SecureField("PDF 打开密码（如身份证后6位或手机号）", text: $vm.pdfPassword)
@@ -320,7 +491,7 @@ struct DocumentReviewSheet: View {
                         .foregroundStyle(AppTheme.secondary)
                 }
                 .padding(.vertical, 8)
-                Text("原件已保存在本机，不会因退出丢失。着急整理可直接手动补录，上方原图也可随时查看。")
+                Text("原件已保存在本机，退出不会丢失。")
                     .font(.caption)
                     .foregroundStyle(AppTheme.secondary)
                 Button {
@@ -397,10 +568,9 @@ struct DocumentReviewSheet: View {
         }
     }
 
-    private var reviewContent: some View {
-        @Bindable var state = state
+    private var mainReviewStack: some View {
         let doc = currentDoc
-        let base = NavigationStack {
+        return NavigationStack {
             VStack(spacing: 0) {
                 batchNavigationBar
                 if !isKeyboardVisible, !effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
@@ -418,11 +588,11 @@ struct DocumentReviewSheet: View {
                             bottomReviewBar
                         }
                     }
-                    .onChange(of: vm.editingCandidateID) { _, targetID in
+                    .onChange(of: vm.editingCandidateID, initial: true) { _, targetID in
                         guard let targetID else { return }
                         for delay in [0.12, 0.35] {
                             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                                guard vm.editingCandidateID == targetID else { return }
+                                guard activeSubpage == nil, vm.editingCandidateID == targetID else { return }
                                 withAnimation(.easeOut(duration: 0.2)) {
                                     proxy.scrollTo(targetID, anchor: .top)
                                 }
@@ -436,136 +606,6 @@ struct DocumentReviewSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { reviewToolbar }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            isKeyboardVisible = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            isKeyboardVisible = false
-        }
-
-        let s1 = base
-            .modifier(ConditionalToastModifier(
-                isEnabled: showsToast,
-                message: $state.toastMessage,
-                serial: state.toastSerial,
-                undoAction: state.toastUndoAction,
-                onClearUndo: { state.toastUndoAction = nil }
-            ))
-            .confirmationDialog("删除单据「\(doc.title)」？",
-                                isPresented: $vm.showDeleteConfirm, titleVisibility: .visible) {
-                Button("删除单据", role: .destructive) {
-                    vm.deleteCurrentDocument(context: context, onToast: showToast, onDismiss: { dismissReview() })
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("原件将从本机删除（不可恢复；已导出的备份包不受影响）。未确认的识别草稿会一并清除；已确认或手动补录的指标、费用、用药会保留。")
-            }
-            .sheet(item: $vm.previewTab) { tab in
-                DocumentComparePreview(doc: doc, initialTab: tab)
-            }
-
-        let s2 = s1
-            .sheet(isPresented: $vm.showDocMetaEdit, onDismiss: {
-                if vm.shouldDismissAfterMetaEdit() {
-                    dismissReview()
-                } else {
-                    vm.loadCandidates(context: context)
-                }
-            }) {
-                DocumentMetaEditSheet(doc: currentDoc) { vm.showDocMetaEdit = false }
-            }
-            .sheet(isPresented: $vm.showEncounterPicker) {
-                EncounterPickerSheet(
-                    title: "并入哪次看病？",
-                    encounters: memberEncounters,
-                    onPick: { enc in
-                        vm.setChoice(.existingEncounter(enc.id))
-                        vm.showEncounterPicker = false
-                    },
-                    onCancel: { vm.showEncounterPicker = false }
-                )
-            }
-            .sheet(isPresented: $showArchivePlanSheet) {
-                ReviewArchivePlanSheet(
-                    vm: vm, memberEncounters: memberEncounters,
-                    onFinish: { result in
-                        showArchivePlanSheet = false
-                        handleReviewFlowFinished(result)
-                    }
-                )
-            }
-            .sheet(isPresented: $showArchiveTargetSheet) {
-                makeArchiveTargetSheet()
-            }
-            .sheet(isPresented: $showReviewMoreSheet) {
-                makeReviewMoreSheet()
-            }
-            .sheet(isPresented: $showManualAddSheet) {
-                makeManualAddSheet()
-            }
-            .sheet(isPresented: $showBatchMergeSheet) {
-                BatchMergePagesSheet(vm: vm)
-            }
-            .sheet(isPresented: $vm.showCustomOrganize) {
-                if let member = vm.unfiledSessionDocs.first?.member ?? currentDoc.member {
-                    OrganizeSheet(
-                        member: member, docs: vm.unfiledSessionDocs,
-                        isAutoPresented: true,
-                        onDone: {
-                            vm.showCustomOrganize = false
-                            AttachmentActions.registerNonReceiptChange(state: state)
-                            dismissReview()
-                        },
-                        onCancel: { vm.showCustomOrganize = false }
-                    )
-                }
-            }
-
-        let s3 = s2
-            .task(id: "\(doc.id.uuidString)-\(doc.storedFileName)") {
-                pdfPage = 1
-                pdfPageCount = 0
-                didLoadInlineOriginal = false
-                longImageDetected = false
-                await vm.loadOriginalAndCheckEncryption()
-                didLoadInlineOriginal = true
-            }
-            .onAppear {
-                if let draftSaveBridge {
-                    draftSaveBridge.saveForCollapse = saveDraftsForPanelCollapse
-                    draftSaveBridge.ownerToken = bridgeToken
-                }
-                vm.loadCandidates(context: context)
-                refreshSuggestionHistory()
-                vm.maybeAutoRunAI(context: context, onToast: showToast)
-            }
-            .onChange(of: vm.currentIndex) { _, _ in
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                vm.loadCandidates(context: context)
-                refreshSuggestionHistory()
-                vm.maybeAutoRunAI(context: context, onToast: showToast)
-            }
-
-        return s3
-            .onChange(of: observations.count) { _, _ in
-                refreshSuggestionHistory()
-            }
-            .onChange(of: doc.isReady) { _, ready in
-                if ready {
-                    // 用户正展开编辑某行候选时，晚到的 OCR 完成不得从库里重载冲掉该行尚未落库的内存草稿
-                    if vm.editingCandidateID == nil {
-                        vm.loadCandidates(context: context)
-                    }
-                    vm.maybeAutoRunAI(context: context, onToast: showToast)
-                }
-            }
-            .onDisappear {
-                if let draftSaveBridge, draftSaveBridge.ownerToken == bridgeToken {
-                    draftSaveBridge.saveForCollapse = nil
-                    draftSaveBridge.ownerToken = nil
-                }
-                vm.saveDraftsOnDisappear(context: context)
-            }
     }
 
     @ToolbarContentBuilder
@@ -596,8 +636,8 @@ struct DocumentReviewSheet: View {
             }
         }
         ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                showReviewMoreSheet = true
+            Button {
+                localSubpage = .more
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -615,12 +655,12 @@ struct DocumentReviewSheet: View {
         if vm.unfiledBatchDocs.count > 1 {
             items.append(OptionListItem(id: "group-plan", title: "按分组添加（先看预览）", icon: "square.stack.3d.up",
                                         accessibilityID: "open_archive_plan_from_toolbar", dismissFirst: true,
-                                        action: { self.showArchivePlanSheet = true }))
+                                        action: { self.localSubpage = .archivePlan }))
         }
         if vm.batchDocs.filter({ $0.isReady && !vm.deletedIDs.contains($0.id) }).count >= 2 {
             items.append(OptionListItem(id: "merge", title: "多选合并几页…", icon: "rectangle.stack.badge.plus",
                                         accessibilityID: "open_batch_merge_pages", dismissFirst: true,
-                                        action: { self.showBatchMergeSheet = true }))
+                                        action: { self.localSubpage = .batchMerge }))
         }
         items.append(OptionListItem(id: "rerun", title: "重新本机识别", icon: "arrow.clockwise",
                                     isEnabled: !(vm.analyzing || vm.aiExtracting),
@@ -628,7 +668,7 @@ struct DocumentReviewSheet: View {
         items.append(OptionListItem(id: "delete", title: "删除这张单据", icon: "trash",
                                     isDestructive: true, dismissFirst: true,
                                     action: { vm.showDeleteConfirm = true }))
-        return OptionListSheet(title: "更多操作", items: items)
+        return OptionListSheet(title: "更多操作", items: items, closeOverride: { closeLocalSubpage() })
     }
 
     private func makeManualAddSheet() -> OptionListSheet {
@@ -650,7 +690,7 @@ struct DocumentReviewSheet: View {
             OptionListItem(id: "hosp", title: "补医院名称", icon: "building.2",
                            action: { vm.addCandidate(of: .hospital, context: context) }),
         ])
-        return OptionListSheet(title: "手动补一条", sections: [addSection, metaSection])
+        return OptionListSheet(title: "手动补一条", sections: [addSection, metaSection], closeOverride: { closeLocalSubpage() })
     }
 
     private func handleReviewFlowFinished(_ completion: ReviewBatchCompletion) {
@@ -701,10 +741,11 @@ struct DocumentReviewSheet: View {
 
     @ViewBuilder
     private func originalPreviewPanel(doc: MedicalDocument) -> some View {
+        let isPDF = doc.mimeType == "application/pdf"
         VStack(spacing: 6) {
             if vm.showInlineOriginal && !isKeyboardVisible {
                 VStack(spacing: 6) {
-                    let longFitButton = longImageDetected ? AnyView(Button(vm.longImageAutoFit ? "铺满" : "整页") {
+                    let longFitButton = Button(vm.longImageAutoFit ? "铺满" : "整页") {
                         vm.longImageAutoFit.toggle()
                     }
                     .font(.caption.weight(.medium))
@@ -714,7 +755,7 @@ struct DocumentReviewSheet: View {
                     .minimumScaleFactor(0.65)
                     .multilineTextAlignment(.center)
                     .accessibilityLabel("长图显示方式：\(vm.longImageAutoFit ? "按宽铺满上下滑" : "整页缩放")")
-                    .accessibilityIdentifier("toggle_long_image_fit")) : nil
+                    .accessibilityIdentifier("toggle_long_image_fit")
 
                     let heightButton = AnyView(Button(vm.largePreview ? "标准" : "大图") {
                         withAnimation(.easeInOut(duration: 0.18)) { vm.largePreview.toggle() }
@@ -746,6 +787,7 @@ struct DocumentReviewSheet: View {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                                 .font(.caption2.weight(.semibold))
                                 .dynamicTypeSize(.large)
+                                .accessibilityHidden(true)
                             Text("放大对照")
                                 .font(.caption.weight(.medium))
                         }
@@ -763,19 +805,30 @@ struct DocumentReviewSheet: View {
                                 Text("原图对照")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(AppTheme.secondary)
-                                if pdfPageCount > 1 {
+                                if isPDF {
                                     Text("第 \(pdfPage) / \(pdfPageCount) 页")
                                         .font(.caption2)
                                         .foregroundStyle(AppTheme.secondary)
+                                        .lineLimit(1)
+                                        .opacity(pdfPageCount > 1 ? 1 : 0)
+                                        .accessibilityHidden(pdfPageCount <= 1)
+                                        .frame(minWidth: 58, alignment: .leading)
                                 }
                                 Spacer()
                             }
                             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                                if let longFitButton {
+                                if isPDF {
+                                    Color.clear
+                                        .frame(maxWidth: .infinity, minHeight: 40)
+                                        .accessibilityHidden(true)
+                                } else {
                                     longFitButton
                                         .padding(5)
                                         .frame(maxWidth: .infinity, minHeight: 40)
                                         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .opacity(longImageDetected ? 1 : 0)
+                                        .allowsHitTesting(longImageDetected)
+                                        .accessibilityHidden(!longImageDetected)
                                 }
                                 heightButton
                                     .padding(5)
@@ -796,13 +849,24 @@ struct DocumentReviewSheet: View {
                             Text("原图对照")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(AppTheme.secondary)
-                            if pdfPageCount > 1 {
+                                .fixedSize()
+                            if isPDF {
                                 Text("第 \(pdfPage) / \(pdfPageCount) 页")
                                     .font(.caption2)
                                     .foregroundStyle(AppTheme.secondary)
+                                    .lineLimit(1)
+                                    .opacity(pdfPageCount > 1 ? 1 : 0)
+                                    .accessibilityHidden(pdfPageCount <= 1)
+                                    .frame(width: 62, alignment: .leading)
                             }
                             Spacer(minLength: 8)
-                            if let longFitButton { longFitButton }
+                            if !isPDF {
+                                longFitButton
+                                    .frame(width: 36, alignment: .center)
+                                    .opacity(longImageDetected ? 1 : 0)
+                                    .allowsHitTesting(longImageDetected)
+                                    .accessibilityHidden(!longImageDetected)
+                            }
                             heightButton
                             collapseButton
                             zoomButton
@@ -825,7 +889,7 @@ struct DocumentReviewSheet: View {
                         } else if didLoadInlineOriginal {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 12).fill(AppTheme.surface)
-                                Text("原图暂未载入，可点上方工具行「放大对照」或右上角「更多操作 → 全屏 / 原文对照」查看")
+                                Text("原图暂未载入")
                                     .font(.caption)
                                     .foregroundStyle(AppTheme.secondary)
                             }
@@ -852,16 +916,11 @@ struct DocumentReviewSheet: View {
                         DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
                             .frame(width: 22, height: 28)
                             .clipShape(RoundedRectangle(cornerRadius: 4))
-                        Text(isKeyboardVisible && vm.showInlineOriginal ? "原图输入中暂收起，点这里全屏对照" : "展开原图对照")
+                        Text(isKeyboardVisible && vm.showInlineOriginal ? "原图输入中暂收起" : "展开原图对照")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(AppTheme.ink)
                             .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
                         Spacer(minLength: 8)
-                        Text(isKeyboardVisible && vm.showInlineOriginal ? "全屏看" : "展开")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.primary)
-                            .lineLimit(1)
-                            .fixedSize()
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
@@ -893,9 +952,10 @@ struct DocumentReviewSheet: View {
                         withAnimation(.easeInOut(duration: 0.2)) { vm.showNormalObs.toggle() }
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
+                            Image(systemName: "checkmark.circle")
+                                .foregroundStyle(AppTheme.secondary)
                                 .font(.subheadline)
+                                .accessibilityHidden(true)
                             Text(vm.showNormalObs ? "\(vm.normalObservationIndices.count) 项正常指标" : "另有 \(vm.normalObservationIndices.count) 项正常指标")
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(AppTheme.ink)
@@ -949,8 +1009,8 @@ struct DocumentReviewSheet: View {
                     .accessibilityIdentifier("ai_reread_button")
                 }
 
-                                Button {
-                    showManualAddSheet = true
+                Button {
+                    localSubpage = .manualAdd
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus.circle")
@@ -981,13 +1041,14 @@ struct DocumentReviewSheet: View {
                 Text("单据类型").font(.subheadline)
                 Spacer()
                 Button {
-                    showEmptyKindSheet = true
+                    localSubpage = .emptyKind
                 } label: {
                     HStack(spacing: 4) {
                         Text(doc.kind?.label ?? "未分类")
                             .font(.subheadline)
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.caption2)
+                            .accessibilityHidden(true)
                     }
                     .foregroundStyle(AppTheme.primary)
                     .padding(.vertical, 4)
@@ -996,20 +1057,6 @@ struct DocumentReviewSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("empty_doc_kind_picker")
-            }
-            .sheet(isPresented: $showEmptyKindSheet) {
-                OptionListSheet(
-                    title: "单据类型",
-                    items: DocumentKind.allCases.map { kind in
-                        OptionListItem(
-                            id: kind.rawValue, title: kind.label, icon: kind.iconName,
-                            isSelected: doc.kind == kind,
-                            action: {
-                                vm.updateInlineMetadata(date: doc.documentDate, hospital: doc.hospital, kind: kind, context: context)
-                            }
-                        )
-                    }
-                )
             }
             Divider()
             Toggle("已知单据日期", isOn: Binding(
@@ -1173,61 +1220,64 @@ struct DocumentReviewSheet: View {
                 OptionListItem(id: "cand-\(enc.id.uuidString)",
                                title: ReviewArchivePlanner.candidateClueLabel(for: enc),
                                icon: "clock",
+                               subtitle: ReviewArchivePlanner.encounterMenuLabel(for: enc),
                                isSelected: choice == .existingEncounter(enc.id),
                                action: { vm.setChoice(.existingEncounter(enc.id)) })
             }
             sections.append(OptionListSection(id: "candidates", header: "候选就诊（请按科室或时间选择）", items: candItems))
         }
 
-        var primary: [OptionListItem] = [
+        var quickItems: [OptionListItem] = [
             OptionListItem(id: "new", title: "新建就诊（按本张日期医院）", icon: "plus.circle",
                            isSelected: choice == .newEncounter,
-                           action: { vm.setChoice(.newEncounter) })
-        ]
-        primary += otherEncounters.prefix(5).map { enc in
-            OptionListItem(id: "enc-\(enc.id.uuidString)",
-                           title: ReviewArchivePlanner.encounterMenuLabel(for: enc),
-                           icon: "calendar",
-                           isSelected: choice == .existingEncounter(enc.id),
-                           action: { vm.setChoice(.existingEncounter(enc.id)) })
-        }
-        if otherEncounters.count > 5 {
-            primary.append(OptionListItem(id: "search-all", title: "搜索全部 \(memberEncounters.count) 次看病记录…",
-                                          icon: "magnifyingglass",
-                                          accessibilityID: "search_all_encounters_for_archive",
-                                          dismissFirst: true,
-                                          action: { vm.showEncounterPicker = true }))
-        }
-        sections.append(OptionListSection(id: "targets", header: nil, items: primary))
-
-        var tools: [OptionListItem] = [
-            OptionListItem(id: "edit-meta", title: "修改名称 / 日期 / 医院…", icon: "pencil",
-                           dismissFirst: true,
-                           action: { _ = vm.openDocMetaEdit(context: context) }),
+                           action: { vm.setChoice(.newEncounter) }),
             OptionListItem(id: "leave-inbox", title: "留在待整理", icon: "tray",
                            isSelected: choice == .leaveInInbox,
                            action: { vm.setChoice(.leaveInInbox) }),
+            OptionListItem(id: "edit-meta", title: "修改名称 / 日期 / 医院…", icon: "pencil",
+                           dismissFirst: true,
+                           action: { _ = vm.openDocMetaEdit(context: context) }),
         ]
         if unfiledCount > 1 {
             let applyCount = unfiledCount - 1
-            tools.append(OptionListItem(id: "apply-rest", title: "将此去向应用到剩余全部", icon: "arrow.down.to.line.compact",
-                                        accessibilityID: "apply_choice_to_remaining", dismissFirst: true,
-                                        action: {
-                                            vm.applyCurrentChoiceToRemaining(encounters: memberEncounters)
-                                            showToast("已将当前去向应用到剩余 \(applyCount) 份")
-                                        }))
-            tools.append(OptionListItem(id: "group-plan", title: "按分组添加（先看预览）", icon: "square.stack.3d.up",
-                                        accessibilityID: "open_archive_plan_from_menu", dismissFirst: true,
-                                        action: { self.showArchivePlanSheet = true }))
+            quickItems.append(OptionListItem(id: "apply-rest", title: "将此去向应用到剩余全部", icon: "arrow.down.to.line.compact",
+                                            accessibilityID: "apply_choice_to_remaining", dismissFirst: true,
+                                            action: {
+                                                vm.applyCurrentChoiceToRemaining(encounters: memberEncounters)
+                                                showToast("已将当前去向应用到剩余 \(applyCount) 份")
+                                            }))
+            quickItems.append(OptionListItem(id: "group-plan", title: "按分组添加（先看预览）", icon: "square.stack.3d.up",
+                                            accessibilityID: "open_archive_plan_from_menu", dismissFirst: true,
+                                            action: { self.localSubpage = .archivePlan }))
         }
-        sections.append(OptionListSection(id: "tools", header: nil, items: tools))
-        return OptionListSheet(title: "选择去向", sections: sections)
+        sections.append(OptionListSection(id: "quick", header: nil, items: quickItems))
+
+        if !otherEncounters.isEmpty {
+            let encItems = otherEncounters.map { enc in
+                let clue = enc.diagnosisText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                    ?? enc.summaryText?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                return OptionListItem(id: "enc-\(enc.id.uuidString)",
+                                      title: ReviewArchivePlanner.encounterMenuLabel(for: enc),
+                                      icon: "calendar",
+                                      subtitle: clue.map { String($0.prefix(20)) },
+                                      isSelected: choice == .existingEncounter(enc.id),
+                                      action: { vm.setChoice(.existingEncounter(enc.id)) })
+            }
+            sections.append(OptionListSection(id: "encounters", header: "已有就诊（可搜索全部）", items: encItems))
+        }
+        return OptionListSheet(
+            title: "选择去向",
+            sections: sections,
+            showsSearch: true,
+            searchPrompt: "搜索日期、医院、科室",
+            closeOverride: { closeLocalSubpage() }
+        )
     }
 
     private var inlineArchiveBar: some View {
         let summary = currentBatchSummary
-        let choice = vm.choice(for: currentDoc, encounters: memberEncounters)
         let unfiledCount = vm.unfiledBatchDocs.count
+        let hasAmbiguous = !vm.ambiguousCandidates(for: currentDoc, encounters: memberEncounters).isEmpty
         return VStack(spacing: 4) {
             if effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1245,7 +1295,7 @@ struct DocumentReviewSheet: View {
             if !effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize, let hint = vm.archiveHintText(summary: summary, encounters: memberEncounters) {
                 Text(hint)
                     .font(.caption2)
-                    .foregroundStyle(choice == .leaveInInbox ? AppTheme.warning : AppTheme.secondary)
+                    .foregroundStyle(hasAmbiguous ? AppTheme.warning : AppTheme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1253,40 +1303,41 @@ struct DocumentReviewSheet: View {
     }
 
     private func archiveTargetRow(summary: ArchiveRepository.BatchSummary, encounters: [Encounter]) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "tray.and.arrow.down.fill")
-                .font(.subheadline)
-                .dynamicTypeSize(.large)
-                .foregroundStyle(AppTheme.primary)
-            Button {
-                showArchiveTargetSheet = true
-            } label: {
-                HStack(spacing: 4) {
-                    Text("去向")
-                        .font(.subheadline)
-                        .foregroundStyle(AppTheme.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                    Text(vm.archiveTargetTitle(summary: summary, encounters: encounters))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                        .layoutPriority(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.primary)
-                }
-                .contentShape(Rectangle())
+        Button {
+            localSubpage = .archiveTarget
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "tray.and.arrow.down.fill")
+                    .font(.subheadline)
+                    .dynamicTypeSize(.large)
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityHidden(true)
+                    .padding(.trailing, 2)
+                Text("去向")
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Text(vm.archiveTargetTitle(summary: summary, encounters: encounters))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .layoutPriority(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.primary)
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("inline_archive_target")
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("inline_archive_target")
     }
 
     private var groupPlanButton: some View {
         Button {
-            showArchivePlanSheet = true
+            localSubpage = .archivePlan
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "square.stack.3d.up")

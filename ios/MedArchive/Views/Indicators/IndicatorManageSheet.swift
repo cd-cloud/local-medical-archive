@@ -46,17 +46,27 @@ struct IndicatorManageSheet: View {
                             HStack {
                                 Text(alias).font(.subheadline).foregroundStyle(AppTheme.ink)
                                 Spacer()
+                                Button {
+                                    removeAlias(alias)
+                                } label: {
+                                    Text("移除")
+                                        .font(.caption)
+                                        .foregroundStyle(AppTheme.secondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 6)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("移除别名 \(alias)")
                             }
                             .swipeActions(edge: .trailing) {
                                 Button("移除", role: .destructive) {
-                                    if Persistence.update(context, { source.aliases.removeAll { $0 == alias } }) {
-                                        state.toastMessage = "已移除别名「\(alias)」"
-                                    }
+                                    removeAlias(alias)
                                 }
                             }
                         }
                     } header: {
-                        Text("当前已识别的其他叫法（左滑可移除误加的别名）")
+                        Text("已添加的其他叫法")
                     }
                 }
 
@@ -64,7 +74,7 @@ struct IndicatorManageSheet: View {
                     TextField("输入其他医院报告上的名称（如 HbA1c）", text: $aliasInput)
                         .accessibilityIdentifier("indicator_alias_input")
                     if let inlineError {
-                        Text(inlineError).font(.caption).foregroundStyle(.red)
+                        Text(inlineError).font(.caption).foregroundStyle(AppTheme.abnormal)
                     }
                     Button("添加别名") {
                         do {
@@ -78,10 +88,9 @@ struct IndicatorManageSheet: View {
                             inlineError = error.localizedDescription
                         }
                     }
+                    .buttonStyle(.plain)
                     .disabled(aliasInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("add_indicator_alias_button")
-                } header: {
-                    Text("添加别名")
                 } footer: {
                     Text("今后识别到该叫法，会自动归入「\(source.canonicalName)」")
                 }
@@ -92,28 +101,69 @@ struct IndicatorManageSheet: View {
                             .accessibilityIdentifier("indicator_merge_search")
                         if suggestedTargets.isEmpty {
                             Text(mergeSearch.isEmpty
-                                 ? "未发现名称相近的其他指标。通常用上方「添加别名」即可；确需合并时可在上方搜索名称。"
+                                 ? "没有名称相近的其他指标，可直接搜索名称"
                                  : "没有匹配该名称的指标")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondary)
                         } else {
                             ForEach(suggestedTargets, id: \.id) { target in
                                 Button {
-                                    pendingTarget = target
+                                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                                    pendingTarget = pendingTarget?.id == target.id ? nil : target
                                 } label: {
                                     HStack {
-                                        Text(target.canonicalName).foregroundStyle(AppTheme.ink)
+                                        Text(target.canonicalName)
+                                            .foregroundStyle(pendingTarget?.id == target.id ? AppTheme.primary : AppTheme.ink)
                                         Spacer()
-                                        Image(systemName: "arrow.triangle.merge").foregroundStyle(AppTheme.primary)
+                                        Image(systemName: pendingTarget?.id == target.id ? "checkmark.circle.fill" : "arrow.triangle.merge")
+                                            .foregroundStyle(pendingTarget?.id == target.id ? AppTheme.primary : AppTheme.secondary)
+                                            .accessibilityHidden(true)
                                     }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                                 .accessibilityIdentifier("merge_indicator_target_\(target.id.uuidString)")
                             }
                         }
                     } header: {
-                        Text("或把「\(source.canonicalName)」合并到已有指标")
+                        Text("合并到已有指标")
                     } footer: {
                         Text("同一项检查被拆成两条曲线时，可合并为一条")
+                    }
+
+                    if let target = pendingTarget {
+                        Section {
+                            Text("「\(source.canonicalName)」的全部检测记录将并入「\(target.canonicalName)」，此操作不可撤销。")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.warning)
+                            Button {
+                                confirmMerge(into: target)
+                            } label: {
+                                Text("合并到「\(target.canonicalName)」")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(AppTheme.primary)
+                                    .padding(.vertical, 4)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("confirm_merge_indicator")
+                            Button {
+                                pendingTarget = nil
+                            } label: {
+                                Text("取消")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.secondary)
+                                    .padding(.vertical, 4)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("cancel_merge_indicator")
+                        } header: {
+                            Text("确认合并")
+                        }
                     }
                 }
             }
@@ -126,25 +176,24 @@ struct IndicatorManageSheet: View {
                 KeyboardBarToolbar.dismissItem()
             }
             .toast($state.toastMessage)
-            .alert("合并指标", isPresented: Binding(
-                get: { pendingTarget != nil },
-                set: { if !$0 { pendingTarget = nil } }
-            )) {
-                Button("取消", role: .cancel) { pendingTarget = nil }
-                if let target = pendingTarget {
-                    Button("合并到「\(target.canonicalName)」") {
-                        let ok = Persistence.update(context) {
-                            let moved = try ArchiveRepository(context: context).mergeIndicator(source, into: target)
-                            state.toastMessage = "已合并到「\(target.canonicalName)」（迁移 \(moved) 条记录）"
-                        }
-                        if ok { onMerged(target) }
-                    }
-                }
-            } message: {
-                if let target = pendingTarget {
-                    Text("「\(source.canonicalName)」的全部检测记录将并入「\(target.canonicalName)」，此操作不可撤销。")
-                }
-            }
+        }
+    }
+
+    private func removeAlias(_ alias: String) {
+        if Persistence.update(context, { source.aliases.removeAll { $0 == alias } }) {
+            state.toastMessage = "已移除别名「\(alias)」"
+        }
+    }
+
+    private func confirmMerge(into target: IndicatorDefinition) {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        let ok = Persistence.update(context) {
+            let moved = try ArchiveRepository(context: context).mergeIndicator(source, into: target)
+            state.toastMessage = "已合并到「\(target.canonicalName)」（迁移 \(moved) 条记录）"
+        }
+        if ok {
+            pendingTarget = nil
+            onMerged(target)
         }
     }
 }

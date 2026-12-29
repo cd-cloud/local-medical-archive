@@ -17,7 +17,7 @@ struct CheckupComparisonView: View {
 
     private enum Scope: String, CaseIterable {
         case checkup, all
-        var label: String { self == .checkup ? "体检记录" : "全部看病记录" }
+        var label: String { self == .checkup ? "体检记录" : "有指标的就诊" }
     }
 
     init(member: FamilyMember?, initialCurrentID: UUID? = nil) {
@@ -32,7 +32,7 @@ struct CheckupComparisonView: View {
         let encIDsWithObs = Set(observations.compactMap(\.encounter?.id))
         return encounters
             .filter { encIDsWithObs.contains($0.id) && (scope == .all || $0.kind == .checkup) }
-            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $0.createdAt) }
+            .sorted { ($0.encounterDate ?? $0.createdAt) > ($1.encounterDate ?? $1.createdAt) }
     }
 
     private var checkupCount: Int {
@@ -96,9 +96,9 @@ struct CheckupComparisonView: View {
                     .font(.subheadline)
                     .foregroundStyle(AppTheme.primary)
                     .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
+                Image(systemName: "chevron.down")
                     .font(.caption2)
-                    .foregroundStyle(AppTheme.primary)
+                    .foregroundStyle(AppTheme.secondary)
             }
             .padding(.vertical, 8)
             .contentShape(Rectangle())
@@ -109,7 +109,7 @@ struct CheckupComparisonView: View {
 
     private var comparePickerSheet: some View {
         OptionListSheet(
-            title: comparePickerTarget == .current ? "选择本次记录" : "选择对比记录",
+            title: comparePickerTarget == .current ? "选择本次记录" : "选择上次记录",
             items: candidates
                 .filter { enc in comparePickerTarget == .current || enc.id != currentEncounter?.id }
                 .map { enc in
@@ -135,50 +135,40 @@ struct CheckupComparisonView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if checkupCount < 2 {
-                    Picker("范围", selection: $scope) {
-                        ForEach(Scope.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                Picker("范围", selection: $scope) {
+                    ForEach(Scope.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
+                .pickerStyle(.segmented)
 
                 if candidates.count < 2 {
                     EmptyStateView(
                         icon: "arrow.left.arrow.right",
                         title: "还没有可对比的两次记录",
                         hint: scope == .checkup
-                            ? "录入至少两次体检报告（类型选「体检」）并确认指标后，即可对照各项指标与结论的前后变化。"
+                            ? "录入至少两次体检报告（类型选「检查检验 › 体检中心」）并确认指标后，即可对照各项指标与结论的前后变化。"
                             : "录入至少两次带化验指标的看病记录并确认后，即可在这里对照前后变化。",
                         buttonTitle: "去添加单据",
                         action: { state.showCaptureSheet = true }
                     )
                     .padding(.top, 24)
                 } else if let curr = currentEncounter, let prev = previousEncounter {
-                    SectionCard(title: "对比时间") {
+                    SectionCard(title: "选择对比记录") {
                         Group {
-                        comparePickerButton(
-                            title: "本次",
-                            value: "\(curr.encounterDate?.medicalDateString ?? "未定") · \(curr.hospital ?? "未知医院")",
-                            target: .current
-                        )
-                        comparePickerButton(
-                            title: "对比上次",
-                            value: "\(prev.encounterDate?.medicalDateString ?? "未定") · \(prev.hospital ?? "未知医院")",
-                            target: .previous
-                        )
+                            comparePickerButton(
+                                title: "本次记录",
+                                value: "\(curr.encounterDate?.medicalDateString ?? "未定") · \(curr.hospital ?? "未知医院")",
+                                target: .current
+                            )
+                            comparePickerButton(
+                                title: "上次记录",
+                                value: "\(prev.encounterDate?.medicalDateString ?? "未定") · \(prev.hospital ?? "未知医院")",
+                                target: .previous
+                            )
                         }
                         .sheet(item: $comparePickerTarget) { _ in comparePickerSheet }
                     }
 
                     let result = CheckupComparisonEngine.compare(previous: snapshot(for: prev), current: snapshot(for: curr))
-
-                    if result.previousSummary != nil || result.currentSummary != nil {
-                        SectionCard(title: "结论与摘要对照") {
-                            summaryBlock(title: "上次（\(prev.encounterDate?.medicalDateString ?? "未定")）", text: result.previousSummary)
-                            Divider()
-                            summaryBlock(title: "本次（\(curr.encounterDate?.medicalDateString ?? "未定")）", text: result.currentSummary)
-                        }
-                    }
 
                     if !result.highlighted.isEmpty {
                         SectionCard(title: "需要关注的变化（\(result.highlighted.count) 项）") {
@@ -192,48 +182,45 @@ struct CheckupComparisonView: View {
                     }
 
                     if !result.stable.isEmpty {
-                        Button {
+                        disclosureRow(
+                            title: "另有 \(result.stable.count) 项共有指标基本稳定",
+                            isExpanded: showStable
+                        ) {
                             withAnimation { showStable.toggle() }
-                        } label: {
-                            HStack {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                                Text("另有 \(result.stable.count) 项共有指标基本稳定")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(AppTheme.ink)
-                                Spacer()
-                                Text(showStable ? "收起" : "展开").font(.caption).foregroundStyle(AppTheme.primary)
-                            }
-                            .padding(14)
-                            .appCardBackground(cornerRadius: 14)
                         }
-                        .buttonStyle(.plain)
                         if showStable {
                             SectionCard(title: "稳定指标") {
-                                ForEach(result.stable) { comparisonRow($0) }
+                                ForEach(Array(result.stable.enumerated()), id: \.element.id) { idx, row in
+                                    comparisonRow(row)
+                                    if idx < result.stable.count - 1 { Divider().padding(.vertical, 4) }
+                                }
                             }
                         }
                     }
 
                     if !result.onlyCurrent.isEmpty || !result.onlyPrevious.isEmpty {
-                        Button {
+                        disclosureRow(
+                            title: "仅单次检查的项目（本次新增 \(result.onlyCurrent.count) · 本次未查 \(result.onlyPrevious.count)）",
+                            isExpanded: showSingleSide
+                        ) {
                             withAnimation { showSingleSide.toggle() }
-                        } label: {
-                            HStack {
-                                Text("仅单次检查的项目（本次新增 \(result.onlyCurrent.count) · 本次未查 \(result.onlyPrevious.count)）")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(AppTheme.secondary)
-                                Spacer()
-                                Image(systemName: showSingleSide ? "chevron.up" : "chevron.down")
-                                    .font(.caption2)
-                                    .foregroundStyle(AppTheme.secondary)
-                            }
-                            .padding(.horizontal, 4)
                         }
-                        .buttonStyle(.plain)
                         if showSingleSide {
                             SectionCard(title: "仅单次检查") {
-                                ForEach(result.onlyCurrent + result.onlyPrevious) { comparisonRow($0) }
+                                let singleSide = result.onlyCurrent + result.onlyPrevious
+                                ForEach(Array(singleSide.enumerated()), id: \.element.id) { idx, row in
+                                    comparisonRow(row)
+                                    if idx < singleSide.count - 1 { Divider().padding(.vertical, 4) }
+                                }
                             }
+                        }
+                    }
+
+                    if result.previousSummary != nil || result.currentSummary != nil {
+                        SectionCard(title: "结论与摘要对照") {
+                            summaryBlock(title: "上次（\(prev.encounterDate?.medicalDateString ?? "未定")）", text: result.previousSummary)
+                            Divider()
+                            summaryBlock(title: "本次（\(curr.encounterDate?.medicalDateString ?? "未定")）", text: result.currentSummary)
                         }
                     }
                 }
@@ -259,6 +246,24 @@ struct CheckupComparisonView: View {
         }
     }
 
+    private func disclosureRow(title: String, isExpanded: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(AppTheme.ink)
+                Spacer()
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.secondary)
+            }
+            .padding(14)
+            .contentShape(Rectangle())
+            .appCardBackground(cornerRadius: 14)
+        }
+        .buttonStyle(.plain)
+    }
+
     private func summaryBlock(title: String, text: String?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(AppTheme.secondary)
@@ -274,9 +279,7 @@ struct CheckupComparisonView: View {
             HStack {
                 Text(row.name).font(.subheadline.weight(.semibold)).foregroundStyle(AppTheme.ink)
                 Spacer()
-                if let badge = changeBadge(row) {
-                                    BadgeView(text: badge.text, tint: badge.tint)
-                }
+                changeStatusView(row)
             }
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -287,7 +290,7 @@ struct CheckupComparisonView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "arrow.right").font(.caption2).foregroundStyle(.tertiary).padding(.top, 12)
+                Image(systemName: "arrow.right").font(.caption2).foregroundStyle(AppTheme.secondary).padding(.top, 12)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("本次").font(.caption2).foregroundStyle(AppTheme.secondary)
                     Text(row.current.map { $0.displayValue + (row.currentFlag ?? "") } ?? "未查")
@@ -306,24 +309,44 @@ struct CheckupComparisonView: View {
         .padding(.vertical, 5)
     }
 
-    private func changeBadge(_ row: CheckupComparisonRow) -> (text: String, tint: Color)? {
+    /// 仅异常/需注意状态用醒目 BadgeView；已恢复、平稳读数、数值涨跌与单边未查均用普通文字诚实表达
+    @ViewBuilder
+    private func changeStatusView(_ row: CheckupComparisonRow) -> some View {
         if row.hasUnitMismatch && !row.canCompareAcrossUnits {
-            return ("单位不同", .orange)
-        }
-        switch row.changeKind {
-        case .newlyAbnormal:
-            return (row.previous == nil ? "本次新增异常" : "新出现异常", AppTheme.abnormal)
-        case .resolvedAbnormal:
-            return ("已恢复正常", .green)
-        case .abnormalChanged:
-            return (row.deltaDescription ?? "持续异常", AppTheme.abnormal)
-        case .changed:
-            if let d = row.deltaDescription {
-                return (d, d == "结论有变化" ? .orange : AppTheme.primary)
+            BadgeView(text: "单位不同", tint: AppTheme.warning)
+        } else {
+            switch row.changeKind {
+            case .newlyAbnormal:
+                BadgeView(text: row.previous == nil ? "本次新增异常" : "新出现异常", tint: AppTheme.abnormal)
+            case .abnormalChanged:
+                BadgeView(text: row.deltaDescription ?? "持续异常", tint: AppTheme.abnormal)
+            case .resolvedAbnormal:
+                Text("已恢复正常")
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.positive)
+            case .changed:
+                if row.deltaDescription == "结论有变化" {
+                    BadgeView(text: "结论有变化", tint: AppTheme.warning)
+                } else if let delta = row.deltaDescription {
+                    Text(delta)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                } else if row.current == nil {
+                    Text("本次未查")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                } else {
+                    Text("仅本次有")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
+            case .stable:
+                if let delta = row.deltaDescription {
+                    Text(delta)
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.secondary)
+                }
             }
-            return ("仅本次", AppTheme.secondary)
-        case .stable:
-            return row.deltaDescription.map { ($0, AppTheme.secondary) }
         }
     }
 }

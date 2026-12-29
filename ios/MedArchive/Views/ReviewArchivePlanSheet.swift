@@ -10,6 +10,7 @@ struct ReviewArchivePlanSheet: View {
     var backButtonTitle: String = "返回核对页"
     var toolbarBackTitle: String = "返回"
     let onFinish: (ReviewBatchCompletion) -> Void
+    var closeOverride: (() -> Void)? = nil
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
@@ -23,9 +24,85 @@ struct ReviewArchivePlanSheet: View {
         let initialIndex: Int
     }
 
-    var body: some View {
-        Group {
+    private func closeCurrent() {
+        if let closeOverride {
+            closeOverride()
+        } else {
+            dismiss()
+        }
+    }
 
+    var body: some View {
+        withPlanToast(Group {
+            if let req = peekRequest {
+                DocumentViewerSheet(
+                    docs: req.docs,
+                    initialIndex: req.initialIndex,
+                    showsEncounterBar: false,
+                    closeOverride: { peekRequest = nil }
+                )
+                .environment(state)
+            } else {
+                planContent
+            }
+        })
+        .confirmationDialog(
+            "调整单据分组",
+            isPresented: Binding(
+                get: { actionDocID != nil },
+                set: { if !$0 { actionDocID = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let docID = actionDocID {
+                Button("查看原图") {
+                    let currentClusters = vm.buildClusterPlan(encounters: memberEncounters)
+                    let byID = Dictionary(vm.unfiledBatchDocs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                    if let owner = currentClusters.first(where: { $0.docIDs.contains(docID) }) {
+                        let docsInGroup = owner.docIDs.compactMap { byID[$0] }
+                        let pos = owner.docIDs.firstIndex(of: docID) ?? 0
+                        peekRequest = PeekRequest(docs: docsInGroup, initialIndex: pos)
+                    } else if let doc = vm.batchDocs.first(where: { $0.id == docID }) {
+                        peekRequest = PeekRequest(docs: [doc], initialIndex: 0)
+                    }
+                }
+                .accessibilityIdentifier("cluster_peek_action")
+
+                Button("单独新建一次就诊") {
+                    vm.moveDocToSeparateNewGroup(docID)
+                }
+
+                let currentClusters = vm.buildClusterPlan(encounters: memberEncounters)
+                let currentClusterID = currentClusters.first(where: { $0.docIDs.contains(docID) })?.id
+                ForEach(Array(currentClusters.filter { $0.id != currentClusterID && $0.id != "inbox" }.enumerated()), id: \.element.id) { pos, target in
+                    let others = currentClusters.filter { $0.id != currentClusterID && $0.id != "inbox" }
+                    Button(duplicateTargetLabel(target, pos: pos, in: others)) {
+                        vm.reassignDoc(docID, toCluster: target)
+                    }
+                }
+                if currentClusterID != "inbox" {
+                    Button("留在待整理") {
+                        vm.setChoice(.leaveInInbox, forDocID: docID)
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {
+                actionDocID = nil
+            }
+        }
+        .testForcedDynamicTypeSizeIfNeeded()
+    }
+
+    @ViewBuilder
+    private func withPlanToast<Content: View>(_ content: Content) -> some View {
+        if closeOverride == nil {
+            content.toast(Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }))
+        } else {
+            content
+        }
+    }
+
+    private var planContent: some View {
         let clusters = vm.buildClusterPlan(encounters: memberEncounters)
         let byID = Dictionary(vm.unfiledBatchDocs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let newGroupCount = clusters.filter { if case .newGroup = $0.kind { return true }; return false }.count
@@ -33,22 +110,8 @@ struct ReviewArchivePlanSheet: View {
         let inboxCount = clusters.first(where: { $0.isInbox })?.docIDs.count ?? 0
         let targetDocCount = clusters.filter { !$0.isInbox }.reduce(0) { $0 + $1.docIDs.count }
 
-        NavigationStack {
+        return NavigationStack {
             List {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("按分组添加到就诊")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppTheme.ink)
-                        Text("默认按日期和医院分组（可点单据卡调整）。这里只预览，点「按分组添加」后才写入就诊。")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.vertical, 4)
-                    .listRowBackground(Color.clear)
-                }
-
                 ForEach(clusters) { cluster in
                     clusterCard(cluster, byID: byID, allClusters: clusters)
                         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
@@ -61,8 +124,9 @@ struct ReviewArchivePlanSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(toolbarBackTitle) { dismiss() }
+                    Button(toolbarBackTitle) { closeCurrent() }
                         .accessibilityIdentifier("close_archive_plan_button")
+                        .accessibilityHint(backButtonTitle)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -73,60 +137,9 @@ struct ReviewArchivePlanSheet: View {
                     targetDocCount: targetDocCount
                 )
             }
-            .confirmationDialog(
-                "调整单据分组",
-                isPresented: Binding(
-                    get: { actionDocID != nil },
-                    set: { if !$0 { actionDocID = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                if let docID = actionDocID {
-                    Button("查看原图") {
-                        let currentClusters = vm.buildClusterPlan(encounters: memberEncounters)
-                        let byID = Dictionary(vm.unfiledBatchDocs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-                        if let owner = currentClusters.first(where: { $0.docIDs.contains(docID) }) {
-                            let docsInGroup = owner.docIDs.compactMap { byID[$0] }
-                            let pos = owner.docIDs.firstIndex(of: docID) ?? 0
-                            peekRequest = PeekRequest(docs: docsInGroup, initialIndex: pos)
-                        } else if let doc = vm.batchDocs.first(where: { $0.id == docID }) {
-                            peekRequest = PeekRequest(docs: [doc], initialIndex: 0)
-                        }
-                    }
-                    .accessibilityIdentifier("cluster_peek_action")
-
-                    Button("单独新建一次就诊") {
-                        vm.moveDocToSeparateNewGroup(docID)
-                    }
-
-                    let currentClusters = vm.buildClusterPlan(encounters: memberEncounters)
-                    let currentClusterID = currentClusters.first(where: { $0.docIDs.contains(docID) })?.id
-                    ForEach(Array(currentClusters.filter { $0.id != currentClusterID && $0.id != "inbox" }.enumerated()), id: \.element.id) { pos, target in
-                        let others = currentClusters.filter { $0.id != currentClusterID && $0.id != "inbox" }
-                        Button(duplicateTargetLabel(target, pos: pos, in: others)) {
-                            vm.reassignDoc(docID, toCluster: target)
-                        }
-                    }
-                    if currentClusterID != "inbox" {
-                        Button("留在待整理") {
-                            vm.setChoice(.leaveInInbox, forDocID: docID)
-                        }
-                    }
-                }
-                Button("取消", role: .cancel) {
-                    actionDocID = nil
-                }
-            }
-            .sheet(item: $peekRequest) { req in
-                DocumentViewerSheet(docs: req.docs, initialIndex: req.initialIndex, showsEncounterBar: false)
-                    .environment(state)
-            }
-            .toast(Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }))
         }
-    
-        }
-        .testForcedDynamicTypeSizeIfNeeded()
     }
+
 
     private func duplicateTargetLabel(_ target: ReviewArchiveCluster, pos: Int, in others: [ReviewArchiveCluster]) -> String {
         let sameCount = others.filter { $0.title == target.title }.count
@@ -168,10 +181,12 @@ struct ReviewArchivePlanSheet: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(AppTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(cluster.subtitle)
-                .font(.caption2)
-                .foregroundStyle(cluster.isInbox ? AppTheme.warning : AppTheme.secondary)
-                .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 3 : 2)
+            if !cluster.isInbox {
+                Text(cluster.subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.secondary)
+                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 3 : 2)
+            }
         }
         let countText = Text("\(cluster.docIDs.count) 份")
             .font(.caption.weight(.medium))
@@ -255,35 +270,34 @@ struct ReviewArchivePlanSheet: View {
         let reviewed = repo.isReviewComplete(doc)
         let hasCandidates = !ArchiveRepository.decodeSnapshot(of: doc).items.isEmpty
         let statusLabel = !doc.isReady ? (doc.recognitionError != nil ? "待补录" : "识别中") : (!hasCandidates ? "未识别出指标" : (reviewed ? "已核对" : "待核对"))
+        let statusColor: Color = (statusLabel == "待补录" || statusLabel == "待核对") ? AppTheme.warning : AppTheme.secondary
         let title = DocumentDisplayNaming.title(for: doc)
-        return VStack(alignment: .center, spacing: 4) {
-            Button {
-                actionDocID = doc.id
-            } label: {
-                VStack(spacing: 4) {
-                    DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
-                        .frame(width: 58, height: 72)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.line.opacity(0.45)))
-                    Text(title)
-                        .font(.caption2)
-                        .foregroundStyle(AppTheme.ink)
-                        .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
-                        .padding(.horizontal, 2)
-                }
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
+        return Button {
+            actionDocID = doc.id
+        } label: {
+            VStack(spacing: 4) {
+                DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                    .frame(width: 58, height: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(AppTheme.line.opacity(0.45)))
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(AppTheme.ink)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 2)
+                Text(statusLabel)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(statusColor)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("调整分组：\(title)")
-            .accessibilityIdentifier("cluster_doc_menu_\(doc.id.uuidString)")
-
-            Text(statusLabel)
-                .font(.caption2.weight(.medium))
-                .lineLimit(effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize ? 2 : 1)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(statusLabel == "待核对" ? AppTheme.warning : (statusLabel == "已核对" ? AppTheme.primary : AppTheme.secondary))
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("调整分组：\(title)")
+        .accessibilityIdentifier("cluster_doc_menu_\(doc.id.uuidString)")
         .frame(maxWidth: .infinity)
     }
 
@@ -349,18 +363,6 @@ struct ReviewArchivePlanSheet: View {
             .disabled(targetDocCount == 0 || vm.isArchivingBatch)
             .accessibilityIdentifier("confirm_cluster_plan_button")
             .padding(.horizontal, 16)
-            Button(backButtonTitle) { dismiss() }
-                .font(.subheadline.weight(.medium))
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .buttonStyle(.plain)
-                .foregroundStyle(AppTheme.primary)
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.line.opacity(0.7)))
-                .padding(.horizontal, 16)
-                .padding(.top, 2)
-                .accessibilityIdentifier("back_to_review_from_plan_button")
         }
         .padding(.top, 6)
         .padding(.bottom, 6)

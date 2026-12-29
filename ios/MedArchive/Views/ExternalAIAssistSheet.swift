@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// 免 API Key 的「AI App 接力识别」窗口:
-/// ① 核对编辑内容并明确授权复制提取指令 → ② 跳转 Kimi/ChatGPT/豆包或系统分享粘贴发送 → ③ 复制回复回来点「粘贴并填入」。
+/// ① 核对编辑内容并明确授权复制提取指令 → ② 跳转 Kimi/ChatGPT/豆包或系统分享粘贴发送 → ③ 复制回复回来粘贴导入。
 struct ExternalAIAssistSheet: View {
     let reviewText: String
     let buildOutboundText: (String) -> String
@@ -34,7 +34,7 @@ struct ExternalAIAssistSheet: View {
                     stepCard(
                         number: "1",
                         title: "核对待发送的单据文字",
-                        desc: "已尝试隐藏姓名、电话等隐私，仍可能遗漏。请检查并删掉不想发送的内容；发送时会自动附带识别格式说明。"
+                        desc: "已尝试隐藏姓名、电话等隐私，但仍可能遗漏，请删去不想发送的内容；发送文本会附带提取格式说明。"
                     ) {
                         TextEditor(text: $editablePrompt)
                             .font(.subheadline)
@@ -46,20 +46,24 @@ struct ExternalAIAssistSheet: View {
                             copyReviewedPrompt()
                         } label: {
                             Label(copied ? "重新复制" : "确认并复制", systemImage: "doc.on.doc")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .buttonStyle(.borderedProminent)
+                        .tint(AppTheme.primary)
                         .disabled(!reviewed)
                     }
 
                     stepCard(
                         number: "2",
                         title: "打开你的 AI App，粘贴并发送",
-                        desc: "使用你自己已订阅的 AI App（消耗会员额度，无需 API Key）。"
+                        desc: "使用本机已安装的 AI App，或改用系统分享发送。"
                     ) {
                         if installed.isEmpty {
-                            Text("未检测到常见 AI App 的直达协议，可先打开上方开关后点下方「通过系统分享发送给 AI App…」，或手动切到 AI App 粘贴。")
+                            Text("未检测到常见 AI App 的直达入口，可手动切换 App 粘贴。")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         } else {
                             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                                 ForEach(installed) { app in
@@ -69,9 +73,10 @@ struct ExternalAIAssistSheet: View {
                                     } label: {
                                         Label("打开 \(app.name)", systemImage: "arrow.up.forward.app")
                                             .font(.subheadline.weight(.medium))
-                                            .frame(maxWidth: .infinity)
+                                            .frame(maxWidth: .infinity, minHeight: 44)
                                     }
                                     .buttonStyle(.bordered)
+                                    .tint(AppTheme.primary)
                                     .disabled(!reviewed)
                                 }
                             }
@@ -81,22 +86,25 @@ struct ExternalAIAssistSheet: View {
                         } label: {
                             Label("通过系统分享发送给 AI App…", systemImage: "square.and.arrow.up")
                                 .font(.subheadline)
-                                .frame(maxWidth: .infinity)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .buttonStyle(.bordered)
+                        .tint(AppTheme.primary)
                         .disabled(!reviewed)
                     }
 
                     stepCard(
                         number: "3",
                         title: "复制 AI 的回复，回到这里粘贴",
-                        desc: "在 AI App 里复制它的完整回复，切回本窗口点下方「粘贴」（也可点「或点这里从剪贴板读取」；跳出去期间此窗口为你保留）。"
+                        desc: "在 AI App 里复制完整回复后，回到本页粘贴导入。"
                     ) {
                         VStack(alignment: .leading, spacing: 8) {
                             if let pasteError {
                                 Text(pasteError)
                                     .font(.caption)
-                                    .foregroundStyle(.red)
+                                    .foregroundStyle(AppTheme.abnormal)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("external_ai_paste_error")
                             }
                             PasteButton(payloadType: String.self) { strings in
                                 importText(strings.first)
@@ -104,17 +112,7 @@ struct ExternalAIAssistSheet: View {
                             .labelStyle(.titleAndIcon)
                             .buttonBorderShape(.roundedRectangle(radius: 12))
                             .tint(AppTheme.primary)
-                            .frame(maxWidth: .infinity, alignment: .center)
-
-                            Button {
-                                importText(UIPasteboard.general.string)
-                            } label: {
-                                Text("或点这里从剪贴板读取")
-                                    .font(.caption)
-                                    .foregroundStyle(AppTheme.secondary)
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                         }
                     }
                 }
@@ -137,6 +135,7 @@ struct ExternalAIAssistSheet: View {
                 ShareSheet(items: [buildOutboundText(editablePrompt)])
             }
         }
+        .testForcedDynamicTypeSizeIfNeeded()
     }
 
     private func copyReviewedPrompt() {

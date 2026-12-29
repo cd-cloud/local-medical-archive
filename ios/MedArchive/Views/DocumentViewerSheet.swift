@@ -275,6 +275,7 @@ struct DocumentViewerSheet: View {
     var showsEncounterBar: Bool = true
     var onEdit: ((MedicalDocument) -> Void)? = nil
     var reviewIsBatchImport: Bool = false
+    var closeOverride: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
@@ -295,13 +296,15 @@ struct DocumentViewerSheet: View {
         initialIndex: Int = 0,
         showsEncounterBar: Bool = true,
         reviewIsBatchImport: Bool = false,
-        onEdit: ((MedicalDocument) -> Void)? = nil
+        onEdit: ((MedicalDocument) -> Void)? = nil,
+        closeOverride: (() -> Void)? = nil
     ) {
         self.docs = docs
         self.initialIndex = initialIndex
         self.showsEncounterBar = showsEncounterBar
         self.reviewIsBatchImport = reviewIsBatchImport
         self.onEdit = onEdit
+        self.closeOverride = closeOverride
         let safeInitial = docs.isEmpty ? 0 : min(max(0, initialIndex), docs.count - 1)
         _selectedDocID = State(initialValue: docs.isEmpty ? nil : docs[safeInitial].id)
     }
@@ -322,12 +325,77 @@ struct DocumentViewerSheet: View {
         )
     }
 
+    private func closeCurrentViewer() {
+        if let closeOverride { closeOverride() } else { dismiss() }
+    }
+
     private func openReview(for doc: MedicalDocument) {
         guard onEdit != nil else { return }
         panelModel.openProgrammatically(doc: doc, isBatchImport: reviewIsBatchImport)
     }
 
     var body: some View {
+        Group {
+            if showMetaEdit, let doc = currentDoc {
+                DocumentMetaEditSheet(
+                    doc: doc,
+                    onDone: { showMetaEdit = false },
+                    closeOverride: { showMetaEdit = false }
+                )
+                .toast(
+                    Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }),
+                    serial: state.toastSerial,
+                    undoAction: state.toastUndoAction,
+                    onClearUndo: { state.toastUndoAction = nil }
+                )
+            } else if showViewerActionsSheet {
+                viewerActionsSheet(onEdit: onEdit, closeOverride: { showViewerActionsSheet = false })
+            } else if let req = attachRequest {
+                AttachEncounterFlowView(
+                    request: req,
+                    onCancel: { attachRequest = nil },
+                    onFinished: { enc, receipt in
+                        attachRequest = nil
+                        if receipt.addedDocumentIDs.isEmpty {
+                            state.toastMessage = "这份文件已在该就诊中"
+                        } else {
+                            AttachmentActions.presentUndoBanner(
+                                message: "已添加 \(receipt.addedDocumentIDs.count) 份文件", receipt: receipt, state: state
+                            )
+                        }
+                        AttachmentActions.openEncounter(
+                            enc.id,
+                            highlightDocIDs: receipt.addedDocumentIDs,
+                            memberID: receipt.memberID,
+                            state: state,
+                            dismissSheet: { closeCurrentViewer() },
+                            delay: 0.35
+                        )
+                    }
+                )
+                .environment(state)
+            } else {
+                viewerContent
+            }
+        }
+        // SwiftUI 在触发 onDismiss 前会先将 shareURL 置为 nil，因此必须按独立的 shareTempDir 清理
+        .sheet(item: $shareURL, onDismiss: {
+            cleanupShareTempFile()
+        }) { url in
+            ShareSheet(items: [url])
+        }
+        .interactiveDismissDisabled(panelModel.isOpen || panelModel.isDragging || showMetaEdit || showViewerActionsSheet || attachRequest != nil)
+        .onDisappear {
+            panelModel.teardown()
+            shareTask?.cancel()
+            shareTask = nil
+            isPreparingShare = false
+            cleanupShareTempFile()
+        }
+        .testForcedDynamicTypeSizeIfNeeded()
+    }
+
+    private var viewerContent: some View {
         NavigationStack {
             TabView(selection: tabSelection) {
                 ForEach(liveDocs, id: \.id) { doc in
@@ -369,19 +437,6 @@ struct DocumentViewerSheet: View {
                 }
             }
             .allowsHitTesting(!panelModel.isOpen)
-            .attachToEncounterFlow(request: $attachRequest) { enc, receipt in
-                dismiss()
-                if receipt.addedDocumentIDs.isEmpty {
-                    state.toastMessage = "这份文件已在该就诊中"
-                } else {
-                    AttachmentActions.presentUndoBanner(
-                        message: "已添加 \(receipt.addedDocumentIDs.count) 份文件", receipt: receipt, state: state
-                    )
-                }
-                AttachmentActions.openEncounter(
-                    enc.id, highlightDocIDs: receipt.addedDocumentIDs, memberID: receipt.memberID, state: state, delay: 0.35
-                )
-            }
             .modifier(ViewerReviewAccessibilityModifier(action: panelModel.isOpen ? nil : currentDoc.flatMap { doc in
                 onEdit.map { _ in { openReview(for: doc) } }
             }))
@@ -393,7 +448,7 @@ struct DocumentViewerSheet: View {
                         if panelModel.isOpen {
                             _ = draftBridge.saveForCollapse?()
                         }
-                        dismiss()
+                        closeCurrentViewer()
                     }
                     .accessibilityHidden(panelModel.isOpen)
                     .accessibilityIdentifier("close_document_viewer")
@@ -423,20 +478,6 @@ struct DocumentViewerSheet: View {
                     }
                 }
             }
-            // SwiftUI 在触发 onDismiss 前会先将 shareURL 置为 nil，因此必须按独立的 shareTempDir 清理
-            .sheet(item: $shareURL, onDismiss: {
-                cleanupShareTempFile()
-            }) { url in
-                ShareSheet(items: [url])
-            }
-            .sheet(isPresented: $showViewerActionsSheet) {
-                viewerActionsSheet(onEdit: onEdit)
-            }
-            .sheet(isPresented: $showMetaEdit) {
-                if let doc = currentDoc {
-                    DocumentMetaEditSheet(doc: doc) { showMetaEdit = false }
-                }
-            }
             .modifier(ViewerToastGateModifier(
                 isEnabled: !panelModel.isOpen,
                 message: Binding(get: { state.toastMessage }, set: { state.toastMessage = $0 }),
@@ -444,29 +485,20 @@ struct DocumentViewerSheet: View {
                 undoAction: state.toastUndoAction,
                 onClearUndo: { state.toastUndoAction = nil }
             ))
-            .onDisappear {
-                panelModel.teardown()
-                shareTask?.cancel()
-                shareTask = nil
-                isPreparingShare = false
-                cleanupShareTempFile()
-            }
         }
         .overlay(alignment: .bottom) {
             if panelModel.isMounted {
                 ViewerInlineReviewLayer(
                     model: panelModel,
                     draftBridge: draftBridge,
-                    onFinishCloseViewer: { dismiss() }
+                    onFinishCloseViewer: { closeCurrentViewer() }
                 )
             }
         }
-        .interactiveDismissDisabled(panelModel.isOpen || panelModel.isDragging)
-        .testForcedDynamicTypeSizeIfNeeded()
     }
 
-    private func viewerActionsSheet(onEdit: ((MedicalDocument) -> Void)?) -> OptionListSheet {
-        guard let doc = currentDoc else { return OptionListSheet(title: "单据操作", items: []) }
+    private func viewerActionsSheet(onEdit: ((MedicalDocument) -> Void)?, closeOverride: (() -> Void)? = nil) -> OptionListSheet {
+        guard let doc = currentDoc else { return OptionListSheet(title: "单据操作", items: [], closeOverride: closeOverride) }
         var items = [
             OptionListItem(id: "meta", title: "修改名称 / 日期 / 医院 / 类型", icon: "pencil",
                            dismissFirst: true, action: { self.showMetaEdit = true })
@@ -478,7 +510,7 @@ struct DocumentViewerSheet: View {
                                             self.openReview(for: doc)
                                         }))
         }
-        return OptionListSheet(title: "单据操作", items: items)
+        return OptionListSheet(title: "单据操作", items: items, closeOverride: closeOverride)
     }
 
     @ViewBuilder
@@ -508,18 +540,18 @@ struct DocumentViewerSheet: View {
             Button {
                 AttachmentActions.openEncounter(
                     enc.id, memberID: enc.member?.id, state: state,
-                    dismissSheet: { dismiss() }, delay: 0.3
+                    dismissSheet: { closeCurrentViewer() }, delay: 0.3
                 )
             } label: {
                 HStack(spacing: 6) {
                     Text(parts.joined(separator: " · "))
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(AppTheme.primary)
+                        .foregroundStyle(AppTheme.ink)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(AppTheme.primary)
+                        .foregroundStyle(AppTheme.secondary)
                         .accessibilityHidden(true)
                     Spacer(minLength: 0)
                 }
@@ -607,7 +639,9 @@ nonisolated enum ShareTempFileStore {
 struct DocumentMetaEditSheet: View {
     let doc: MedicalDocument
     var onDone: () -> Void
+    var closeOverride: (() -> Void)? = nil
     @Environment(\.modelContext) private var context
+    @Environment(\.dismiss) private var dismiss
     @Environment(AppState.self) private var state
     @Query(sort: \FamilyMember.createdAt) private var members: [FamilyMember]
     @State private var name: String
@@ -623,9 +657,10 @@ struct DocumentMetaEditSheet: View {
     private let initialDate: Date?
     private let initialHospital: String
 
-    init(doc: MedicalDocument, onDone: @escaping () -> Void) {
+    init(doc: MedicalDocument, onDone: @escaping () -> Void, closeOverride: (() -> Void)? = nil) {
         self.doc = doc
         self.onDone = onDone
+        self.closeOverride = closeOverride
         let display = DocumentDisplayNaming.title(for: doc)
         self.initialName = display
         _name = State(initialValue: display)
@@ -654,8 +689,11 @@ struct DocumentMetaEditSheet: View {
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var exceedsNameLimit: Bool { trimmedName.count > 60 }
 
+    private func closeCurrent() {
+        if let closeOverride { closeOverride() } else { dismiss() }
+    }
+
     var body: some View {
-        @Bindable var state = state
         NavigationStack {
             Form {
                 Section {
@@ -703,7 +741,7 @@ struct DocumentMetaEditSheet: View {
             .navigationTitle("修改单据信息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onDone) }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { closeCurrent() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
                         guard !saved, !exceedsNameLimit else { return }
@@ -736,7 +774,12 @@ struct DocumentMetaEditSheet: View {
                             } else {
                                 state.toastMessage = "单据信息已更新"
                             }
-                            onDone()
+                            if closeOverride != nil {
+                                onDone()
+                                closeCurrent()
+                            } else {
+                                onDone()
+                            }
                         }
                     }
                     .disabled(saved || exceedsNameLimit)
@@ -744,8 +787,8 @@ struct DocumentMetaEditSheet: View {
                 }
                 KeyboardBarToolbar.dismissItem()
             }
-            .toast($state.toastMessage)
         }
+        .testForcedDynamicTypeSizeIfNeeded()
     }
 
     private func dismissKeyboard() {
@@ -783,6 +826,7 @@ private struct DocumentOriginalPage: View {
     @State private var unlockPassword = ""
     @State private var isUnlocking = false
     @State private var unlockError: String?
+    @State private var previewReady = false
 
     private var isAccessibilityLayout: Bool {
         effectiveDynamicTypeSize(dynamicTypeSize).isAccessibilitySize
@@ -791,64 +835,79 @@ private struct DocumentOriginalPage: View {
     var body: some View {
         let reviewOpen = panelModel.isOpen
         return ZStack(alignment: .bottom) {
-            Group {
-                if loaded, isLockedPDF, doc.mimeType == "application/pdf" {
-                    VStack(spacing: 14) {
-                        Image(systemName: "lock.doc.fill")
-                            .font(.system(size: 40))
-                            .foregroundStyle(AppTheme.primary)
-                        Text("这份 PDF 设有打开密码")
-                            .font(.headline)
-                            .foregroundStyle(AppTheme.ink)
-                        Text("输入打开密码，将在本机解锁并识别")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
-                            .multilineTextAlignment(.center)
-                        SecureField("PDF 打开密码（如身份证后6位）", text: $unlockPassword)
-                            .textFieldStyle(.roundedBorder)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .accessibilityIdentifier("viewer_pdf_password_field")
-                        if let unlockError {
-                            Text(unlockError)
+            ZStack {
+                Group {
+                    if loaded, isLockedPDF, doc.mimeType == "application/pdf" {
+                        VStack(spacing: 14) {
+                            Image(systemName: "lock.doc.fill")
+                                .font(.system(size: 40))
+                                .foregroundStyle(AppTheme.primary)
+                            Text("这份 PDF 设有打开密码")
+                                .font(.headline)
+                                .foregroundStyle(AppTheme.ink)
+                            Text("输入打开密码，将在本机解锁并识别")
                                 .font(.caption)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(AppTheme.secondary)
                                 .multilineTextAlignment(.center)
-                        }
-                        Button {
-                            unlockForViewing()
-                        } label: {
-                            HStack(spacing: 8) {
-                                if isUnlocking { ProgressView().controlSize(.small) }
-                                Text(isUnlocking ? "正在解锁…" : "解锁查看原件")
-                                    .font(.subheadline.weight(.semibold))
+                            SecureField("PDF 打开密码（如身份证后6位）", text: $unlockPassword)
+                                .textFieldStyle(.roundedBorder)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .accessibilityIdentifier("viewer_pdf_password_field")
+                            if let unlockError {
+                                Text(unlockError)
+                                    .font(.caption)
+                                    .foregroundStyle(AppTheme.abnormal)
+                                    .multilineTextAlignment(.center)
                             }
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .foregroundStyle(AppTheme.onPrimary)
+                            Button {
+                                unlockForViewing()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if isUnlocking { ProgressView().controlSize(.small) }
+                                    Text(isUnlocking ? "正在解锁…" : "解锁查看原件")
+                                        .font(.subheadline.weight(.semibold))
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(AppTheme.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .foregroundStyle(AppTheme.onPrimary)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(unlockPassword.isEmpty || isUnlocking)
+                            .accessibilityIdentifier("viewer_unlock_pdf_button")
                         }
-                        .buttonStyle(.plain)
-                        .disabled(unlockPassword.isEmpty || isUnlocking)
-                        .accessibilityIdentifier("viewer_unlock_pdf_button")
+                        .padding(24)
+                        .frame(maxWidth: 360)
+                        .padding(12)
+                    } else if loaded {
+                        DocumentPreview(
+                            data: data, mimeType: doc.mimeType,
+                            pagedPDF: true,
+                            currentPDFPage: $pdfPage,
+                            onPDFPageCount: { pdfPageCount = $0 },
+                            overrideImage: rotatedImage,
+                            cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-viewer",
+                            maxPreviewPixelSize: 2200,
+                            longImageFitWidth: true,
+                            cornerRadius: 0,
+                            onReviewDrag: onReviewDrag,
+                            onLongImageDetected: nil,
+                            showsInternalLoadingPlaceholder: false,
+                            onFirstFrameReady: { previewReady = true },
+                            bottomContentInset: onOpenReviewTap != nil ? (pdfPageCount > 1 ? 88 : 72) : 0
+                        )
                     }
-                    .padding(24)
-                    .frame(maxWidth: 360)
-                    .padding(12)
-                } else if loaded {
-                    DocumentPreview(
-                        data: data, mimeType: doc.mimeType,
-                        pagedPDF: true,
-                        currentPDFPage: $pdfPage,
-                        onPDFPageCount: { pdfPageCount = $0 },
-                        overrideImage: rotatedImage,
-                        cacheKey: "\(doc.id.uuidString)-\(doc.storedFileName)-viewer",
-                        longImageFitWidth: true,
-                        cornerRadius: 0,
-                        onReviewDrag: onReviewDrag
-                    )
-                } else {
-                    ProgressView("正在加载原件…")
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                ZStack {
+                    AppTheme.bg
+                    ProgressView("正在加载原图…")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .opacity(previewReady ? 0 : 1)
+                .allowsHitTesting(!previewReady)
+                .accessibilityHidden(previewReady)
             }
 
             if loaded, !isLockedPDF, doc.mimeType == "application/pdf", pdfPageCount > 1 {
@@ -867,7 +926,7 @@ private struct DocumentOriginalPage: View {
                     .disabled(pdfPage <= 1)
                     .accessibilityLabel("上一页")
 
-                    Text("第 \(pdfPage) / \(pdfPageCount) 页 · 左右滑翻页")
+                    Text("第 \(pdfPage) / \(pdfPageCount) 页")
                         .font(.caption.weight(.medium))
                         .monospacedDigit()
                         .lineLimit(1)
@@ -949,6 +1008,15 @@ private struct DocumentOriginalPage: View {
         }
         .accessibilityHidden(reviewOpen)
         .task(id: "\(doc.id.uuidString)-\(doc.storedFileName)") {
+            loaded = false
+            previewReady = false
+            data = nil
+            isLockedPDF = false
+            unlockError = nil
+            unlockPassword = ""
+            pdfPage = 1
+            pdfPageCount = 0
+            rotatedImage = nil
             let docID = doc.id
             let stored = doc.storedFileName
             let mime = doc.mimeType
@@ -963,10 +1031,7 @@ private struct DocumentOriginalPage: View {
             guard !Task.isCancelled else { return }
             data = result.0
             isLockedPDF = result.1
-            unlockError = nil
-            pdfPage = 1
-            pdfPageCount = 0
-            rotatedImage = nil
+            previewReady = result.1
             loaded = true
         }
     }
@@ -980,6 +1045,7 @@ private struct DocumentOriginalPage: View {
             defer { isUnlocking = false }
             do {
                 let payload = try await DocumentIngestService.unlockStoredPDF(doc, password: password, context: context)
+                previewReady = false
                 data = payload.data
                 isLockedPDF = false
                 pdfPage = 1
