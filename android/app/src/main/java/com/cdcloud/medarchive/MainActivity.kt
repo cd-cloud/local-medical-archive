@@ -198,7 +198,7 @@ private fun RootHost(
     var showBatchList by remember { mutableStateOf(false) }
     val pendingBatches by vm.pendingShareBatches.collectAsStateWithLifecycle()
     val ingestResult by vm.currentIngestResult.collectAsStateWithLifecycle()
-    var viewerBatch by rememberSaveable { mutableStateOf<ArrayList<String>>(arrayListOf()) }
+    var viewerBatch by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var restoreSourceUri by remember { mutableStateOf<Uri?>(null) }
     var restorePassword by remember { mutableStateOf("") }
 

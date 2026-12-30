@@ -48,7 +48,8 @@ jobs:
 
   ios:
     runs-on: macos-latest
-    timeout-minutes: 60
+    # 完整 UI 套件在本地约 97 分钟，另需构建、SwiftData、OCR、备份和 Release 验证。
+    timeout-minutes: 180
     env:
       TZ: Asia/Shanghai
     steps:
@@ -199,7 +200,7 @@ jobs:
             exit 1
           fi
           python3 scripts/assert_xcode_tests_executed.py artifacts/ios-unit-core.xcresult --min 10
-      - name: Unit tests - SwiftData and repository
+      - name: Unit tests - remaining suites including SwiftData, search and review
         shell: bash
         run: |
           set -o pipefail
@@ -210,20 +211,23 @@ jobs:
               -derivedDataPath artifacts/DerivedData \
               -resultBundlePath artifacts/ios-unit-data.xcresult \
               test-without-building \
-              -only-testing:MedArchiveTests/AppStateTests \
-              -only-testing:MedArchiveTests/ArchiveRepositoryTests \
-              -only-testing:MedArchiveTests/UXWalkthroughRegressionTests \
-              -only-testing:MedArchiveTests/ArchitectureBaselineTests \
-              -only-testing:MedArchiveTests/BackupAndShareTests \
-              -only-testing:MedArchiveTests/RegressionTests \
-              -only-testing:MedArchiveTests/SmartSuggestionAndAppLockTests \
+              -only-testing:MedArchiveTests \
+              -skip-testing:MedArchiveTests/MedicalTextParserTests \
+              -skip-testing:MedArchiveTests/CrossPlatformParserParityTests \
+              -skip-testing:MedArchiveTests/MoneyParserTests \
+              -skip-testing:MedArchiveTests/OCRReconstructionTests \
+              -skip-testing:MedArchiveTests/ZipArchiveTests \
+              -skip-testing:MedArchiveTests/OCRPipelineIntegrationTests \
               2>&1 | tee ios-unit-data.log
           }
           if ! run_group; then
             python3 scripts/report_xcode_test_failure.py ios-unit-data.log artifacts/ios-unit-data.xcresult
             exit 1
           fi
-          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-unit-data.xcresult --min 50
+          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-unit-data.xcresult --min 50 \
+            --require-passed-name visitExpensesAreOptionalButUseTheSameLimits \
+            --require-passed-name switchingAndMergingOtherPagesRespectCurrentDraft \
+            --require-passed-name appendixAll34QueriesHitAndTokenizeAsExpected
       - name: Unit tests - Vision and PDF OCR integration
         shell: bash
         run: |
@@ -305,7 +309,11 @@ jobs:
           PYFAIL
             exit 1
           fi
-          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-ui.xcresult --min 10
+          python3 scripts/assert_xcode_tests_executed.py artifacts/ios-ui.xcresult --min 100 \
+            --require-passed-name testCaptureTopEntriesAndManualSaveOpensDetailWithAddFiles \
+            --require-passed-name testMixedBatch20OneClickClusterArchiveAndOverallUndo \
+            --require-passed-name testReportSixSearchQueriesDirectOpenMemberIsolationAndReturnKeepsQuery \
+            --require-passed-name testMultiShareSelectionPreviewCancelRetryAndUnreadableBlock
       - name: Release compilation without signing
         if: always()
         shell: bash
@@ -380,13 +388,60 @@ jobs:
         with:
           gradle-version: wrapper
       - name: Core contract tests (UTC and Asia/Shanghai)
+        id: core
         working-directory: android
         run: |
           TZ=UTC ./gradlew --no-daemon --stacktrace :core:test --rerun-tasks
-          TZ=Asia/Shanghai ./gradlew --no-daemon --stacktrace :core:test --rerun-tasks
-      - name: App unit tests, Debug APK build and Lint
+          TZ=Asia/Shanghai ./gradlew --no-daemon --stacktrace :core:test :core:jar --rerun-tasks
+      - name: App unit tests including visit, search, share and restore
         working-directory: android
-        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee ci-app-tests.log
+          python3 - <<'PYTESTS'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          report = Path("app/build/test-results/testDebugUnitTest/TEST-com.cdcloud.medarchive.data.ArchiveVisitFlowTest.xml")
+          if not report.is_file():
+              raise SystemExit("::error::No Android visit flow test report")
+          required = {
+              "existingVisitAndTwentyInboxFilesCanBeFoundSharedAndUndoneIndependently",
+              "missingOriginalDiscardsOnlyTheFailedShareBatch",
+              "restoreTwicePreservesVisitInboxAndOriginalBytes",
+          }
+          passed = {case.get("name") for case in ET.parse(report).iter("testcase")
+                    if all(case.find(tag) is None for tag in ("skipped", "error", "failure"))}
+          if required - passed:
+              raise SystemExit(f"::error::Missing or unsuccessful Android visit tests {sorted(required - passed)}")
+          PYTESTS
+      - name: Assemble Debug APK
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        working-directory: android
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug 2>&1 | tee ci-assemble.log
+          test -s app/build/outputs/apk/debug/app-debug.apk
+      - name: Android Lint
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        working-directory: android
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:lintDebug 2>&1 | tee ci-lint.log
+      - name: Report Android failures
+        if: failure()
+        working-directory: android
+        shell: bash
+        run: |
+          for report in ci-*.log app/build/reports/lint-results-debug.txt; do
+            [[ -f "$report" ]] || continue
+            grep -E '(^e: |: [Ee]rror: | FAILED$|^Execution failed for task|^> (Could not|There were failing tests))' "$report" \
+              | sort -u | sed -n '1,15p' | while IFS= read -r line; do
+                echo "::error title=Android ($report)::${line:0:900}"
+              done || true
+          done
       - name: Preserve Android results and APK
         if: always()
         uses: actions/upload-artifact@v4
@@ -395,5 +450,6 @@ jobs:
           path: |
             android/core/build/test-results/
             android/app/build/test-results/
-            android/app/build/reports/lint-results-debug.txt
+            android/ci-*.log
+            android/app/build/reports/lint-results-debug.*
             android/app/build/outputs/apk/debug/app-debug.apk

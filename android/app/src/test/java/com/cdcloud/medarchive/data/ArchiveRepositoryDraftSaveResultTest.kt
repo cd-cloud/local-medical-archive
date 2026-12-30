@@ -8,6 +8,7 @@ import com.cdcloud.medarchive.core.flow.DraftSaveResult
 import com.cdcloud.medarchive.core.flow.ReviewConflictPlan
 import com.cdcloud.medarchive.core.model.CandidateKind
 import com.cdcloud.medarchive.core.model.ParsedCandidate
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -310,19 +311,11 @@ class ArchiveRepositoryDraftSaveResultTest {
             repo.saveDrafts(doc.id, listOf(cand("c1", "111")))
         }
         try {
-            if (!entered.await(6, TimeUnit.SECONDS)) {
-                val sb = StringBuilder()
-                Thread.getAllStackTraces().forEach { (t, st) ->
-                    sb.append("THREAD ").append(t.name).append(" state=").append(t.state).append('\n')
-                    st.take(35).forEach { sb.append("  at ").append(it.toString()).append('\n') }
-                }
-                java.io.File("/tmp/slow_debug_stacks.txt").writeText(sb.toString())
-                fail("entered write gate timeout; r1done=${slowOld.isCompleted}")
-            }
-            val fastNew = async(Dispatchers.Default) {
+            assertTrue("first draft never reached SQL", entered.await(10, TimeUnit.SECONDS))
+            // 立即执行到第一次挂起，保证第二次保存已尝试获取锁，避免靠固定延时猜测调度时机。
+            val fastNew = async(start = CoroutineStart.UNDISPATCHED) {
                 repo.saveDrafts(doc.id, listOf(cand("c1", "222")))
             }
-            Thread.sleep(200)
             assertFalse("second save must wait on candidateWriteMutex while first write is gated", fastNew.isCompleted)
             assertEquals("only one write may enter SQL while gate is closed", 1, enteredCount.get())
             release.countDown()

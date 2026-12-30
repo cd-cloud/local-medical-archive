@@ -521,8 +521,8 @@ internal fun EncounterPickerPane(
     docIds: List<String>,
     onClose: () -> Unit,
     onAttached: (ArchiveRepository.AttachResult) -> Unit,
-    prefillProvider: (() -> EncounterPrefill)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    prefillProvider: (() -> EncounterPrefill)? = null
 ) {
     val encounters by vm.encounters.collectAsStateWithLifecycle()
     val members by vm.members.collectAsStateWithLifecycle()

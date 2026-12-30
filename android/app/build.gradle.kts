@@ -54,6 +54,11 @@ android {
     }
 }
 
+// 只给本地单测进程使用，Robolectric 关闭 FileProvider 文件描述符时需访问 JDK 的 java.io。
+tasks.withType<Test>().configureEach {
+    jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
+}
+
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }

@@ -39,6 +39,17 @@ import com.cdcloud.medarchive.ui.MainViewModel
 import java.time.Instant
 import java.time.ZoneId
 
+internal fun DocumentEntity.toSearchableDocument(encounter: EncounterEntity?) =
+    DocumentSearchEngine.SearchableDocument(
+        id = id, title = title, hospital = hospital,
+        documentTypeLabel = DocumentKind.fromRaw(documentType)?.label,
+        documentTypeRaw = documentType,
+        originalFilename = originalFilename, ocrText = ocrText,
+        documentDateEpochMillis = documentDate, createdAtEpochMillis = createdAt,
+        memberId = memberId, encounterHospital = encounter?.hospital, encounterDiagnosis = encounter?.diagnosisText,
+        encounterDateEpochMillis = encounter?.encounterDate, encounterDepartment = encounter?.department
+    )
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlobalSearchScreen(
@@ -71,7 +82,7 @@ fun GlobalSearchScreen(
     val kindFilter by vm.searchKindRaw.collectAsStateWithLifecycle()
     val unrecognizedOnly by vm.searchUnrecognizedOnly.collectAsStateWithLifecycle()
     var shareMode by rememberSaveable { mutableStateOf(false) }
-    var shareSelected by rememberSaveable { mutableStateOf<ArrayList<String>>(arrayListOf()) }
+    var shareSelected by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var showSharePreview by remember { mutableStateOf(false) }
     var previewDocId by remember { mutableStateOf<String?>(null) }
 
@@ -130,18 +141,7 @@ fun GlobalSearchScreen(
         year = yearFilter, hospital = hospitalFilter, documentTypeRaw = kindFilter
     )
     val searchable = remember(documents, encById) {
-        documents.map { d ->
-            val enc = d.encounterId?.let { encById[it] }
-            DocumentSearchEngine.SearchableDocument(
-                id = d.id, title = d.title, hospital = d.hospital,
-                documentTypeLabel = DocumentKind.fromRaw(d.documentType)?.label,
-                documentTypeRaw = d.documentType,
-                originalFilename = d.originalFilename, ocrText = d.ocrText,
-                documentDateEpochMillis = d.documentDate, createdAtEpochMillis = d.createdAt,
-                memberId = d.memberId, encounterHospital = enc?.hospital, encounterDiagnosis = enc?.diagnosisText,
-                encounterDateEpochMillis = enc?.encounterDate, encounterDepartment = enc?.department
-            )
-        }
+        documents.map { d -> d.toSearchableDocument(d.encounterId?.let { encById[it] }) }
     }
     val docById = remember(documents) { documents.associateBy { it.id } }
 

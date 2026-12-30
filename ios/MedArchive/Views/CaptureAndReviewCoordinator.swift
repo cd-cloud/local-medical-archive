@@ -183,7 +183,14 @@ struct CaptureAndReviewModifier: ViewModifier {
         let s2 = applyQuickAttachResultModifiers(on: s1)
         let s3 = applySavedConfirmationModifiers(on: s2)
         let s4 = applyOnboardingAndAlertModifiers(on: s3)
-        return applyLifecycleModifiers(on: s4)
+        // 每组独立推断 SwiftUI 类型，保留回调注册顺序。
+        let lifecycle = applyLifecycleModifiers(on: s4)
+        let incoming = observeIncomingDocuments(on: lifecycle)
+        let confirmations = observeConfirmationQueue(on: incoming)
+        let alerts = observeDismissedAlerts(on: confirmations)
+        let members = observeMemberSelection(on: alerts)
+        let session = observeSessionChanges(on: members)
+        return applyProgressOverlays(on: session)
     }
 
     private func applyCapturePickerModifiers<V: View>(on content: V) -> some View {
@@ -479,11 +486,19 @@ struct CaptureAndReviewModifier: ViewModifier {
                 demoImportBlockedAlertTask?.cancel()
                 backupPasswordAlertTask?.cancel()
             }
+    }
+
+    private func observeIncomingDocuments<V: View>(on content: V) -> some View {
+        content
             .onChange(of: state.pendingBackupURL) { _, _ in handleIncomingBackupIfNeeded() }
             .onChange(of: state.pendingOpenDocumentURL) { _, _ in handleIncomingOpenDocumentIfNeeded() }
             .onChange(of: state.autoReviewDocID) { _, _ in consumeAutoReviewIfNeeded() }
             .onChange(of: state.pendingReviewBatchIDs) { _, _ in consumeAutoReviewIfNeeded() }
             .onChange(of: state.pendingSharedBatches) { _, _ in drainSharedBatchesIntoQueue() }
+    }
+
+    private func observeConfirmationQueue<V: View>(on content: V) -> some View {
+        content
             .onChange(of: state.showCaptureSheet) { _, showing in
                 if !showing {
                     if !confirmationQueue.isEmpty { scheduleNextConfirmation(delay: 0.35) }
@@ -510,6 +525,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                 drainSharedBatchesIntoQueue()
                 scheduleNextConfirmation(delay: 0.45)
             }
+    }
+
+    private func observeDismissedAlerts<V: View>(on content: V) -> some View {
+        content
             .onChange(of: showImportPasswordAlert) { _, showing in
                 if !showing {
                     scheduleNextConfirmation(delay: 0.35)
@@ -530,6 +549,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                     handleIncomingOpenDocumentIfNeeded()
                 }
             }
+    }
+
+    private func observeMemberSelection<V: View>(on content: V) -> some View {
+        content
             .onChange(of: state.quickAttachRequest) { _, _ in consumeQuickAttachRequestIfNeeded() }
             .onChange(of: state.selectedMemberID) { _, newID in
                 if let ctx = quickAttachContext, ctx.memberID != newID {
@@ -543,6 +566,10 @@ struct CaptureAndReviewModifier: ViewModifier {
             .onChange(of: currentMember?.id) { _, _ in
                 consumeUITestGroupBridgesIfNeeded()
             }
+    }
+
+    private func observeSessionChanges<V: View>(on content: V) -> some View {
+        content
             .onChange(of: lockService.isLocked) { _, isLocked in
                 if isLocked {
                     quickAttachResultRetryTask?.cancel()
@@ -591,6 +618,10 @@ struct CaptureAndReviewModifier: ViewModifier {
                 // 由首页空态引导用户添加，避免全屏欢迎页突然盖住当前设置页
                 if isEmpty { checkInitialOnboarding() }
             }
+    }
+
+    private func applyProgressOverlays<V: View>(on content: V) -> some View {
+        content
             .overlay(alignment: .top) {
                 if isRestoringBackup {
                     HStack(spacing: 8) {

@@ -16,14 +16,14 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 fun ListRowSkeleton(
+    modifier: Modifier = Modifier,
     thumbnailSize: Dp = 48.dp,
     thumbnailShape: Shape = RoundedCornerShape(8.dp),
     showThumbnail: Boolean = true,
     trailingSlot: Boolean = true,
     footerSlot: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(12.dp),
-    itemHeight: Dp = 72.dp,
-    modifier: Modifier = Modifier
+    itemHeight: Dp = 72.dp
 ) {
     val color = MaterialTheme.colorScheme.surfaceVariant
     Card(

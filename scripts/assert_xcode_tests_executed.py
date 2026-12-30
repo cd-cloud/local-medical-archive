@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail CI when an xcodebuild test step exits 0 without actually executing tests.
+"""Require successful test execution and check every named regression in the result bundle.
 
 Swift Testing method-level -only-testing/-skip-testing filters need a trailing `()`;
 without it xcodebuild can match 0 tests and still return exit code 0.
@@ -15,7 +15,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("xcresult_path")
     parser.add_argument("--min", type=int, default=1)
-    parser.add_argument("--require-passed-name", default=None)
+    parser.add_argument("--require-passed-name", action="append", default=[])
     args = parser.parse_args()
 
     raw = subprocess.check_output(
@@ -35,15 +35,19 @@ def main() -> None:
                 walk(item)
 
     walk(json.loads(raw))
+    passed = {name.removesuffix("()") for name, result in cases if result == "Passed"}
     executed = [c for c in cases if c[1] != "Skipped"]
     summary = f"total={len(cases)} executed={len(executed)} results={sorted({r for _, r in cases})}"
+
+    failed = [name for name, result in cases if result == "Failed"]
+    if failed:
+        raise SystemExit(f"::error::Failed tests in {args.xcresult_path}: {failed[:5]}, {summary}")
 
     if len(executed) < args.min:
         raise SystemExit(f"::error::Expected at least {args.min} executed test(s) in {args.xcresult_path}, got {summary}")
 
-    if args.require_passed_name is not None:
-        needle = args.require_passed_name
-        if not any(needle in name and result == "Passed" for name, result in cases):
+    for needle in args.require_passed_name:
+        if needle.removesuffix("()") not in passed:
             matched = [f"{n}={r}" for n, r in cases if needle in n][:5]
             raise SystemExit(
                 f"::error::Required test '{needle}' did not pass in {args.xcresult_path}; "

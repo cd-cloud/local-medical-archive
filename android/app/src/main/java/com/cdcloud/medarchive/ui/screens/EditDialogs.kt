@@ -318,9 +318,9 @@ internal fun InlineDangerConfirmBar(
     confirmLabel: String,
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
     danger: Boolean = true,
-    confirmEnabled: Boolean = true,
-    modifier: Modifier = Modifier
+    confirmEnabled: Boolean = true
 ) {
     BackHandler(enabled = true) { onCancel() }
     val accent = if (danger) Brand.abnormal else MaterialTheme.colorScheme.primary

@@ -58,25 +58,32 @@ private suspend fun cleanOldShareCache(context: android.content.Context) = withC
     }
 }
 
-private suspend fun stageOriginalsForShare(
+internal suspend fun stageOriginalsForShare(
     context: android.content.Context, docs: List<DocumentEntity>, exportNames: List<String>, repo: com.cdcloud.medarchive.data.ArchiveRepository
 ): Pair<ArrayList<Uri>, String> = withContext(Dispatchers.IO) {
     cleanOldShareCache(context)
-    val dir = File(context.cacheDir, "share_exports/batch_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
-    val uris = ArrayList<Uri>()
-    for ((idx, d) in docs.withIndex()) {
-        val src = repo.originalFile(d)
-        if (!src.exists() || !src.canRead()) throw IllegalStateException("「${exportNames[idx]}」原件暂不可读，请返回处理后重试")
-        val dst = File(dir, exportNames[idx])
-        src.copyTo(dst, overwrite = true)
-        uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dst))
+    require(docs.isNotEmpty() && docs.size == exportNames.size)
+    val dir = File(context.cacheDir, "share_exports/batch_${UUID.randomUUID()}")
+    check(dir.mkdirs()) { "无法创建分享临时目录，请检查存储空间后重试" }
+    try {
+        val uris = ArrayList<Uri>(docs.size)
+        for ((idx, d) in docs.withIndex()) {
+            val src = repo.originalFile(d)
+            if (!src.isFile || !src.canRead()) throw IllegalStateException("「${exportNames[idx]}」原件暂不可读，请返回处理后重试")
+            val dst = File(dir, exportNames[idx])
+            src.copyTo(dst)
+            uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dst))
+        }
+        val distinctMimes = docs.map { it.mimeType }.toSet()
+        uris to (distinctMimes.singleOrNull() ?: "*/*")
+    } catch (error: Exception) {
+        // 只清理本次未交给系统的副本，已成功分享的批次仍由缓存策略清理。
+        dir.deleteRecursively()
+        throw error
     }
-    val distinctMimes = docs.map { it.mimeType }.toSet()
-    val mime = if (distinctMimes.size == 1) docs.first().mimeType else "*/*"
-    uris to mime
 }
 
-private fun buildShareIntent(uris: ArrayList<Uri>, mime: String): Intent {
+internal fun buildShareIntent(uris: ArrayList<Uri>, mime: String): Intent {
     val intent = if (uris.size == 1) {
         Intent(Intent.ACTION_SEND).apply {
             type = mime

@@ -94,7 +94,7 @@ fun EncounterDetailScreen(
     var showDeleteEnc by remember { mutableStateOf(false) }
     var encMoreMenu by remember { mutableStateOf(false) }
     var shareSelectMode by rememberSaveable(encounterId) { mutableStateOf(false) }
-    var shareSelectedIds by rememberSaveable(encounterId) { mutableStateOf<ArrayList<String>>(arrayListOf()) }
+    var shareSelectedIds by rememberSaveable(encounterId) { mutableStateOf<List<String>>(arrayListOf()) }
     var showSharePreview by remember { mutableStateOf(false) }
     var editingObs by remember { mutableStateOf<ObservationEntity?>(null) }
     var editingMed by remember { mutableStateOf<MedicationEntity?>(null) }
@@ -567,8 +567,8 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
     }
 
     var selectionMode by rememberSaveable { mutableStateOf(false) }
-    var selectedIds by rememberSaveable { mutableStateOf<ArrayList<String>>(arrayListOf()) }
-    var attachDocIds by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var selectedIds by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
+    var attachDocIds by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var viewingSelectedOnly by rememberSaveable { mutableStateOf(false) }
 
     var prevInboxMemberId by rememberSaveable { mutableStateOf<String?>(member?.id) }
@@ -1102,11 +1102,11 @@ internal fun DocumentViewerPane(
     vm: MainViewModel,
     docId: String,
     onClose: () -> Unit,
+    modifier: Modifier = Modifier,
     showActions: Boolean = false,
     onOpenEncounter: (String) -> Unit = {},
     onEditMeta: (() -> Unit)? = null,
-    onShare: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onShare: (() -> Unit)? = null
 ) {
     val docs by vm.documents.collectAsStateWithLifecycle()
     val documentsLoaded by vm.documentsLoaded.collectAsStateWithLifecycle()
