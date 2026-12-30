@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -72,6 +73,9 @@ fun DialogImeFullscreenEffect() {
  * 关键差异：底部按钮固定在 text 滚动区之外，弹窗最大高度随键盘可用空间收缩，
  * 避免 Android 12+ 默认 adjust=pan 弹窗被软键盘盖住「取消/保存」。
  */
+/** 当 RootHost 顶层弹窗激活时置 true：仅挂起页面级 AppAlertDialog 的窗口挂载，调用方自身 remember/协程不销毁。 */
+val LocalSuppressPageDialogs = staticCompositionLocalOf { false }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppAlertDialog(
@@ -90,6 +94,7 @@ fun AppAlertDialog(
     tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
     properties: DialogProperties = DialogProperties()
 ) {
+    if (LocalSuppressPageDialogs.current) return
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(

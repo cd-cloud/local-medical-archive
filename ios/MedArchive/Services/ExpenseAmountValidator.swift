@@ -1,6 +1,8 @@
 import Foundation
 
 nonisolated struct ExpenseAmountValidationResult: Equatable, Sendable {
+    enum Field: Sendable { case total, selfPay, insurance }
+    var blockingField: Field = .total
     var blockingMessage: String?
     var differenceHint: String?
     var totalCents: Int?
@@ -37,33 +39,50 @@ nonisolated enum ExpenseAmountValidator {
             return result
         }
         if !selfPayTrimmed.isEmpty, selfPayCents == nil {
+            result.blockingField = .selfPay
             result.blockingMessage = "个人自付金额格式不正确"
             return result
         }
         if !insuranceTrimmed.isEmpty, insuranceCents == nil {
+            result.blockingField = .insurance
             result.blockingMessage = "医保支付金额格式不正确"
             return result
         }
 
+        return validateCents(total: totalCents, selfPay: selfPayCents, insurance: insuranceCents)
+    }
+
+    // 复用已确认的旧字段补全一笔费用时，也必须检查最终一起落库的三个值。
+    static func validateCents(total totalCents: Int, selfPay selfPayCents: Int?, insurance insuranceCents: Int?) -> ExpenseAmountValidationResult {
+        var result = ExpenseAmountValidationResult(
+            totalCents: totalCents, selfPayCents: selfPayCents, insuranceCents: insuranceCents
+        )
         let selfPay = selfPayCents ?? 0
         let insurance = insuranceCents ?? 0
+        guard (0...maximumCents).contains(totalCents), selfPay >= 0, insurance >= 0 else {
+            result.blockingMessage = "费用金额超出范围"
+            return result
+        }
 
         if insurance > totalCents {
+            result.blockingField = .insurance
             result.blockingMessage = "医保支付（¥\(yuanString(fromCents: insurance))）不能超过总费用（¥\(yuanString(fromCents: totalCents))）"
             return result
         }
         if selfPay > totalCents {
+            result.blockingField = .selfPay
             result.blockingMessage = "个人自付（¥\(yuanString(fromCents: selfPay))）不能超过总费用（¥\(yuanString(fromCents: totalCents))）"
             return result
         }
 
         let sum = selfPay + insurance
         if sum > totalCents {
+            result.blockingField = .insurance
             result.blockingMessage = "医保支付与个人自付合计（¥\(yuanString(fromCents: sum))）超过总费用（¥\(yuanString(fromCents: totalCents))）"
             return result
         }
 
-        if sum < totalCents, !selfPayTrimmed.isEmpty || !insuranceTrimmed.isEmpty {
+        if sum < totalCents, selfPayCents != nil || insuranceCents != nil {
             let difference = totalCents - sum
             result.differenceHint = "自付与医保合计 ¥\(yuanString(fromCents: sum))，差额 ¥\(yuanString(fromCents: difference)) 未计入（如有其它支付方式可直接保存）"
         }

@@ -1,6 +1,7 @@
 package com.cdcloud.medarchive.ui.screens
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -15,10 +16,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
-import com.cdcloud.medarchive.ui.AppAlertDialog as AlertDialog
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -36,7 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.cdcloud.medarchive.core.flow.DraftSaveResult
 import com.cdcloud.medarchive.core.flow.ReviewCompletionPolicy
-import com.cdcloud.medarchive.core.flow.ReviewDraftCoordinator
+import com.cdcloud.medarchive.core.flow.ReviewConflictPlan
 import com.cdcloud.medarchive.core.flow.ReviewStepCommand
 import com.cdcloud.medarchive.core.flow.ReviewStepKind
 import com.cdcloud.medarchive.core.model.CandidateKind
@@ -52,7 +52,56 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.FlowRow
+import com.cdcloud.medarchive.ui.DialogImeFullscreenEffect
+
+internal fun reviewCandidateGroup(kind: CandidateKind, isConfirmed: Boolean, isAbnormal: Boolean): Int = when {
+    isConfirmed -> 3
+    kind == CandidateKind.DOCUMENT_TYPE || kind == CandidateKind.DATE || kind == CandidateKind.HOSPITAL -> 0
+    kind == CandidateKind.OBSERVATION && isAbnormal -> 1
+    else -> 2
+}
+
+internal fun prioritizedCandidateIndices(
+    candidates: List<ParsedCandidate>,
+    rejectedIndices: Set<Int>,
+    confirmedIndices: Set<Int>
+): List<Int> {
+    val visible = candidates.indices.filter { it !in rejectedIndices }
+    return visible.sortedWith(compareBy({ idx ->
+        val c = candidates[idx]
+        val abn = c.kind == CandidateKind.OBSERVATION &&
+            ObservationAbnormality.isAbnormal(c.valueNumeric, c.valueText, c.referenceLow, c.referenceHigh, c.flag)
+        reviewCandidateGroup(c.kind, idx in confirmedIndices, abn)
+    }, { it }))
+}
+
+@Composable
+private fun ReviewInlineMenuRow(
+    label: String,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                danger -> Brand.abnormal
+                else -> MaterialTheme.colorScheme.onSurface
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReviewDialog(
     vm: MainViewModel, docIds: List<String>, onClose: () -> Unit,
@@ -88,39 +137,25 @@ fun ReviewDialog(
     val controller = vm.reviewDraftCoordinator
     val draftState by vm.reviewDraftState.collectAsStateWithLifecycle()
 
-    val candidatesSaver: androidx.compose.runtime.saveable.Saver<List<ParsedCandidate>, String> = remember {
-        object : androidx.compose.runtime.saveable.Saver<List<ParsedCandidate>, String> {
-            override fun androidx.compose.runtime.saveable.SaverScope.save(value: List<ParsedCandidate>): String =
-                com.cdcloud.medarchive.core.model.CandidateListCodec.encode(value)
-
-            override fun restore(value: String): List<ParsedCandidate>? =
-                runCatching { com.cdcloud.medarchive.core.model.CandidateListCodec.decode(value, emptyList(), emptyList()).candidates }.getOrNull()
-        }
+    val retained = vm.reviewInput(queue?.sessionId, doc?.id)
+    var candidates by remember(queue?.sessionId, doc?.id) {
+        mutableStateOf(retained?.candidates ?: doc?.let { vm.repo.decodeCandidates(it) }.orEmpty())
     }
-    val candidatesHolder: androidx.compose.runtime.MutableState<List<ParsedCandidate>> = androidx.compose.runtime.saveable.rememberSaveable(
-        doc?.id, stateSaver = candidatesSaver
-    ) {
-        mutableStateOf(doc?.let { vm.repo.decodeCandidates(it) } ?: emptyList())
+    var baselineCandidates by remember(queue?.sessionId, doc?.id) {
+        mutableStateOf(retained?.baseline ?: candidates)
     }
-    var candidates by candidatesHolder
-    var baselineCandidates by rememberSaveable(doc?.id, stateSaver = candidatesSaver) {
-        mutableStateOf(doc?.let { vm.repo.decodeCandidates(it) } ?: emptyList())
-    }
-    val dirtyLocal = draftState.dirtyLocal
     val stepBusy = draftState.inFlight
 
     var editingId by rememberSaveable(doc?.id) { mutableStateOf<String?>(null) }
     var confirmError by remember(doc?.id) { mutableStateOf<String?>(null) }
     var errorCandidateId by remember(doc?.id) { mutableStateOf<String?>(null) }
-    var showManualMenu by remember { mutableStateOf(false) }
-    var showDocEncounterPicker by rememberSaveable(doc?.id) { mutableStateOf(false) }
-    var showViewer by remember(doc?.id) { mutableStateOf(false) }
+    var showManualMenu by remember(doc?.id) { mutableStateOf(false) }
+    var activeSubView by rememberSaveable(doc?.id) { mutableStateOf("none") }
     var showInlineOriginal by remember(doc?.id) { mutableStateOf(false) }
-    var showMoreMenu by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showPdfCopyPreview by remember { mutableStateOf(false) }
-    var showMetaEdit by remember(doc?.id) { mutableStateOf(false) }
+    var showMoreMenu by remember(doc?.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(doc?.id) { mutableStateOf(false) }
     var showRetryConfirm by remember(doc?.id) { mutableStateOf(false) }
+    var metaReturnTo by rememberSaveable(doc?.id) { mutableStateOf("none") }
     var pdfPassword by remember(doc?.id) { mutableStateOf("") }
     var pdfShowPassword by remember(doc?.id) { mutableStateOf(false) }
     var pdfUnlocking by remember(doc?.id) { mutableStateOf(false) }
@@ -162,27 +197,6 @@ fun ReviewDialog(
     }
 
     val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val latestDoc by rememberUpdatedState(doc)
-    val latestCandidates by rememberUpdatedState(candidates)
-    val latestDirty by rememberUpdatedState(draftState.dirtyLocal)
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
-                val d = latestDoc
-                val snapshot = latestCandidates
-                if (d != null && latestDirty && snapshot.isNotEmpty()) {
-                    (appContext as com.cdcloud.medarchive.MedArchiveApp).appScope.launch(Dispatchers.IO) {
-                        vm.repo.saveDrafts(d.id, snapshot)
-                    }
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     fun closeSession() {
         vm.dismissReview()
@@ -230,38 +244,17 @@ fun ReviewDialog(
         candidates.indices.filter { candidates[it].id in rejectedIdsDb }.toSet()
     }
     val visibleIdx = candidates.indices.filter { it !in rejectedSet }
-    val keyOrder = listOf(CandidateKind.DOCUMENT_TYPE, CandidateKind.DATE, CandidateKind.HOSPITAL, CandidateKind.EXPENSE)
-    val prioritized = visibleIdx.sortedWith(compareBy({ idx ->
-        val c = candidates[idx]
-        val k = keyOrder.indexOf(c.kind)
-        when {
-            k >= 0 -> k
-            c.kind == CandidateKind.OBSERVATION && ObservationAbnormality.isAbnormal(c.valueNumeric, c.valueText, c.referenceLow, c.referenceHigh, c.flag) -> 4
-            c.provider == "manual_add" -> 5
-            else -> 6
-        }
-    }, { it }))
+    val prioritized = prioritizedCandidateIndices(candidates, rejectedSet, confirmedSet)
     val pendingConfirmCount = candidates.indices.count { it !in confirmedSet && it !in rejectedSet }
     val detailCandidateKinds = setOf(CandidateKind.OBSERVATION, CandidateKind.MEDICATION, CandidateKind.EXPENSE, CandidateKind.CONDITION_LINK)
     val pendingDetailCount = candidates.indices.count { it !in confirmedSet && it !in rejectedSet && candidates[it].kind in detailCandidateKinds }
     val hasDetailCandidate = visibleIdx.any { candidates[it].kind in detailCandidateKinds }
 
-    val batchContexts = remember(documents, initialIds) {
-        val byId = documents.associateBy { it.id }
-        initialIds.map { id ->
-            val d = byId[id]
-            (d?.documentDate?.let { ArchiveRepository.formatDate(it) }) to d?.hospital
-        }
-    }
-    val spansMultipleContexts = remember(batchContexts) {
-        com.cdcloud.medarchive.core.flow.ProductFlowHelpers.distinctContextGroups(batchContexts) > 1
-    }
     val showInlinePanel = showInlineOriginal && !imeVisible && doc != null
-    val showMultiHint = spansMultipleContexts && totalCount > 1
     val showPartialNotice = doc?.ocrEngine == "mlkit_chinese_pdf_partial"
     val showNotReadyCard = doc != null && !doc.isReady
-    val headerItemCount = (if (showInlinePanel) 1 else 0) + 1 +
-        (if (showMultiHint) 1 else 0) + (if (showPartialNotice) 1 else 0) + (if (showNotReadyCard) 1 else 0)
+    val headerItemCount = (if (showInlinePanel) 1 else 0) +
+        (if (showPartialNotice) 1 else 0) + (if (showNotReadyCard) 1 else 0)
 
     fun revealCandidate(candId: String) {
         editingId = candId
@@ -313,7 +306,7 @@ fun ReviewDialog(
                 is ReviewStepCommand.SaveDrafts -> {
                     vm.viewModelScope.launch {
                         val res = try {
-                            vm.repo.saveDrafts(cmd.docId, cmd.snapshot)
+                            vm.repo.saveDrafts(cmd.docId, cmd.snapshot, baselineCandidates)
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (e: Exception) {
@@ -325,7 +318,7 @@ fun ReviewDialog(
                 is ReviewStepCommand.ConfirmAll -> {
                     vm.viewModelScope.launch {
                         val res = try {
-                            vm.repo.confirmReviewDrafts(cmd.docId, cmd.snapshot)
+                            vm.repo.confirmReviewDrafts(cmd.docId, cmd.snapshot, baselineCandidates, confirmedIdsDb, rejectedIdsDb)
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (e: Exception) {
@@ -398,7 +391,7 @@ fun ReviewDialog(
                                     closeSession()
                                 }
                             }.onFailure { e ->
-                                runStepCommands(controller.onExternalResult(cmd.seq, "删除原件失败：${e.message ?: "请稍后重试"}（原件与数据未删，可点下方重试删除原件）"))
+                                runStepCommands(controller.onExternalResult(cmd.seq, "删除原件失败：${e.message ?: "请稍后重试"}（原件与数据未删，可重试删除原件）"))
                             }
                         } else {
                             val r = com.cdcloud.medarchive.ui.runCancellableCatching { vm.repo.ignoreAllUnconfirmed(cmd.docId) }
@@ -406,7 +399,7 @@ fun ReviewDialog(
                                 runStepCommands(controller.onExternalResult(cmd.seq, null))
                                 vm.ignoreReviewCurrent(cmd.docId)
                             }.onFailure { e ->
-                                runStepCommands(controller.onExternalResult(cmd.seq, "忽略操作未完成：${e.message ?: "请稍后重试"}（可点下方重试）"))
+                                runStepCommands(controller.onExternalResult(cmd.seq, "忽略操作未完成：${e.message ?: "请稍后重试"}（可重试忽略）"))
                             }
                         }
                     }
@@ -433,16 +426,18 @@ fun ReviewDialog(
                     }
                     candidates = merged
                     baselineCandidates = cmd.updatedFromRepo
+                    vm.retainReviewInput(queue?.sessionId, doc?.id, candidates, baselineCandidates)
                     revealCandidate(cmd.newCandidateId)
                 }
                 is ReviewStepCommand.ReplaceRebasedCandidates -> {
                     candidates = cmd.rebased
                     baselineCandidates = cmd.latestBaseline
-                    if (cmd.droppedEditedCount > 0) {
-                        vm.toast("有 ${cmd.droppedEditedCount} 项原先手改的内容在新识别中已移除")
-                    }
+                    vm.retainReviewInput(queue?.sessionId, doc?.id, candidates, baselineCandidates)
                 }
-                ReviewStepCommand.OpenMetaEditorUi -> showMetaEdit = true
+                ReviewStepCommand.OpenMetaEditorUi -> {
+                    focusManager.clearFocus()
+                    activeSubView = "meta"
+                }
                 is ReviewStepCommand.RetryOcrUi -> vm.retryRecognition(cmd.docId)
             }
         }
@@ -465,114 +460,243 @@ fun ReviewDialog(
         scope.launch {
             val r = vm.unlockPdfAwait(target.id, pdfPassword)
             pdfUnlocking = false
-            r.onFailure { pdfError = "密码不正确或无法解锁该 PDF，请核对后再输入（可用右侧小眼睛查看）" }
+            r.onFailure { pdfError = "密码不正确或无法解锁该 PDF，请核对后再输入" }
             r.onSuccess { pdfPassword = "" }
         }
     }
 
-    Dialog(onDismissRequest = { requestSafeClose() }, properties = DialogProperties(
-        usePlatformDefaultWidth = false,
-        decorFitsSystemWindows = false,
-        securePolicy = if (lockEnabled) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit
-    )) {
-        com.cdcloud.medarchive.ui.DialogImeFullscreenEffect()
+    fun closeSubView() {
+        activeSubView = when (activeSubView) {
+            "meta" -> metaReturnTo
+            "share" -> "viewer"
+            else -> "none"
+        }
+    }
+
+    Dialog(
+        onDismissRequest = {
+            when {
+                activeSubView != "none" -> closeSubView()
+                showMoreMenu -> showMoreMenu = false
+                showManualMenu -> showManualMenu = false
+                showDeleteConfirm || showRetryConfirm -> { showDeleteConfirm = false; showRetryConfirm = false }
+                else -> requestSafeClose()
+            }
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false,
+            securePolicy = if (lockEnabled) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit
+        )
+    ) {
+        DialogImeFullscreenEffect()
+        BackHandler(enabled = true) {
+            when {
+                activeSubView == "picker" -> Unit // EncounterPickerPane 自带 BackHandler；submitting 中忽略返回防中断
+                activeSubView != "none" -> closeSubView()
+                showMoreMenu -> showMoreMenu = false
+                showManualMenu -> showManualMenu = false
+                showDeleteConfirm || showRetryConfirm -> { showDeleteConfirm = false; showRetryConfirm = false }
+                else -> requestSafeClose()
+            }
+        }
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            when (activeSubView) {
+                "conflict" -> {
+                    val latest = draftState.conflictLatest
+                    if (doc == null || latest == null) {
+                        LaunchedEffect(Unit) { closeSubView() }
+                    } else {
+                        val plan = remember(latest, candidates, baselineCandidates, draftState.conflictConfirmed, draftState.conflictRejected) {
+                            ReviewConflictPlan(baselineCandidates, candidates, latest, draftState.conflictConfirmed, draftState.conflictRejected)
+                        }
+                        ConflictReviewPane(plan, stepBusy, draftState.error, onBack = { closeSubView() }) { selected ->
+                            val seq = controller.beginResolution(doc.id) ?: return@ConflictReviewPane
+                            val resolved = plan.resolve(selected)
+                            vm.syncReviewDraftState()
+                            vm.viewModelScope.launch {
+                                val result = vm.repo.saveDrafts(doc.id, resolved, resolution = plan)
+                                if (controller.finishResolution(seq, result)) {
+                                    candidates = resolved
+                                    baselineCandidates = resolved
+                                    editingId = null
+                                    closeSubView()
+                                    vm.toast("已保存草稿，请核对后再确认")
+                                }
+                                vm.syncReviewDraftState()
+                            }
+                        }
+                    }
+                }
+                "meta" -> {
+                    val targetDoc = doc
+                    if (targetDoc != null) {
+                        val freshDoc = documents.firstOrNull { it.id == targetDoc.id } ?: targetDoc
+                        key(targetDoc.id) {
+                            DocumentMetaEditPane(vm = vm, doc = freshDoc, onClose = { activeSubView = metaReturnTo })
+                        }
+                    } else {
+                        LaunchedEffect(Unit) { activeSubView = "none" }
+                    }
+                }
+                "viewer" -> {
+                    val targetDoc = doc
+                    if (targetDoc != null) {
+                        key(targetDoc.id) {
+                            DocumentViewerPane(
+                                vm = vm, docId = targetDoc.id,
+                                onClose = { activeSubView = "none" },
+                                showActions = false,
+                                onEditMeta = { focusManager.clearFocus(); metaReturnTo = "viewer"; activeSubView = "meta" },
+                                onShare = { focusManager.clearFocus(); activeSubView = "share" },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        LaunchedEffect(Unit) { activeSubView = "none" }
+                    }
+                }
+                "share" -> {
+                    val targetDoc = doc
+                    if (targetDoc != null) {
+                        key(targetDoc.id) {
+                            SharePreviewPane(
+                                vm = vm, memberName = ownerMemberName, docs = listOf(targetDoc),
+                                onClose = { activeSubView = "viewer" },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        LaunchedEffect(Unit) { activeSubView = "viewer" }
+                    }
+                }
+                "pdfCopy" -> {
+                    val targetDoc = doc
+                    val prev = prevDocForCopy
+                    if (targetDoc != null && prev != null) {
+                        key(prev.id, targetDoc.id) {
+                            PdfCopyPreviewPane(
+                                vm = vm, prevDoc = prev, curDoc = targetDoc,
+                                onClose = { activeSubView = "none" },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        LaunchedEffect(Unit) { activeSubView = "none" }
+                    }
+                }
+                "picker" -> {
+                    val targetDoc = doc
+                    if (targetDoc?.memberId != null) {
+                        key(targetDoc.id) {
+                            val wasUnfiledInQueue = targetDoc.id in (queue?.remainingIds ?: emptyList())
+                            EncounterPickerPane(
+                                vm = vm, memberId = targetDoc.memberId, docIds = listOf(targetDoc.id),
+                                onClose = { activeSubView = "none" },
+                                onAttached = { res ->
+                                    activeSubView = "none"
+                                    if (res.status != com.cdcloud.medarchive.data.ArchiveRepository.AttachStatus.FAILED && res.encounterId.isNotEmpty()) {
+                                        if (wasUnfiledInQueue) {
+                                            runStepCommands(controller.requestPostAttach(targetDoc.id, candidates.toList(), advanceAfter = true, nextAction = "advance"))
+                                        } else {
+                                            vm.toast("已添加到就诊")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        LaunchedEffect(Unit) { activeSubView = "none" }
+                    }
+                }
+                else -> {
         Scaffold(
-            modifier = Modifier.imePadding(),
-            snackbarHost = { SnackbarHost(reviewSnackbar) },
+            modifier = Modifier.fillMaxSize().imePadding(),
             topBar = {
                 TopAppBar(
                     title = { Text(if (roundFinished) "核对完成" else "核对单据") },
                     navigationIcon = {
-                        IconButton(onClick = { if (roundFinished) closeSession() else requestSafeClose() }, enabled = !stepBusy) {
+                        IconButton(onClick = {
+                            when {
+                                showMoreMenu -> showMoreMenu = false
+                                showManualMenu -> showManualMenu = false
+                                showDeleteConfirm || showRetryConfirm -> { showDeleteConfirm = false; showRetryConfirm = false }
+                                roundFinished -> closeSession()
+                                else -> requestSafeClose()
+                            }
+                        }, enabled = !stepBusy || roundFinished) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "退出核对")
                         }
                     },
                     actions = {
                         if (!roundFinished && doc != null) {
                             TextButton(onClick = {
-                                if (imeVisible && !showInlinePanel) showViewer = true
-                                else showInlineOriginal = !showInlinePanel
+                                if (imeVisible && !showInlinePanel) {
+                                    focusManager.clearFocus()
+                                    activeSubView = "viewer"
+                                } else {
+                                    showInlineOriginal = !showInlinePanel
+                                }
                             }) {
                                 Text(if (showInlinePanel) "收起原图" else "展开原图", maxLines = 1)
                             }
-                            Box {
-                                IconButton(onClick = { showMoreMenu = true }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "更多")
-                                }
-                                DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
-                                    DropdownMenuItem(text = { Text("修改名称/日期/医院…") }, enabled = !stepBusy, onClick = {
-                                        showMoreMenu = false
-                                        runStepCommands(controller.request(ReviewStepKind.OPEN_META, doc.id, doc.isReady, candidates.toList()))
-                                    })
-                                    DropdownMenuItem(text = { Text("全屏查看原件") }, onClick = {
-                                        showMoreMenu = false
-                                        showViewer = true
-                                    })
-                                    if (doc.encounterId == null && doc.memberId != null) {
-                                        DropdownMenuItem(text = { Text("只把本张添加到就诊…") }, enabled = !stepBusy && draftState.postAttachDocId == null, onClick = {
-                                            showMoreMenu = false
-                                            showDocEncounterPicker = true
-                                        })
-                                    }
-                                    if (prevDocForCopy != null) {
-                                        DropdownMenuItem(text = { Text("把两页合成 PDF 副本") }, onClick = {
-                                            showMoreMenu = false
-                                            showPdfCopyPreview = true
-                                        })
-                                    }
-                                    DropdownMenuItem(text = { Text("重新识别文字…") }, enabled = !stepBusy, onClick = {
-                                        showMoreMenu = false
-                                        if (hasUserWork()) showRetryConfirm = true
-                                        else runStepCommands(controller.request(ReviewStepKind.RETRY_OCR, doc.id, doc.isReady, candidates.toList()))
-                                    })
-                                    DropdownMenuItem(
-                                        text = { Text("忽略本张识别内容（保留原件）") },
-                                        enabled = !stepBusy,
-                                        onClick = {
-                                            showMoreMenu = false
-                                            runStepCommands(controller.startExternal("ignore_all", doc.id))
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("删除原件…", color = Brand.abnormal) },
-                                        onClick = { showMoreMenu = false; showDeleteConfirm = true }
-                                    )
-                                }
+                            IconButton(onClick = { showMoreMenu = !showMoreMenu; showManualMenu = false }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "核对更多操作")
                             }
                         }
                     }
                 )
             },
             bottomBar = {
-                if (!roundFinished && (doc != null || draftState.error != null)) {
+                if (!roundFinished) {
                     Surface(tonalElevation = 4.dp) {
                         Column(
                             Modifier.fillMaxWidth().then(if (!imeVisible) Modifier.navigationBarsPadding() else Modifier).padding(horizontal = 14.dp, vertical = if (imeVisible) 6.dp else 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             val currentDoc = doc
-                            if (currentDoc != null) {
+                            if (currentDoc != null && showDeleteConfirm) {
+                                InlineDangerConfirmBar(
+                                    title = "删除这份原件？",
+                                    message = "将从「$ownerMemberName」的档案中永久删除 ${currentDoc.originalFilename}（${currentDoc.title}），原件删除后无法恢复。已确认保存的指标、费用与用药记录会保留并从本张解绑。如只需去掉识别文字，可用「更多 → 忽略本张识别内容」保留原件。",
+                                    confirmLabel = "删除原件",
+                                    confirmEnabled = !stepBusy,
+                                    onConfirm = {
+                                        showDeleteConfirm = false
+                                        runStepCommands(controller.startExternal("delete", currentDoc.id))
+                                    },
+                                    onCancel = { if (!stepBusy) showDeleteConfirm = false }
+                                )
+                                return@Column
+                            }
+                            if (currentDoc != null && showRetryConfirm) {
+                                InlineDangerConfirmBar(
+                                    title = "重新识别这张单据？",
+                                    message = "将重新在本机运行文字识别：你手动改过、手补、已确认或已忽略的项目会保留，未修改过的机器识别项会按新结果更新。",
+                                    confirmLabel = "重新识别",
+                                    danger = false,
+                                    confirmEnabled = !stepBusy,
+                                    onConfirm = {
+                                        showRetryConfirm = false
+                                        runStepCommands(controller.request(ReviewStepKind.RETRY_OCR, currentDoc.id, currentDoc.isReady, candidates.toList()))
+                                    },
+                                    onCancel = { showRetryConfirm = false }
+                                )
+                                return@Column
+                            }
+                            if (!imeVisible && currentDoc != null) {
                                 val linkedEnc = encounters.firstOrNull { it.id == currentDoc.encounterId && it.memberId == currentDoc.memberId }
-                                if (!imeVisible) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            if (linkedEnc != null) "档案：$ownerMemberName · ${encounterDisplayTitle(linkedEnc)}" else "档案：$ownerMemberName · 尚未添加到就诊",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (linkedEnc != null) {
-                                            TextButton(
-                                                onClick = {
-                                                    runStepCommands(controller.request(ReviewStepKind.OPEN_ENCOUNTER, currentDoc.id, currentDoc.isReady, candidates.toList(), extraId = linkedEnc.id))
-                                                },
-                                                enabled = !stepBusy,
-                                                contentPadding = PaddingValues(horizontal = 4.dp)
-                                            ) { Text("去就诊 ›", style = MaterialTheme.typography.bodySmall) }
-                                        }
-                                    }
+                                Box(Modifier.fillMaxWidth().heightIn(min = 28.dp), contentAlignment = Alignment.CenterStart) {
+                                    Text(
+                                        if (linkedEnc != null) "档案：$ownerMemberName · ${encounterDisplayTitle(linkedEnc)}" else "档案：$ownerMemberName",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                             val bannerError = draftState.error ?: confirmError
@@ -587,21 +711,26 @@ fun ReviewDialog(
                             }
                             if (draftState.error != null && !stepBusy) {
                                 val leaveKinds = setOf(ReviewStepKind.CLOSE, ReviewStepKind.SKIP, ReviewStepKind.PURE_ADVANCE, ReviewStepKind.OPEN_ENCOUNTER)
-                                Column(Modifier.fillMaxWidth()) {
+                                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                     when {
                                         draftState.conflictLatest != null -> {
+                                            val reviewChanges = controller.requiresReview(candidates, baselineCandidates)
                                             TextButton(onClick = {
-                                                runStepCommands(controller.rebaseConflictAndRetry(candidates.toList(), baselineCandidates))
-                                            }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
-                                                Text("合并我的修改并继续", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                                if (reviewChanges) {
+                                                    focusManager.clearFocus()
+                                                    activeSubView = "conflict"
+                                                } else {
+                                                    runStepCommands(controller.rebaseConflictAndRetry(candidates.toList(), baselineCandidates))
+                                                }
+                                            }) {
+                                                Text(if (reviewChanges) "查看变化" else "按新顺序继续")
                                             }
                                             TextButton(onClick = {
                                                 runStepCommands(controller.discardLocalAndProceed())
-                                            }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
-                                                Text(
-                                                    if (draftState.kind in leaveKinds || draftState.postAttachDocId != null) "放弃本地草稿并继续" else "放弃本地修改，载入最新候选",
-                                                    style = MaterialTheme.typography.bodySmall, color = Brand.abnormal
-                                                )
+                                            }) {
+                                                Text(if (draftState.kind in leaveKinds || draftState.postAttachDocId != null)
+                                                    "放弃本地草稿并继续" else "放弃本地修改，载入最新候选",
+                                                    style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
                                             }
                                         }
                                         draftState.documentMissing -> {
@@ -660,8 +789,8 @@ fun ReviewDialog(
                                                 runStepCommands(controller.request(ReviewStepKind.CONFIRM, currentDoc.id, currentDoc.isReady, candidates.toList()))
                                         }
                                     },
-                                    enabled = !stepBusy && currentDoc.isReady,
-                                    modifier = Modifier.fillMaxWidth().height(if (imeVisible) 44.dp else 48.dp),
+                                    enabled = !stepBusy && currentDoc.isReady && draftState.conflictLatest == null,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = if (imeVisible) 44.dp else 48.dp),
                                     shape = MaterialTheme.shapes.large
                                 ) {
                                     Text(
@@ -680,14 +809,22 @@ fun ReviewDialog(
                                     )
                                 }
                                 if (!imeVisible) {
-                                    TextButton(
-                                        onClick = {
-                                            runStepCommands(controller.request(ReviewStepKind.SKIP, currentDoc.id, currentDoc.isReady, candidates.toList()))
-                                        },
-                                        enabled = !stepBusy,
-                                        modifier = Modifier.fillMaxWidth().height(42.dp)
-                                    ) { Text("暂时跳过") }
+                                    Row(
+                                        Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                runStepCommands(controller.request(ReviewStepKind.SKIP, currentDoc.id, currentDoc.isReady, candidates.toList()))
+                                            },
+                                            enabled = !stepBusy,
+                                            modifier = Modifier.heightIn(min = 40.dp)
+                                        ) { Text("暂时跳过") }
+                                    }
                                 }
+                            } else if (!imeVisible) {
+                                Box(Modifier.fillMaxWidth().height(40.dp))
                             }
                         }
                     }
@@ -726,25 +863,25 @@ fun ReviewDialog(
                         ?: member?.id
                 }
 
-                Column(
-                    Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
-                ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(52.dp))
-                    Text("本轮核对已完成", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    if (q.confirmedIds.isNotEmpty() || q.skippedIds.isNotEmpty()) {
-                        Text("本轮确认 ${q.confirmedIds.size} 份，跳过 ${q.skippedIds.size} 份", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    } else if (q.deletedIds.isEmpty()) {
-                        Text("本批所选文件均已处理过，无需重复确认", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    }
-                    if (q.deletedIds.isNotEmpty()) {
-                        Text("已删除 ${q.deletedIds.size} 份（未计入确认）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (q.ignoredIds.isNotEmpty()) {
-                        Text("另忽略识别内容 ${q.ignoredIds.size} 份（原件已保留，未计入确认）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text("未确认或跳过的文件指标保持不变，单据归属不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
+                        if (q.confirmedIds.isNotEmpty() || q.skippedIds.isNotEmpty()) {
+                            Text("本轮确认 ${q.confirmedIds.size} 份，跳过 ${q.skippedIds.size} 份", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        } else if (q.deletedIds.isEmpty()) {
+                            Text("本批所选文件均已处理过，无需重复确认", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        }
+                        if (q.deletedIds.isNotEmpty()) {
+                            Text("已删除 ${q.deletedIds.size} 份（未计入确认）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (q.ignoredIds.isNotEmpty()) {
+                            Text("另忽略识别内容 ${q.ignoredIds.size} 份（原件已保留，未计入确认）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("未确认或跳过的文件指标保持不变，单据归属不变。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (lateReadyIds.isNotEmpty()) {
                         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Brand.primarySoft)) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -761,6 +898,9 @@ fun ReviewDialog(
                             }
                         }
                     }
+                    }
+                    Surface(tonalElevation = 2.dp) {
+                        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (originEncId != null) {
                         Button(onClick = { closeSession() }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)) {
                             Text("完成，返回本次就诊")
@@ -770,10 +910,8 @@ fun ReviewDialog(
                         if (canAttach) {
                             Button(
                                 onClick = {
-                                    if (ownerMemberId != null && aliveInitialIds.isNotEmpty()) {
-                                        vm.dismissReview()
-                                        onBatchAttachToEncounter?.invoke(ownerMemberId, aliveInitialIds)
-                                    }
+                                    vm.dismissReview()
+                                    onBatchAttachToEncounter(ownerMemberId, aliveInitialIds)
                                 },
                                 modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)
                             ) {
@@ -788,62 +926,116 @@ fun ReviewDialog(
                             }
                         }
                     }
+                        }
+                    }
                 }
                 return@Scaffold
             }
 
-            if (doc == null) {
-                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                    if (draftState.documentMissing) {
-                        Text("这张单据已被移除，请在下方选择放弃草稿并离开或继续处理", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        CircularProgressIndicator()
-                    }
-                }
-                return@Scaffold
-            }
             Column(Modifier.fillMaxSize().padding(padding)) {
                 if (totalCount > 1) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val pos = (totalCount - remainingCount + 1).coerceIn(1, totalCount)
-                        Text("第 $pos / $totalCount 张", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        LinearProgressIndicator(progress = { pos.toFloat() / totalCount }, modifier = Modifier.weight(1f))
+                    Box(Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            val pos = (totalCount - remainingCount + 1).coerceIn(1, totalCount)
+                            Text("第 $pos / $totalCount 张", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            LinearProgressIndicator(progress = { pos.toFloat() / totalCount }, modifier = Modifier.weight(1f))
+                        }
                     }
+                }
+                if (showMoreMenu && !roundFinished && doc != null) {
+                    BackHandler(enabled = true) { showMoreMenu = false }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        tonalElevation = 2.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                            val linkedEncForMenu = encounters.firstOrNull { it.id == doc.encounterId && it.memberId == doc.memberId }
+                            if (linkedEncForMenu != null) {
+                                ReviewInlineMenuRow(label = "查看所属就诊", enabled = !stepBusy) {
+                                    showMoreMenu = false
+                                    runStepCommands(controller.request(ReviewStepKind.OPEN_ENCOUNTER, doc.id, doc.isReady, candidates.toList(), extraId = linkedEncForMenu.id))
+                                }
+                            }
+                            ReviewInlineMenuRow(label = "修改名称/日期/医院…", enabled = !stepBusy) {
+                                showMoreMenu = false
+                                metaReturnTo = "none"
+                                focusManager.clearFocus()
+                                runStepCommands(controller.request(ReviewStepKind.OPEN_META, doc.id, doc.isReady, candidates.toList()))
+                            }
+                            ReviewInlineMenuRow(label = "全屏查看原件") {
+                                showMoreMenu = false
+                                focusManager.clearFocus()
+                                activeSubView = "viewer"
+                            }
+                            if (doc.encounterId == null && doc.memberId != null) {
+                                ReviewInlineMenuRow(label = "只把本张添加到就诊…", enabled = !stepBusy && draftState.postAttachDocId == null) {
+                                    showMoreMenu = false
+                                    focusManager.clearFocus()
+                                    activeSubView = "picker"
+                                }
+                            }
+                            if (prevDocForCopy != null) {
+                                ReviewInlineMenuRow(label = "把两页合成 PDF 副本") {
+                                    showMoreMenu = false
+                                    activeSubView = "pdfCopy"
+                                }
+                            }
+                            ReviewInlineMenuRow(label = "重新识别文字…", enabled = !stepBusy) {
+                                showMoreMenu = false
+                                focusManager.clearFocus()
+                                if (hasUserWork()) showRetryConfirm = true
+                                else runStepCommands(controller.request(ReviewStepKind.RETRY_OCR, doc.id, doc.isReady, candidates.toList()))
+                            }
+                            ReviewInlineMenuRow(label = "忽略本张识别内容（保留原件）", enabled = !stepBusy) {
+                                showMoreMenu = false
+                                focusManager.clearFocus()
+                                runStepCommands(controller.startExternal("ignore_all", doc.id))
+                            }
+                            ReviewInlineMenuRow(label = "删除原件…", danger = true) {
+                                showMoreMenu = false
+                                focusManager.clearFocus()
+                                showDeleteConfirm = true
+                            }
+                        }
+                    }
+                }
+                if (doc == null) {
+                    if (draftState.documentMissing) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("这张单据已被移除，请在下方选择放弃草稿并离开或继续处理", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 88.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(count = 4, key = { "review_candidate_skeleton_$it" }) {
+                                ListRowSkeleton(showThumbnail = false, trailingSlot = true, itemHeight = 68.dp, contentPadding = PaddingValues(12.dp))
+                            }
+                        }
+                    }
+                    return@Column
                 }
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 88.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (showInlinePanel) {
                         item(key = "inline_original_panel") {
                             Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp, modifier = Modifier.fillMaxWidth()) {
                                 DocumentViewerBody(
-                                    vm = vm, doc = doc, docsLoaded = true,
+                                    vm = vm, doc = doc, docsLoaded = documentsLoaded,
                                     onBack = { showInlineOriginal = false },
                                     modifier = Modifier.fillMaxWidth().height(210.dp),
                                     inlinePreview = true,
-                                    onExpandFull = { showViewer = true }
-                                )
-                            }
-                        }
-                    }
-                    item(key = "saved_reassurance") {
-                        Text(
-                            "核对只确认指标，不改变单据归属；未确认内容不写入指标，可点左上角返回随时退出。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (showMultiHint) {
-                        item(key = "multi_context_hint") {
-                            Card(colors = CardDefaults.cardColors(containerColor = Brand.primarySoft)) {
-                                Text(
-                                    "这批单据日期或医院不同，可逐张核对；不会自动创建或合并就诊。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(12.dp)
+                                    onExpandFull = { activeSubView = "viewer" }
                                 )
                             }
                         }
@@ -852,7 +1044,7 @@ fun ReviewDialog(
                         item(key = "partial_pdf_notice") {
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
                                 Text(
-                                    "这份扫描 PDF 页数超过 100 页，目前只识别了前 100 页；后面的页面可点「展开原图」翻页对照并手动补录。",
+                                    "这份扫描 PDF 页数超过 100 页，目前只识别了前 100 页；后面的页面可对照原图手动补录。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                                     modifier = Modifier.padding(12.dp)
@@ -869,7 +1061,7 @@ fun ReviewDialog(
                                         if (doc.recognitionError == null) Spacer(Modifier.width(12.dp))
                                         Text(
                                             when (doc.recognitionError) {
-                                                "PDF_ENCRYPTED" -> "这是一份加密 PDF，输入打开密码即可在本机解锁识别"
+                                                "PDF_ENCRYPTED" -> "这是一份加密 PDF，在本机解锁并识别"
                                                 null -> "正在本机识别剩余单据（识别完成后即可核对）"
                                                 else -> "未识别出文字（原件已安全保存在本机）"
                                             },
@@ -898,7 +1090,6 @@ fun ReviewDialog(
                                         ) { Text(if (pdfUnlocking) "正在解锁并识别…" else "解锁并识别 PDF") }
                                     }
                                     if (doc.recognitionError != null && doc.recognitionError != "PDF_ENCRYPTED") {
-                                        Text("原件已安全保存，可点右上角「展开原图」随时查看。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             OutlinedButton(
                                                 onClick = {
@@ -923,7 +1114,7 @@ fun ReviewDialog(
                         item(key = "empty_candidates_note") {
                             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
                                 Text(
-                                    "这张单据没有待核对的指标候选。可点下方「+ 手动补一条」补录，或直接点底部按钮进入下一张（不会误标为已确认指标）。",
+                                    "没有待核对的指标候选，不会误标为已确认指标。",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(14.dp)
                                 )
@@ -933,7 +1124,7 @@ fun ReviewDialog(
                         item(key = "meta_only_candidates_note") {
                             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
                                 Text(
-                                    "这张单据暂未识别出检验/用药等明细（上方为日期、医院等基础信息）。可点下方「+ 手动补一条」补录，或仅确认基础信息。",
+                                    "这张单据暂未识别出检验/用药等明细（仅有日期、医院等基础信息）。",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(14.dp)
                                 )
@@ -954,7 +1145,7 @@ fun ReviewDialog(
                                         isConfirmedCand -> vm.toast(
                                             if (cand.kind in listOf(CandidateKind.DOCUMENT_TYPE, CandidateKind.DATE, CandidateKind.HOSPITAL))
                                                 "已确认项可在右上角「⋮ → 修改名称/日期/医院」调整"
-                                            else "已确认指标请到就诊详情「检验指标」行点「修改」调整"
+                                            else "已确认指标请到就诊详情「检验指标」点对应行调整"
                                         )
                                         editingId == cand.id ->
                                             runStepCommands(controller.request(ReviewStepKind.COLLAPSE, doc.id, doc.isReady, candidates.toList()))
@@ -966,6 +1157,7 @@ fun ReviewDialog(
                                 if (!stepBusy && idx in candidates.indices && updated != candidates[idx]) {
                                     candidates = candidates.toMutableList().also { it[idx] = updated.copy(provider = "user_picked") }
                                     controller.onLocalEdited()
+                                    vm.retainReviewInput(queue?.sessionId, doc.id, candidates, baselineCandidates)
                                     vm.syncReviewDraftState()
                                     confirmError = null
                                     errorCandidateId = null
@@ -1000,26 +1192,36 @@ fun ReviewDialog(
                             }
                         )
                     }
-                    item {
-                        Box {
+                    item(key = "manual_add_entry") {
+                        Column(Modifier.fillMaxWidth()) {
                             OutlinedButton(
-                                onClick = { showManualMenu = true },
+                                onClick = { showManualMenu = !showManualMenu; showMoreMenu = false },
                                 enabled = !stepBusy,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("+ 手动补一条")
                             }
-                            DropdownMenu(expanded = showManualMenu, onDismissRequest = { showManualMenu = false }) {
-                                listOf(
-                                    CandidateKind.OBSERVATION to "补一条检验指标",
-                                    CandidateKind.MEDICATION to "补一条用药",
-                                    CandidateKind.EXPENSE to "补一条费用",
-                                    CandidateKind.CONDITION_LINK to "补一条诊断"
-                                ).forEach { (kind, label) ->
-                                    DropdownMenuItem(text = { Text(label) }, enabled = !stepBusy, onClick = {
-                                        showManualMenu = false
-                                        runStepCommands(controller.request(ReviewStepKind.MANUAL_ADD, doc.id, doc.isReady, candidates.toList(), manualKind = kind))
-                                    })
+                            if (showManualMenu) {
+                                BackHandler(enabled = true) { showManualMenu = false }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                                ) {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        listOf(
+                                            CandidateKind.OBSERVATION to "补一条检验指标",
+                                            CandidateKind.MEDICATION to "补一条用药",
+                                            CandidateKind.EXPENSE to "补一条费用",
+                                            CandidateKind.CONDITION_LINK to "补一条诊断"
+                                        ).forEach { (kind, label) ->
+                                            ReviewInlineMenuRow(label = label, enabled = !stepBusy) {
+                                                showManualMenu = false
+                                                focusManager.clearFocus()
+                                                runStepCommands(controller.request(ReviewStepKind.MANUAL_ADD, doc.id, doc.isReady, candidates.toList(), manualKind = kind))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1056,87 +1258,25 @@ fun ReviewDialog(
                 }
             }
         }
-    }
-
-    if (showViewer && doc != null) {
-        DocumentViewerDialog(vm = vm, docId = doc.id, onClose = { showViewer = false }, showActions = false)
-    }
-
-    if (showPdfCopyPreview && doc != null && prevDocForCopy != null) {
-        PdfCopyPreviewDialog(
-            vm = vm, prevDoc = prevDocForCopy, curDoc = doc,
-            onDismiss = { showPdfCopyPreview = false }
-        )
-    }
-
-    if (showMetaEdit && doc != null) {
-        val freshDoc = documents.firstOrNull { it.id == doc.id } ?: doc
-        DocumentMetaEditDialog(vm = vm, doc = freshDoc, onDismiss = { showMetaEdit = false })
-    }
-
-    if (showRetryConfirm && doc != null) {
-        AlertDialog(
-            onDismissRequest = { showRetryConfirm = false },
-            title = { Text("重新识别这张单据？") },
-            text = { Text("将重新在本机运行文字识别：你手动改过、手补、已确认或已忽略的项目会保留，未修改过的机器识别项会按新结果更新。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showRetryConfirm = false
-                    runStepCommands(controller.request(ReviewStepKind.RETRY_OCR, doc.id, doc.isReady, candidates.toList()))
-                }) { Text("重新识别") }
-            },
-            dismissButton = { TextButton(onClick = { showRetryConfirm = false }) { Text("取消") } }
-        )
-    }
-
-    if (showDocEncounterPicker && doc?.memberId != null) {
-        val targetDoc = doc
-        val wasUnfiledInQueue = targetDoc.id in (queue?.remainingIds ?: emptyList())
-        EncounterPickerSheet(
-            vm = vm, memberId = targetDoc.memberId, docIds = listOf(targetDoc.id),
-            onDismiss = { showDocEncounterPicker = false },
-            onAttached = { res ->
-                showDocEncounterPicker = false
-                if (res.status != com.cdcloud.medarchive.data.ArchiveRepository.AttachStatus.FAILED && res.encounterId.isNotEmpty()) {
-                    if (wasUnfiledInQueue) {
-                        runStepCommands(controller.requestPostAttach(targetDoc.id, candidates.toList(), advanceAfter = true, nextAction = "advance"))
-                    } else {
-                        vm.toast("已添加到就诊")
-                    }
                 }
             }
-        )
-    }
-
-    if (showDeleteConfirm && doc != null) {
-        val d = doc
-        AlertDialog(
-            onDismissRequest = { if (!stepBusy) showDeleteConfirm = false },
-            title = { Text("删除这份原件？") },
-            text = {
-                Text("将从「$ownerMemberName」的档案中永久删除 ${d.originalFilename}（${d.title}），原件删除后无法恢复。已确认保存的指标、费用与用药记录会保留并从本张解绑。\n\n如果只是不需要识别出的文字，可选择「更多 → 忽略本张识别内容」，原件会继续保留。")
-            },
-            confirmButton = {
-                TextButton(enabled = !stepBusy, onClick = {
-                    showDeleteConfirm = false
-                    runStepCommands(controller.startExternal("delete", d.id))
-                }) { Text("删除原件", color = Brand.abnormal) }
-            },
-            dismissButton = { TextButton(enabled = !stepBusy, onClick = { showDeleteConfirm = false }) { Text("取消") } }
-        )
+            SnackbarHost(reviewSnackbar, modifier = Modifier.align(Alignment.BottomCenter))
+        }
     }
 
 }
 
 private fun initialCountSafe(size: Int): Int = size.coerceAtLeast(1)
 
-/** P0：合成 PDF 只读副本预览确认弹窗 —— 先预览两份缩略图/日期/顺序与差异提醒，再生成只读副本供预览/分享/另存，绝不删除源记录 */
+/** P0：合成 PDF 只读副本预览确认页（在宿主容器内联展示，不新开窗口）——先预览两份缩略图/日期/顺序与差异提醒，再生成只读副本供预览/分享/另存，绝不删除源记录 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PdfCopyPreviewDialog(
+private fun PdfCopyPreviewPane(
     vm: MainViewModel,
     prevDoc: DocumentEntity,
     curDoc: DocumentEntity,
-    onDismiss: () -> Unit
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1176,96 +1316,119 @@ private fun PdfCopyPreviewDialog(
         }.onFailure { vm.toast("暂时无法打开分享面板：${it.message ?: "请重试"}") }
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!exporting) onDismiss() },
-        title = { Text("合成一份 PDF 副本", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
-        text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (generatedFile != null) {
-                    Text("已生成 PDF 副本，原单据未改动", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                    Text("只供预览、分享或另存；不新增单据、不改指标与核对队列。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(
-                        onClick = {
-                            runCatching {
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", generatedFile)
-                                val view = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(uri, "application/pdf")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(view, "预览 PDF 副本"))
-                            }.onFailure { vm.toast("未找到可预览 PDF 的应用，可另存或分享") }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(46.dp), shape = RoundedCornerShape(12.dp)
-                    ) { Text("预览 PDF 副本") }
-                    OutlinedButton(onClick = { shareGenerated(generatedFile) }, modifier = Modifier.fillMaxWidth().height(46.dp), shape = RoundedCornerShape(12.dp)) {
-                        Text("分享 PDF 副本")
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = { Text("合成一份 PDF 副本", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
+                navigationIcon = {
+                    IconButton(onClick = { if (!exporting) onClose() }, enabled = !exporting) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
-                    OutlinedButton(
-                        onClick = {
-                            pendingSaveFile = generatedFile
-                            saveLauncher.launch("合并副本-${ArchiveRepository.formatDate(curDoc.documentDate ?: curDoc.createdAt)}.pdf")
-                        },
-                        modifier = Modifier.fillMaxWidth().height(46.dp), shape = RoundedCornerShape(12.dp)
-                    ) { Text("另存 PDF 副本到…") }
-                    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("完成并返回核对") }
-                } else {
-                    Text("请核对页序（第 1 页在前）：", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        listOf(1 to prevDoc, 2 to curDoc).forEach { (no, d) ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(
-                                    Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                        DocThumbnail(vm.repo, d, size = 86.dp)
+                }
+            )
+        },
+        bottomBar = {
+            Surface(tonalElevation = 2.dp) {
+                Column(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (generatedFile != null) {
+                        Button(
+                            onClick = {
+                                runCatching {
+                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", generatedFile)
+                                    val view = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, "application/pdf")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    Text("第 $no 页", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                                    Text(if (no == 1) "（前一张）" else "（当前张）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(d.documentDate?.let { ArchiveRepository.formatDate(it) } ?: "日期未识别", style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
-                                    Text(d.hospital?.takeIf { it.isNotBlank() } ?: "医院未识别", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 2)
-                                }
+                                    context.startActivity(Intent.createChooser(view, "预览 PDF 副本"))
+                                }.onFailure { vm.toast("未找到可预览 PDF 的应用，可另存或分享") }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)
+                        ) { Text("预览 PDF 副本") }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { shareGenerated(generatedFile) }, modifier = Modifier.weight(1f).heightIn(min = 46.dp), shape = RoundedCornerShape(12.dp)) {
+                                Text("分享 PDF 副本", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    pendingSaveFile = generatedFile
+                                    saveLauncher.launch("合并副本-${ArchiveRepository.formatDate(curDoc.documentDate ?: curDoc.createdAt)}.pdf")
+                                },
+                                modifier = Modifier.weight(1f).heightIn(min = 46.dp), shape = RoundedCornerShape(12.dp)
+                            ) { Text("另存 PDF 副本到…", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                         }
-                    }
-                    if (mismatch) {
-                        Text("两份日期或医院不同，请核实页序与是否属于同一份报告", style = MaterialTheme.typography.bodySmall, color = Brand.abnormal, fontWeight = FontWeight.SemiBold)
-                    }
-                    errorText?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Button(
-                        onClick = {
-                            if (exporting) return@Button
-                            exporting = true
-                            errorText = null
-                            scope.launch {
-                                com.cdcloud.medarchive.ui.runCancellableCatching {
-                                    vm.repo.exportPdfCopy(listOf(prevDoc.id, curDoc.id))
-                                }.onSuccess {
-                                    generatedPath = it.absolutePath
-                                    exporting = false
-                                }.onFailure {
-                                    errorText = "生成失败：${it.message ?: "空间不足或文件不可读"}，可重试"
-                                    exporting = false
+                        TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("完成并返回核对") }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (exporting) return@Button
+                                exporting = true
+                                errorText = null
+                                scope.launch {
+                                    com.cdcloud.medarchive.ui.runCancellableCatching {
+                                        vm.repo.exportPdfCopy(listOf(prevDoc.id, curDoc.id))
+                                    }.onSuccess {
+                                        generatedPath = it.absolutePath
+                                        exporting = false
+                                    }.onFailure {
+                                        errorText = "生成失败：${it.message ?: "空间不足或文件不可读"}，可重试"
+                                        exporting = false
+                                    }
                                 }
-                            }
-                        },
-                        enabled = !exporting,
-                        modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)
-                    ) { Text(if (exporting) "正在生成副本…" else "生成副本，保留原件", maxLines = 1) }
-                    TextButton(onClick = { if (!exporting) onDismiss() }, enabled = !exporting, modifier = Modifier.fillMaxWidth()) {
-                        Text("取消并返回核对")
+                            },
+                            enabled = !exporting,
+                            modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(12.dp)
+                        ) { Text(if (exporting) "正在生成副本…" else "生成副本，保留原件", maxLines = 1) }
+                        TextButton(onClick = { if (!exporting) onClose() }, enabled = !exporting, modifier = Modifier.fillMaxWidth()) {
+                            Text("取消并返回核对")
+                        }
                     }
                 }
             }
-        },
-        confirmButton = {}
-    )
+        }
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (generatedFile != null) {
+                Text("已生成 PDF 副本，原单据未改动", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                Text("不新增单据、不改指标与核对队列。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text("第 1 页在前，第 2 页在后", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf(1 to prevDoc, 2 to curDoc).forEach { (no, d) ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp), tonalElevation = 1.dp,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    DocThumbnail(vm.repo, d, size = 86.dp)
+                                }
+                                Text("第 $no 页", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                                Text(if (no == 1) "（前一张）" else "（当前张）", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(d.documentDate?.let { ArchiveRepository.formatDate(it) } ?: "日期未识别", style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+                                Text(d.hospital?.takeIf { it.isNotBlank() } ?: "医院未识别", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 2)
+                            }
+                        }
+                    }
+                }
+                if (mismatch) {
+                    Text("两份日期或医院不同，请核实页序与是否属于同一份报告", style = MaterialTheme.typography.bodySmall, color = Brand.abnormal, fontWeight = FontWeight.SemiBold)
+                }
+                errorText?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1296,10 +1459,10 @@ private fun CandidateCard(
         CandidateKind.DOCUMENT_TYPE -> DocumentKind.fromRaw(candidate.documentType)?.label ?: "未分类"
         CandidateKind.DATE -> candidate.dateString?.takeIf { it.isNotBlank() } ?: "日期待补"
         CandidateKind.HOSPITAL -> candidate.hospital?.takeIf { it.isNotBlank() } ?: "医院待补"
-        CandidateKind.OBSERVATION -> "${candidate.name ?: "点击填写"}  ${candidate.valueText ?: candidate.valueNumeric?.toString().orEmpty()} ${candidate.unit.orEmpty()}${candidate.flag?.let { " $it" } ?: ""}"
+        CandidateKind.OBSERVATION -> "${candidate.name?.takeIf { it.isNotBlank() } ?: "待填写"}  ${candidate.valueText ?: candidate.valueNumeric?.toString().orEmpty()} ${candidate.unit.orEmpty()}${candidate.flag?.let { " $it" } ?: ""}"
         CandidateKind.EXPENSE -> "总费用 ¥${candidate.amountYuan ?: "?"}"
         CandidateKind.CONDITION_LINK -> candidate.name.orEmpty()
-        CandidateKind.MEDICATION -> listOfNotNull(candidate.name, candidate.dosage, candidate.frequency).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { "点击填写" }
+        CandidateKind.MEDICATION -> listOfNotNull(candidate.name, candidate.dosage, candidate.frequency).filter { it.isNotBlank() }.joinToString(" · ").ifEmpty { "待填写" }
         CandidateKind.ACTION_ITEM, CandidateKind.UNKNOWN -> (candidate.snippet ?: candidate.name).orEmpty()
     }
 
@@ -1307,12 +1470,10 @@ private fun CandidateCard(
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onToggle, enabled = enabled, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) {
-                    Surface(shape = MaterialTheme.shapes.small, color = Brand.primarySoft) {
-                        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
-                    }
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        summary.ifEmpty { "点击填写" },
+                        summary.ifEmpty { "待填写" },
                         fontWeight = FontWeight.SemiBold,
                         color = if (isAbnormal) Brand.abnormal else MaterialTheme.colorScheme.onSurface,
                         maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -1321,11 +1482,11 @@ private fun CandidateCard(
                 }
                 if (isConfirmed) {
                     Spacer(Modifier.width(8.dp))
-                    Icon(Icons.Default.CheckCircle, contentDescription = "已确认", tint = androidx.compose.ui.graphics.Color(0xFF43A047), modifier = Modifier.size(24.dp))
-                } else {
+                    Icon(Icons.Default.CheckCircle, contentDescription = "已确认", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+                } else if (!isEditing) {
                     Spacer(Modifier.width(8.dp))
                     IconButton(onClick = onIgnore, enabled = enabled) {
-                        Icon(Icons.Default.Cancel, contentDescription = "忽略此项", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Icon(Icons.Default.Close, contentDescription = "忽略此项", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -1333,25 +1494,25 @@ private fun CandidateCard(
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 when (candidate.kind) {
                     CandidateKind.DOCUMENT_TYPE -> {
-                        var showTypePicker by remember { mutableStateOf(false) }
-                        OutlinedButton(onClick = { showTypePicker = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                        var showTypePicker by rememberSaveable(candidate.id) { mutableStateOf(false) }
+                        OutlinedButton(onClick = { showTypePicker = !showTypePicker }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
                             Text("类型：${DocumentKind.fromRaw(candidate.documentType)?.label ?: "未分类"}")
                         }
                         if (showTypePicker) {
-                            DocumentKindPickerDialog(
+                            DocumentKindInlineOptions(
                                 current = DocumentKind.fromRaw(candidate.documentType),
-                                onPick = { onChange(candidate.copy(documentType = it?.raw)) },
-                                onDismiss = { showTypePicker = false }
+                                onSelect = { onChange(candidate.copy(documentType = it?.raw)); showTypePicker = false },
+                                onCancel = { showTypePicker = false }
                             )
                         }
                     }
                     CandidateKind.DATE -> {
-                        var showDatePicker by remember { mutableStateOf(false) }
+                        var showDatePicker by rememberSaveable(candidate.id) { mutableStateOf(false) }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box(Modifier.weight(1f)) {
                                 EditField("单据日期（如 2026-03-18）", candidate.dateString.orEmpty(), enabled = enabled) { onChange(candidate.copy(dateString = it)) }
                             }
-                            TextButton(onClick = { showDatePicker = true }, enabled = enabled) { Text("选日期", maxLines = 1) }
+                            TextButton(onClick = { showDatePicker = !showDatePicker }, enabled = enabled) { Text("选日期", maxLines = 1) }
                         }
                         if (candidate.dateString?.isNotBlank() == true) {
                             TextButton(onClick = { onChange(candidate.copy(dateString = "")) }, enabled = enabled, contentPadding = PaddingValues(0.dp)) {
@@ -1359,21 +1520,14 @@ private fun CandidateCard(
                             }
                         }
                         if (showDatePicker) {
-                            val dpState = rememberDatePickerState(
-                                initialSelectedDateMillis = candidate.dateString?.let { com.cdcloud.medarchive.core.backup.CalendarDates.parseIsoToUtcMillis(it) } ?: ArchiveRepository.parseIsoMillis("2026-01-01") ?: System.currentTimeMillis()
-                            )
-                            DatePickerDialog(
-                                onDismissRequest = { showDatePicker = false },
-                                confirmButton = {
-                                    TextButton(onClick = {
-                                        dpState.selectedDateMillis?.let { ms ->
-                                            onChange(candidate.copy(dateString = ArchiveRepository.formatDate(ms)))
-                                        }
-                                        showDatePicker = false
-                                    }) { Text("确定") }
+                            InlineDatePickerPanel(
+                                initialSelectedDateMillis = candidate.dateString?.let { com.cdcloud.medarchive.core.backup.CalendarDates.parseIsoToUtcMillis(it) } ?: ArchiveRepository.parseIsoMillis("2026-01-01") ?: System.currentTimeMillis(),
+                                allowClear = false,
+                                onSelect = { ms ->
+                                    ms?.let { onChange(candidate.copy(dateString = ArchiveRepository.formatDate(it))) }
                                 },
-                                dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("取消") } }
-                            ) { DatePicker(dpState) }
+                                onCancel = { showDatePicker = false }
+                            )
                         }
                     }
                     CandidateKind.HOSPITAL -> EditField("医院", candidate.hospital.orEmpty(), enabled = enabled) { onChange(candidate.copy(hospital = it)) }
@@ -1482,4 +1636,59 @@ private fun EditField(label: String, value: String, decimal: Boolean = false, do
         ),
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
     )
+}
+
+private fun ParsedCandidate.comparisonText(): String = when (kind) {
+    CandidateKind.HOSPITAL -> hospital ?: "医院已清空"
+    CandidateKind.DATE -> dateString ?: "日期已清空"
+    CandidateKind.DOCUMENT_TYPE -> DocumentKind.fromRaw(documentType)?.label ?: "单据类型待定"
+    CandidateKind.EXPENSE -> "费用 ${amountYuan ?: "—"} 元，自付 ${selfPayYuan ?: "—"}，医保 ${insurancePaidYuan ?: "—"}"
+    CandidateKind.MEDICATION -> listOfNotNull(name, dosage, frequency, durationText).joinToString(" ")
+    else -> listOfNotNull(name, valueText, valueNumeric?.toString(), unit, referenceText,
+        referenceLow?.let { "下限 $it" }, referenceHigh?.let { "上限 $it" }).distinct().joinToString(" ")
+}
+
+@Composable
+private fun ConflictReviewPane(
+    plan: ReviewConflictPlan, busy: Boolean, error: String?, onBack: () -> Unit, onResolve: (Set<String>) -> Unit
+) {
+    var selected by rememberSaveable(plan) {
+        mutableStateOf(plan.edits.filter { edit ->
+            !edit.locked && edit.target?.let { plan.latest[it].id } == edit.local.id
+        }.map { it.local.id })
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+        Text("核对识别变化", style = MaterialTheme.typography.titleLarge)
+        Text("勾选要保留的手动修改。未勾选的项目使用最新识别值。保存后仍需确认。")
+        if (error != null) Text(error, color = Brand.abnormal, style = MaterialTheme.typography.bodySmall)
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (plan.changed.isEmpty() && plan.removed.isEmpty()) {
+                item { Text("项目状态有变化，请返回核对页确认最新内容。") }
+            }
+            items(plan.edits) { edit ->
+                val id = edit.local.id
+                val latest = edit.target?.let { plan.latest[it] }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = id in selected, enabled = !busy && !edit.locked,
+                        onCheckedChange = { keep -> selected = if (keep) selected + id else selected - id })
+                    Column {
+                        Text("手改 · ${edit.local.comparisonText()}", fontWeight = FontWeight.SemiBold)
+                        Text(if (latest == null) "未找到对应项，勾选后作为手工项补回" else "最新 · ${latest.comparisonText()}")
+                        if (edit.locked) Text("已确认或忽略，保留档案中的内容")
+                    }
+                }
+            }
+            items(plan.changed) { Text("最新 · ${it.comparisonText()}") }
+            items(plan.removed) { Text("旧识别已移除 · ${it.comparisonText()}") }
+        }
+        Button(enabled = !busy, onClick = { onResolve(selected.toSet()) }, modifier = Modifier.fillMaxWidth()) {
+            val skipped = plan.edits.count { it.local.id !in selected }
+            Text(when {
+                busy -> "正在保存…"
+                skipped > 0 -> "放弃 $skipped 项手改，保存其余选择"
+                else -> "保存选择，返回核对"
+            })
+        }
+        TextButton(enabled = !busy, onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("返回，保留原输入") }
+    }
 }

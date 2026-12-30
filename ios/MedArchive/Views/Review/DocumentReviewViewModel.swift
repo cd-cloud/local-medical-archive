@@ -337,10 +337,7 @@ final class DocumentReviewViewModel {
     /// 名称超长/保存失败时返回 false 不打开表单，让核对页直接显示错误。
     @discardableResult
     func openDocMetaEdit(context: ModelContext) -> Bool {
-        if currentDoc.isReady {
-            guard saveDrafts(context: context) else { return false }
-        }
-        guard saveDraftTitleIfNeeded(context: context) else { return false }
+        guard saveBeforeLeavingDocument(context: context) else { return false }
         showDocMetaEdit = true
         return true
     }
@@ -430,8 +427,7 @@ final class DocumentReviewViewModel {
     }
 
     func collapseEditing(context: ModelContext) {
-        guard editingCandidateID != nil else { return }
-        _ = saveDrafts(context: context)
+        guard editingCandidateID != nil, saveDrafts(context: context) else { return }
         editingCandidateID = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
@@ -667,7 +663,6 @@ final class DocumentReviewViewModel {
         let targetID = target.id
         let targetIndex = currentIndex - 1
         guard prepareDraftsForAtomicMerge(
-            involvesCurrentDoc: true,
             context: context,
             draftSaveHook: draftSaveHook,
             onToast: onToast
@@ -701,39 +696,40 @@ final class DocumentReviewViewModel {
         }
     }
 
+    // 切换文件前始终检查正在编辑的单据。合并的选区不一定包含它。
+    func saveBeforeLeavingDocument(
+        context: ModelContext,
+        draftSaveHook: ((ModelContext) -> Bool)? = nil,
+        mergeFeedback: (String) -> Void = { _ in }
+    ) -> Bool {
+        guard !session.docs.isEmpty else { return true }
+        if currentDoc.isReady, !(draftSaveHook?(context) ?? saveDrafts(context: context)) {
+            confirmError = "草稿保存失败，请重试"
+            confirmErrorIndex = nil
+            mergeFeedback("草稿保存失败，未执行合并，请重试")
+            return false
+        }
+        guard saveDraftTitleIfNeeded(context: context) else {
+            if draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count > 60 {
+                mergeFeedback("名称超过 60 字，请先修改后再合并")
+            } else {
+                confirmError = "名称保存失败，请重试"
+                confirmErrorIndex = nil
+                mergeFeedback("名称保存失败，未执行合并，请重试")
+            }
+            return false
+        }
+        return true
+    }
+
     /// 合并写事务前落库当前页候选草稿与名称草稿，并把 context 保存干净，保证后续原子事务失败可走 `context.rollback()` 完整撤回。
     func prepareDraftsForAtomicMerge(
-        involvesCurrentDoc: Bool,
         context: ModelContext,
         draftSaveHook: ((ModelContext) -> Bool)? = nil,
         onToast: (String) -> Void
     ) -> Bool {
-        if involvesCurrentDoc {
-            if currentDoc.isReady {
-                let draftsSaved: Bool
-                if let draftSaveHook {
-                    draftsSaved = draftSaveHook(context)
-                } else {
-                    draftsSaved = saveDrafts(context: context)
-                }
-                guard draftsSaved else {
-                    onToast("草稿保存失败，未执行合并，请重试")
-                    return false
-                }
-            }
-            if titleDirty {
-                let trimmed = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard trimmed.count <= 60 else {
-                    confirmError = "单据名称请控制在 60 字以内"
-                    confirmErrorIndex = nil
-                    onToast("名称超过 60 字，请先修改后再合并")
-                    return false
-                }
-                guard saveDraftTitleIfNeeded(context: context) else {
-                    onToast("名称保存失败，未执行合并，请重试")
-                    return false
-                }
-            }
+        guard saveBeforeLeavingDocument(context: context, draftSaveHook: draftSaveHook, mergeFeedback: onToast) else {
+            return false
         }
         guard context.hasChanges else { return true }
         do {
@@ -854,8 +850,8 @@ final class DocumentReviewViewModel {
 
     /// 显式归档入口：先确认当前张未确认的候选，再只对仍处于未归档状态的 `unfiledSessionDocs` 执行归档
     func archiveUnfiledExplicitly(context: ModelContext, onToast: (String) -> Void, onDismiss: () -> Void) {
+        guard saveBeforeLeavingDocument(context: context) else { return }
         if !pendingIndices.isEmpty {
-            guard saveDrafts(context: context) else { return }
             let errors = ArchiveRepository(context: context).confirmAll(on: currentDoc, overrides: allOverrides())
             if !errors.isEmpty {
                 applyConfirmErrors(errors)
@@ -895,10 +891,7 @@ final class DocumentReviewViewModel {
         guard !analyzing, !aiExtracting, let pos = liveDocIndices.firstIndex(of: currentIndex) else { return false }
         let targetPos = pos + offset
         guard liveDocIndices.indices.contains(targetPos), liveDocIndices[targetPos] != currentIndex else { return false }
-        if currentDoc.isReady { _ = saveDrafts(context: context) }
-        if titleDirty, draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
-            _ = saveDraftTitleIfNeeded(context: context)
-        }
+        guard saveBeforeLeavingDocument(context: context) else { return false }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         currentIndex = liveDocIndices[targetPos]
         return true

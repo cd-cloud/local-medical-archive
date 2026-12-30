@@ -33,19 +33,21 @@ struct ManualEncounterExtras: Equatable, Sendable {
     var insuranceYuan: String = ""
     var medications: [QuickMedicationInput] = []
 
+    var expenseAmounts: ExpenseAmountValidationResult? {
+        guard [totalYuan, selfPayYuan, insuranceYuan].contains(where: {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else { return nil }
+        return ExpenseAmountValidator.validate(total: totalYuan, selfPay: selfPayYuan, insurance: insuranceYuan)
+    }
+
     func validate() -> ValidationIssues {
         var issues = ValidationIssues()
-        let totalRaw = totalYuan.trimmingCharacters(in: .whitespaces)
-        if !totalRaw.isEmpty && MoneyParser.toCents(totalRaw) == nil {
-            issues.totalError = "总费用格式不正确，请输入数字（如 86.50）"
-        }
-        let selfRaw = selfPayYuan.trimmingCharacters(in: .whitespaces)
-        if !selfRaw.isEmpty && MoneyParser.toCents(selfRaw) == nil {
-            issues.selfPayError = "个人自付格式不正确"
-        }
-        let insRaw = insuranceYuan.trimmingCharacters(in: .whitespaces)
-        if !insRaw.isEmpty && MoneyParser.toCents(insRaw) == nil {
-            issues.insuranceError = "医保支付格式不正确"
+        if let amounts = expenseAmounts, let message = amounts.blockingMessage {
+            switch amounts.blockingField {
+            case .total: issues.totalError = message
+            case .selfPay: issues.selfPayError = message
+            case .insurance: issues.insuranceError = message
+            }
         }
         for (idx, med) in medications.enumerated() where !med.isBlank && med.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             issues.medicationErrors[idx] = "请填写药品名称，或点 × 移除"
@@ -64,13 +66,13 @@ extension ArchiveRepository {
             throw RepositoryError.invalidInput(error)
         }
         var expenseAdded = false
-        if let cents = MoneyParser.toCents(extras.totalYuan) {
+        if let amounts = extras.expenseAmounts, let cents = amounts.totalCents {
             context.insert(ExpenseRecord(
                 encounter: encounter,
                 expenseDate: encounter.encounterDate,
                 totalCents: cents,
-                selfPayCents: MoneyParser.toCents(extras.selfPayYuan),
-                insurancePaidCents: MoneyParser.toCents(extras.insuranceYuan),
+                selfPayCents: amounts.selfPayCents,
+                insurancePaidCents: amounts.insuranceCents,
                 sourceType: "manual", isConfirmed: true
             ))
             expenseAdded = true

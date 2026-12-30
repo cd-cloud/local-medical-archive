@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import com.cdcloud.medarchive.core.flow.DraftSaveResult
+import com.cdcloud.medarchive.core.flow.ReviewConflictPlan
 import com.cdcloud.medarchive.core.model.CandidateKind
 import com.cdcloud.medarchive.core.model.ParsedCandidate
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +103,43 @@ class ArchiveRepositoryDraftSaveResultTest {
     private fun cand(id: String, value: String) = ParsedCandidate(
         id = id, kind = CandidateKind.OBSERVATION, provider = "rule", name = "项目$id", valueText = value
     )
+
+    @Test
+    fun repeatedVisitSubmissionIsIdempotentAndDoesNotReplaceAnExistingVisit() = runBlocking {
+        seedDoc(emptyList())
+        val a = repo.createManualEncounter("m1", null, "首次", "", "outpatient", "", "", "form-a")
+        val b = repo.createManualEncounter("m1", null, "重试", "", "outpatient", "", "", "form-a")
+        assertEquals(a.id, b.id)
+        assertEquals("首次", db.encounterDao().all().single().hospital)
+    }
+
+    @Test
+    fun unchangedIdsDoNotAllowStaleWritesAndResolutionDoesNotConfirm() = runBlocking {
+        val baseline = listOf(cand("a", "6.3"))
+        val local = listOf(cand("a", "9.88"))
+        val latest = listOf(cand("a", "6.9"))
+        val doc = seedDoc(latest)
+        assertTrue(repo.saveDrafts(doc.id, local, baseline) is DraftSaveResult.CandidatesChanged)
+        assertTrue(repo.confirmReviewDrafts(doc.id, local, baseline) is DraftSaveResult.CandidatesChanged)
+        val plan = ReviewConflictPlan(baseline, local, latest, emptySet(), emptySet())
+        assertTrue(repo.saveDrafts(doc.id, plan.resolve(setOf("a")), resolution = plan) is DraftSaveResult.Saved)
+        val saved = db.documentDao().byId(doc.id)!!
+        assertEquals(local, repo.decodeCandidates(saved))
+        assertTrue(saved.confirmedIndices.isEmpty())
+        assertTrue(repo.saveDrafts(doc.id, latest, resolution = plan) is DraftSaveResult.CandidatesChanged)
+    }
+
+    @Test
+    fun aRemovedEditCanBeRestoredAsAnUnconfirmedManualItem() = runBlocking {
+        val latest = listOf(cand("new", "5.6"))
+        val doc = seedDoc(latest)
+        val plan = ReviewConflictPlan(listOf(cand("old", "6.3")), listOf(cand("old", "9.88")), latest, emptySet(), emptySet())
+        val restored = plan.resolve(setOf("old"))
+        assertTrue(repo.saveDrafts(doc.id, restored, resolution = plan) is DraftSaveResult.Saved)
+        val saved = db.documentDao().byId(doc.id)!!
+        assertEquals(listOf("5.6", "9.88"), repo.decodeCandidates(saved).map { it.valueText })
+        assertTrue(saved.confirmedIndices.isEmpty())
+    }
 
     @Test
     fun saveDraftsReturnsSavedAndPersistsOnlyUnconfirmedItems() = runBlocking {

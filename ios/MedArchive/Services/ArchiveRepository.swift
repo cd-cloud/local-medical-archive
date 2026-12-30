@@ -537,25 +537,19 @@ struct ArchiveRepository {
             try validateMergeCompatibility(source: source, target: target)
         }
 
-        var payloads: [(data: Data, mimeType: String)] = []
         do {
-            guard let targetData = store.data(for: target.storedFileName), !targetData.isEmpty else {
+            // 快照是本次拼页的唯一原件来源。Data 共享底层存储，撤销恢复的也是实际拼入的字节。
+            guard let undoSnapshot = MergeUndoSnapshot(target: target, store: store),
+                  !undoSnapshot.targetFileData.isEmpty else {
                 throw ScannedPDFAssembler.AssemblyError.invalidPayload
             }
-            payloads.append((targetData, target.mimeType))
-            for source in sources {
-                guard let sourceData = store.data(for: source.storedFileName), !sourceData.isEmpty else {
-                    throw ScannedPDFAssembler.AssemblyError.invalidPayload
-                }
-                payloads.append((sourceData, source.mimeType))
-            }
-            guard let undoSnapshot = MergeUndoSnapshot(target: target, store: store) else {
-                throw RepositoryError.invalidInput("合并前撤销快照创建失败")
-            }
+            var payloads = [(data: undoSnapshot.targetFileData, mimeType: target.mimeType)]
             for (index, source) in sources.enumerated() {
                 try beforeCaptureSourceHook?(index)
                 let captured = try undoSnapshot.captureSource(source, context: context)
+                guard !captured.fileData.isEmpty else { throw ScannedPDFAssembler.AssemblyError.invalidPayload }
                 undoSnapshot.addMergedSource(captured)
+                payloads.append((captured.fileData, source.mimeType))
             }
 
             let mergedData: Data

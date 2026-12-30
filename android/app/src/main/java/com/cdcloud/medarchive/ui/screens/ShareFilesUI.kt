@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import com.cdcloud.medarchive.ui.AppAlertDialog as AlertDialog
 import androidx.compose.runtime.*
@@ -133,32 +135,42 @@ fun ShareSelectionBottomBar(
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text(if (selectedCount == 0) "请先勾选要分享的文件" else "分享原件（$selectedCount）", maxLines = 1)
+                    Text("分享原件（$selectedCount）", maxLines = 1)
                 }
             }
         }
     }
 }
 
-/** 发送前预览确认：显示成员、缩略图、外发名、不可读提示；系统多文件发送或临时 PDF 备选，绝不只发首份 */
+private class ShareController(
+    val exportNames: List<String>,
+    val unreadable: List<DocumentEntity>,
+    val hasMixedMime: Boolean,
+    val busy: MutableState<Boolean>,
+    val errorText: MutableState<String?>,
+    val shareSystem: () -> Unit,
+    val sharePdf: () -> Unit
+)
+
 @Composable
-fun SharePreviewDialog(
+private fun rememberShareController(
     vm: MainViewModel,
     memberName: String,
     docs: List<DocumentEntity>,
-    onDismiss: () -> Unit
-) {
+    onDone: () -> Unit
+): ShareController {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val exportNames = remember(docs) { planShareExportNames(docs) }
     val unreadable = remember(docs) { docs.filter { d -> val f = vm.repo.originalFile(d); !f.exists() || !f.canRead() } }
     val hasMixedMime = remember(docs) { docs.map { it.mimeType }.distinct().size > 1 }
-    var busy by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    val busy = remember { mutableStateOf(false) }
+    val errorText = remember { mutableStateOf<String?>(null) }
+    val currentOnDone by rememberUpdatedState(onDone)
 
     fun shareFallbackToPdf() {
-        if (busy || unreadable.isNotEmpty()) return
-        busy = true
+        if (busy.value || unreadable.isNotEmpty()) return
+        busy.value = true
         scope.launch {
             try {
                 val pdfCopy = vm.repo.exportPdfCopy(docs.map { it.id })
@@ -175,104 +187,170 @@ fun SharePreviewDialog(
                 try {
                     val intent = buildShareIntent(pair.first, pair.second)
                     context.startActivity(Intent.createChooser(intent, "分享合并 PDF 副本"))
-                    onDismiss()
+                    currentOnDone()
                 } catch (e: Exception) {
-                    errorText = "无法打开系统分享面板：${e.message ?: "请检查是否有接收应用"}"
-                    busy = false
+                    errorText.value = "无法打开系统分享面板：${e.message ?: "请检查是否有接收应用"}"
+                    busy.value = false
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                errorText = e.message ?: "生成临时 PDF 副本失败，可改选文件重试"
-                busy = false
+                errorText.value = e.message ?: "生成临时 PDF 副本失败，可改选文件重试"
+                busy.value = false
             }
         }
     }
 
+    fun shareOriginals() {
+        if (busy.value || unreadable.isNotEmpty()) return
+        busy.value = true
+        scope.launch {
+            try {
+                val (uris, mime) = stageOriginalsForShare(context, docs, exportNames, vm.repo)
+                try {
+                    val intent = buildShareIntent(uris, mime)
+                    context.startActivity(Intent.createChooser(intent, "分享原件（${uris.size}）"))
+                    busy.value = false
+                    currentOnDone()
+                } catch (e: Exception) {
+                    errorText.value = if (docs.size >= 2) {
+                        "没有可一次接收全部 ${uris.size} 份文件的分享面板。可分批发送，或点下方「合并成一份 PDF 发送」。"
+                    } else {
+                        "暂时没有可接收该文件的分享应用（${e.message ?: "请检查已安装应用"}）。"
+                    }
+                    busy.value = false
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorText.value = e.message ?: "准备分享文件失败，可稍后重试"
+                busy.value = false
+            }
+        }
+    }
+
+    return remember(exportNames, unreadable, hasMixedMime) {
+        ShareController(exportNames, unreadable, hasMixedMime, busy, errorText, ::shareOriginals, ::shareFallbackToPdf)
+    }
+}
+
+@Composable
+private fun SharePreviewList(
+    vm: MainViewModel,
+    memberName: String,
+    docs: List<DocumentEntity>,
+    ctrl: ShareController,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("所属家人：$memberName", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        docs.forEachIndexed { i, d ->
+            val missing = ctrl.unreadable.any { it.id == d.id }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DocThumbnail(vm.repo, d, size = 44.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(ctrl.exportNames[i], style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (missing) {
+                        Text("原件不可读，请返回处理", style = MaterialTheme.typography.labelSmall, color = Brand.abnormal)
+                    }
+                }
+            }
+        }
+        if (ctrl.unreadable.isNotEmpty()) {
+            Text("有 ${ctrl.unreadable.size} 份原件文件不可读，请返回处理后重试。", style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
+        } else if (ctrl.hasMixedMime) {
+            Text("图片与 PDF 混合：可直接多文件发送；若接收方只支持单文件，可改用下方合并 PDF 发送。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Text("只发送外发副本，不改动档案原件与归属", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        ctrl.errorText.value?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
+        }
+    }
+}
+
+@Composable
+private fun SharePreviewButtons(docs: List<DocumentEntity>, ctrl: ShareController, onCancel: () -> Unit) {
+    val busy by ctrl.busy
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Button(
+            onClick = { ctrl.shareSystem() },
+            enabled = ctrl.unreadable.isEmpty() && !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)
+        ) { Text(if (busy) "正在准备文件…" else "通过系统分享发送（${docs.size}）", maxLines = 2) }
+
+        if (docs.size >= 2) {
+            OutlinedButton(
+                onClick = { ctrl.sharePdf() },
+                enabled = ctrl.unreadable.isEmpty() && !busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp), shape = RoundedCornerShape(14.dp)
+            ) { Text("合并成一份 PDF 发送", maxLines = 2) }
+        }
+
+        TextButton(onClick = onCancel, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Text(if (docs.size > 1) "取消并保留勾选" else "暂不分享")
+        }
+    }
+}
+
+@Composable
+fun SharePreviewDialog(
+    vm: MainViewModel,
+    memberName: String,
+    docs: List<DocumentEntity>,
+    onDismiss: () -> Unit
+) {
+    val ctrl = rememberShareController(vm, memberName, docs, onDismiss)
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!ctrl.busy.value) onDismiss() },
         title = { Text("分享原件（${docs.size}）", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(Modifier.fillMaxWidth()) {
-                Column(
-                    Modifier.weight(1f, fill = false).heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("所属家人：$memberName", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    docs.forEachIndexed { i, d ->
-                        val missing = unreadable.any { it.id == d.id }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            DocThumbnail(vm.repo, d, size = 44.dp)
-                            Column(Modifier.weight(1f)) {
-                                Text(exportNames[i], style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (missing) {
-                                    Text("原件不可读，请返回处理", style = MaterialTheme.typography.labelSmall, color = Brand.abnormal)
-                                } else if (d.mimeType == "application/pdf") {
-                                    Text("PDF 文件", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                    if (unreadable.isNotEmpty()) {
-                        Text("有 ${unreadable.size} 份原件文件不可读，请返回处理后重试。", style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
-                    } else if (hasMixedMime) {
-                        Text("图片与 PDF 混合：可直接多文件发送；若接收方只支持单文件，可改用下方合并 PDF 发送。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        Text("只发送外发副本，不改动档案原件与归属", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    errorText?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.abnormal)
-                    }
-                }
-
+                SharePreviewList(
+                    vm = vm, memberName = memberName, docs = docs, ctrl = ctrl,
+                    modifier = Modifier.weight(1f, fill = false).heightIn(max = 300.dp).verticalScroll(rememberScrollState())
+                )
                 Spacer(Modifier.height(12.dp))
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(
-                        onClick = {
-                            if (busy || unreadable.isNotEmpty()) return@Button
-                            busy = true
-                            scope.launch {
-                                try {
-                                    val (uris, mime) = stageOriginalsForShare(context, docs, exportNames, vm.repo)
-                                    try {
-                                        val intent = buildShareIntent(uris, mime)
-                                        context.startActivity(Intent.createChooser(intent, "分享原件（${uris.size}）"))
-                                        busy = false
-                                        onDismiss()
-                                    } catch (e: Exception) {
-                                        errorText = if (docs.size >= 2) {
-                                            "没有可一次接收全部 ${uris.size} 份文件的分享面板。可分批发送，或点下方「合并成一份 PDF 发送」。"
-                                        } else {
-                                            "暂时没有可接收该文件的分享应用（${e.message ?: "请检查已安装应用"}）。"
-                                        }
-                                        busy = false
-                                    }
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    errorText = e.message ?: "准备分享文件失败，可稍后重试"
-                                    busy = false
-                                }
-                            }
-                        },
-                        enabled = unreadable.isEmpty() && !busy,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)
-                    ) { Text(if (busy) "正在准备文件…" else "通过系统分享发送（${docs.size}）", maxLines = 2) }
-
-                    if (docs.size >= 2) {
-                        OutlinedButton(
-                            onClick = { shareFallbackToPdf() },
-                            enabled = unreadable.isEmpty() && !busy,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp), shape = RoundedCornerShape(14.dp)
-                        ) { Text("合并成一份 PDF 发送", maxLines = 2) }
-                    }
-
-                    TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (docs.size > 1) "取消并保留勾选" else "暂不分享")
-                    }
-                }
+                SharePreviewButtons(docs = docs, ctrl = ctrl, onCancel = onDismiss)
             }
         },
         confirmButton = {}
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SharePreviewPane(
+    vm: MainViewModel,
+    memberName: String,
+    docs: List<DocumentEntity>,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ctrl = rememberShareController(vm, memberName, docs, onClose)
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = { Text("分享原件（${docs.size}）", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) },
+                navigationIcon = {
+                    IconButton(onClick = onClose, enabled = !ctrl.busy.value) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            Surface(tonalElevation = 2.dp) {
+                Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    SharePreviewButtons(docs = docs, ctrl = ctrl, onCancel = onClose)
+                }
+            }
+        }
+    ) { padding ->
+        SharePreviewList(
+            vm = vm, memberName = memberName, docs = docs, ctrl = ctrl,
+            modifier = Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp)
+        )
+    }
 }

@@ -11,6 +11,7 @@ import androidx.room.withTransaction
 import com.cdcloud.medarchive.core.backup.BackupArchiveCodec
 import com.cdcloud.medarchive.core.flow.DocumentMetaRules
 import com.cdcloud.medarchive.core.flow.DraftSaveResult
+import com.cdcloud.medarchive.core.flow.ReviewConflictPlan
 import com.cdcloud.medarchive.core.flow.RecognitionMergeRules
 import com.cdcloud.medarchive.core.backup.BackupIdMapper
 import com.cdcloud.medarchive.core.backup.OriginalPathResolver
@@ -62,10 +63,16 @@ class ArchiveRepository(
     /** 手动记一次看病：完整保存类型、日期、医院、科室、诊断与摘要，来源标记为 manual */
     suspend fun createManualEncounter(
         memberId: String, dateMillis: Long?, hospital: String, department: String,
-        encounterType: String, diagnosis: String, summary: String
-    ): EncounterEntity = withContext(Dispatchers.IO) {
+        encounterType: String, diagnosis: String, summary: String,
+        encounterId: String = java.util.UUID.randomUUID().toString()
+    ): EncounterEntity = db.withTransaction {
+        // 同一份表单重试时返回已创建的记录，避免 REPLACE 覆盖后来补录的资料。
+        db.encounterDao().byId(encounterId)?.let { existing ->
+            require(existing.memberId == memberId) { "就诊归属已变化，请重新打开表单" }
+            return@withTransaction existing
+        }
         val enc = EncounterEntity(
-            memberId = memberId,
+            id = encounterId, memberId = memberId,
             encounterDate = dateMillis,
             hospital = hospital.trim().ifEmpty { null },
             department = department.trim().ifEmpty { null },
@@ -420,7 +427,11 @@ class ArchiveRepository(
         }
     }
 
-    suspend fun saveDrafts(docId: String, updatedCandidates: List<ParsedCandidate>): DraftSaveResult {
+    suspend fun saveDrafts(
+        docId: String, updatedCandidates: List<ParsedCandidate>,
+        baseline: List<ParsedCandidate>? = null,
+        resolution: ReviewConflictPlan? = null
+    ): DraftSaveResult {
         return candidateWriteMutex.withLock {
             withContext(Dispatchers.IO) {
                 try {
@@ -430,8 +441,25 @@ class ArchiveRepository(
                             return@withTransaction DraftSaveResult.Saved(written = false)
                         }
                         val stored = decodeCandidates(doc)
-                        val merged = mergeUnconfirmedDrafts(stored, doc.confirmedIndices, updatedCandidates)
-                            ?: return@withTransaction DraftSaveResult.CandidatesChanged(stored, doc.confirmedIndices.toSet())
+                        val confirmed = doc.confirmedIndices.toSet()
+                        val rejected = doc.rejectedIndices.toSet()
+                        fun changed() = DraftSaveResult.CandidatesChanged(stored, confirmed, rejected)
+                        if (baseline != null && stored != baseline && stored != updatedCandidates) {
+                            return@withTransaction changed()
+                        }
+                        val merged = if (resolution != null) {
+                            // 选择期间若识别结果又变化了，重新展示冲突。手工项只允许追加，不移动下标。
+                            if (stored != resolution.latest || confirmed != resolution.confirmed || rejected != resolution.rejected ||
+                                updatedCandidates.take(stored.size).map { it.id } != stored.map { it.id } ||
+                                updatedCandidates.drop(stored.size).any { it.provider != "manual_add" } ||
+                                updatedCandidates.distinctBy { it.id }.size != updatedCandidates.size ||
+                                (confirmed + rejected).any { stored.getOrNull(it) != updatedCandidates.getOrNull(it) }
+                            ) return@withTransaction changed()
+                            updatedCandidates
+                        } else {
+                            mergeUnconfirmedDrafts(stored, doc.confirmedIndices, updatedCandidates)
+                                ?: return@withTransaction changed()
+                        }
                         val rows = db.documentDao().updateCandidatesJson(docId, encodeCandidates(merged))
                         if (rows != 1) throw IllegalStateException("草稿写入行数异常：$rows")
                         DraftSaveResult.Saved(written = true)
@@ -488,10 +516,15 @@ class ArchiveRepository(
     }
 
     /** 核对页确认专用：在写入事务内要求候选 ID 集合与库内一致（允许纯重排），防止后台 OCR 增删后旧列表覆盖新候选 */
-    suspend fun confirmReviewDrafts(docId: String, candidates: List<ParsedCandidate>): DraftSaveResult =
-        executeConfirm(docId, candidates, strictIds = true)
+    suspend fun confirmReviewDrafts(
+        docId: String, candidates: List<ParsedCandidate>, baseline: List<ParsedCandidate>? = null,
+        expectedConfirmed: Set<String>? = null, expectedRejected: Set<String>? = null
+    ): DraftSaveResult = executeConfirm(docId, candidates, true, baseline, expectedConfirmed, expectedRejected)
 
-    private suspend fun executeConfirm(docId: String, candidates: List<ParsedCandidate>, strictIds: Boolean): DraftSaveResult {
+    private suspend fun executeConfirm(
+        docId: String, candidates: List<ParsedCandidate>, strictIds: Boolean,
+        baseline: List<ParsedCandidate>? = null, expectedConfirmed: Set<String>? = null, expectedRejected: Set<String>? = null
+    ): DraftSaveResult {
         return candidateWriteMutex.withLock {
             withContext(Dispatchers.IO) {
                 val order = listOf(CandidateKind.DOCUMENT_TYPE, CandidateKind.DATE, CandidateKind.HOSPITAL)
@@ -503,14 +536,19 @@ class ArchiveRepository(
                             throw ConfirmAbortException("单据已被删除，无法确认")
                         }
                         val storedTxCands = decodeCandidates(freshDoc)
-                        if (strictIds && (storedTxCands.size != candidates.size ||
-                                storedTxCands.map { it.id }.toSet() != candidates.map { it.id }.toSet())
-                        ) {
-                            return@withTransaction DraftSaveResult.CandidatesChanged(storedTxCands, freshDoc.confirmedIndices.toSet())
-                        }
                         // 按候选稳定 id 映射库内已确认/已忽略身份到传入列表位置：重排或局部合并绝不误确认已忽略项，也不丢已确认保护
                         val confirmedIds = freshDoc.confirmedIndices.mapNotNull { storedTxCands.getOrNull(it)?.id }.toSet()
                         val rejectedIds = freshDoc.rejectedIndices.mapNotNull { storedTxCands.getOrNull(it)?.id }.toSet()
+                        if (strictIds && (storedTxCands.size != candidates.size ||
+                                storedTxCands.map { it.id }.toSet() != candidates.map { it.id }.toSet() ||
+                                (baseline != null && storedTxCands != baseline && storedTxCands != candidates) ||
+                                (expectedConfirmed != null && expectedConfirmed != confirmedIds) ||
+                                (expectedRejected != null && expectedRejected != rejectedIds))
+                        ) {
+                            return@withTransaction DraftSaveResult.CandidatesChanged(
+                                storedTxCands, freshDoc.confirmedIndices.toSet(), freshDoc.rejectedIndices.toSet()
+                            )
+                        }
                         val freshMemberId = freshDoc.memberId
                         val freshEncId = freshDoc.encounterId
                         val confirmedTx = candidates.indices.filter { candidates[it].id in confirmedIds }.toMutableSet()

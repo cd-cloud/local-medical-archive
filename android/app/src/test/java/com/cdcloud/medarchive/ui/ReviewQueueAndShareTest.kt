@@ -2,6 +2,9 @@ package com.cdcloud.medarchive.ui
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import com.cdcloud.medarchive.core.flow.DraftSaveResult
+import com.cdcloud.medarchive.core.model.CandidateKind
+import com.cdcloud.medarchive.core.model.ParsedCandidate
 import com.cdcloud.medarchive.data.ArchiveRepository
 import com.cdcloud.medarchive.ui.screens.planShareExportNames
 import org.junit.Assert.assertEquals
@@ -16,6 +19,30 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ReviewQueueAndShareTest {
+    @Test
+    fun failedBackgroundDraftSurvivesRemountOnlyForItsOwnSessionAndDocument() {
+        val vm = MainViewModel(ApplicationProvider.getApplicationContext<Application>())
+        vm.enqueueReview(listOf("a", "b"))
+        val sid = vm.reviewQueue.value!!.sessionId
+        vm.onReviewSessionOrDocShown(sid, "a")
+        val original = ParsedCandidate(kind = CandidateKind.HOSPITAL, hospital = "原医院")
+        val edited = original.copy(hospital = "手改医院")
+        val coordinator = vm.reviewDraftCoordinator
+        coordinator.onLocalEdited()
+        vm.retainReviewInput(sid, "a", listOf(edited), listOf(original))
+        val save = coordinator.backgroundSave("a", listOf(edited))!!
+        coordinator.onSaveResult(save.seq, "a", DraftSaveResult.WriteFailed("存储空间不足"))
+        vm.syncReviewDraftState()
+        vm.onReviewSessionOrDocShown(sid, "a")
+        assertNotNull(vm.reviewDraftState.value.error)
+        assertEquals(listOf(edited), vm.reviewInput(sid, "a")?.candidates)
+        assertEquals(listOf(original), vm.reviewInput(sid, "a")?.baseline)
+        assertNull(vm.reviewInput(sid, "b"))
+        assertNull(vm.reviewInput("other", "a"))
+        vm.dismissReview()
+        assertNull(vm.reviewInput(sid, "a"))
+    }
+
     @Test
     fun reviewQueueKeepsDenominatorAndOriginalAttachCandidatesAcrossSteps() {
         val app = ApplicationProvider.getApplicationContext<Application>()

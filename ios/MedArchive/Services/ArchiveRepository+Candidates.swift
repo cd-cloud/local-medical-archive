@@ -362,14 +362,21 @@ extension ArchiveRepository {
                 docObs.append(created)
             }
         case .expense:
-            guard let total = try parseCentsStrict(cand.amountYuan) else {
-                throw RepositoryError.invalidAmount(cand.amountYuan ?? "请填写总费用")
+            let amounts = ExpenseAmountValidator.validate(
+                total: cand.amountYuan ?? "", selfPay: cand.selfPayYuan ?? "", insurance: cand.insurancePaidYuan ?? ""
+            )
+            guard amounts.blockingMessage == nil, let total = amounts.totalCents else {
+                throw RepositoryError.invalidInput(amounts.blockingMessage ?? "请填写总费用")
             }
-            let selfPay = try parseCentsStrict(cand.selfPayYuan)
-            let insurance = try parseCentsStrict(cand.insurancePaidYuan)
+            let selfPay = amounts.selfPayCents
+            let insurance = amounts.insuranceCents
             if let existing = docExp.first(where: { $0.totalCents == total && $0.isConfirmed }) {
-                if existing.selfPayCents == nil { existing.selfPayCents = selfPay }
-                if existing.insurancePaidCents == nil { existing.insurancePaidCents = insurance }
+                let merged = ExpenseAmountValidator.validateCents(
+                    total: total, selfPay: existing.selfPayCents ?? selfPay, insurance: existing.insurancePaidCents ?? insurance
+                )
+                if let error = merged.blockingMessage { throw RepositoryError.invalidInput(error) }
+                existing.selfPayCents = merged.selfPayCents
+                existing.insurancePaidCents = merged.insuranceCents
             } else {
                 let created = ExpenseRecord(
                     encounter: doc.encounter, expenseDate: doc.documentDate,
@@ -413,12 +420,6 @@ extension ArchiveRepository {
         }
         doc.confirmedIndices.append(index)
         doc.confirmedIndices.sort()
-    }
-
-    private func parseCentsStrict(_ raw: String?) throws -> Int? {
-        guard let raw, !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-        guard let cents = MoneyParser.toCents(raw) else { throw RepositoryError.invalidAmount(raw) }
-        return cents
     }
 
     /// 应用经用户确认的 AI 就诊整理草稿:仅补全空缺字段,指标/用药/费用/疾病按内容幂等去重
@@ -493,11 +494,15 @@ extension ArchiveRepository {
                 guard let totalStr = e.total_yuan, let totalCents = MoneyParser.toCents(totalStr) else { continue }
                 let dup = allExp.contains { $0.totalCents == totalCents }
                 if !dup {
+                    let amounts = ExpenseAmountValidator.validate(
+                        total: totalStr, selfPay: e.self_pay_yuan ?? "", insurance: e.insurance_paid_yuan ?? ""
+                    )
+                    if let error = amounts.blockingMessage { throw RepositoryError.invalidInput(error) }
                     let exp = ExpenseRecord(
                         encounter: encounter, expenseDate: encounter.encounterDate,
                         totalCents: totalCents,
-                        selfPayCents: MoneyParser.toCents(e.self_pay_yuan),
-                        insurancePaidCents: MoneyParser.toCents(e.insurance_paid_yuan),
+                        selfPayCents: amounts.selfPayCents,
+                        insurancePaidCents: amounts.insuranceCents,
                         sourceType: "ai_confirmed", isConfirmed: true
                     )
                     context.insert(exp)

@@ -658,7 +658,7 @@ struct EncounterEditSheet: View {
             if let error = extrasIssues.totalError {
                 fieldError(error, identifier: "encounter_form_validation_error")
             }
-            if !extras.totalYuan.trimmingCharacters(in: .whitespaces).isEmpty {
+            if extras.expenseAmounts != nil {
                 TextField("个人自付（元，可选）", text: $extras.selfPayYuan)
                     .keyboardType(.decimalPad)
                     .accessibilityIdentifier("encounter_quick_expense_selfpay")
@@ -669,6 +669,8 @@ struct EncounterEditSheet: View {
                     .keyboardType(.decimalPad)
                 if let error = extrasIssues.insuranceError {
                     fieldError(error, identifier: "encounter_quick_expense_insurance_error")
+                } else if let hint = extras.expenseAmounts?.differenceHint {
+                    Text(hint).font(.caption).foregroundStyle(AppTheme.secondary)
                 }
             }
         }

@@ -8,7 +8,8 @@ sealed interface DraftSaveResult {
     data class Saved(val written: Boolean = true) : DraftSaveResult
     data class CandidatesChanged(
         val latestCandidates: List<ParsedCandidate>,
-        val latestConfirmed: Set<Int>
+        val latestConfirmed: Set<Int>,
+        val latestRejected: Set<Int> = emptySet()
     ) : DraftSaveResult
 
     data class DocumentMissing(val docId: String) : DraftSaveResult
@@ -42,6 +43,7 @@ data class ReviewDraftState(
     val error: String? = null,
     val conflictLatest: List<ParsedCandidate>? = null,
     val conflictConfirmed: Set<Int> = emptySet(),
+    val conflictRejected: Set<Int> = emptySet(),
     val documentMissing: Boolean = false
 )
 
@@ -88,6 +90,7 @@ class ReviewDraftCoordinator {
             error = null,
             conflictLatest = null,
             conflictConfirmed = emptySet(),
+            conflictRejected = emptySet(),
             documentMissing = false
         )
     }
@@ -104,6 +107,7 @@ class ReviewDraftCoordinator {
             error = null,
             conflictLatest = null,
             conflictConfirmed = emptySet(),
+            conflictRejected = emptySet(),
             documentMissing = false,
             postAttachDocId = null,
             postAttachNext = null,
@@ -113,7 +117,7 @@ class ReviewDraftCoordinator {
 
     fun dismissBanner() {
         if (state.inFlight) return
-        state = state.copy(error = null, conflictLatest = null, conflictConfirmed = emptySet(), documentMissing = false)
+        state = state.copy(error = null, conflictLatest = null, conflictConfirmed = emptySet(), conflictRejected = emptySet(), documentMissing = false)
     }
 
     private fun withInFlight(
@@ -140,6 +144,7 @@ class ReviewDraftCoordinator {
             error = null,
             conflictLatest = null,
             conflictConfirmed = emptySet(),
+            conflictRejected = emptySet(),
             documentMissing = false
         )
         return nextSeq
@@ -310,6 +315,7 @@ class ReviewDraftCoordinator {
             error = "识别候选项刚有更新（如后台识别回写），本次未写入也未离开，你的输入已保留",
             conflictLatest = result.latestCandidates,
             conflictConfirmed = result.latestConfirmed,
+            conflictRejected = result.latestRejected,
             documentMissing = false
         )
     }
@@ -321,6 +327,7 @@ class ReviewDraftCoordinator {
             error = "这张单据已被删除或移走，本次未离开；本地输入仍保留，可放弃草稿后继续",
             conflictLatest = null,
             conflictConfirmed = emptySet(),
+            conflictRejected = emptySet(),
             documentMissing = true
         )
     }
@@ -522,6 +529,7 @@ class ReviewDraftCoordinator {
             error = null,
             conflictLatest = null,
             conflictConfirmed = emptySet(),
+            conflictRejected = emptySet(),
             documentMissing = false
         )
         return true
@@ -542,11 +550,57 @@ class ReviewDraftCoordinator {
         return emptyList()
     }
 
+    /** 后台保存与前台共用序号和编辑版本，永远不触发离开或确认。 */
+    fun backgroundSave(docId: String, snapshot: List<ParsedCandidate>): ReviewStepCommand.SaveDrafts? {
+        if (!state.dirtyLocal || state.inFlight || state.error != null || state.postAttachDocId != null ||
+            snapshot.isEmpty() || state.docId?.let { it != docId } == true) return null
+        val seq = withInFlight(ReviewStepKind.COLLAPSE, ReviewStage.SAVE_DRAFT, docId)
+        return ReviewStepCommand.SaveDrafts(seq, docId, state.expectedVersion, snapshot)
+    }
+
+    /** 查看变化后仅保存用户选定的草稿，不重放先前的确认、归档或离开动作。 */
+    fun beginResolution(docId: String): Long? {
+        if (state.inFlight || state.conflictLatest == null || state.docId != docId) return null
+        val next = state.seq + 1
+        state = state.copy(seq = next, inFlight = true, expectedVersion = state.editVersion)
+        return next
+    }
+
+    fun finishResolution(seq: Long, result: DraftSaveResult): Boolean {
+        if (state.seq != seq || !state.inFlight || state.conflictLatest == null) return false
+        when (result) {
+            is DraftSaveResult.Saved -> {
+                if (state.expectedVersion == state.editVersion) {
+                    state = ReviewDraftState(seq = seq, editVersion = state.editVersion + 1,
+                        postAttachDocId = state.postAttachDocId, postAttachNext = state.postAttachNext, extraId = state.extraId)
+                    return true
+                }
+                state = state.copy(inFlight = false, error = "还有新修改，请重新核对")
+            }
+            is DraftSaveResult.CandidatesChanged -> candidatesChangedState(result)
+            is DraftSaveResult.DocumentMissing -> documentMissingState(result.docId)
+            is DraftSaveResult.WriteFailed -> state = state.copy(inFlight = false, error = "草稿保存失败，请重试")
+            is DraftSaveResult.Invalid -> state = state.copy(inFlight = false, error = result.message)
+        }
+        return false
+    }
+
+    fun requiresReview(local: List<ParsedCandidate>, baseline: List<ParsedCandidate>): Boolean {
+        val latest = state.conflictLatest ?: return false
+        return state.conflictConfirmed.isNotEmpty() || state.conflictRejected.isNotEmpty() ||
+            baseline == latest || baseline.size != latest.size || local.size != baseline.size ||
+            baseline.distinctBy { it.id }.size != baseline.size ||
+            baseline.associateBy { it.id } != latest.associateBy { it.id } ||
+            local.map { it.id }.toSet() != baseline.map { it.id }.toSet()
+    }
+
     fun rebaseConflictAndRetry(localSnapshot: List<ParsedCandidate>, baseline: List<ParsedCandidate>): List<ReviewStepCommand> {
         if (state.inFlight) return emptyList()
         val latest = state.conflictLatest ?: return emptyList()
         val docId = state.docId ?: return emptyList()
         val kind = state.kind ?: return emptyList()
+        // 只有原候选内容未变的纯重排允许直接重试。其余情况保留原输入，先展示差异。
+        if (requiresReview(localSnapshot, baseline)) return emptyList()
         val rb = rebaseOntoLatest(localSnapshot, baseline, latest, state.conflictConfirmed)
         val newVersion = state.editVersion + 1
         state = state.copy(editVersion = newVersion)
@@ -578,6 +632,7 @@ class ReviewDraftCoordinator {
             error = null,
             conflictLatest = null,
             conflictConfirmed = emptySet(),
+            conflictRejected = emptySet(),
             documentMissing = false,
             postAttachDocId = null,
             postAttachNext = null,

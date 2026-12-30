@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Search
@@ -45,7 +46,8 @@ fun MemberSwitcherMenu(
     vm: MainViewModel,
     current: MemberEntity?,
     onSelect: ((MemberEntity) -> Unit)? = null,
-    compact: Boolean = true
+    compact: Boolean = true,
+    showManagementActions: Boolean = true
 ) {
     val members by vm.members.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
@@ -87,23 +89,25 @@ fun MemberSwitcherMenu(
                     }
                 )
             }
-            HorizontalDivider()
-            if (current?.isDemo == true) {
-                DropdownMenuItem(text = { Text("建我自己的档案（退出演示）") }, onClick = {
+            if (showManagementActions) {
+                HorizontalDivider()
+                if (current?.isDemo == true) {
+                    DropdownMenuItem(text = { Text("建我自己的档案（退出演示）") }, onClick = {
+                        expanded = false
+                        exitDemoMode = true
+                        migrateDemoDocs = true
+                        scope.launch {
+                            demoDocsToMigrate = vm.repo.countRealDocsInDemo()
+                        }
+                    })
+                }
+                DropdownMenuItem(text = { Text("添加家庭成员") }, onClick = {
                     expanded = false
-                    exitDemoMode = true
+                    exitDemoMode = false
                     migrateDemoDocs = true
-                    scope.launch {
-                        demoDocsToMigrate = vm.repo.countRealDocsInDemo()
-                    }
+                    showAdd = true
                 })
             }
-            DropdownMenuItem(text = { Text("添加家庭成员") }, onClick = {
-                expanded = false
-                exitDemoMode = false
-                migrateDemoDocs = true
-                showAdd = true
-            })
         }
     }
     if (exitDemoMode && !showAdd) {
@@ -128,9 +132,6 @@ fun MemberSwitcherMenu(
             title = { Text(if (exitDemoMode) "建立自己的正式档案" else "添加家庭成员") },
             text = {
                 Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (exitDemoMode) {
-                        Text("输入你想使用的称呼（如 我本人、老伴）。你真实导入的单据和手录的就诊、指标都会迁入，虚构演示内容不带入。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("称呼（如 老伴、本人）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(
                         value = birthYear,
@@ -231,14 +232,16 @@ fun HomeTimelineScreen(
                     colors = CardDefaults.cardColors(containerColor = Brand.primarySoft),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Inbox, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            "有 $pendingShareBatchCount 批分享资料待选家人 ›",
+                            "有 $pendingShareBatchCount 批分享资料待选家人",
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
                         )
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 }
             }
@@ -250,25 +253,27 @@ fun HomeTimelineScreen(
                     colors = CardDefaults.cardColors(containerColor = Brand.primarySoft),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Inbox, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("待整理 ${inboxDocs.size} 份 ›", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                            Text("单据已存好，点这里核对指标或添加到就诊", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("待整理 ${inboxDocs.size} 份", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            Text("单据已存好，可核对指标或添加到就诊", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     }
                 }
             }
         }
         if (memberDocs.isNotEmpty()) {
             item {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("最近保存", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onOpenAllFiles, contentPadding = PaddingValues(0.dp)) {
-                        Text("全部文件 (${memberDocs.size}) ›", style = MaterialTheme.typography.bodyMedium)
-                    }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(onClick = onOpenAllFiles),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("最近保存", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("全部文件 (${memberDocs.size})", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                 }
             }
             items(memberDocs.take(3), key = { "recent_${it.id}" }) { doc ->
@@ -303,7 +308,7 @@ fun HomeTimelineScreen(
             } else {
                 if (memberEncounters.isEmpty()) {
                     item {
-                        Text("还没有就诊记录。可在上方「待整理」把文件放到就诊，或点底部「录入」→「记一次就诊」。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("还没有就诊记录。可在上方「待整理」添加到就诊，或记一次就诊。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 val grouped = memberEncounters.groupBy { enc ->
@@ -322,9 +327,7 @@ fun HomeTimelineScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Surface(shape = RoundedCornerShape(6.dp), color = Brand.primarySoft) {
-                                        Text(encounterKindLabel(enc.encounterType), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                    }
+                                    Text(encounterKindLabel(enc.encounterType), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     if (abnormal > 0) {
                                         Spacer(Modifier.width(6.dp))
                                         Surface(shape = RoundedCornerShape(6.dp), color = Brand.abnormal.copy(alpha = 0.12f)) {
@@ -403,6 +406,7 @@ private fun RecentDocCard(vm: MainViewModel, doc: DocumentEntity, siblings: List
 fun AllFilesScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val docs by vm.documents.collectAsStateWithLifecycle()
+    val initialDataLoaded by vm.initialDataLoaded.collectAsStateWithLifecycle()
     var sortByReportDate by rememberSaveable { mutableStateOf(false) }
     val memberDocs = remember(docs, member, sortByReportDate) {
         val base = docs.filter { it.memberId == member?.id }
@@ -419,11 +423,17 @@ fun AllFilesScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) ->
             FilterChip(selected = sortByReportDate, onClick = { sortByReportDate = true }, label = { Text("按报告日期") })
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (memberDocs.isEmpty()) {
-                item { Text("还没有保存文件", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-            items(memberDocs, key = { it.id }) { doc ->
-                RecentDocCard(vm = vm, doc = doc, siblings = memberDocs, onOpen = { onOpenDoc(doc.id) })
+            if (!initialDataLoaded) {
+                items(count = 5, key = { "allfiles_skeleton_$it" }) {
+                    ListRowSkeleton(thumbnailSize = 48.dp, trailingSlot = false, itemHeight = 76.dp)
+                }
+            } else {
+                if (memberDocs.isEmpty()) {
+                    item { Text("还没有保存文件", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                items(memberDocs, key = { it.id }) { doc ->
+                    RecentDocCard(vm = vm, doc = doc, siblings = memberDocs, onOpen = { onOpenDoc(doc.id) })
+                }
             }
         }
     }
@@ -472,19 +482,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.indicatorsOverviewIte
     onManualAdd: () -> Unit
 ) {
     item {
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("指标趋势", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             FilledTonalButton(onClick = onManualAdd) { Text("+ 手动记一项") }
         }
     }
     if (stats.active.isEmpty()) {
-        item { Text("还没有指标记录。拍化验单确认后会自动绘制趋势，也可点上方「+ 手动记一项」手动添加。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    }
-    if (stats.abnormal.isNotEmpty()) {
-        item { Text("需要关注（${stats.abnormal.size} 项异常）", style = MaterialTheme.typography.labelLarge, color = Brand.abnormal) }
-        items(stats.abnormal, key = { "abn_${it.id}" }) { ind ->
-            IndicatorRowCard(ind, stats.byInd[ind.id].orEmpty(), onOpenIndicator)
-        }
+        item { Text("还没有指标记录。拍化验单确认后会自动绘制趋势。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
     if (stats.active.isNotEmpty()) {
         item { Text("全部指标（${stats.active.size} 项）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -522,13 +525,33 @@ fun IndicatorTrendScreen(vm: MainViewModel, indicatorId: String?, targetMemberId
     val ownerMember = allMembers.firstOrNull { it.id == scopeMemberId } ?: globalMember
     val indicators by vm.indicators.collectAsStateWithLifecycle()
     val observations by vm.observations.collectAsStateWithLifecycle()
+    val initialDataLoaded by vm.initialDataLoaded.collectAsStateWithLifecycle()
     var showAdd by remember { mutableStateOf(false) }
-    val ind = indicators.firstOrNull { it.id == indicatorId } ?: return
+    val ind = indicators.firstOrNull { it.id == indicatorId }
+    var editingObs by remember { mutableStateOf<ObservationEntity?>(null) }
+
+    if (ind == null) {
+        Column(Modifier.fillMaxSize()) {
+            TopAppBar(
+                title = { Text("指标趋势", maxLines = 1) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } }
+            )
+            if (!initialDataLoaded) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(3) { ListRowSkeleton(showThumbnail = false, itemHeight = 76.dp) }
+                }
+            } else {
+                Text("未找到该指标", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+            }
+        }
+        return
+    }
+
     val records = observations.filter { it.memberId == ownerMember?.id && it.indicatorId == ind.id }
     val numericPoints = records.filter { it.valueNumeric != null }
     val unit = records.lastOrNull()?.unit ?: ind.commonUnits.firstOrNull().orEmpty()
     val ref = records.lastOrNull { it.referenceLow != null || it.referenceHigh != null }
-    var editingObs by remember { mutableStateOf<ObservationEntity?>(null) }
+    val latest = records.lastOrNull()
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -540,24 +563,44 @@ fun IndicatorTrendScreen(vm: MainViewModel, indicatorId: String?, targetMemberId
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
-                        Text("所属档案：${ownerMember?.displayName ?: "当前家人"} · 单位：${unit.ifEmpty { "无单位" }}（${records.size} 条）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.height(12.dp))
-                        if (numericPoints.size >= 2) {
-                            TrendChartCanvas(points = numericPoints, refLow = ref?.referenceLow, refHigh = ref?.referenceHigh, modifier = Modifier.fillMaxWidth().height(210.dp))
-                        } else {
-                            Text(if (numericPoints.isEmpty()) "已记录文字结果，见下方列表" else "已记录 1 次结果，下次复查录入后即可看到变化趋势", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("所属档案：${ownerMember?.displayName ?: "当前家人"}（共 ${records.size} 条）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (latest != null) {
+                            val lv = latest.valueText ?: latest.valueNumeric?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() }.orEmpty()
+                            val lvAbn = ObservationAbnormality.isAbnormal(latest.valueNumeric, latest.valueText, latest.referenceLow, latest.referenceHigh)
+                            Text(
+                                "$lv ${latest.unit.orEmpty()}".trim(),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (lvAbn) Brand.abnormal else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        val refRange = if (ref?.referenceLow != null || ref?.referenceHigh != null) {
+                            "参考范围 ${ref.referenceLow?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "-"} – ${ref.referenceHigh?.let { if (it % 1.0 == 0.0) it.toLong().toString() else it.toString() } ?: "-"} $unit".trim()
+                        } else "单位：${unit.ifEmpty { "无单位" }}"
+                        Text(refRange, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
+                        Spacer(Modifier.height(10.dp))
+                        Box(modifier = Modifier.fillMaxWidth().height(210.dp), contentAlignment = Alignment.Center) {
+                            if (numericPoints.size >= 2) {
+                                TrendChartCanvas(points = numericPoints, refLow = ref?.referenceLow, refHigh = ref?.referenceHigh, modifier = Modifier.fillMaxSize())
+                            } else {
+                                Text(if (numericPoints.isEmpty()) "已记录文字结果，见下方列表" else "已记录 1 次结果，下次复查录入后即可看到变化趋势", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
             }
-            item { Text("点击单条记录可修改数值、参考范围或删除", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (records.isNotEmpty()) {
+                item { Text("历史记录", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
+            }
             items(records.asReversed(), key = { it.id }) { obs ->
                 val flag = ObservationAbnormality.flag(obs.valueNumeric, obs.valueText, obs.referenceLow, obs.referenceHigh)
                 val v = obs.valueText ?: obs.valueNumeric?.toString().orEmpty()
                 Card(onClick = { editingObs = obs }, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(ArchiveRepository.formatInstantDate(obs.observedAt), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("$v ${obs.unit.orEmpty()}${flag?.let { " $it" } ?: ""}  ›", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(ArchiveRepository.formatInstantDate(obs.observedAt), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                        Text("$v ${obs.unit.orEmpty()}${flag?.let { " $it" } ?: ""}", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp).size(20.dp))
                     }
                 }
             }

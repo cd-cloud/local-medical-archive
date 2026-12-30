@@ -2,6 +2,7 @@ package com.cdcloud.medarchive.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,7 +42,7 @@ fun OnboardingScreen(onCreate: (String) -> Unit, onDemo: () -> Unit, onRestoreBa
     ) {
         Icon(Icons.Default.MedicalServices, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
         Spacer(Modifier.height(12.dp))
-        Text("把医院资料随手存好", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("就诊档案", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text("化验单、病历、发票先存好原件\n指标核对和归档都可以稍后再做", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(22.dp))
@@ -65,7 +66,7 @@ fun OnboardingScreen(onCreate: (String) -> Unit, onDemo: () -> Unit, onRestoreBa
             modifier = Modifier.fillMaxWidth().height(50.dp),
             shape = MaterialTheme.shapes.large
         ) {
-            Text(if (name.isBlank()) "先点上面称呼或输入称呼" else "建立「${name.trim()}」的档案", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (name.isBlank()) "建立档案" else "建立「${name.trim()}」的档案", maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(10.dp))
         OutlinedButton(onClick = onRestoreBackup, modifier = Modifier.fillMaxWidth().height(48.dp)) {
@@ -81,12 +82,7 @@ fun OnboardingScreen(onCreate: (String) -> Unit, onDemo: () -> Unit, onRestoreBa
 @Composable
 fun MoreScreen(vm: MainViewModel, onOpenCheckup: () -> Unit, onOpenExpenses: () -> Unit, onOpenConditions: () -> Unit, onOpenSettings: () -> Unit) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
-    val expenses by vm.expenses.collectAsStateWithLifecycle()
     var showWechatGuide by remember { mutableStateOf(false) }
-    val year = java.time.LocalDate.now().year
-    val yearTotal = expenses.filter { exp ->
-        exp.memberId == member?.id && exp.expenseDate?.let { com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(it).year == year } == true
-    }.sumOf { it.totalAmountCents ?: 0L }
 
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -95,16 +91,12 @@ fun MoreScreen(vm: MainViewModel, onOpenCheckup: () -> Unit, onOpenExpenses: () 
                 MemberSwitcherMenu(vm = vm, current = member)
             }
         }
-        item { Text("微信里的报告", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         item {
             Card(onClick = { showWechatGuide = true }, modifier = Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("微信里的报告怎么存进来？", fontWeight = FontWeight.SemiBold)
-                        Text("微信 PDF 与聊天图片存法步骤", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    Text("微信导入指引", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
             }
@@ -126,7 +118,6 @@ fun MoreScreen(vm: MainViewModel, onOpenCheckup: () -> Unit, onOpenExpenses: () 
                     Icon(Icons.Default.Payments, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(12.dp))
                     Text("费用与报销", modifier = Modifier.weight(1f))
-                    if (yearTotal > 0) Text(MoneyParser.formatYuan(yearTotal), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Icon(Icons.Default.ChevronRight, contentDescription = null)
                 }
             }
@@ -158,6 +149,7 @@ fun CheckupComparisonScreen(vm: MainViewModel, onBack: () -> Unit) {
     val encounters by vm.encounters.collectAsStateWithLifecycle()
     val observations by vm.observations.collectAsStateWithLifecycle()
     val indicators by vm.indicators.collectAsStateWithLifecycle()
+    val initialDataLoaded by vm.initialDataLoaded.collectAsStateWithLifecycle()
     val checkups = encounters.filter { it.memberId == member?.id && it.encounterType == "checkup" }
         .sortedBy { it.encounterDate ?: 0L }
     var prevIdx by remember(checkups.size) { mutableIntStateOf((checkups.size - 2).coerceAtLeast(0)) }
@@ -167,7 +159,11 @@ fun CheckupComparisonScreen(vm: MainViewModel, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("体检对比") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } })
         LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (checkups.size < 2) {
+            if (!initialDataLoaded) {
+                items(count = 4, key = { "checkup_skeleton_$it" }) {
+                    ListRowSkeleton(showThumbnail = false, trailingSlot = true, itemHeight = 88.dp)
+                }
+            } else if (checkups.size < 2) {
                 item {
                     Text(
                         "至少需要两次「体检」类型的就诊才能对比。\n可在「记一次就诊」选「体检中心」，或在就诊详情点「编辑」把类型改为体检。",
@@ -201,7 +197,7 @@ fun CheckupComparisonScreen(vm: MainViewModel, onBack: () -> Unit) {
                 } else {
                     item {
                         Text(
-                            "共有 ${sharedIds.size} 项可比指标（另有 ${currObs.size - sharedIds.size} 项仅本次有、${prevObs.size - sharedIds.size} 项仅上次有）。标签仅反映参考范围，请结合具体数值判断。",
+                            "共有 ${sharedIds.size} 项可比指标",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -221,8 +217,12 @@ fun CheckupComparisonScreen(vm: MainViewModel, onBack: () -> Unit) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(indById[iid]?.canonicalName ?: "指标", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                Surface(shape = MaterialTheme.shapes.small, color = status.second.copy(alpha = 0.14f)) {
-                                    Text(status.first, style = MaterialTheme.typography.labelSmall, color = status.second, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
+                                if (cAbn) {
+                                    Surface(shape = MaterialTheme.shapes.small, color = status.second.copy(alpha = 0.14f)) {
+                                        Text(status.first, style = MaterialTheme.typography.labelSmall, color = status.second, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
+                                    }
+                                } else {
+                                    Text(status.first, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             Text("上次：${p.valueText ?: p.valueNumeric ?: ""} ${p.unit.orEmpty()}    本次：${c.valueText ?: c.valueNumeric ?: ""} ${c.unit.orEmpty()}",
@@ -240,6 +240,7 @@ fun CheckupComparisonScreen(vm: MainViewModel, onBack: () -> Unit) {
 fun ExpensesScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit = {}) {
     val member by vm.currentMember.collectAsStateWithLifecycle()
     val expenses by vm.expenses.collectAsStateWithLifecycle()
+    val initialDataLoaded by vm.initialDataLoaded.collectAsStateWithLifecycle()
     val list = expenses.filter { it.memberId == member?.id }
     var editing by remember { mutableStateOf<ExpenseEntity?>(null) }
     val total = list.sumOf { it.totalAmountCents ?: 0L }
@@ -251,31 +252,40 @@ fun ExpensesScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) ->
         TopAppBar(title = { Text("费用与报销 · ${member?.displayName ?: "当前家人"}", maxLines = 1, overflow = TextOverflow.Ellipsis) }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } })
         LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Brand.primarySoft)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("累计总费用 ${MoneyParser.formatYuan(total)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("自付 ${MoneyParser.formatYuan(selfPay)} · 医保 ${MoneyParser.formatYuan(insurance)} · 已报销 ${MoneyParser.formatYuan(reimbursed)}",
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-            if (list.isEmpty()) {
-                item { Text("还没有费用记录。导入发票或费用清单并在核对时确认金额后，会出现在这里。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-            items(list, key = { it.id }) { exp ->
-                Card(onClick = { editing = exp }, modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column {
-                            Text(exp.expenseDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期", fontWeight = FontWeight.SemiBold)
-                            Text("自付 ${MoneyParser.formatYuan(exp.selfPayAmountCents)} · 医保 ${MoneyParser.formatYuan(exp.insurancePaidAmountCents)}",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(Modifier.fillMaxWidth().heightIn(min = 96.dp)) {
+                    if (!initialDataLoaded) {
+                        Card(Modifier.fillMaxWidth().height(96.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {}
+                    } else {
+                        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Brand.primarySoft)) {
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("累计总费用 ${MoneyParser.formatYuan(total)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("自付 ${MoneyParser.formatYuan(selfPay)} · 医保 ${MoneyParser.formatYuan(insurance)} · 已报销 ${MoneyParser.formatYuan(reimbursed)}",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                        Text(MoneyParser.formatYuan(exp.totalAmountCents), fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
-            if (list.isNotEmpty()) {
-                item { Text("点击任一条费用可修改金额、报销状态或查看原发票", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (!initialDataLoaded) {
+                items(count = 4, key = { "exp_skeleton_$it" }) {
+                    ListRowSkeleton(showThumbnail = false, trailingSlot = false, itemHeight = 70.dp, contentPadding = PaddingValues(14.dp))
+                }
+            } else {
+                if (list.isEmpty()) {
+                    item { Text("还没有费用记录。导入发票或费用清单并在核对时确认金额后，会出现在这里。", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                }
+                items(list, key = { it.id }) { exp ->
+                    Card(onClick = { editing = exp }, modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Column(Modifier.weight(1f)) {
+                                Text(exp.expenseDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期", fontWeight = FontWeight.SemiBold)
+                                Text("自付 ${MoneyParser.formatYuan(exp.selfPayAmountCents)} · 医保 ${MoneyParser.formatYuan(exp.insurancePaidAmountCents)}",
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(MoneyParser.formatYuan(exp.totalAmountCents), fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         }
     }
@@ -301,8 +311,12 @@ fun ConditionsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenEncounter: (St
                             Text(cond.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
                             Text("关联 ${linked.size} 次就诊", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             linked.take(5).forEach { enc ->
-                                TextButton(onClick = { onOpenEncounter(enc.id) }, contentPadding = PaddingValues(0.dp)) {
-                                    Text("${enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定"} · ${enc.hospital ?: "未知医院"}")
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onOpenEncounter(enc.id) },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("${enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定"} · ${enc.hospital ?: "未知医院"}", modifier = Modifier.weight(1f))
+                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -317,6 +331,7 @@ fun ConditionsScreen(vm: MainViewModel, onBack: () -> Unit, onOpenEncounter: (St
 @Composable
 fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> Unit) {
     val members by vm.members.collectAsStateWithLifecycle()
+    val initialDataLoaded by vm.initialDataLoaded.collectAsStateWithLifecycle()
     val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
     var backupPassword by rememberSaveable { mutableStateOf("") }
     var backupConfirmPassword by rememberSaveable { mutableStateOf("") }
@@ -338,18 +353,22 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
         TopAppBar(title = { Text("设置与备份") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } })
         LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Text("家庭成员", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            items(members, key = { it.id }) { m ->
-                Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!initialDataLoaded) {
+                items(count = 2, key = { "member_skeleton_$it" }) {
+                    ListRowSkeleton(showThumbnail = false, trailingSlot = true, itemHeight = 68.dp, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp))
+                }
+            } else items(members, key = { it.id }) { m ->
+                val canDelete = members.size > 1 && !m.isDemo
+                Card(onClick = { editMember = m }, modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(m.displayName + (m.birthYear?.let { "（${it}年）" } ?: ""), fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (m.isDemo) "演示档案（退出演示请点首页家人名切换）" else (m.notes?.takeIf { it.isNotBlank() } ?: "点击编辑称呼、出生年或备注"),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            when {
+                                m.isDemo -> Text("演示档案", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                !m.notes.isNullOrBlank() -> Text(m.notes.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                        TextButton(onClick = { editMember = m }) { Text("编辑") }
-                        if (members.size > 1 && !m.isDemo) {
+                        if (canDelete) {
                             TextButton(onClick = {
                                 deleteCounts = null
                                 deleteMemberTarget = m
@@ -360,6 +379,8 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                                     deleteCounts = listOf(c.first, c.second, c.third, medsN, expsN)
                                 }
                             }) { Text("删除", color = Brand.abnormal) }
+                        } else {
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -391,17 +412,23 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                     }
                 }
             }
-            item { Text("加密备份（与 iPhone / 电脑版备份包互通）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            item { Text("备份与恢复", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            item {
+                OutlinedButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Text("恢复备份（从备份包合并）")
+                }
+            }
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("导出备份", fontWeight = FontWeight.SemiBold)
                         PasswordTextField(
                             label = "备份密码（留空则不加密）",
                             value = backupPassword, onValueChange = { backupPassword = it }
                         )
                         if (backupPassword.isNotEmpty()) {
                             PasswordTextField(
-                                label = "再输一次备份密码",
+                                label = "确认备份密码",
                                 value = backupConfirmPassword, onValueChange = { backupConfirmPassword = it }
                             )
                             if (backupConfirmPassword.isNotEmpty() && backupConfirmPassword != backupPassword) {
@@ -410,27 +437,20 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                                 Text("密码无法找回，请务必记牢", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = {
-                                    if (backupPassword.isEmpty()) showPlaintextConfirm = true
-                                    else if (backupPassword == backupConfirmPassword) exportLauncher.launch("就诊档案备份.lma-backup")
-                                },
-                                enabled = backupPassword.isEmpty() || backupPassword == backupConfirmPassword,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("导出备份") }
-                            OutlinedButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) { Text("恢复备份") }
-                        }
+                        Button(
+                            onClick = {
+                                if (backupPassword.isEmpty()) showPlaintextConfirm = true
+                                else if (backupPassword == backupConfirmPassword) exportLauncher.launch("就诊档案备份.lma-backup")
+                            },
+                            enabled = backupPassword.isEmpty() || backupPassword == backupConfirmPassword,
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) { Text("导出备份") }
                         Text(
-                            "App 内病历只保存在本机；卸载 App 会删除档案，请定期导出备份保存到电脑或云盘。\n导出的备份文件不受 App 指纹锁保护，密码是唯一防线，请妥善保管。",
+                            "与 iPhone / 电脑版备份包互通。App 内病历只保存在本机；卸载 App 会删除档案，请定期导出备份保存到电脑或云盘。\n导出的备份文件不受 App 指纹锁保护，密码是唯一防线，请妥善保管。",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-            }
-            item {
-                Text("仅作个人病历整理，不做诊断或用药建议。100% 开源、无广告统计、选图无需完整相册权限。",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -441,12 +461,14 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
             title = { Text("备份文件还没加密码") },
             text = { Text("不设密码也能导出，但拿到这个备份文件的人都能直接看到里面的病历和检查照片。建议只保存在自己的手机或电脑里。") },
             confirmButton = {
+                Button(onClick = { showPlaintextConfirm = false }) { Text("返回设置密码（推荐）") }
+            },
+            dismissButton = {
                 TextButton(onClick = {
                     showPlaintextConfirm = false
                     exportLauncher.launch("就诊档案备份.lma-backup")
                 }) { Text("不设密码，直接导出") }
-            },
-            dismissButton = { TextButton(onClick = { showPlaintextConfirm = false }) { Text("返回设置密码（推荐）") } }
+            }
         )
     }
 
@@ -472,6 +494,7 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                 confirmButton = {
                     Button(
                         enabled = !importSaving,
+                        modifier = Modifier.widthIn(min = 136.dp),
                         onClick = {
                             if (importSaving) return@Button
                             importSaving = true
@@ -487,7 +510,7 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                                 }
                             }
                         }
-                    ) { Text(if (importSaving) "正在恢复…" else "开始恢复") }
+                    ) { Text(if (importSaving) "正在恢复…" else "开始恢复", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 },
                 dismissButton = { TextButton(onClick = { pendingImportUri = null }, enabled = !importSaving) { Text("取消") } }
             )
@@ -502,15 +525,18 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
             onDismissRequest = { deleteMemberTarget = null },
             title = { Text("删除成员「${m.displayName}」？") },
             text = {
-                Text(
-                    if (counts == null || counts.size < 5) "正在统计该成员的数据…"
-                    else buildString {
-                        append("将永久删除：\n· ${counts[0]} 份单据（含原件照片）\n· ${counts[1]} 次就诊记录\n· ${counts[2]} 条指标记录")
-                        if (counts[3] > 0) append("\n· ${counts[3]} 条用药记录")
-                        if (counts[4] > 0) append("\n· ${counts[4]} 条费用记录")
-                        append("\n\n此操作不可撤销！建议先「导出备份」保存一份再删除。")
-                    }
-                )
+                Box(Modifier.fillMaxWidth().height(190.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        if (counts == null || counts.size < 5) "正在统计该成员的数据…"
+                        else buildString {
+                            append("将永久删除：\n· ${counts[0]} 份单据（含原件照片）\n· ${counts[1]} 次就诊记录\n· ${counts[2]} 条指标记录")
+                            if (counts[3] > 0) append("\n· ${counts[3]} 条用药记录")
+                            if (counts[4] > 0) append("\n· ${counts[4]} 条费用记录")
+                            append("\n\n此操作不可撤销！建议先「导出备份」保存一份再删除。")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -530,7 +556,7 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
 fun WechatImportGuideDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("微信里的报告怎么存进来？") },
+        title = { Text("微信导入指引") },
         text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("方式一：微信 PDF / 文件（推荐）", fontWeight = FontWeight.SemiBold)

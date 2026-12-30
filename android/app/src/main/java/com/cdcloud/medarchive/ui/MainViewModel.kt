@@ -7,10 +7,12 @@ import androidx.lifecycle.viewModelScope
 import com.cdcloud.medarchive.MedArchiveApp
 import com.cdcloud.medarchive.data.*
 import com.cdcloud.medarchive.core.parser.MoneyParser
+import com.cdcloud.medarchive.core.model.ParsedCandidate
 import com.cdcloud.medarchive.ocr.DocumentPipeline
 import com.cdcloud.medarchive.security.AppLockManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -34,6 +36,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val reviewDocIds = MutableStateFlow<List<String>>(emptyList())
     val seedReady = MutableStateFlow(false)
     val documentsLoaded = MutableStateFlow(false)
+    val initialDataLoaded = MutableStateFlow(false)
 
     // 搜索页状态放在 ViewModel：从原件/就诊返回时保留关键词、筛选与列表位置；搜索成员为页内局部状态不污染全局归属
     val searchMemberId = MutableStateFlow<String?>(null)
@@ -89,6 +92,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repo.documents.first()
             documentsLoaded.value = true
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                withTimeoutOrNull(5_000L) {
+                    if (repo.members.first().isNotEmpty()) members.first { it.isNotEmpty() }
+                    if (repo.encounters.first().isNotEmpty()) encounters.first { it.isNotEmpty() }
+                    if (repo.documents.first().isNotEmpty()) documents.first { it.isNotEmpty() }
+                    if (repo.indicators.first().isNotEmpty()) indicators.first { it.isNotEmpty() }
+                    if (repo.observations.first().isNotEmpty()) observations.first { it.isNotEmpty() }
+                    if (repo.expenses.first().isNotEmpty()) expenses.first { it.isNotEmpty() }
+                    if (repo.medications.first().isNotEmpty()) medications.first { it.isNotEmpty() }
+                    if (repo.conditions.first().isNotEmpty()) conditions.first { it.isNotEmpty() }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // 读取异常不无限卡在启动骨架；落入页面后由正常 StateFlow 更新
+            } finally {
+                initialDataLoaded.value = true
+            }
         }
         viewModelScope.launch {
             members.collect { list ->
@@ -288,7 +311,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var reviewDraftSessionId: String? = null
     private var reviewDraftShownDocId: String? = null
 
+    // 锁屏会卸载整个业务页面，未写入的输入和当时看到的原值必须与协调器一起保留。
+    data class ReviewInput(
+        val sessionId: String, val docId: String,
+        val candidates: List<ParsedCandidate>, val baseline: List<ParsedCandidate>
+    )
+    private var pendingReviewInput: ReviewInput? = null
+
+    fun reviewInput(sessionId: String?, docId: String?): ReviewInput? =
+        pendingReviewInput?.takeIf { it.sessionId == sessionId && it.docId == docId }
+
+    fun retainReviewInput(sessionId: String?, docId: String?, candidates: List<ParsedCandidate>, baseline: List<ParsedCandidate>) {
+        if (sessionId == null || docId == null || reviewDraftSessionId != sessionId || reviewDraftShownDocId != docId) return
+        if (reviewDraftCoordinator.state.dirtyLocal) pendingReviewInput = ReviewInput(sessionId, docId, candidates, baseline)
+    }
+
+    fun saveReviewOnStop() {
+        val queue = reviewQueue.value ?: return
+        val input = reviewInput(queue.sessionId, queue.remainingIds.firstOrNull()) ?: return
+        val cmd = reviewDraftCoordinator.backgroundSave(input.docId, input.candidates) ?: return
+        syncReviewDraftState()
+        viewModelScope.launch {
+            val result = repo.saveDrafts(cmd.docId, cmd.snapshot, input.baseline)
+            // 仅处理写入结果，不执行收起、翻页或离开等界面指令。
+            reviewDraftCoordinator.onSaveResult(cmd.seq, cmd.docId, result)
+            syncReviewDraftState()
+        }
+    }
+
     fun syncReviewDraftState() {
+        if (!reviewDraftCoordinator.state.dirtyLocal) pendingReviewInput = null
         reviewDraftState.value = reviewDraftCoordinator.state
     }
 
@@ -400,18 +452,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         syncReviewDraftState()
     }
 
-    /** 手动记就诊原子等待落库（不可取消保证返回真实新 ID），失败返回 Result.failure 供表单保留输入重试 */
-    suspend fun createManualEncounterAwait(
-        memberId: String, dateMillis: Long?, hospital: String, department: String,
+    data class VisitSubmission(val saving: Boolean = false, val savedId: String? = null, val error: String? = null)
+    private val _visitSubmission = MutableStateFlow(VisitSubmission())
+    val visitSubmission = _visitSubmission.asStateFlow()
+
+    fun submitManualVisit(
+        formId: String, memberId: String?, dateMillis: Long?, hospital: String, department: String,
         diagnosis: String, summary: String, type: String
-    ): Result<String> = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-        runCatching {
-            if (AppDatabase.get(application).memberDao().byId(memberId) == null) {
-                throw IllegalArgumentException("目标家庭成员已不存在，请重新选择")
+    ) {
+        val previous = _visitSubmission.value
+        if (previous.saving || previous.savedId != null ||
+            !_visitSubmission.compareAndSet(previous, VisitSubmission(saving = true))) return
+        viewModelScope.launch {
+            val result = runCancellableCatching {
+                requireNotNull(memberId) { "请先选择家庭成员" }
+                require(AppDatabase.get(application).memberDao().byId(memberId) != null) { "目标家庭成员已不存在" }
+                repo.createManualEncounter(memberId, dateMillis, hospital, department, type, diagnosis, summary, formId).id
             }
-            val enc = repo.createManualEncounter(memberId, dateMillis, hospital, department, type, diagnosis, summary)
-            enc.id
+            _visitSubmission.value = result.fold(
+                onSuccess = { VisitSubmission(savedId = it) },
+                onFailure = { VisitSubmission(error = it.message ?: "保存失败，请重试") }
+            )
         }
+    }
+
+    fun clearVisitSubmission() {
+        if (!_visitSubmission.value.saving) _visitSubmission.value = VisitSubmission()
     }
 
     val busyMessage = MutableStateFlow<String?>(null)

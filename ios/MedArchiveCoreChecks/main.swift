@@ -129,6 +129,10 @@ do {
 check("BACKUP-08", "已知候选字段损坏明确拒绝", corruptRejected, "rejected=\(corruptRejected)")
 let hugeSum = MoneyParser.sumCents([Int.max, Int.max])
 check("MONEY-SUM", "历史大额加总不溢出且保留分精度", MoneyParser.formatYuan(hugeSum) == "¥184467440737095516.14", MoneyParser.formatYuan(hugeSum))
+for (key, own, insurance, blocked) in [("INS", "0", "120", true), ("SUM", "60", "60", true), ("OK", "20", "80", false), ("GAP", "10", "60", false)] {
+    let result = ExpenseAmountValidator.validate(total: "100", selfPay: own, insurance: insurance)
+    check("EXPENSE-\(key)", "自付与医保校验", (result.blockingMessage != nil) == blocked && (result.differenceHint != nil) == (key == "GAP"), result.blockingMessage ?? result.differenceHint ?? "可保存")
+}
 let json = try JSONSerialization.data(withJSONObject: results,options:[.prettyPrinted,.sortedKeys])
 if let path = ProcessInfo.processInfo.environment["LMA_CORE_RESULTS"] { try json.write(to:URL(fileURLWithPath:path)) }
 print("\(results.filter { $0["status"] == "PASS" }.count)/\(results.count) checks passed (macOS core logic only)")

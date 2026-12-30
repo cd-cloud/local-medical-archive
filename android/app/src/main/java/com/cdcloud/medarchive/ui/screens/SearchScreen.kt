@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -60,6 +61,7 @@ fun GlobalSearchScreen(
     val medications by vm.medications.collectAsStateWithLifecycle()
     val expenses by vm.expenses.collectAsStateWithLifecycle()
     val indicators by vm.indicators.collectAsStateWithLifecycle()
+    val initialDataLoaded by vm.initialDataLoaded.collectAsStateWithLifecycle()
     val indById = indicators.associateBy { it.id }
     val encById = encounters.associateBy { it.id }
 
@@ -214,17 +216,19 @@ fun GlobalSearchScreen(
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } }
         )
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("正在查", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("查找成员", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.width(4.dp))
-            MemberSwitcherMenu(vm = vm, current = member, onSelect = { target -> vm.searchMemberId.value = target.id })
+            MemberSwitcherMenu(vm = vm, current = member, onSelect = { target -> vm.searchMemberId.value = target.id }, showManagementActions = false)
             Spacer(Modifier.weight(1f))
-            if (mDocs.isNotEmpty() || shareMode) {
-                TextButton(onClick = {
-                    if (shareMode) { shareMode = false; shareSelected = arrayListOf() } else shareMode = true
-                }) { Text(if (shareMode) "取消选择" else "选择分享", style = MaterialTheme.typography.bodyMedium, maxLines = 1) }
+            Box(Modifier.widthIn(min = 96.dp).heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) {
+                if (mDocs.isNotEmpty() || shareMode) {
+                    TextButton(onClick = {
+                        if (shareMode) { shareMode = false; shareSelected = arrayListOf() } else shareMode = true
+                    }) { Text(if (shareMode) "取消选择" else "选择分享", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
             }
         }
         LazyRow(
@@ -273,6 +277,11 @@ fun GlobalSearchScreen(
                 state = listState, modifier = Modifier.weight(1f).fillMaxWidth().then(if (!shareMode) Modifier.navigationBarsPadding() else Modifier),
                 contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (!initialDataLoaded) {
+                    items(count = 5, key = { "search_skeleton_$it" }) {
+                        ListRowSkeleton(thumbnailSize = 48.dp, trailingSlot = !shareMode, itemHeight = 88.dp)
+                    }
+                } else {
                 if (isEmpty) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -284,11 +293,11 @@ fun GlobalSearchScreen(
                                     vm.searchYear.value = null
                                     vm.searchHospital.value = null
                                     vm.searchKindRaw.value = null
-                                }) { Text("查看全部") }
+                                }) { Text("清除筛选") }
                             } else {
                                 Text(
-                                    if (hasKeyword || filter.isActive) "没有找到符合条件的资料，可以试试减少条件"
-                                    else "还没有保存单据，可返回首页点「录入」拍照或导入",
+                                    if (hasKeyword || filter.isActive) "没有找到符合条件的资料"
+                                    else "还没有保存单据",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 if (hasKeyword || filter.isActive) {
@@ -399,15 +408,18 @@ fun GlobalSearchScreen(
                         val flag = ObservationAbnormality.flag(obs.valueNumeric, obs.valueText, obs.referenceLow, obs.referenceHigh)
                         val target: (() -> Unit)? = obs.documentId?.let { id -> { onOpenDoc(id) } } ?: ind?.let { ii -> { onOpenIndicator("${ii.id}|${obs.memberId}") } }
                         val content: @Composable () -> Unit = {
-                            Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(ind?.canonicalName ?: "指标", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
                                     Text(
-                                        ArchiveRepository.formatInstantDate(obs.observedAt) + (if (obs.documentId != null) " · 点击查看原件" else ""),
+                                        ArchiveRepository.formatInstantDate(obs.observedAt),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                                 Text("${obs.valueText ?: obs.valueNumeric ?: ""} ${obs.unit.orEmpty()}${flag?.let { " $it" } ?: ""}", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
+                                if (target != null) {
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                }
                             }
                         }
                         if (target != null) Card(onClick = target, modifier = Modifier.fillMaxWidth()) { content() }
@@ -441,6 +453,7 @@ fun GlobalSearchScreen(
                         if (target != null) Card(onClick = target, modifier = Modifier.fillMaxWidth()) { content() }
                         else Card(modifier = Modifier.fillMaxWidth()) { content() }
                     }
+                }
                 }
             }
             if (shareMode) {

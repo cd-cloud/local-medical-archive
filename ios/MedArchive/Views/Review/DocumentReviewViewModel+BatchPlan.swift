@@ -659,7 +659,6 @@ extension DocumentReviewViewModel {
             return false
         }
         guard prepareDraftsForAtomicMerge(
-            involvesCurrentDoc: currentDoc.id == targetID || idSet.contains(currentDoc.id),
             context: context,
             draftSaveHook: draftSaveHook,
             onToast: onToast

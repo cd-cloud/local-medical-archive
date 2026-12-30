@@ -12,6 +12,66 @@ class ReviewDraftCoordinatorTest {
     private val base = listOf(c1, c2)
     private val edited1 = base.mapIndexed { i, c -> if (i == 0) c.copy(valueText = "9.88", provider = "user_picked") else c }
 
+    @Test
+    fun substantiveChangesNeverAutoConfirmOrAdvance() {
+        val local = listOf(edited1.first())
+        val original = listOf(c1)
+        for (latest in listOf(listOf(c2), listOf(c1, c2), listOf(c1.copy(id = "new")),
+            listOf(c1.copy(valueText = "8.0")), emptyList())) {
+            val c = dirtyCoordinator()
+            val cmd = c.request(ReviewStepKind.CONFIRM, "d", true, local).single() as ReviewStepCommand.ConfirmAll
+            c.onConfirmResult(cmd.seq, DraftSaveResult.CandidatesChanged(latest, emptySet()))
+            assertTrue(c.requiresReview(local, original))
+            assertTrue(c.rebaseConflictAndRetry(local, original).isEmpty())
+            assertTrue(c.state.dirtyLocal)
+            val plan = ReviewConflictPlan(original, local, latest, emptySet(), emptySet())
+            val chosen = plan.resolve(setOf("a"))
+            assertEquals("9.88", chosen.single { it.name == "白细胞" }.valueText)
+            assertEquals(latest, plan.resolve(emptySet()))
+            if (latest == listOf(c2)) assertEquals("manual_add", chosen.last().provider)
+            val seq = c.beginResolution("d")!!
+            assertNull(c.beginResolution("d"))
+            assertFalse(c.finishResolution(seq, DraftSaveResult.WriteFailed("full")))
+            assertEquals(latest, c.state.conflictLatest)
+            assertTrue(c.finishResolution(c.beginResolution("d")!!, DraftSaveResult.Saved()))
+            assertNull(c.state.kind)
+            assertFalse(c.state.dirtyLocal)
+            assertFalse(c.state.inFlight)
+        }
+    }
+
+    @Test
+    fun changedConfirmedOrIgnoredItemsAreNeverReplaced() {
+        val plan = ReviewConflictPlan(base, edited1, base, setOf(0), setOf(1))
+        assertTrue(plan.edits.single().locked)
+        assertEquals(base, plan.resolve(setOf("a", "b")))
+        val c = dirtyCoordinator()
+        val cmd = c.request(ReviewStepKind.SKIP, "d", true, edited1).saves().single()
+        c.onSaveResult(cmd.seq, "d", DraftSaveResult.CandidatesChanged(base, setOf(0), setOf(1)))
+        assertTrue(c.rebaseConflictAndRetry(edited1, base).isEmpty())
+        assertTrue(c.state.dirtyLocal)
+    }
+
+    @Test
+    fun backgroundWritesAreSerializedAndNeverLeaveOrEraseNewerInput() {
+        val c = dirtyCoordinator()
+        val cmd = c.backgroundSave("d", edited1)!!
+        assertNull(c.backgroundSave("d", edited1))
+        assertTrue(c.request(ReviewStepKind.SKIP, "d", true, edited1).isEmpty())
+        c.onLocalEdited()
+        assertTrue(c.onSaveResult(cmd.seq, "d", DraftSaveResult.Saved()).leaveSignals().isEmpty())
+        assertTrue(c.state.dirtyLocal)
+        c.dismissBanner()
+        val failed = c.backgroundSave("d", edited1)!!
+        c.onSaveResult(failed.seq, "d", DraftSaveResult.WriteFailed("full"))
+        assertNotNull(c.state.error)
+        assertTrue(c.state.dirtyLocal)
+        assertNull(c.backgroundSave("d", edited1))
+        val retry = c.retry(edited1).saves().single()
+        assertTrue(c.onSaveResult(retry.seq, "d", DraftSaveResult.Saved()).leaveSignals().isEmpty())
+        assertFalse(c.state.dirtyLocal)
+    }
+
     private fun dirtyCoordinator(): ReviewDraftCoordinator {
         val c = ReviewDraftCoordinator()
         c.onLocalEdited()
@@ -85,7 +145,7 @@ class ReviewDraftCoordinatorTest {
     fun candidatesConflictNeverLeavesAndRebaseRetrySavesMergedLatestOrderOnce() {
         val c = dirtyCoordinator()
         val s1 = c.request(ReviewStepKind.CLOSE, "d1", true, edited1).saves().single()
-        val latest = listOf(c2, c1.copy(valueText = "6.9")) // order reversed + external OCR change on untouched c1
+        val latest = listOf(c2, c1) // pure reorder
         val fail = c.onSaveResult(s1.seq, "d1", DraftSaveResult.CandidatesChanged(latest, emptySet()))
         assertTrue(fail.isEmpty())
         assertTrue(c.state.dirtyLocal)

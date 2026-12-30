@@ -193,9 +193,9 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("开启相机权限就能拍报告", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Text("相机权限未开启", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                     Text(
-                        "1. 点下方「去设置开启相机」\n2. 在系统页点「权限」→ 打开「相机」\n3. 返回本页即可拍照（照片只存本机）",
+                        "1. 点下方「去设置开启相机」，在系统页打开「相机」权限\n2. 返回本页即可拍照（照片只存本机）",
                         color = Color.White.copy(alpha = 0.86f), fontSize = 15.sp, lineHeight = 22.sp
                     )
                     Button(
@@ -232,7 +232,7 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 if (hasPermission) {
                     Text(
-                        if (pages.isEmpty()) "对准单据，逐张拍照" else "已拍 ${pages.size} 张，可继续拍或点完成",
+                        if (pages.isEmpty()) "对准单据拍照" else "已拍 ${pages.size} 张",
                         color = Color.White, fontSize = 14.sp, maxLines = 2, textAlign = TextAlign.Center
                     )
                 }
@@ -248,59 +248,53 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
         }
         }
 
-        Box(modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color(0xC2141817)).navigationBarsPadding()) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 20.dp, start = 20.dp, end = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .background(Color(0xC2141817))
+                .navigationBarsPadding()
+                .height(122.dp)
         ) {
-            if (lastRemovedPath != null) {
-                Surface(color = Color(0xE6222826), shape = RoundedCornerShape(12.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("已移除最后 1 张", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        TextButton(
-                            enabled = !capturing,
-                            onClick = {
-                                val p = lastRemovedPath ?: return@TextButton
-                                if (File(p).exists()) pages.add(p)
-                                lastRemovedPath = null
-                            }
-                        ) { Text("撤销", color = Color(0xFF7CE5CF), fontSize = 15.sp) }
-                    }
-                }
-            }
             if (hasPermission) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).fillMaxSize(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.width(100.dp), contentAlignment = Alignment.Center) {
-                        if (pages.isNotEmpty()) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(modifier = Modifier.width(100.dp).height(94.dp), contentAlignment = Alignment.BottomCenter) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Bottom
+                        ) {
+                            Box(modifier = Modifier.size(50.dp), contentAlignment = Alignment.Center) {
                                 val bmp = lastThumb
-                                if (bmp != null) {
-                                    androidx.compose.foundation.Image(
-                                        bitmap = bmp.asImageBitmap(), contentDescription = "上一张已拍缩略图",
+                                when {
+                                    pages.isNotEmpty() && bmp != null -> androidx.compose.foundation.Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "上一张已拍缩略图",
                                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                         modifier = Modifier.size(50.dp).border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                                     )
+                                    pages.isNotEmpty() -> Surface(
+                                        modifier = Modifier.size(50.dp),
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color.White.copy(alpha = 0.14f)
+                                    ) {}
                                 }
-                                TextButton(
-                                    enabled = !capturing,
-                                    onClick = {
-                                        val lastPath = pages.removeLastOrNull()
-                                        if (lastPath != null) {
-                                            lastRemovedPath = lastPath
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                    modifier = Modifier.heightIn(min = 44.dp)
-                                ) {
-                                    Text("重拍上一张", color = Color.White, fontSize = 14.sp, maxLines = 1)
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+                                if (pages.isNotEmpty()) {
+                                    TextButton(
+                                        enabled = !capturing,
+                                        onClick = {
+                                            val lastPath = pages.removeLastOrNull()
+                                            if (lastPath != null) lastRemovedPath = lastPath
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(44.dp)
+                                    ) { Text("重拍上一张", color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 }
                             }
                         }
@@ -342,23 +336,52 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
                 }
             }
         }
+        if (lastRemovedPath != null && hasPermission) {
+            Surface(
+                color = Color(0xF2222826),
+                shape = RoundedCornerShape(12.dp),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 134.dp, start = 20.dp, end = 20.dp)
+                    .fillMaxWidth()
+                    .height(44.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxSize().padding(start = 12.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("已移除最后 1 张", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                    TextButton(
+                        enabled = !capturing,
+                        onClick = {
+                            val p = lastRemovedPath ?: return@TextButton
+                            if (File(p).exists()) pages.add(p)
+                            lastRemovedPath = null
+                        }
+                    ) { Text("撤销", color = Color(0xFF7CE5CF), fontSize = 15.sp) }
+                }
+            }
         }
     }
 
     if (showExitConfirm) {
         val removedExtra = if (lastRemovedPath != null) 1 else 0
+        val totalAbandoned = pages.size + removedExtra
         AlertDialog(
             onDismissRequest = { showExitConfirm = false },
-            title = { Text(if (pages.isNotEmpty()) "已拍 ${pages.size} 张还没保存" else "还有 1 张刚移除的照片未恢复") },
+            title = { Text("放弃这 $totalAbandoned 张未保存的照片？") },
             text = {
                 Text(
-                    if (removedExtra > 0 && pages.isNotEmpty()) "现在离开的话，已拍的 ${pages.size} 张照片和刚移除待撤销的 1 张都不会存进档案。确定要放弃它们吗？"
-                    else "现在离开的话，已拍好的这 ${pages.size} 张照片不会存进档案。确定要放弃它们吗？"
+                    if (removedExtra > 0 && pages.isNotEmpty()) "现在离开的话，已拍的 ${pages.size} 张照片和刚移除待撤销的 1 张（共 $totalAbandoned 张）都不会存进档案。"
+                    else if (removedExtra > 0) "现在离开的话，刚移除待撤销的这 1 张照片不会存进档案。"
+                    else "现在离开的话，已拍的 ${pages.size} 张照片不会存进档案。"
                 )
             },
             confirmButton = {
                 TextButton(onClick = { showExitConfirm = false; discardAllAndCancel() }) {
-                    Text(if (pages.isEmpty()) "放弃这张照片" else "放弃这 ${pages.size} 张", color = MaterialTheme.colorScheme.error)
+                    Text("放弃这 $totalAbandoned 张", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {

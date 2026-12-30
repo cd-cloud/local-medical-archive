@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
@@ -39,10 +41,13 @@ import androidx.compose.material3.*
 import com.cdcloud.medarchive.ui.AppAlertDialog as AlertDialog
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -59,6 +64,7 @@ import com.cdcloud.medarchive.core.parser.MoneyParser
 import com.cdcloud.medarchive.core.parser.ObservationAbnormality
 import com.cdcloud.medarchive.data.*
 import com.cdcloud.medarchive.ui.Brand
+import com.cdcloud.medarchive.ui.LocalSuppressPageDialogs
 import com.cdcloud.medarchive.ui.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -82,6 +88,7 @@ fun EncounterDetailScreen(
     val medications by vm.medications.collectAsStateWithLifecycle()
     val expenses by vm.expenses.collectAsStateWithLifecycle()
     val indicators by vm.indicators.collectAsStateWithLifecycle()
+    val initialDataLoaded by vm.initialDataLoaded.collectAsStateWithLifecycle()
     var showAddObs by remember { mutableStateOf(false) }
     var showEditEnc by remember { mutableStateOf(false) }
     var showDeleteEnc by remember { mutableStateOf(false) }
@@ -96,12 +103,19 @@ fun EncounterDetailScreen(
 
     val enc = encounters.firstOrNull { it.id == encounterId }
     if (enc == null) {
+        if (!initialDataLoaded) {
+            Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ListRowSkeleton(showThumbnail = false, itemHeight = 96.dp)
+                repeat(3) { ListRowSkeleton(thumbnailSize = 56.dp, itemHeight = 88.dp) }
+            }
+        } else {
         Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Spacer(Modifier.weight(1f))
-            Text("这条看病分组已不存在", style = MaterialTheme.typography.titleSmall)
+            Text("这次就诊记录已不存在", style = MaterialTheme.typography.titleSmall)
             Text("原单据一般已退回待整理，可在「待整理」或「最近保存」中找回。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Button(onClick = onBack) { Text("返回") }
             Spacer(Modifier.weight(1f))
+        }
         }
         return
     }
@@ -147,7 +161,7 @@ fun EncounterDetailScreen(
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(listOfNotNull(encounterKindLabel(enc.encounterType), enc.department?.takeIf { it.isNotBlank() }).distinct().joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(enc.hospital?.takeIf { it.isNotBlank() } ?: encounterKindLabel(enc.encounterType), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") } },
             actions = {
                 TextButton(onClick = { showAddObs = true }) { Text("记指标", maxLines = 1) }
@@ -174,9 +188,9 @@ fun EncounterDetailScreen(
             item(key = "enc_info") {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("档案：$memberName", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                        Text("档案：$memberName", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(listOfNotNull(enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定日期", enc.hospital, enc.department).filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
-                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                         if (!enc.diagnosisText.isNullOrBlank()) {
                             Text(enc.diagnosisText.replace(";", " · ").replace("；", " · "), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
@@ -186,48 +200,30 @@ fun EncounterDetailScreen(
                     }
                 }
             }
-            if (encDocs.isNotEmpty()) {
-                item(key = "files_header") {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("本次就诊的文件（${encDocs.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            if (!shareSelectMode) {
-                                TextButton(onClick = { shareSelectMode = true; shareSelectedIds = arrayListOf() }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("选择分享", maxLines = 1, style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                            TextButton(onClick = { showAttachMenu = true }, contentPadding = PaddingValues(horizontal = 6.dp), enabled = !shareSelectMode) {
-                                Text("＋ 添加文件", maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+            item(key = "files_header") {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("本次就诊的文件（${encDocs.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        if (!shareSelectMode && encDocs.isNotEmpty()) {
+                            TextButton(onClick = { shareSelectMode = true; shareSelectedIds = arrayListOf() }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                                Text("选择分享", maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
-                        if (!shareSelectMode) {
-                            val reviewedCount = encDocs.count { it.isReady && reviewDoneMap[it.id] == true && vm.repo.decodeCandidates(it).isNotEmpty() }
-                            val notReadyCount = encDocs.count { !it.isReady }
-                            if (reviewableEncIds.isNotEmpty()) {
-                                FilledTonalButton(
-                                    onClick = { vm.enqueueReview(reviewableEncIds, originEncounterId = enc.id) },
-                                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text("核对剩余 ${reviewableEncIds.size} 份", style = MaterialTheme.typography.titleSmall)
-                                }
-                            }
-                            if (reviewableEncIds.isNotEmpty() || notReadyCount > 0) {
-                                Text(
-                                    "待核对 ${reviewableEncIds.size} · 已核对 $reviewedCount · 识别中/未识别 $notReadyCount",
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        TextButton(onClick = { showAttachMenu = true }, contentPadding = PaddingValues(horizontal = 6.dp), enabled = !shareSelectMode) {
+                            Text("＋ 添加文件", maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                }
-            } else {
-                item(key = "files_empty") {
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("本次就诊的文件（0）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Button(onClick = { showAttachMenu = true }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                            Text("＋ 添加文件")
+                    if (!shareSelectMode && reviewableEncIds.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = { vm.enqueueReview(reviewableEncIds, originEncounterId = enc.id) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("核对剩余 ${reviewableEncIds.size} 份", style = MaterialTheme.typography.titleSmall)
                         }
+                    }
+                    if (encDocs.isEmpty() && initialDataLoaded) {
+                        Text("暂无文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -237,7 +233,7 @@ fun EncounterDetailScreen(
                 val candCount = remember(doc.id, doc.candidatesJson) { vm.repo.decodeCandidates(doc).size }
                 val statusLine = when {
                     !doc.isReady && doc.recognitionError == null -> "识别中…可先查看原件"
-                    !doc.isReady && doc.recognitionError == "PDF_ENCRYPTED" -> "加密 PDF · 点菜单可解锁"
+                    !doc.isReady && doc.recognitionError == "PDF_ENCRYPTED" -> "加密 PDF · 可解锁"
                     !doc.isReady -> "未识别出文字 · 原件可查看"
                     candCount == 0 -> "已存原件（无提取指标）"
                     !reviewDone -> "指标待核对"
@@ -264,14 +260,6 @@ fun EncounterDetailScreen(
                         DocThumbnail(vm.repo, doc, size = 56.dp)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(doc.title.ifBlank { doc.originalFilename }, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                listOfNotNull(
-                                    doc.documentDate?.let { ArchiveRepository.formatDate(it) },
-                                    doc.hospital?.takeIf { it.isNotBlank() }
-                                ).joinToString(" · ").ifEmpty { "报告日期/医院待补" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                             if (statusLine != null) {
                                 Text(
                                     statusLine, style = MaterialTheme.typography.bodySmall,
@@ -280,6 +268,13 @@ fun EncounterDetailScreen(
                             }
                             if (contextMismatch) {
                                 Text("与本次就诊的日期或医院不同，请留意是否放错", style = MaterialTheme.typography.labelSmall, color = Brand.abnormal)
+                                Text(
+                                    listOfNotNull(
+                                        doc.documentDate?.let { ArchiveRepository.formatDate(it) } ?: "报告日期待补",
+                                        doc.hospital?.takeIf { h -> h.isNotBlank() }
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             if (!shareSelectMode) {
                                 DocumentKindBadge(doc = doc, onPick = { vm.setDocumentKind(doc.id, it) })
@@ -325,10 +320,10 @@ fun EncounterDetailScreen(
                     val flag = ObservationAbnormality.flag(obs.valueNumeric, obs.valueText, obs.referenceLow, obs.referenceHigh)
                     val v = obs.valueText ?: obs.valueNumeric?.toString().orEmpty()
                     Card(onClick = { editingObs = obs }, modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(ind?.canonicalName ?: "指标", color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                             Text("$v ${obs.unit.orEmpty()}${flag?.let { " $it" } ?: ""}", fontWeight = FontWeight.SemiBold, color = if (flag != null) Brand.abnormal else MaterialTheme.colorScheme.onSurface)
-                            TextButton(onClick = { editingObs = obs }) { Text("修改", style = MaterialTheme.typography.bodySmall) }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -340,7 +335,6 @@ fun EncounterDetailScreen(
                         Column(Modifier.padding(12.dp)) {
                             Text(med.drugName, fontWeight = FontWeight.SemiBold)
                             Text(listOfNotNull(med.dosage, med.frequency, med.durationText).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("点击修改或删除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -349,11 +343,12 @@ fun EncounterDetailScreen(
                 item(key = "exp_header") { Text("费用(${encExps.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold) }
                 items(encExps, key = { "exp_${it.id}" }) { exp ->
                     Card(onClick = { editingExp = exp }, modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
                                 Text("总额 ${MoneyParser.formatYuan(exp.totalAmountCents)}", fontWeight = FontWeight.SemiBold)
-                                Text("自付 ${MoneyParser.formatYuan(exp.selfPayAmountCents)} · 点击编辑报销", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("自付 ${MoneyParser.formatYuan(exp.selfPayAmountCents)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -436,7 +431,7 @@ fun EncounterDetailScreen(
                     val d = targetDoc
                     docToMoveOut = null
                     vm.moveOutFromEncounter(enc.memberId, enc.id, listOf(d.id))
-                }) { Text("移出") }
+                }) { Text("移出到待整理") }
             },
             dismissButton = { TextButton(onClick = { docToMoveOut = null }) { Text("取消") } }
         )
@@ -455,14 +450,14 @@ fun EncounterDetailScreen(
     if (showDeleteEnc) {
         AlertDialog(
             onDismissRequest = { showDeleteEnc = false },
-            title = { Text("删除这次看病分组？") },
-            text = { Text("只会移除这条看病分组：关联的 ${encDocs.size} 份原始单据会退回「待整理」，指标、用药和费用数据保留。不会删除病历照片。") },
+            title = { Text("删除这次就诊？") },
+            text = { Text("只会删除这次就诊记录：关联的 ${encDocs.size} 份原始单据会退回「待整理」，指标、用药和费用数据保留。不会删除病历照片。") },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteEnc = false
                     vm.deleteEncounterKeepingData(enc.id)
                     onBack()
-                }) { Text("删除分组", color = Brand.abnormal) }
+                }) { Text("删除这次就诊", color = Brand.abnormal) }
             },
             dismissButton = { TextButton(onClick = { showDeleteEnc = false }) { Text("取消") } }
         )
@@ -477,15 +472,15 @@ fun DocumentKindBadge(doc: DocumentEntity, onPick: (DocumentKind?) -> Unit) {
     var showPicker by remember { mutableStateOf(false) }
     val kind = DocumentKind.fromRaw(doc.documentType)
     FilterChip(
-        selected = kind != null,
+        selected = false,
         onClick = { showPicker = true },
         label = { Text(kind?.label ?: "未分类", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         trailingIcon = { Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp)) },
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-            selectedContainerColor = Brand.primarySoft,
-            labelColor = MaterialTheme.colorScheme.onSurface,
-            selectedLabelColor = MaterialTheme.colorScheme.onSurface
+            containerColor = Color.Transparent,
+            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            iconColor = MaterialTheme.colorScheme.onSurfaceVariant
         ),
         modifier = Modifier.heightIn(min = 32.dp)
     )
@@ -527,6 +522,12 @@ internal fun formatInboxDayGroupTitle(millis: Long, count: Int, today: java.time
     return "$label · $count 份"
 }
 
+internal fun inboxMetaText(title: String, knownKindLabel: String?, statusText: String?): String? {
+    val kindPart = knownKindLabel?.takeIf { it.isNotBlank() && !title.contains(it) }
+    val st = statusText?.takeIf { it.isNotBlank() }
+    return listOfNotNull(kindPart, st).takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Unit, onOpenEncounter: (String) -> Unit = {}) {
@@ -534,6 +535,7 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
     val docs by vm.documents.collectAsStateWithLifecycle()
     val inboxQuery by vm.inboxQuery.collectAsStateWithLifecycle()
     val groupByReportDate by vm.inboxGroupByReportDate.collectAsStateWithLifecycle()
+    val initialDataLoaded by vm.initialDataLoaded.collectAsStateWithLifecycle()
 
     val inbox = remember(docs, member?.id) {
         docs.filter { it.memberId == member?.id && it.encounterId == null }.sortedByDescending { it.createdAt }
@@ -728,9 +730,13 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (inbox.isEmpty()) {
+                if (!initialDataLoaded) {
+                    items(count = 4, key = { "inbox_skeleton_$it" }) {
+                        ListRowSkeleton(thumbnailSize = 52.dp, trailingSlot = false, footerSlot = !selectionMode, itemHeight = if (selectionMode) 76.dp else 116.dp)
+                    }
+                } else if (inbox.isEmpty()) {
                     item(key = "empty_inbox") {
-                        Text("所有文件都已添加到就诊，没有待整理的单据", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("没有待整理的单据", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 } else if (visibleInbox.isEmpty()) {
                     item(key = "no_match_inbox") {
@@ -739,30 +745,13 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                 } else {
                     if (outsideSelectedCount > 0) {
                         item(key = "outside_selected_banner") {
-                            Surface(shape = RoundedCornerShape(10.dp), color = Brand.primarySoft, modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(onClick = { viewingSelectedOnly = true }, shape = RoundedCornerShape(10.dp), color = Brand.primarySoft, modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         "已选 ${selectedInbox.size} 份，其中 ${outsideSelectedCount} 份不在当前结果",
                                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
                                     )
-                                    TextButton(onClick = { viewingSelectedOnly = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                        Text("查看已选", style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (hasSearchFilter) {
-                        item(key = "inbox_filter_banner") {
-                            Surface(shape = RoundedCornerShape(10.dp), color = Brand.primarySoft, modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "正在筛选（匹配 ${visibleByQuery.size} / 共 ${inbox.size} 份）",
-                                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = { vm.inboxQuery.value = "" }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                        Text("看全部", style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                                    }
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                                 }
                             }
                         }
@@ -819,18 +808,18 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                             val knownKindLabel = DocumentKind.fromRaw(doc.documentType)?.label?.takeIf { doc.documentType != null }
                             val candsForStatus = remember(doc.id, doc.candidatesJson) { vm.repo.decodeCandidates(doc) }
                             val detailCandCount = candsForStatus.count { it.kind in detailCandidateKinds }
-                            val statusText = when {
+                            val statusText: String? = when {
                                 !doc.isReady && doc.recognitionError == null -> "识别中…可先添加"
                                 !doc.isReady && doc.recognitionError == "PDF_ENCRYPTED" -> "加密 PDF · 可解锁"
                                 !doc.isReady -> "未识别出文字 · 可看原件"
                                 detailCandCount == 0 -> "未提取到检验明细 · 可补录"
-                                reviewed -> "指标已核对"
                                 doc.confirmedIndices.isEmpty() && doc.rejectedIndices.isNotEmpty() -> "已忽略识别项 · 未写指标"
+                                reviewed -> null
                                 else -> "指标待核对"
                             }
-                            val metaText = listOfNotNull(knownKindLabel, statusText).joinToString(" · ")
                             val isFailure = !doc.isReady && doc.recognitionError != null && doc.recognitionError != "PDF_ENCRYPTED"
                             val displayTitle = if (doc.title == "新保存的单据" || doc.title.isBlank()) doc.originalFilename else doc.title
+                            val metaText = inboxMetaText(displayTitle, knownKindLabel, statusText)
 
                             Card(
                                 onClick = {
@@ -858,10 +847,12 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                                             fontWeight = FontWeight.Medium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Text(
-                                            metaText, style = MaterialTheme.typography.bodySmall,
-                                            color = if (isFailure) Brand.abnormal else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        if (metaText != null) {
+                                            Text(
+                                                metaText, style = MaterialTheme.typography.bodySmall,
+                                                color = if (isFailure) Brand.abnormal else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                                 if (!selectionMode) {
@@ -873,7 +864,7 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                                             doc.isReady -> TextButton(
                                                 onClick = { vm.enqueueReview(listOf(doc.id), originEncounterId = null, attachCandidateIds = listOf(doc.id)) },
                                                 contentPadding = PaddingValues(horizontal = 10.dp)
-                                            ) { Text(if (reviewed) "查看核对" else "核对指标", maxLines = 1) }
+                                            ) { Text(if (reviewed) "查看核对结果" else "核对指标", maxLines = 1) }
                                             doc.recognitionError == "PDF_ENCRYPTED" -> TextButton(
                                                 onClick = { vm.enqueueReview(listOf(doc.id), originEncounterId = null, attachCandidateIds = listOf(doc.id)) },
                                                 contentPadding = PaddingValues(horizontal = 10.dp)
@@ -915,12 +906,12 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                                 },
                                 enabled = visibleInbox.isNotEmpty(),
                                 contentPadding = PaddingValues(horizontal = 8.dp)
-                            ) { Text(if (allVisibleSelected) "取消当前" else "全选当前", maxLines = 1, style = MaterialTheme.typography.bodySmall) }
+                            ) { Text(if (allVisibleSelected) "取消全选" else "全选当前", maxLines = 1, style = MaterialTheme.typography.bodySmall) }
                             if (selectedDocs.isNotEmpty()) {
                                 TextButton(
                                     onClick = { selectedIds = arrayListOf() },
                                     contentPadding = PaddingValues(horizontal = 8.dp)
-                                ) { Text(if (outsideSelectedCount > 0) "清空全部" else "清空", maxLines = 1, style = MaterialTheme.typography.bodySmall) }
+                                ) { Text(if (outsideSelectedCount > 0) "清空全部已选" else "清空已选", maxLines = 1, style = MaterialTheme.typography.bodySmall) }
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -949,7 +940,7 @@ fun InboxScreen(vm: MainViewModel, onBack: () -> Unit, onOpenDoc: (String) -> Un
                                 modifier = Modifier.weight(1f).height(46.dp),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Text("核对未核对（$readyCount）", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("核对所选（$readyCount）", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (selectedDocs.isNotEmpty() && (recognizingCount > 0 || unrecognizedCount > 0 || alreadyReviewedCount > 0)) {
@@ -1107,58 +1098,109 @@ fun DocumentViewerScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+internal fun DocumentViewerPane(
+    vm: MainViewModel,
+    docId: String,
+    onClose: () -> Unit,
+    showActions: Boolean = false,
+    onOpenEncounter: (String) -> Unit = {},
+    onEditMeta: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val docs by vm.documents.collectAsStateWithLifecycle()
+    val documentsLoaded by vm.documentsLoaded.collectAsStateWithLifecycle()
+    val doc = docs.firstOrNull { it.id == docId }
+    Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            TopAppBar(
+                title = { Text(doc?.title ?: "查看原件", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "关闭预览") } },
+                actions = {
+                    if (doc != null) {
+                        if (onEditMeta != null) TextButton(onClick = onEditMeta) { Text("编辑", maxLines = 1) }
+                        if (onShare != null) IconButton(onClick = onShare) { Icon(Icons.Default.Share, contentDescription = "分享原件") }
+                    }
+                }
+            )
+            DocumentViewerBody(vm = vm, doc = doc, docsLoaded = documentsLoaded, onBack = onClose, modifier = Modifier.fillMaxWidth().weight(1f))
+            if (showActions) {
+                DocumentOwnershipActions(
+                    vm = vm, doc = doc,
+                    onOpenEncounter = { eid -> onClose(); onOpenEncounter(eid) },
+                    showReviewButton = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun DocumentViewerDialog(
     vm: MainViewModel, docId: String, onClose: () -> Unit,
-    showActions: Boolean = true, onOpenEncounter: (String) -> Unit = {}
+    showActions: Boolean = false, onOpenEncounter: (String) -> Unit = {}
 ) {
+    val suppressDialog = LocalSuppressPageDialogs.current
     val docs by vm.documents.collectAsStateWithLifecycle()
     val members by vm.members.collectAsStateWithLifecycle()
     val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
     val doc = docs.firstOrNull { it.id == docId }
     val snackbarState = com.cdcloud.medarchive.ui.rememberDialogSnackbarState()
-    var showSharePreview by remember { mutableStateOf(false) }
-    var showMetaEdit by remember { mutableStateOf(false) }
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onClose,
-        properties = androidx.compose.ui.window.DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false,
-            securePolicy = if (lockEnabled) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit
-        )
-    ) {
-        com.cdcloud.medarchive.ui.DialogImeFullscreenEffect()
-        Box(Modifier.fillMaxSize()) {
-            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                    TopAppBar(
-                        title = { Text(doc?.title ?: "查看原件", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        navigationIcon = { IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "关闭预览") } },
-                        actions = {
-                            if (doc != null) {
-                                TextButton(onClick = { showMetaEdit = true }) { Text("编辑", maxLines = 1) }
-                                IconButton(onClick = { showSharePreview = true }) { Icon(Icons.Default.Share, contentDescription = "分享原件") }
+    var viewerSubView by rememberSaveable(docId) { mutableStateOf("main") }
+    val stateHolder = rememberSaveableStateHolder()
+    val ownerName = members.firstOrNull { it.id == doc?.memberId }?.displayName ?: "当前家人"
+
+    if (!suppressDialog) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { if (viewerSubView != "main") viewerSubView = "main" else onClose() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+                securePolicy = if (lockEnabled) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit
+            )
+        ) {
+            com.cdcloud.medarchive.ui.DialogImeFullscreenEffect()
+            BackHandler(enabled = true) {
+                if (viewerSubView != "main") viewerSubView = "main" else onClose()
+            }
+            Box(Modifier.fillMaxSize()) {
+                when (viewerSubView) {
+                    "metaEdit" -> {
+                        val d = doc
+                        if (d != null) {
+                            key(d.id) {
+                                DocumentMetaEditPane(vm = vm, doc = d, onClose = { viewerSubView = "main" })
                             }
+                        } else {
+                            LaunchedEffect(Unit) { viewerSubView = "main" }
                         }
-                    )
-                    DocumentViewerBody(vm = vm, doc = doc, docsLoaded = true, onBack = onClose, modifier = Modifier.fillMaxWidth().weight(1f))
-                    if (showActions) {
-                        DocumentOwnershipActions(
-                            vm = vm, doc = doc,
-                            onOpenEncounter = { eid -> onClose(); onOpenEncounter(eid) },
-                            showReviewButton = false
-                        )
+                    }
+                    "share" -> {
+                        val d = doc
+                        if (d != null) {
+                            key(d.id) {
+                                SharePreviewPane(vm = vm, memberName = ownerName, docs = listOf(d), onClose = { viewerSubView = "main" })
+                            }
+                        } else {
+                            LaunchedEffect(Unit) { viewerSubView = "main" }
+                        }
+                    }
+                    else -> {
+                        stateHolder.SaveableStateProvider("viewer_main") {
+                            DocumentViewerPane(
+                                vm = vm, docId = docId, onClose = onClose,
+                                showActions = showActions, onOpenEncounter = onOpenEncounter,
+                                onEditMeta = { viewerSubView = "metaEdit" },
+                                onShare = { viewerSubView = "share" }
+                            )
+                        }
                     }
                 }
+                SnackbarHost(snackbarState, modifier = Modifier.align(Alignment.BottomCenter))
             }
-            SnackbarHost(snackbarState, modifier = Modifier.align(Alignment.BottomCenter))
         }
-    }
-    if (showSharePreview && doc != null) {
-        val ownerName = members.firstOrNull { it.id == doc.memberId }?.displayName ?: "当前家人"
-        SharePreviewDialog(vm = vm, memberName = ownerName, docs = listOf(doc), onDismiss = { showSharePreview = false })
-    }
-    if (showMetaEdit && doc != null) {
-        DocumentMetaEditDialog(vm = vm, doc = doc, onDismiss = { showMetaEdit = false })
     }
 }
 
@@ -1189,6 +1231,11 @@ internal fun DocumentViewerBody(
     val pdfCloseScope = remember { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO) }
 
     var lastScrolledDocId by rememberSaveable { mutableStateOf<String?>(docId) }
+    LaunchedEffect(pageCount, pageIdx) {
+        if (pageCount > 0 && pageIdx !in 0 until pageCount) {
+            pageIdx = pageIdx.coerceIn(0, pageCount - 1)
+        }
+    }
     LaunchedEffect(docId) {
         if (lastScrolledDocId != docId) {
             lastScrolledDocId = docId
@@ -1345,76 +1392,94 @@ internal fun DocumentViewerBody(
                         )
                     }
                 }
-                else -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CircularProgressIndicator()
-                    if (doc?.mimeType == "application/pdf") {
-                        Text("正在加载第 ${pageIdx + 1} 页…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+                else -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)))
+            }
+            if (!inlinePreview) {
+                val showLoader = bitmap == null && !loadFailed && !(doc == null && docsLoaded)
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .alpha(if (showLoader) 1f else 0f)
+                        .then(if (showLoader) Modifier else Modifier.clearAndSetSemantics {})
+                )
             }
             if (inlinePreview) {
                 Surface(
                     shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
                     modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 ) {
-                    Text("点击查看大图", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    Text("查看大图", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                 }
             } else {
                 Column(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.End) {
-                    val b = bitmap
-                    if (b != null && b.height > b.width * 2.2) {
-                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), tonalElevation = 2.dp) {
-                            TextButton(onClick = { fitWidth = !fitWidth; resetZoom() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                Text(if (fitWidth) "整页查看" else "按宽铺满", style = MaterialTheme.typography.labelSmall)
+                    Box(modifier = Modifier.height(40.dp), contentAlignment = Alignment.CenterEnd) {
+                        val b = bitmap
+                        if (b != null && b.height > b.width * 2.2) {
+                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), tonalElevation = 2.dp) {
+                                TextButton(
+                                    onClick = { fitWidth = !fitWidth; resetZoom() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(36.dp)
+                                ) {
+                                    Text(if (fitWidth) "整页查看" else "按宽铺满", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
                     if (scale > 1.01f || offsetX != 0f || offsetY != 0f) {
                         Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), tonalElevation = 2.dp) {
-                            TextButton(onClick = { resetZoom() }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                                Text("复位", style = MaterialTheme.typography.labelSmall)
+                            TextButton(
+                                onClick = { resetZoom() },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(36.dp)
+                            ) {
+                                Text("取消放大", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
                 }
             }
         }
-        if (pageCount > 1) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 0.dp),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = { if (pageIdx > 0) pageIdx-- }, enabled = pageIdx > 0 && !loading) { Text("上一页") }
-                TextButton(onClick = { showJump = true }, enabled = !loading) {
-                    Text("第 ${renderedPage.takeIf { it >= 0 }?.plus(1) ?: (pageIdx + 1)} / $pageCount 页 · 跳页", style = MaterialTheme.typography.bodySmall)
+        Column(Modifier.fillMaxWidth()) {
+            if (showJump && pageCount > 0) {
+                var jumpText by remember(showJump, pageIdx) { mutableStateOf((pageIdx + 1).toString()) }
+                val target = jumpText.toIntOrNull()
+                val valid = target != null && target in 1..pageCount
+                BackHandler(enabled = true) { showJump = false }
+                Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().imePadding()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = jumpText, onValueChange = { jumpText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("页码（1–$pageCount）", maxLines = 1) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { if (valid) { pageIdx = target!! - 1; showJump = false } }),
+                            singleLine = true, modifier = Modifier.weight(1f)
+                        )
+                        TextButton(enabled = valid, onClick = { if (valid) { pageIdx = target!! - 1; showJump = false } }) { Text("跳转", maxLines = 1) }
+                        TextButton(onClick = { showJump = false }) { Text("取消", maxLines = 1) }
+                    }
                 }
-                TextButton(onClick = { if (pageIdx < pageCount - 1) pageIdx++ }, enabled = pageIdx < pageCount - 1 && !loading) { Text("下一页") }
+            }
+            if (doc?.mimeType == "application/pdf") {
+                Box(modifier = Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+                    if (pageCount > 1) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { if (pageIdx > 0) pageIdx-- }, enabled = pageIdx > 0 && !loading) { Text("上一页", maxLines = 1) }
+                            TextButton(onClick = { showJump = !showJump }, enabled = !loading) {
+                                Text("第 ${renderedPage.takeIf { it >= 0 }?.plus(1) ?: (pageIdx + 1)} / $pageCount 页 · 跳页", style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
+                            TextButton(onClick = { if (pageIdx < pageCount - 1) pageIdx++ }, enabled = pageIdx < pageCount - 1 && !loading) { Text("下一页", maxLines = 1) }
+                        }
+                    }
+                }
             }
         }
-    }
-
-    if (showJump) {
-        var jumpText by remember { mutableStateOf((pageIdx + 1).toString()) }
-        val target = jumpText.toIntOrNull()
-        val valid = target != null && target in 1..pageCount
-        AlertDialog(
-            onDismissRequest = { showJump = false },
-            modifier = Modifier.imePadding(),
-            title = { Text("跳转到第几页？") },
-            text = {
-                OutlinedTextField(
-                    value = jumpText, onValueChange = { jumpText = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("页码（1–$pageCount）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(enabled = valid, onClick = { if (valid) { pageIdx = target!! - 1; showJump = false } }) { Text("跳转") }
-            },
-            dismissButton = { TextButton(onClick = { showJump = false }) { Text("取消") } }
-        )
     }
 }
 
@@ -1479,6 +1544,206 @@ private fun SceneOptionCard(
     }
 }
 
+private class VisitForm(
+    val scene: MutableState<String>,
+    val visitSub: MutableState<String>,
+    val hospital: MutableState<String>,
+    val dept: MutableState<String>,
+    val diagnosis: MutableState<String>,
+    val summary: MutableState<String>,
+    val dateMillis: MutableState<Long?>,
+    val showExtras: MutableState<Boolean>,
+    val draftBanner: MutableState<Boolean>
+)
+
+@Composable
+private fun rememberVisitForm(
+    initial: EncounterEntity?,
+    prefill: EncounterPrefill?,
+    defaultDateToToday: Boolean,
+    externalDraft: MainViewModel.ManualVisitDraft?,
+    draftMemberId: String?,
+    onDraftChange: ((MainViewModel.ManualVisitDraft) -> Unit)?
+): Pair<VisitForm, EncounterPrefill?> {
+    val activePrefill = if (initial == null) prefill else null
+    val d = externalDraft
+    val initKind = initial?.encounterType ?: d?.let { if (it.scene == SCENE_HOSPITAL) it.visitSub else if (it.scene == SCENE_EXAM) "exam" else "checkup" } ?: activePrefill?.kindRaw ?: "outpatient"
+    val key = initial?.id ?: "new"
+    val scene = rememberSaveable(key) {
+        mutableStateOf(d?.scene ?: when (initKind) { "exam" -> SCENE_EXAM; "checkup" -> SCENE_CHECKUP; else -> SCENE_HOSPITAL })
+    }
+    val visitSub = rememberSaveable(key) {
+        mutableStateOf(d?.visitSub ?: when (initKind) { "emergency" -> "emergency"; "inpatient" -> "inpatient"; else -> "outpatient" })
+    }
+    val hospital = rememberSaveable(key) { mutableStateOf(d?.hospital ?: initial?.hospital ?: activePrefill?.hospital.orEmpty()) }
+    val dept = rememberSaveable(key) { mutableStateOf(d?.dept ?: initial?.department.orEmpty()) }
+    val diagnosis = rememberSaveable(key) { mutableStateOf(d?.diagnosis ?: initial?.diagnosisText.orEmpty()) }
+    val summary = rememberSaveable(key) { mutableStateOf(d?.summary ?: initial?.summaryText.orEmpty()) }
+    val dateMillis = rememberSaveable(key) {
+        mutableStateOf<Long?>(d?.dateMillis ?: initial?.encounterDate ?: activePrefill?.dateUtcMillis ?: (if (defaultDateToToday) CalendarDates.todayUtcMillis() else null))
+    }
+    val showExtras = rememberSaveable(key) { mutableStateOf(d?.showExtras ?: (initial != null && !initial.diagnosisText.isNullOrBlank())) }
+    val draftBanner = remember {
+        mutableStateOf(initial == null && d != null && (d.hospital.isNotBlank() || d.dept.isNotBlank() || d.summary.isNotBlank() || d.diagnosis.isNotBlank()))
+    }
+    LaunchedEffect(scene.value, visitSub.value, hospital.value, dept.value, summary.value, diagnosis.value, dateMillis.value, showExtras.value) {
+        if (onDraftChange != null && initial == null && draftMemberId != null) {
+            onDraftChange(MainViewModel.ManualVisitDraft(draftMemberId, scene.value, visitSub.value, hospital.value, dept.value, summary.value, diagnosis.value, dateMillis.value, showExtras.value))
+        }
+    }
+    val form = remember(scene, visitSub, hospital, dept, diagnosis, summary, dateMillis, showExtras, draftBanner) {
+        VisitForm(scene, visitSub, hospital, dept, diagnosis, summary, dateMillis, showExtras, draftBanner)
+    }
+    return form to activePrefill
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ManualVisitFields(
+    form: VisitForm,
+    initial: EncounterEntity?,
+    activePrefill: EncounterPrefill?,
+    memberName: String?,
+    hospitalSuggestions: List<String>,
+    departmentSuggestions: List<String>,
+    defaultDateToToday: Boolean,
+    imeVisible: Boolean,
+    onDraftClear: (() -> Unit)?,
+    saving: Boolean = false
+) {
+    var scene by form.scene
+    var visitSub by form.visitSub
+    var hospital by form.hospital
+    var dept by form.dept
+    var diagnosis by form.diagnosis
+    var summary by form.summary
+    var dateMillis by form.dateMillis
+    var showExtras by form.showExtras
+    var draftBanner by form.draftBanner
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (imeVisible) 6.dp else 8.dp)) {
+        if (memberName != null) {
+            Text("档案家人：$memberName", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+        }
+        if (draftBanner && !imeVisible) {
+            Surface(shape = RoundedCornerShape(10.dp), color = Brand.primarySoft, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("已恢复上次未保存的草稿", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(enabled = !saving, onClick = {
+                        draftBanner = false
+                        onDraftClear?.invoke()
+                        hospital = activePrefill?.hospital.orEmpty()
+                        dept = ""
+                        summary = ""
+                        diagnosis = ""
+                        dateMillis = activePrefill?.dateUtcMillis ?: (if (defaultDateToToday) CalendarDates.todayUtcMillis() else null)
+                    }) { Text("清空重填", style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SceneOptionCard(VisitGlyph.HOSPITAL, if (imeVisible) "医院" else "医院\n就诊", scene == SCENE_HOSPITAL, { if (!saving) scene = SCENE_HOSPITAL }, Modifier.weight(1f), compact = imeVisible)
+            SceneOptionCard(VisitGlyph.LAB_TUBE, if (imeVisible) "检查" else "检查\n检验", scene == SCENE_EXAM, { if (!saving) scene = SCENE_EXAM }, Modifier.weight(1f), compact = imeVisible)
+            SceneOptionCard(VisitGlyph.CHECKUP_SHIELD, if (imeVisible) "体检" else "体检\n中心", scene == SCENE_CHECKUP, { if (!saving) scene = SCENE_CHECKUP }, Modifier.weight(1f), compact = imeVisible)
+        }
+
+        if (scene == SCENE_HOSPITAL) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                listOf("outpatient" to "门诊", "emergency" to "急诊", "inpatient" to "住院").forEachIndexed { i, (raw, label) ->
+                    SegmentedButton(
+                        selected = visitSub == raw, onClick = { visitSub = raw },
+                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 3),
+                        icon = {}, enabled = !saving
+                    ) { Text(label) }
+                }
+            }
+        }
+
+        CalendarDateField(
+            when (scene) {
+                SCENE_HOSPITAL -> "就诊日期（可留空）"
+                SCENE_EXAM -> "检查日期（可留空）"
+                else -> "体检日期（可留空）"
+            },
+            dateMillis, { dateMillis = it }, allowClear = true,
+            placeholderText = "日期待补（可选）"
+        )
+        if (activePrefill != null && !activePrefill.hasConfidentDate && dateMillis == null && initial == null) {
+            Text("未识别到整批一致的日期，未替你填今天", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        OutlinedTextField(
+            value = hospital, onValueChange = { hospital = it },
+            label = {
+                Text(
+                    when (scene) {
+                        SCENE_HOSPITAL -> "医院（可选）"
+                        SCENE_EXAM -> "医院名称（可选）"
+                        else -> "体检机构（可选）"
+                    }
+                )
+            },
+            singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !saving
+        )
+        run {
+            val hospHints = hospitalSuggestions.filter { it != hospital && (hospital.isBlank() || it.contains(hospital, true)) }.distinct().take(4)
+            if (hospHints.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(hospHints, key = { "h_$it" }) { h ->
+                        AssistChip(onClick = { hospital = h }, label = { Text(h, style = MaterialTheme.typography.labelSmall, maxLines = 1) })
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = dept, onValueChange = { dept = it },
+            label = { Text(if (scene == SCENE_CHECKUP) "科室 / 部门（可选）" else "科室（可选）") },
+            singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !saving
+        )
+        run {
+            val presets = if (scene == SCENE_EXAM) listOf("检验科", "放射科", "超声科", "内镜室", "心电图室", "病理科") else emptyList()
+            val deptHints = (presets + departmentSuggestions).distinct().filter { it != dept && (dept.isBlank() || it.contains(dept, true)) }.take(5)
+            if (deptHints.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(deptHints, key = { "d_$it" }) { tag ->
+                        FilterChip(
+                            selected = dept == tag,
+                            onClick = { dept = if (dept == tag) "" else tag },
+                            label = { Text(tag, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.height(32.dp), enabled = !saving
+                        )
+                    }
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = summary, onValueChange = { summary = it },
+            label = { Text("一句话记录（可选）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            placeholder = { Text("如 两周后带报告复查") },
+            minLines = 1, maxLines = 3, modifier = Modifier.fillMaxWidth(), enabled = !saving
+        )
+
+        if (!showExtras) {
+            TextButton(onClick = { showExtras = true }, contentPadding = PaddingValues(0.dp), enabled = !saving) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("展开诊断", style = MaterialTheme.typography.bodySmall)
+            }
+        } else {
+            OutlinedTextField(
+                value = diagnosis, onValueChange = { diagnosis = it },
+                label = { Text(if (scene == SCENE_HOSPITAL) "诊断（可选）" else "结论 / 诊断（可选）") },
+                modifier = Modifier.fillMaxWidth(), enabled = !saving
+            )
+            TextButton(onClick = { showExtras = false }, contentPadding = PaddingValues(0.dp), enabled = !saving) {
+                Text("收起诊断", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManualVisitDialog(
@@ -1491,79 +1756,24 @@ fun ManualVisitDialog(
     memberName: String? = null,
     hospitalSuggestions: List<String> = emptyList(),
     departmentSuggestions: List<String> = emptyList(),
-    asyncSave: (suspend (Long?, String, String, String, String, String) -> Result<String>)? = null,
-    onAsyncSaved: ((String) -> Unit)? = null,
+    saving: Boolean = false,
+    asyncError: String? = null,
     defaultDateToToday: Boolean = true,
     draftMemberId: String? = null,
     externalDraft: MainViewModel.ManualVisitDraft? = null,
     onDraftChange: ((MainViewModel.ManualVisitDraft) -> Unit)? = null,
     onDraftClear: (() -> Unit)? = null
 ) {
-    val activePrefill = if (initial == null) prefill else null
-    val d = externalDraft
-    val initKind = initial?.encounterType ?: d?.let { if (it.scene == SCENE_HOSPITAL) it.visitSub else if (it.scene == SCENE_EXAM) "exam" else "checkup" } ?: activePrefill?.kindRaw ?: "outpatient"
-    var scene by rememberSaveable(initial?.id ?: "new") {
-        mutableStateOf(d?.scene ?: when (initKind) { "exam" -> SCENE_EXAM; "checkup" -> SCENE_CHECKUP; else -> SCENE_HOSPITAL })
-    }
-    var visitSub by rememberSaveable(initial?.id ?: "new") {
-        mutableStateOf(d?.visitSub ?: when (initKind) { "emergency" -> "emergency"; "inpatient" -> "inpatient"; else -> "outpatient" })
-    }
-    var hospital by rememberSaveable(initial?.id ?: "new") { mutableStateOf(d?.hospital ?: initial?.hospital ?: activePrefill?.hospital.orEmpty()) }
-    var dept by rememberSaveable(initial?.id ?: "new") { mutableStateOf(d?.dept ?: initial?.department.orEmpty()) }
-    var diagnosis by rememberSaveable(initial?.id ?: "new") { mutableStateOf(d?.diagnosis ?: initial?.diagnosisText.orEmpty()) }
-    var summary by rememberSaveable(initial?.id ?: "new") { mutableStateOf(d?.summary ?: initial?.summaryText.orEmpty()) }
-    var dateMillis by rememberSaveable(initial?.id ?: "new") {
-        mutableStateOf<Long?>(d?.dateMillis ?: initial?.encounterDate ?: activePrefill?.dateUtcMillis ?: (if (defaultDateToToday) CalendarDates.todayUtcMillis() else null))
-    }
-    var showExtras by rememberSaveable(initial?.id ?: "new") { mutableStateOf(d?.showExtras ?: (initial != null && !initial.diagnosisText.isNullOrBlank())) }
-    var saving by remember { mutableStateOf(false) }
-    var asyncError by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(scene, visitSub, hospital, dept, summary, diagnosis, dateMillis, showExtras) {
-        if (onDraftChange != null && initial == null && draftMemberId != null) {
-            onDraftChange(MainViewModel.ManualVisitDraft(draftMemberId, scene, visitSub, hospital, dept, summary, diagnosis, dateMillis, showExtras))
-        }
-    }
-
-    val prefillParts = buildList {
-        if (activePrefill?.hasConfidentDate == true) add("日期")
-        if (!activePrefill?.hospital.isNullOrBlank()) add(if (activePrefill?.kindRaw == "checkup") "机构" else "医院")
-        if (activePrefill?.kindRaw != null) add("类型")
-    }
+    val (form, activePrefill) = rememberVisitForm(initial, prefill, defaultDateToToday, externalDraft, draftMemberId, onDraftChange)
 
     fun submitForm() {
-        val type = when (scene) {
-            SCENE_HOSPITAL -> visitSub
+        if (saving) return
+        val type = when (form.scene.value) {
+            SCENE_HOSPITAL -> form.visitSub.value
             SCENE_EXAM -> "exam"
             else -> "checkup"
         }
-        val fn = asyncSave
-        if (fn != null) {
-            if (saving) return
-            saving = true
-            asyncError = null
-            scope.launch {
-                try {
-                    val res = fn(dateMillis, hospital, dept, diagnosis, summary, type)
-                    saving = false
-                    if (res.isSuccess) {
-                        onDraftClear?.invoke()
-                        val cb = onAsyncSaved
-                        if (cb != null) cb(res.getOrNull().orEmpty()) else onDismiss()
-                    } else {
-                        asyncError = res.exceptionOrNull()?.message?.let { "保存失败：$it" } ?: "保存失败，请检查输入后重试"
-                    }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    asyncError = "保存失败：${e.message ?: "请稍后重试"}"
-                    saving = false
-                }
-            }
-        } else {
-            onSave(dateMillis, hospital, dept, diagnosis, summary, type)
-        }
+        onSave(form.dateMillis.value, form.hospital.value, form.dept.value, form.diagnosis.value, form.summary.value, type)
     }
 
     val imeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
@@ -1576,138 +1786,16 @@ fun ManualVisitDialog(
             )
         },
         text = {
-            var draftBanner by remember {
-                mutableStateOf(initial == null && d != null && (d.hospital.isNotBlank() || d.dept.isNotBlank() || d.summary.isNotBlank() || d.diagnosis.isNotBlank()))
-            }
             Column(Modifier.fillMaxWidth()) {
                 Column(
                     Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(if (imeVisible) 6.dp else 8.dp)
                 ) {
-                    if (memberName != null) {
-                        Text("档案家人：$memberName", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-                    }
-                    if (draftBanner && !imeVisible) {
-                        Surface(shape = RoundedCornerShape(10.dp), color = Brand.primarySoft, modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(start = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("已恢复上次未保存的草稿", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                TextButton(onClick = {
-                                    draftBanner = false
-                                    onDraftClear?.invoke()
-                                    hospital = activePrefill?.hospital.orEmpty()
-                                    dept = ""
-                                    summary = ""
-                                    diagnosis = ""
-                                    dateMillis = activePrefill?.dateUtcMillis ?: (if (defaultDateToToday) CalendarDates.todayUtcMillis() else null)
-                                    asyncError = null
-                                }) { Text("清空重填", style = MaterialTheme.typography.bodySmall) }
-                            }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SceneOptionCard(VisitGlyph.HOSPITAL, if (imeVisible) "医院" else "医院\n就诊", scene == SCENE_HOSPITAL, { if (!saving) scene = SCENE_HOSPITAL }, Modifier.weight(1f), compact = imeVisible)
-                        SceneOptionCard(VisitGlyph.LAB_TUBE, if (imeVisible) "检查" else "检查\n检验", scene == SCENE_EXAM, { if (!saving) scene = SCENE_EXAM }, Modifier.weight(1f), compact = imeVisible)
-                        SceneOptionCard(VisitGlyph.CHECKUP_SHIELD, if (imeVisible) "体检" else "体检\n中心", scene == SCENE_CHECKUP, { if (!saving) scene = SCENE_CHECKUP }, Modifier.weight(1f), compact = imeVisible)
-                    }
-
-                    if (scene == SCENE_HOSPITAL) {
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            listOf("outpatient" to "门诊", "emergency" to "急诊", "inpatient" to "住院").forEachIndexed { i, (raw, label) ->
-                                SegmentedButton(
-                                    selected = visitSub == raw, onClick = { visitSub = raw },
-                                    shape = SegmentedButtonDefaults.itemShape(index = i, count = 3),
-                                    icon = {}, enabled = !saving
-                                ) { Text(label) }
-                            }
-                        }
-                    }
-
-                    CalendarDateField(
-                        when (scene) {
-                            SCENE_HOSPITAL -> "就诊日期（可留空）"
-                            SCENE_EXAM -> "检查日期（可留空）"
-                            else -> "体检日期（可留空）"
-                        },
-                        dateMillis, { dateMillis = it }, allowClear = true,
-                        placeholderText = "日期待补（可选）"
+                    ManualVisitFields(
+                        form = form, initial = initial, activePrefill = activePrefill,
+                        memberName = memberName, hospitalSuggestions = hospitalSuggestions,
+                        departmentSuggestions = departmentSuggestions, defaultDateToToday = defaultDateToToday,
+                        imeVisible = imeVisible, onDraftClear = onDraftClear, saving = saving
                     )
-
-                    OutlinedTextField(
-                        value = summary, onValueChange = { summary = it; asyncError = null },
-                        label = { Text("一句话记录（可选）", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        placeholder = { Text("如 两周后带报告复查") },
-                        minLines = 1, maxLines = 3, modifier = Modifier.fillMaxWidth(), enabled = !saving
-                    )
-
-                    OutlinedTextField(
-                        value = hospital, onValueChange = { hospital = it },
-                        label = {
-                            Text(
-                                when (scene) {
-                                    SCENE_HOSPITAL -> "医院（可选）"
-                                    SCENE_EXAM -> "医院名称（可选）"
-                                    else -> "体检机构（可选）"
-                                }
-                            )
-                        },
-                        singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !saving
-                    )
-                    run {
-                        val hospHints = hospitalSuggestions.filter { it != hospital && (hospital.isBlank() || it.contains(hospital, true)) }.distinct().take(4)
-                        if (hospHints.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(hospHints, key = { "h_$it" }) { h ->
-                                    AssistChip(onClick = { hospital = h }, label = { Text(h, style = MaterialTheme.typography.labelSmall, maxLines = 1) })
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = dept, onValueChange = { dept = it },
-                        label = { Text(if (scene == SCENE_CHECKUP) "科室 / 部门（可选）" else "科室（可选）") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !saving
-                    )
-                    run {
-                        val presets = if (scene == SCENE_EXAM) listOf("检验科", "放射科", "超声科", "内镜室", "心电图室", "病理科") else emptyList()
-                        val deptHints = (presets + departmentSuggestions).distinct().filter { it != dept && (dept.isBlank() || it.contains(dept, true)) }.take(5)
-                        if (deptHints.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(deptHints, key = { "d_$it" }) { tag ->
-                                    FilterChip(
-                                        selected = dept == tag,
-                                        onClick = { dept = if (dept == tag) "" else tag },
-                                        label = { Text(tag, style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.height(32.dp), enabled = !saving
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (!showExtras) {
-                        TextButton(onClick = { showExtras = true }, contentPadding = PaddingValues(0.dp), enabled = !saving) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("展开更多信息", style = MaterialTheme.typography.bodySmall)
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = diagnosis, onValueChange = { diagnosis = it },
-                            label = { Text(if (scene == SCENE_HOSPITAL) "诊断（可选）" else "结论 / 诊断（可选）") },
-                            modifier = Modifier.fillMaxWidth(), enabled = !saving
-                        )
-                        TextButton(onClick = { showExtras = false }, contentPadding = PaddingValues(0.dp), enabled = !saving) {
-                            Text("收起更多信息", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-
-                    if (prefillParts.isNotEmpty()) {
-                        Text("已预填识别出的${prefillParts.joinToString("、")}，可修改", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                    if (activePrefill != null && !activePrefill.hasConfidentDate && dateMillis == null && initial == null) {
-                        Text("未识别到整批一致的日期，未替你填今天", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                 }
                 asyncError?.let {
                     Text(it, style = MaterialTheme.typography.bodyMedium, color = Brand.abnormal, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
@@ -1718,10 +1806,10 @@ fun ManualVisitDialog(
             Button(
                 onClick = { submitForm() },
                 enabled = !saving,
-                modifier = Modifier.heightIn(min = 48.dp),
+                modifier = Modifier.widthIn(min = 136.dp).heightIn(min = 48.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text(if (saving) "正在保存…" else (confirmLabel ?: if (initial != null) "保存修改" else "保存就诊"), style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                Text(if (saving) "正在保存…" else (confirmLabel ?: if (initial != null) "保存修改" else "保存就诊"), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
         dismissButton = {
@@ -1732,13 +1820,83 @@ fun ManualVisitDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ManualVisitInlineScaffold(
+    title: String,
+    confirmLabel: String,
+    onCancel: () -> Unit,
+    onSave: (Long?, String, String, String, String, String) -> Unit,
+    modifier: Modifier = Modifier,
+    prefill: EncounterPrefill? = null,
+    memberName: String? = null,
+    hospitalSuggestions: List<String> = emptyList(),
+    departmentSuggestions: List<String> = emptyList(),
+    defaultDateToToday: Boolean = true,
+    externalBusy: Boolean = false
+) {
+    val (form, activePrefill) = rememberVisitForm(null, prefill, defaultDateToToday, null, null, null)
+    val imeVisible = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
+    Scaffold(
+        modifier = modifier.fillMaxSize().imePadding(),
+        topBar = {
+            TopAppBar(
+                title = { Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    IconButton(onClick = onCancel, enabled = !externalBusy) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            Surface(tonalElevation = 2.dp) {
+                Row(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onCancel, enabled = !externalBusy) { Text("取消") }
+                    Button(
+                        onClick = {
+                            val type = when (form.scene.value) {
+                                SCENE_HOSPITAL -> form.visitSub.value
+                                SCENE_EXAM -> "exam"
+                                else -> "checkup"
+                            }
+                            onSave(form.dateMillis.value, form.hospital.value, form.dept.value, form.diagnosis.value, form.summary.value, type)
+                        },
+                        enabled = !externalBusy,
+                        modifier = Modifier.widthIn(min = 136.dp).heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(if (externalBusy) "正在添加…" else confirmLabel, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(16.dp)
+        ) {
+            ManualVisitFields(
+                form = form, initial = null, activePrefill = activePrefill,
+                memberName = memberName, hospitalSuggestions = hospitalSuggestions,
+                departmentSuggestions = departmentSuggestions, defaultDateToToday = defaultDateToToday,
+                imeVisible = imeVisible, onDraftClear = null
+            )
+        }
+    }
+}
+
 @Composable
 fun ManualObservationDialog(
     vm: MainViewModel,
     encounterId: String?,
     preselectedIndicator: IndicatorEntity? = null,
     targetMemberId: String? = null,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    saveScope: kotlinx.coroutines.CoroutineScope? = null
 ) {
     val indicators by vm.indicators.collectAsStateWithLifecycle()
     val encounters by vm.encounters.collectAsStateWithLifecycle()
@@ -1776,7 +1934,7 @@ fun ManualObservationDialog(
     }
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
-        title = { Text("录入指标 · ${member?.displayName ?: "当前家人"}") },
+        title = { Text("录入指标") },
         text = {
             Column(Modifier.fillMaxWidth()) {
                 Column(
@@ -1794,11 +1952,11 @@ fun ManualObservationDialog(
                     }
                     OutlinedTextField(value = value, onValueChange = { value = it; errorText = null }, label = { Text("数值或结果（如 7.2 / 阴性）") }, singleLine = true, enabled = !saving, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = unit, onValueChange = { unit = it; errorText = null }, label = { Text("单位") }, singleLine = true, enabled = !saving, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = low, onValueChange = { low = it; errorText = null }, label = { Text("参考下限") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, enabled = !saving)
-                        OutlinedTextField(value = high, onValueChange = { high = it; errorText = null }, label = { Text("参考上限") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, enabled = !saving)
-                    }
                     CalendarDateField("检测日期", dateMillis, { dateMillis = it; errorText = null })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = low, onValueChange = { low = it; errorText = null }, label = { Text("参考下限（可选）") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, enabled = !saving)
+                        OutlinedTextField(value = high, onValueChange = { high = it; errorText = null }, label = { Text("参考上限（可选）") }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, enabled = !saving)
+                    }
                     if (preselectedIndicator == null) {
                         SimpleDropdownRow(
                             label = "关联就诊（可选）",
@@ -1806,11 +1964,9 @@ fun ManualObservationDialog(
                             options = listOf(null to "不关联就诊") + memberEncounters.map { enc ->
                                 (enc.id as String?) to "${enc.encounterDate?.let { ArchiveRepository.formatDate(it) } ?: "未定"} · ${enc.hospital ?: "就诊"}"
                             },
-                            onSelect = { selectedEncounterId = it; errorText = null }
+                            onSelect = { selectedEncounterId = it; errorText = null },
+                            inline = true
                         )
-                    }
-                    if (query.isBlank() || value.isBlank()) {
-                        Text("填好「指标名称」和「数值或结果」后即可保存", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 errorText?.let {
@@ -1821,13 +1977,14 @@ fun ManualObservationDialog(
         confirmButton = {
             Button(
                 enabled = query.isNotBlank() && value.isNotBlank() && !saving && member?.id != null,
+                modifier = Modifier.widthIn(min = 136.dp),
                 onClick = {
                     if (saving) return@Button
                     val mid = member?.id ?: return@Button
                     val safeEncounterId = selectedEncounterId?.takeIf { id -> memberEncounters.any { it.id == id } }
                     saving = true
                     errorText = null
-                    scope.launch {
+                    (saveScope ?: scope).launch {
                         val utcDay = dateMillis ?: com.cdcloud.medarchive.core.backup.CalendarDates.todayUtcMillis()
                         val localStart = com.cdcloud.medarchive.core.backup.CalendarDates.utcMillisToLocalDate(utcDay)
                             .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -1836,7 +1993,7 @@ fun ManualObservationDialog(
                         r.onSuccess { vm.manualObsDraft = null; onDismiss() }.onFailure { errorText = it.message ?: "保存失败，请检查输入" }
                     }
                 }
-            ) { Text(if (saving) "保存中…" else "保存") }
+            ) { Text(if (saving) "保存中…" else "保存", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         },
         dismissButton = { TextButton(onClick = { vm.manualObsDraft = null; onDismiss() }, enabled = !saving) { Text("取消") } }
     )

@@ -149,12 +149,7 @@ struct DocumentReviewSheet: View {
 
     private func saveDraftsForPanelCollapse() -> Bool {
         guard !vm.session.docs.isEmpty else { return true }
-        if vm.currentDoc.isReady {
-            guard vm.saveDrafts(context: context) else { return false }
-        }
-        if vm.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
-            _ = vm.saveDraftTitleIfNeeded(context: context)
-        }
+        guard vm.saveBeforeLeavingDocument(context: context) else { return false }
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         return true
     }
@@ -216,6 +211,7 @@ struct DocumentReviewSheet: View {
             }
         }
         .background(AppTheme.bg)
+        .interactiveDismissDisabled(vm.titleDirty || vm.editingCandidateID != nil)
         .modifier(ConditionalToastModifier(
             isEnabled: showsToast,
             message: $state.toastMessage,
@@ -616,10 +612,7 @@ struct DocumentReviewSheet: View {
                     if saveDraftsForPanelCollapse() { closePanelOnly() }
                     return
                 }
-                if vm.currentDoc.isReady { guard vm.saveDrafts(context: context) else { return } }
-                if vm.draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).count <= 60 {
-                    _ = vm.saveDraftTitleIfNeeded(context: context)
-                }
+                guard vm.saveBeforeLeavingDocument(context: context) else { return }
                 dismiss()
             }
             .accessibilityIdentifier("close_review")

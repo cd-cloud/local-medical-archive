@@ -445,9 +445,7 @@ struct DocumentViewerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") {
-                        if panelModel.isOpen {
-                            _ = draftBridge.saveForCollapse?()
-                        }
+                        if panelModel.isOpen, draftBridge.saveForCollapse?() == false { return }
                         closeCurrentViewer()
                     }
                     .accessibilityHidden(panelModel.isOpen)

@@ -178,6 +178,48 @@ struct MergeAtomicityAndUndoRetryTests {
         return doc
     }
 
+    @Test func switchingAndMergingOtherPagesRespectCurrentDraft() throws {
+        let f = try makeFixture(label: "unselected-draft")
+        defer { try? FileManager.default.removeItem(at: f.tempDir) }
+        let a = try ingestReadyDoc(f, label: "A", color: .systemBlue, fileName: "a.png", title: "甲",
+                                   candidates: [ParsedCandidate(kind: .hospital, provider: "rules", hospital: "旧医院")])
+        let b = try ingestReadyDoc(f, label: "B", color: .systemGreen, fileName: "b.png", title: "乙")
+        let c = try ingestReadyDoc(f, label: "C", color: .systemRed, fileName: "c.png", title: "丙")
+        let vm = DocumentReviewViewModel(session: ReviewSession(docs: [a, b, c], isBatchImport: true))
+        vm.currentIndex = 0
+        vm.loadCandidates(context: f.context)
+        vm.updateDraftTitle(String(repeating: "名", count: 61))
+        let advanced = vm.goToRelativeDoc(offset: 1, context: f.context)
+        #expect(!advanced && vm.currentIndex == 0)
+        #expect(vm.titleDirty && vm.draftTitle.count == 61)
+        vm.updateDraftTitle("复诊单")
+        vm.candidates[0].hospital = "新医院"
+        let ids = [b.id, c.id]
+        let blocked = vm.mergeSelectedDocuments(ids: ids, context: f.context, documentStore: f.store,
+                                                draftSaveHook: { _ in false }, onToast: { _ in })
+        #expect(!blocked && vm.currentIndex == 0 && vm.deletedIDs.isEmpty)
+        #expect(vm.titleDirty && vm.candidates.first?.hospital == "新医院")
+        let merged = vm.mergeSelectedDocuments(ids: ids, context: f.context, documentStore: f.store, onToast: { _ in })
+        #expect(merged && vm.currentDoc.id == b.id)
+        #expect(a.title == "复诊单")
+        #expect(f.repo.candidates(of: a).first?.hospital == "新医院")
+    }
+
+    @Test func expenseChecksIncludeValuesAlreadyOnTheDocument() throws {
+        let f = try makeFixture(label: "expense-merge")
+        defer { try? FileManager.default.removeItem(at: f.tempDir) }
+        let doc = try ingestReadyDoc(f, label: "费用", color: .systemBlue, fileName: "a.png", title: "费用", candidates: [
+            ParsedCandidate(kind: .expense, provider: "rules", amountYuan: "100", selfPayYuan: "60"),
+            ParsedCandidate(kind: .expense, provider: "rules", amountYuan: "100", insurancePaidYuan: "60")
+        ])
+        try f.repo.confirmCandidate(on: doc, at: 0)
+        #expect(throws: RepositoryError.self) { try f.repo.confirmCandidate(on: doc, at: 1) }
+        let records = try f.context.fetch(FetchDescriptor<ExpenseRecord>())
+        #expect(records.count == 1)
+        #expect(records.first?.selfPayCents == 6000 && records.first?.insurancePaidCents == nil)
+        #expect(doc.confirmedIndices == [0])
+    }
+
     @Test func mergeSelectedThirdPageMissingFileKeepsAllRecordsFieldsAndDiskUnchanged() throws {
         let fixture = try makeFixture(label: "missing-c")
         defer { try? FileManager.default.removeItem(at: fixture.tempDir) }

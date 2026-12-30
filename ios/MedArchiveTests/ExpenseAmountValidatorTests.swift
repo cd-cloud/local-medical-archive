@@ -3,6 +3,16 @@ import Testing
 @testable import MedArchive
 
 struct ExpenseAmountValidatorTests {
+    @Test func visitExpensesAreOptionalButUseTheSameLimits() {
+        #expect(ManualEncounterExtras().validationError() == nil)
+        #expect(ManualEncounterExtras(insuranceYuan: "10").validate().totalError != nil)
+        for (own, insurance) in [("0", "120"), ("60", "60"), ("120", ""), ("20", "80"), ("5", "10")] {
+            let extras = ManualEncounterExtras(totalYuan: "100", selfPayYuan: own, insuranceYuan: insurance)
+            let amounts = ExpenseAmountValidator.validate(total: "100", selfPay: own, insurance: insurance)
+            #expect(extras.validationError() == amounts.blockingMessage)
+        }
+    }
+
     @Test func insuranceExceedingTotalBlocksAndNamesInsurance() {
         let result = ExpenseAmountValidator.validate(total: "100", selfPay: "0.00", insurance: "120")
         #expect(result.blockingMessage != nil)
