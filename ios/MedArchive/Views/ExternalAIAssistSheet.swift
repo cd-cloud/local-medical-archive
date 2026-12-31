@@ -82,6 +82,7 @@ struct ExternalAIAssistSheet: View {
                             }
                         }
                         Button {
+                            guard ExternalAIBridgeService.isAvailable else { return }
                             showShare = true
                         } label: {
                             Label("通过系统分享发送给 AI App…", systemImage: "square.and.arrow.up")
@@ -139,7 +140,7 @@ struct ExternalAIAssistSheet: View {
     }
 
     private func copyReviewedPrompt() {
-        guard reviewed else { return }
+        guard ExternalAIBridgeService.isAvailable, reviewed else { return }
         UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: buildOutboundText(editablePrompt)]], options: [
             .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
         ])
@@ -170,6 +171,7 @@ struct ExternalAIAssistSheet: View {
     }
 
     private func importText(_ raw: String?) {
+        guard ExternalAIBridgeService.isAvailable else { return }
         guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             pasteError = "剪贴板是空的，请先在 AI App 中复制它的回复"
             return

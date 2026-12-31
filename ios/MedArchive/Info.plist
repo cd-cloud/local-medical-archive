@@ -50,10 +50,6 @@
 	<string>仅在您主动配置局域网 AI 服务（如家中电脑上的 Ollama）时，用于连接同一 Wi-Fi 下的私有模型地址，不会在局域网内扫描或发现其他设备。</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
-		<string>kimi</string>
-		<string>chatgpt</string>
-		<string>doubao</string>
-		<string>deepseek</string>
 		<string>weixin</string>
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

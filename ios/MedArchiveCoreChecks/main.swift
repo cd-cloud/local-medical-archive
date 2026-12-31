@@ -133,6 +133,7 @@ for (key, own, insurance, blocked) in [("INS", "0", "120", true), ("SUM", "60", 
     let result = ExpenseAmountValidator.validate(total: "100", selfPay: own, insurance: insurance)
     check("EXPENSE-\(key)", "自付与医保校验", (result.blockingMessage != nil) == blocked && (result.differenceHint != nil) == (key == "GAP"), result.blockingMessage ?? result.differenceHint ?? "可保存")
 }
+check("LAUNCH-CAP-01", "首发冻结外部 AI 与增值服务单一配置", !LaunchCapabilities.externalAIEnabled && !AppConfig.externalAIEnabled && !LaunchCapabilities.cloudSyncEnabled && !LaunchCapabilities.membershipEnabled && !LaunchCapabilities.adsEnabled, "externalAI=\(LaunchCapabilities.externalAIEnabled)")
 let json = try JSONSerialization.data(withJSONObject: results,options:[.prettyPrinted,.sortedKeys])
 if let path = ProcessInfo.processInfo.environment["LMA_CORE_RESULTS"] { try json.write(to:URL(fileURLWithPath:path)) }
 print("\(results.filter { $0["status"] == "PASS" }.count)/\(results.count) checks passed (macOS core logic only)")

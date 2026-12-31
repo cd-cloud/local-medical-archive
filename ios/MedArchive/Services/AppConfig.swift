@@ -1,10 +1,20 @@
 import Foundation
 
+/// 首发构建能力单一配置（C01/I02）：控制外部 AI、云同步、家庭协作、会员与广告的路由、按钮、任务发起与服务边界。
+enum LaunchCapabilities {
+    static let externalAIEnabled = false
+    static let cloudSyncEnabled = false
+    static let familyCollaborationEnabled = false
+    static let membershipEnabled = false
+    static let adsEnabled = false
+}
+
 /// 主 App 与共享服务统一配置常量与线程安全日期格式化工具。
 enum AppConfig {
     static let appGroupID = "group.com.cdcloud.localmedicalarchive"
     /// 纯手机本地加密备份与恢复（导出到「文件」/ iCloud 云盘，换新手机后导入恢复，亦兼容桌面端 .lma-backup）
     static let isLocalBackupEnabled = true
+    static var externalAIEnabled: Bool { LaunchCapabilities.externalAIEnabled }
 
     static let sourceCodeURL = URL(string: "https://github.com/cd-cloud/local-medical-archive")!
 

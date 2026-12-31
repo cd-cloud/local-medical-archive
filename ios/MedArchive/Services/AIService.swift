@@ -3,6 +3,7 @@ import Security
 
 enum AIConfigError: Error, LocalizedError, Equatable {
     case disabled
+    case launchCapabilityDisabled
     case missingBaseURL
     case missingModel
     case remoteNotAuthorized
@@ -19,6 +20,7 @@ enum AIConfigError: Error, LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .disabled: "AI 未启用，请先在「设置 → AI 辅助识别」中开启并配置"
+        case .launchCapabilityDisabled: "当前版本仅支持本机识别与整理，未开放外部 AI"
         case .missingBaseURL: "请填写有效的 AI API 地址（公网/远程服务须使用 HTTPS，仅本机或局域网私有地址可用 HTTP）"
         case .missingModel: "请填写模型名称"
         case .remoteNotAuthorized: "远程服务需勾选授权：脱敏后的单据文本将发送至该服务"
@@ -175,6 +177,7 @@ final class AISettingsStore {
     /// 开关开启且配置完整可用才算就绪；未就绪时核对页会优先引导完成配置，或由用户手动选择免 Key 手机 AI 帮看
     var isAPIReady: Bool {
         _ = keyRevision
+        guard LaunchCapabilities.externalAIEnabled else { return false }
         return Self.isConfigurationReady(
             enabled: enabled, baseURL: baseURL, model: model,
             hasAPIKey: hasAPIKey, allowRemote: allowRemote
@@ -352,6 +355,12 @@ struct AIEncounterDraft: Codable, Sendable {
 
 /// iOS 端 OpenAI 兼容 AI 提取服务:仅发送 OCR 文本(不发原图),所有结果先作为候选经人工确认后入库
 struct AIService: Sendable {
+    let externalAIAllowed: Bool
+
+    init(externalAIAllowed: Bool = LaunchCapabilities.externalAIEnabled) {
+        self.externalAIAllowed = externalAIAllowed
+    }
+
     struct PromptPack: Codable {
         let system: String
         let document_prompt_template: String
@@ -570,6 +579,7 @@ struct AIService: Sendable {
 
     @MainActor
     func extractDocument(ocrText: String) async throws -> AIDocumentExtraction {
+        guard externalAIAllowed else { throw AIConfigError.launchCapabilityDisabled }
         let safeText = Self.outboundOCRText(ocrText, baseURL: AISettingsStore.shared.baseURL)
         let prompt = Self.sharedPromptPack.document_prompt_template.replacingOccurrences(
             of: "{{OCR_TEXT}}", with: String(safeText.prefix(8000))
@@ -579,6 +589,7 @@ struct AIService: Sendable {
 
     @MainActor
     func organizeEncounter(ocrText: String) async throws -> AIEncounterDraft {
+        guard externalAIAllowed else { throw AIConfigError.launchCapabilityDisabled }
         let safeText = Self.outboundOCRText(ocrText, baseURL: AISettingsStore.shared.baseURL)
         let prompt = Self.sharedPromptPack.encounter_prompt_template.replacingOccurrences(
             of: "{{OCR_TEXT}}", with: String(safeText.prefix(12000))
@@ -588,6 +599,7 @@ struct AIService: Sendable {
 
     @MainActor
     func testConnection(baseURL: String, model: String, apiKey: String, allowRemote: Bool) async throws -> Int {
+        guard externalAIAllowed else { throw AIConfigError.launchCapabilityDisabled }
         let start = Date()
         let _: [String: Bool] = try await chatJSON(
             system: "你是连通性测试助手,只输出 JSON。",
@@ -600,6 +612,7 @@ struct AIService: Sendable {
     @MainActor
     private func chatJSON<T: Decodable>(system: String? = nil, prompt: String) async throws -> T {
         let s = AISettingsStore.shared
+        guard externalAIAllowed else { throw AIConfigError.launchCapabilityDisabled }
         guard s.enabled else { throw AIConfigError.disabled }
         return try await chatJSON(
             system: system ?? Self.sharedPromptPack.system,
@@ -653,6 +666,7 @@ struct AIService: Sendable {
     private func chatJSON<T: Decodable>(
         system: String, prompt: String, baseURL: String, model: String, apiKey: String, allowRemote: Bool
     ) async throws -> T {
+        guard externalAIAllowed else { throw AIConfigError.launchCapabilityDisabled }
         try AISettingsStore.validate(baseURL: baseURL, model: model, apiKey: apiKey, allowRemote: allowRemote)
         guard let url = URL(string: Self.chatCompletionsURL(baseURL: baseURL)) else { throw AIConfigError.missingBaseURL }
 

@@ -90,7 +90,9 @@ struct OnboardingIntroPager: View {
                     featureRow(
                         icon: "iphone",
                         title: "默认仅存本机 · 离线可用",
-                        detail: "原件与数据只存本机；主动用外部 AI 时才发送你确认的文本"
+                        detail: LaunchCapabilities.externalAIEnabled
+                            ? "原件与数据只存本机；主动用外部 AI 时才发送你确认的文本"
+                            : "原件、识别与数据只存本机，不自动上传云端"
                     )
                     featureRow(
                         icon: "faceid",

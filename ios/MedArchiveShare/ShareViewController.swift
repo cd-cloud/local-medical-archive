@@ -1,4 +1,5 @@
 import ImageIO
+import PDFKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -7,6 +8,27 @@ import UniformTypeIdentifiers
 /// 保留原文件名将 PDF / 图片存入 App Group 投递箱,打开主 App 解锁后自动入库并弹出保存确认页。
 final class ShareViewController: UIViewController {
     private static let appGroupID = "group.com.cdcloud.localmedicalarchive"
+
+    private final class MonotonicStampClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lastMillis: Int64 = 0
+        private let formatter: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f
+        }()
+
+        func nextISOString() -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            let nowMillis = Int64(Date().timeIntervalSince1970 * 1000)
+            let next = max(nowMillis, lastMillis + 1)
+            lastMillis = next
+            return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(next) / 1000.0))
+        }
+    }
+
+    private static let stampClock = MonotonicStampClock()
     private var hosting: UIHostingController<ShareAcceptView>?
     private var didComplete = false
 
@@ -133,10 +155,13 @@ final class ShareViewController: UIViewController {
             }
         }
         do {
+            guard let pdf = PDFDocument(url: binURL), (pdf.isLocked || pdf.pageCount > 0) else {
+                throw ShareError.readFailed
+            }
             let name = "\(box.base ?? fallbackBase).pdf"
             let meta: [String: Any] = [
                 "id": id, "originalFileName": name, "mimeType": mime,
-                "createdAt": ISO8601DateFormatter().string(from: Date()),
+                "createdAt": Self.stampClock.nextISOString(),
                 "seq": seq,
             ]
             let metaData = try JSONSerialization.data(withJSONObject: meta)
@@ -152,7 +177,7 @@ final class ShareViewController: UIViewController {
         let id = UUID().uuidString
         let meta: [String: Any] = [
             "id": id, "originalFileName": name, "mimeType": mime,
-            "createdAt": ISO8601DateFormatter().string(from: Date()),
+            "createdAt": Self.stampClock.nextISOString(),
             "seq": seq,
         ]
         let binURL = dir.appendingPathComponent("\(id).bin")
@@ -310,16 +335,16 @@ struct ShareAcceptView: View {
                 Spacer()
                 switch status {
                 case .loading:
-                    ProgressView("正在保存到档案…")
+                    ProgressView("正在接收文件…")
                 case .saved(let count):
                     Image(systemName: "checkmark.circle.fill").font(.system(size: 52)).foregroundStyle(sharePrimaryText)
                     Text("已接收 \(count) 份").font(.title3.weight(.semibold))
-                    Text("回到 App 可直接改名字、添加就诊或分组归档，不用先核对指标。")
+                    Text("尚未归档，回到 App 完成保存与归档。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
                 case .partial(let saved, let failed):
                     Image(systemName: "exclamationmark.circle.fill").font(.system(size: 52)).foregroundStyle(.orange)
-                    Text("已存入 \(saved) 份，\(failed) 份未导入").font(.title3.weight(.semibold))
-                    Text("仅支持图片和 PDF 文件。已存入的文件回到 App 可直接改名归档。")
+                    Text("已接收 \(saved) 份，\(failed) 份未接收").font(.title3.weight(.semibold))
+                    Text("仅接收图片和 PDF。未接收的文件请检查格式后重新分享。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 28)
                 case .failed(let msg):
                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 48)).foregroundStyle(.orange)

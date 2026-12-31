@@ -37,13 +37,15 @@ struct SettingsView: View {
                     Label("隐私锁", systemImage: "lock.shield")
                 }
 
-                NavigationLink(value: MoreDestination.aiSettings) {
-                    HStack {
-                        Label("AI 辅助识别", systemImage: "sparkles")
-                        Spacer()
-                        Text(AISettingsStore.shared.isAPIReady ? "已开启" : "未开启（可选）")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.secondary)
+                if LaunchCapabilities.externalAIEnabled {
+                    NavigationLink(value: MoreDestination.aiSettings) {
+                        HStack {
+                            Label("AI 辅助识别", systemImage: "sparkles")
+                            Spacer()
+                            Text(AISettingsStore.shared.isAPIReady ? "已开启" : "未开启（可选）")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.secondary)
+                        }
                     }
                 }
             }

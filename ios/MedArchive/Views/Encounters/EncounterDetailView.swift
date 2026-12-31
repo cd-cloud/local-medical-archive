@@ -118,6 +118,7 @@ struct EncounterDetailView: View {
         let base = ScrollViewReader { proxy in
             List {
                 summarySection()
+                    .id("encounter_summary_section_top")
                 documentsSection()
                 observationsSection()
                 medicationsSection()
@@ -320,6 +321,8 @@ struct EncounterDetailView: View {
             }
             .padding(.vertical, 2)
             .listRowSeparator(.hidden)
+            summaryActionButtons
+                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))
             if !encounter.examPairs.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(encounter.examPairs, id: \.id) { pair in
@@ -359,8 +362,6 @@ struct EncounterDetailView: View {
                         .foregroundStyle(AppTheme.ink)
                 }
             }
-            summaryActionButtons
-                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 12, trailing: 12))
             if let coll = encounter.collection, !coll.isDeleted {
                 NavigationLink(destination: CollectionDetailView(collection: coll)) {
                     HStack(spacing: 8) {
@@ -754,8 +755,10 @@ struct EncounterDetailView: View {
                             Spacer()
                             Image(systemName: "chevron.right").font(.caption).foregroundStyle(AppTheme.secondary)
                         }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("encounter_medication_row_\(med.id.uuidString)")
                 }
             }
         }
@@ -838,13 +841,16 @@ struct EncounterDetailView: View {
         guard let firstID = validIDs.first else { return }
         highlightTask?.cancel()
         highlightedDocIDs = Set(validIDs)
-        for delay in [0.15, 0.45] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        let firstIndex = frozenOrderedDocIDs.firstIndex(of: firstID) ?? 0
+        highlightTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            if firstIndex <= 5 {
+                scrollProxy?.scrollTo("encounter_summary_section_top", anchor: .top)
+            } else {
                 scrollProxy?.scrollTo(firstID, anchor: .center)
             }
-        }
-        highlightTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.4))
+            try? await Task.sleep(for: .seconds(2.1))
             guard !Task.isCancelled else { return }
             withAnimation(.easeInOut(duration: 0.3)) {
                 highlightedDocIDs.removeAll()

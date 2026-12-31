@@ -708,7 +708,8 @@ extension ArchiveRepository {
     func attachGroupsAtomically(
         groups: [ClusterAttachItem],
         memberID: UUID,
-        now: Date = Date()
+        now: Date = Date(),
+        beforeGroupWrite: ((Int) throws -> Void)? = nil
     ) throws -> [AttachmentReceipt] {
         try Persistence.transaction(context) {
             guard let member = try context.fetch(FetchDescriptor<FamilyMember>(predicate: #Predicate { $0.id == memberID })).first,
@@ -717,8 +718,9 @@ extension ArchiveRepository {
             }
             var order: [UUID] = []
             var byEnc: [UUID: AttachmentReceipt] = [:]
-            for group in groups {
+            for (groupIndex, group) in groups.enumerated() {
                 guard !group.documentIDs.isEmpty else { continue }
+                if let beforeGroupWrite { try beforeGroupWrite(groupIndex) }
                 let target: Encounter
                 var createdID: UUID?
                 if let eid = group.existingEncounterID {

@@ -18,9 +18,12 @@ enum ExternalAIBridgeService {
         .init(id: "deepseek", name: "DeepSeek", scheme: "deepseek://"),
     ]
 
+    static var isAvailable: Bool { LaunchCapabilities.externalAIEnabled }
+
     @MainActor
     static func installedApps() -> [InstalledApp] {
-        knownApps.filter { item in
+        guard isAvailable else { return [] }
+        return knownApps.filter { item in
             guard let url = URL(string: item.scheme) else { return false }
             return UIApplication.shared.canOpenURL(url)
         }
@@ -28,6 +31,7 @@ enum ExternalAIBridgeService {
 
     @MainActor
     static func open(_ app: InstalledApp) {
+        guard isAvailable else { return }
         if let url = URL(string: app.scheme) {
             UIApplication.shared.open(url)
         }

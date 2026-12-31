@@ -158,7 +158,7 @@ struct BackupService {
 
     // MARK: - 导入(幂等合并)
 
-    /// 全新手机或当前查看成员为空档案时恢复备份，若恢复包给其它成员带入了单据则自动切到该成员，避免用户面对空首页误以为恢复失败
+    /// 全新手机或当前查看成员为空档案时恢复备份，若恢复包给其它成员带入了单据则自动切到恢复单据最多的成员（并列按创建时间），避免落在只有零星附件的家人视角或面对空首页误以为恢复失败
     static func focusMemberWithRestoredDocumentsIfNeeded(context: ModelContext, state: AppState) {
         let currentID = state.selectedMemberID
         if let currentID {
@@ -168,7 +168,11 @@ struct BackupService {
         }
         let descriptor = FetchDescriptor<FamilyMember>(sortBy: [SortDescriptor(\.createdAt)])
         let members = (try? context.fetch(descriptor)) ?? []
-        if let target = members.first(where: { !ArchiveRepository.isDemoMember($0) && $0.id != currentID && !$0.documents.isEmpty }) {
+        let candidates = members.filter { !ArchiveRepository.isDemoMember($0) && $0.id != currentID && !$0.documents.isEmpty }
+        if let target = candidates.sorted(by: { lhs, rhs in
+            if lhs.documents.count != rhs.documents.count { return lhs.documents.count > rhs.documents.count }
+            return lhs.createdAt < rhs.createdAt
+        }).first {
             state.selectedMemberID = target.id
         }
     }
@@ -197,7 +201,10 @@ struct BackupService {
     }
 
     @discardableResult
-    func importBackupWithReport(archiveData: Data, password: String) async throws -> BackupImportReport {
+    func importBackupWithReport(
+        archiveData: Data, password: String, limits: BackupArchiveLimits = .default
+    ) async throws -> BackupImportReport {
+        try Task.checkCancellation()
         var warnings: [String] = []
         let bgTask = BackgroundTaskGuard(name: "MedArchiveBackupImport")
         defer { bgTask.end() }
@@ -209,10 +216,10 @@ struct BackupService {
             let session: StreamingBackupSession
             if ZipArchive.containsEntry(named: "data.enc", in: archiveData) {
                 // 历史 v1 加密包（极少见）：走原有内存 decode 后封装成统一 session 接口
-                let opened = try BackupArchiveCodec.decode(archiveData, password: password)
-                session = try BackupArchiveCodec.sessionFromLegacyDecoded(opened)
+                let opened = try BackupArchiveCodec.decode(archiveData, password: password, limits: limits)
+                session = try BackupArchiveCodec.sessionFromLegacyDecoded(opened, limits: limits)
             } else {
-                session = try BackupArchiveCodec.openStreaming(archiveData: archiveData, password: password)
+                session = try BackupArchiveCodec.openStreaming(archiveData: archiveData, password: password, limits: limits)
             }
             do {
                 let decoded: PortableBackup
@@ -766,6 +773,8 @@ struct BackupService {
             imported += 1
         }
 
+        try Task.checkCancellation()
+        if let hook = Persistence.beforeSaveHookForTesting { try hook(context) }
         try context.save()
         completed = true
         return BackupImportReport(importedCount: imported, warnings: warnings, importedDocumentCount: importedDocumentCount)

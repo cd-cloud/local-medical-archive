@@ -441,16 +441,21 @@ final class MedArchiveUITests: XCTestCase {
         XCTAssertFalse(app.buttons["AI 批量整理旧病历"].exists, "AI 批量整理应从「我的」一级入口收进 AI 设置")
         app.buttons["设置"].tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
-        app.buttons.matching(NSPredicate(format: "label CONTAINS 'AI 辅助识别'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3))
-        app.buttons["open_ai_batch_organize"].tap()
-        XCTAssertTrue(app.navigationBars["AI 批量整理"].waitForExistence(timeout: 3))
-        app.buttons["configure_ai_from_batch"].tap()
-        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3))
-        app.buttons["open_external_ai_guide"].tap()
-        XCTAssertTrue(app.navigationBars["免 Key 手机 AI 帮看"].waitForExistence(timeout: 3))
-        app.buttons["BackButton"].tap()
-        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 3), "从免 Key 说明返回应回到 AI 辅助识别页")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'AI 辅助识别'")).firstMatch.exists, "首发冻结外部 AI 后设置页不应出现 AI 辅助识别入口")
+        XCTAssertFalse(app.buttons["open_ai_batch_organize"].exists)
+        XCTAssertFalse(app.buttons["open_external_ai_guide"].exists)
+        app.terminate()
+        app.launchArguments += ["-lma_ai_enabled", "YES", "-lma_ai_allow_remote", "YES", "-lma_ai_auto_extract", "YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["tab_more"].waitForExistence(timeout: 8))
+        app.buttons["tab_more"].tap()
+        app.buttons["设置"].tap()
+        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'AI 辅助识别'")).firstMatch.exists, "旧配置开启过 AI 升级后设置页仍不得出现外部 AI 入口")
+        app.open(URL(string: "lmaarchive://ai-settings")!)
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertFalse(app.navigationBars["AI 辅助识别"].exists, "旧深链不得拉起外部 AI 设置页")
+        XCTAssertFalse(app.buttons["ai_reread_button"].exists)
     }
 
     func testSheetInlineValidationErrorsStayVisible() {
@@ -726,7 +731,7 @@ final class MedArchiveUITests: XCTestCase {
 
         app.buttons["设置"].tap()
         XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.staticTexts["未开启（可选）"].exists)
+        XCTAssertFalse(app.staticTexts["未开启（可选）"].exists, "首发冻结外部 AI 后不再展示「未开启（可选）」状态文案")
         XCTAssertFalse(app.staticTexts["未配置 API"].exists)
         XCTAssertTrue(app.buttons["open_github_repo"].waitForExistence(timeout: 2) || app.links["open_github_repo"].exists)
 

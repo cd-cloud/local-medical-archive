@@ -37,6 +37,7 @@ struct ShareConfirmContent: View {
     var onCancel: () -> Void = {}
     var onShareCompleted: () -> Void = {}
 
+    @State private var frozenSnapshot: [SharePreviewSnapshotItem]
     @State private var isPreparing = false
     @State private var prepareError: String?
     @State private var statusNote: String?
@@ -58,22 +59,34 @@ struct ShareConfirmContent: View {
         let urls: [URL]
     }
 
-    private var docs: [MedicalDocument] {
-        request.docs.filter { !$0.isDeleted && $0.modelContext != nil }
+    init(
+        request: MultiShareRequest,
+        memberName: String,
+        onCancel: @escaping () -> Void = {},
+        onShareCompleted: @escaping () -> Void = {}
+    ) {
+        self.request = request
+        self.memberName = memberName
+        self.onCancel = onCancel
+        self.onShareCompleted = onShareCompleted
+        _frozenSnapshot = State(initialValue: SharePrecheck.makeSnapshot(docs: request.docs))
     }
 
-    private var outgoingNames: [String] {
-        let list = docs
-        let titles = list.map { DocumentDisplayNaming.title(for: $0) }
-        let exts = list.map {
-            ShareFileNaming.fileExtension(storedFileName: $0.storedFileName, originalFileName: $0.originalFileName, mimeType: $0.mimeType)
-        }
-        return ShareFileNaming.uniqueFileNames(titles: titles, extensions: exts)
+    private var fieldVerification: SharePrecheck.Verification {
+        SharePrecheck.verify(snapshot: frozenSnapshot, liveDocs: request.docs)
+    }
+
+    private var displayedError: String? {
+        if let prepareError { return prepareError }
+        let v = fieldVerification
+        guard !v.ok else { return nil }
+        return "预览后文件状态有变化，已阻止本次发送，未发送任何文件：\n"
+            + v.problems.map { "· \($0)" }.joined(separator: "\n")
+            + "\n请点左上角「返回」刷新选择后重新预览。"
     }
 
     var body: some View {
-        let docList = docs
-        let names = outgoingNames
+        let items = frozenSnapshot
         List {
             Section("资料所属人 / 份数") {
                 HStack(spacing: 6) {
@@ -90,7 +103,7 @@ struct ShareConfirmContent: View {
                         .lineLimit(1)
                         .accessibilityIdentifier("share_confirm_member_name")
                     Spacer(minLength: 4)
-                    Text("共 \(docList.count) 份")
+                    Text("共 \(items.count) 份")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(AppTheme.secondary)
                         .lineLimit(1)
@@ -103,17 +116,17 @@ struct ShareConfirmContent: View {
             }
 
             Section("外发文件名预览（按此顺序发送）") {
-                ForEach(Array(docList.enumerated()), id: \.element.id) { idx, doc in
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     HStack(spacing: 10) {
-                        DocumentThumbnail(storedFileName: doc.storedFileName, mimeType: doc.mimeType)
+                        DocumentThumbnail(storedFileName: item.storedFileName, mimeType: item.mimeType)
                             .frame(width: 36, height: 44)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(names.indices.contains(idx) ? names[idx] : "单据")
+                            Text(item.fileName)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(AppTheme.ink)
                                 .lineLimit(2)
-                            Text("\((doc.hospital?.isEmpty == false ? doc.hospital : doc.encounter?.hospital) ?? "医院未填") · \(doc.documentDate?.medicalDateString ?? "日期待补")")
+                            Text(item.metaLine)
                                 .font(.caption2)
                                 .foregroundStyle(AppTheme.secondary)
                                 .lineLimit(1)
@@ -124,9 +137,9 @@ struct ShareConfirmContent: View {
                 }
             }
 
-            if let prepareError {
+            if let displayedError {
                 Section {
-                    Text(prepareError)
+                    Text(displayedError)
                         .font(.caption)
                         .foregroundStyle(AppTheme.abnormal)
                         .fixedSize(horizontal: false, vertical: true)
@@ -143,7 +156,7 @@ struct ShareConfirmContent: View {
                 }
             }
 
-            if docList.count > 10 {
+            if items.count > 10 {
                 Section {
                     Text("微信等部分应用一次最多接收 10 个文件，超过时请分批发送。")
                         .font(.caption)
@@ -171,16 +184,16 @@ struct ShareConfirmContent: View {
                 } label: {
                     HStack(spacing: 8) {
                         if isPreparing { ProgressView().controlSize(.small).tint(AppTheme.onPrimary) }
-                        Text(isPreparing ? "正在准备原件…" : "分享原件（\(docList.count)）")
+                        Text(isPreparing ? "正在准备原件…" : "分享原件（\(items.count)）")
                             .font(.headline)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
-                    .background(docList.isEmpty || isPreparing ? AppTheme.line.opacity(0.45) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .foregroundStyle(docList.isEmpty || isPreparing ? AppTheme.secondary : AppTheme.onPrimary)
+                    .background(items.isEmpty || isPreparing ? AppTheme.line.opacity(0.45) : AppTheme.primary, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .foregroundStyle(items.isEmpty || isPreparing ? AppTheme.secondary : AppTheme.onPrimary)
                 }
                 .buttonStyle(.plain)
-                .disabled(docList.isEmpty || isPreparing)
+                .disabled(items.isEmpty || isPreparing)
                 .accessibilityIdentifier("confirm_multi_share")
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -227,22 +240,36 @@ struct ShareConfirmContent: View {
         isPreparing = false
     }
 
+    private func fieldChangeErrorText(_ verification: SharePrecheck.Verification) -> String {
+        "预览后文件状态有变化，已阻止本次发送，未发送任何文件：\n"
+            + verification.problems.map { "· \($0)" }.joined(separator: "\n")
+            + "\n请点左上角「返回」刷新选择后重新预览。"
+    }
+
     private func prepareAndPresentShare() {
-        guard !isPreparing, !docs.isEmpty else { return }
+        guard !isPreparing, !frozenSnapshot.isEmpty else { return }
         cancelPreparation()
         isPreparing = true
         prepareError = nil
         statusNote = nil
 
-        let docList = docs
-        let names = outgoingNames
-        let items: [(stored: String, displayTitle: String, fileName: String)] = docList.indices.map { idx in
-            let doc = docList[idx]
-            return (stored: doc.storedFileName, displayTitle: DocumentDisplayNaming.title(for: doc), fileName: names[idx])
+        let frozenItems = frozenSnapshot
+        let items: [(stored: String, displayTitle: String, fileName: String)] = frozenItems.map {
+            (stored: $0.storedFileName, displayTitle: $0.displayTitle, fileName: $0.fileName)
         }
+        let liveDocs = request.docs
         let token = SharePrepareToken()
         prepareToken = token
         prepareTask = Task { @MainActor in
+            let beforeBuild = SharePrecheck.verify(snapshot: frozenItems, liveDocs: liveDocs)
+            guard beforeBuild.ok else {
+                isPreparing = false
+                prepareToken = nil
+                prepareTask = nil
+                prepareError = fieldChangeErrorText(beforeBuild)
+                return
+            }
+
             let outcome = await Task.detached(priority: .userInitiated) {
                 ShareTempFileStore.prepareBatchFromStore(items: items) {
                     token.isCancelled || Task<Never, Never>.isCancelled
@@ -257,13 +284,20 @@ struct ShareConfirmContent: View {
             prepareToken = nil
             prepareTask = nil
             if let urls = outcome.urls, let dir = outcome.dir {
+                let afterBuild = SharePrecheck.verify(snapshot: frozenItems, liveDocs: liveDocs)
+                guard afterBuild.ok else {
+                    ShareTempFileStore.remove(directory: dir)
+                    prepareError = fieldChangeErrorText(afterBuild)
+                    return
+                }
                 cleanupTemp()
                 tempDir = dir
                 lastCallbackCompleted = false
                 shareBox = ShareURLsBox(urls: urls)
             } else {
+                let listed = outcome.failures.isEmpty ? ["临时副本准备未完成"] : outcome.failures
                 prepareError = "以下文件读取失败，本次未发送任何文件（不静默少发）：\n"
-                    + outcome.failures.map { "· \($0)" }.joined(separator: "\n")
+                    + listed.map { "· \($0)" }.joined(separator: "\n")
                     + "\n请点左上角「返回」取消勾选无法读取的文件后再分享。"
             }
         }

@@ -100,6 +100,7 @@ enum DocumentIngestService {
         inheritEncounterMetadata: Bool = true,
         store: DocumentStore = DocumentStore(),
         context: ModelContext,
+        startRecognition: Bool = true,
         onStart: (() -> Void)? = nil,
         onFinish: (() -> Void)? = nil,
         onIngested: ((MedicalDocument) -> Void)? = nil,
@@ -137,9 +138,13 @@ enum DocumentIngestService {
                 return doc
             }
             onIngested?(doc)
-            onStart?()
+            if startRecognition { onStart?() }
             if let fallbackNotice { onNotice?(fallbackNotice) }
-            recognizeExisting(doc, context: context, store: store, onFinish: onFinish, onReady: onReady)
+            if startRecognition {
+                recognizeExisting(doc, context: context, store: store, onFinish: onFinish, onReady: onReady)
+            } else {
+                onFinish?()
+            }
         } catch RepositoryError.duplicateDocument {
             let digest = repo.store.sha256(of: data)
             if let onDuplicate, let existing = repo.findDocumentBySHA256(digest) {

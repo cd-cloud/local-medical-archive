@@ -956,7 +956,7 @@ struct CaptureAndReviewModifier: ViewModifier {
         }
     }
 
-    private struct PreparedImportOutput: Sendable {
+    struct PreparedImportOutput: Sendable {
         let data: Data?
         let name: String
         let mime: String
@@ -970,7 +970,7 @@ struct CaptureAndReviewModifier: ViewModifier {
         let stitchedSourceCount: Int
     }
 
-    nonisolated private static func prepareSingleImportOutput(url: URL, overrideName: String? = nil) -> PreparedImportOutput {
+    nonisolated static func prepareSingleImportOutput(url: URL, overrideName: String? = nil) -> PreparedImportOutput {
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
@@ -981,7 +981,11 @@ struct CaptureAndReviewModifier: ViewModifier {
             return PreparedImportOutput(data: nil, name: url.lastPathComponent, mime: "", errorReason: "无法读取（若在云盘请先下载到本机）")
         }
         if url.pathExtension.lowercased() == "pdf" {
-            return PreparedImportOutput(data: raw, name: overrideName ?? url.lastPathComponent, mime: "application/pdf", errorReason: nil)
+            let pdfName = overrideName ?? url.lastPathComponent
+            if let reason = ImportPayloadValidator.pdfFailureReason(raw) {
+                return PreparedImportOutput(data: nil, name: pdfName, mime: "", errorReason: reason)
+            }
+            return PreparedImportOutput(data: raw, name: pdfName, mime: "application/pdf", errorReason: nil)
         }
         let name = overrideName ?? url.lastPathComponent
         guard let prepared = ImportImageNormalizer.prepare(data: raw, originalName: name) else {
@@ -1687,7 +1691,7 @@ struct CaptureAndReviewModifier: ViewModifier {
                     state.pendingBackupURL = dst
                     handleIncomingBackupIfNeeded()
                 } catch {
-                    print("[BRIDGE-RESTORE] copy failed \(error)")
+                    print("[BRIDGE-RESTORE] copy failed")
                 }
             } else if !didConsumeGroupRestoreBridge {
                 didConsumeGroupRestoreBridge = true
@@ -1736,7 +1740,7 @@ struct CaptureAndReviewModifier: ViewModifier {
               !ArchiveRepository.isDemoMember(cm), state.guardWritableArchive() else { return }
         didConsumeGroupImportBridge = true
         pendingGroupImportURLs = nil
-        print("[BRIDGE-IMPORT] importing \(urls.count) urls on ready member \(cm.displayName)")
+        print("[BRIDGE-IMPORT] importing \(urls.count) items")
         handleImportedFiles(.success(urls))
         #endif
     }

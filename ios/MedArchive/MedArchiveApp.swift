@@ -326,6 +326,12 @@ struct MedArchiveApp: App {
                 appState.pendingSharedBatches.append(batch)
             }
             appState.reviewInboxOpenToken &+= 1
+        } else if args.contains("-UITestSeedV10Walkthrough") {
+            UITestV10ScenarioSeeds.seedWalkthrough(ctx: ctx, repo: repo, appState: appState)
+        } else if args.contains("-UITestSeedV10B20CrossDevice") {
+            UITestV10ScenarioSeeds.seedB20CrossDevice(ctx: ctx, repo: repo, appState: appState)
+        } else if args.contains("-UITestSeedV10T23Retained") {
+            UITestV10ScenarioSeeds.seedT23Retained(ctx: ctx, repo: repo, appState: appState)
         }
     }
 
@@ -958,11 +964,6 @@ struct MedArchiveApp: App {
                         DocumentIngestService.resumePending(context: container.mainContext)
                         processSharedInboxIfUnlocked()
                     }
-                    #if DEBUG
-                    if let jsonArg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-UITestAIPasteJSON=") }) {
-                        UIPasteboard.general.string = String(jsonArg.dropFirst("-UITestAIPasteJSON=".count))
-                    }
-                    #endif
                     isSeedReady = true
                 }
                 .alert("提示", isPresented: Binding(

@@ -287,6 +287,7 @@ struct AIBatchOrganizeView: View {
     }
 
     private func openExternalAI(for enc: Encounter) {
+        guard LaunchCapabilities.externalAIEnabled else { return }
         guard !combinedText(for: enc).isEmpty else {
             state.toastMessage = "这次看病的单据暂无可识别文字"
             return
@@ -362,7 +363,7 @@ struct AIBatchOrganizeView: View {
     }
 
     private func startBatch(targets explicit: [Encounter]? = nil) {
-        guard !running else { return }
+        guard LaunchCapabilities.externalAIEnabled, !running else { return }
         let targets = explicit ?? (selectedIDs.isEmpty
             ? visibleEncounters
             : visibleEncounters.filter { selectedIDs.contains($0.id) })

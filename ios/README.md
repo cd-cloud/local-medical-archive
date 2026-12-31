@@ -579,3 +579,16 @@ CI 包含 Debug 原生测试、Release 编译和结果包上传。模拟器 UI �
 详见 [本轮修复记录](../docs/remediation-2026-12-03.md)。
 
 多维 Goal 模式专业测试（事务/撤销/竞态/大图与分享临时文件/模糊属性/键盘/SE 与深色及 AccessibilityM 适配）见 [测试方案](../docs/reviews/ios-qa-master-plan-20261222.md) 与 [测试报告](../docs/reviews/ios-qa-report-20261222.md)。
+
+## 1.0 首发验收批次记录（基线 50296df 起，2026-12-31）
+
+依据 `MedArchive-1.0-kit.zip` 完成 C01/C02 与 I01–I10 开发调整与回归；验证期间版本保持 `0.2.88 (102)` 未递增，提交推送时按仓库版本同步规则仅递增版本元数据至 **`0.2.89 (103)`**（`APP_VERSION` 同步，生产 Swift 源码零改动，测试 target 仍为 `1.0 (1)`）。完整逐项证据、25 行验收表与设备/哈希明细见 `docs/v1.0/ios-1.0-implementation-and-verification.md`、`docs/v1.0/ios-checks.csv`、`docs/v1.0/c01-scope-and-channels.md`、`docs/v1.0/b20-cross-device-originals.csv`。
+
+- **首发外部 AI 单点冻结**：`AppConfig.swift` `LaunchCapabilities`（外部 AI/云同步/家庭协作/会员/广告全 false，Debug/Release 一致）四层关闭外部 AI 网络边界、路由、按钮与自动任务；旧配置 `lma_ai_enabled=YES` 升级后仍全部不可用。设置首组为 `家庭成员管理 → 备份与恢复 → 隐私锁`（外部 AI 冻结时无 `AI 辅助识别` 行）；`LSApplicationQueriesSchemes` 仅保留 `weixin`。
+- **核心与单测**：`verify_ios_core.sh` **56/56**（含 `LAUNCH-CAP-01`）；按 `ci.yml` 四组原样参数 `build-for-testing` → `test-without-building` 与 `assert_xcode_tests_executed.py` 全过：跨组去重 **383** 个单测，`382 Passed / 0 Failed / 1 Skipped`（跳过 `importsLiveDesktopExportedBackupWhenProvided` 因外部桌面实时导出样本不在仓库，基线即按设计跳过）；T14 在 `UTC`/`Asia/Shanghai`/`America/Los_Angeles` 三时区独立进程各跑通并核 Passed。
+- **UI 覆盖（同一最终 App 二进制，跨结果包按 `nodeIdentifier` 精确去重）**：目标 **160** 项，`expected=160, passedCovered=160, missing=[]`。单次全量串行干净前置 `total=160, executed=152, passed=151, failed=1, skipped=8`，二进制前后 SHA-256 不变；唯一失败为漏改测试断言 `未开启（可选）`（旧 AI 行右侧文案已随入口隐藏），仅改测试断言后在与全量逐字节同 SHA 的 App 二进制上复跑 **Passed**；全量 8 个宿主门控跳过项均在独立编排下实际 Passed（`batch20`、`save10s`、`PhaseA`/`PhaseB`、双机 B20、真实 `.fileImporter` 两项），覆盖度 `uncoveredSkips=[]`。
+- **小屏/大字/深色/键盘**：iPhone SE 3（375×667pt，iOS 27.2）17 项批次（T01/T06/T15、A/B/C/D 走查、AdaptiveQa 键盘与深色+大字、AX3/AX5 布局、深浅色像素一致性）最终二进制复跑 **17/17 全过**；Release 严格编译（`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES`）**0 Swift 告警**。
+- **自动化计时走查（非真人观察）**：全量内 `A/B/C/D` 内部计时 `A 14.02s / B 13.52s / C 9.73s / D 17.15s`（预算 90/90/30/60s）。宿主专项 UAT：冷启动到保存确认 `save10s` **2.924s**（预算 <10s）、不等 OCR 按文件名找回并打开原件 **6.808s**（预算 <20s，3 次点击）；`batch20` 20 份导入到确认 **3.055s**、分组添加 2 次点击耗时 **20.307s**（预算 <120s）且归档后搜「糖化血红蛋白」找回成功。
+- **换机恢复与异常**：B20（甲 01–18、乙 19–20、15 归两次就诊、5 待整理、费用/用药/手输指标/改名/事项）在两台独立模拟器间加密包恢复：20 件 `diskSHA256` 逐字节一致，二次恢复新增 0、错密码后原库不变；第三台全新模拟器经真实系统 `.fileImporter`（iOS 27 网格模式需「点行勾选 → 点右上角『打开』」）从文件 App 选包输密码恢复 20 份通过。`PhaseA`（1500 份）→ 真卸载重装 → `PhaseB` 恢复比对 **1500 单据 / 300 就诊 / 300 费用 / 100 用药 / 5 事项**全部一致。模拟器统一日志扫描测试所用全部密码串命中 **0**。
+- **本批次顺带修出的真实体验 bug**：保存确认页改名提交失败原会关页丢草稿（改单事务原子提交+留页重试）；UI 导入损坏 PDF 原被计为新存（导入准备边界与扩展增加 PDF 格式校验，底层 `drain` 契约不变）；扩展秒级时间戳致同秒两批 `seq` 交错（改毫秒严格递增+日期解析排序）；锁屏/退后台未落库核对草稿会被 OCR 重排冲掉（`willResignActive` 单事务静默落草稿+用户锁定项脏检查）；搜索分享选择筛选变回后复活、预览后文件变动暗中少发（稳定快照裁剪+冻结预览快照双重复查）；就诊详情高亮双 `asyncAfter` 把「加文件」滚出首屏/甩进导航栏下（浅位保顶单次定位+操作按钮前移）；详情既有用药行漏 `.contentShape(Rectangle())` 点文字旁空白无响应（整行热区补齐）；恢复后自动聚焦平局落到单据极少家人（改单据数最多优先）。
+- **未放行边界（如实保留）**：本机 `codesign` 证书为 0、`DEVELOPMENT_TEAM` 为空、无物理真机，故真机签名安装、飞行模式/相机权限、真机微信连续投递与锁屏中断、上一签名包真机覆盖升级、两台物理手机互传、低内存真机压力与 VoiceOver 实读均标未执行或部分验证；每端 6 名真人观察（5/6 放行线）、任务 D 外部测试接收端实收两份文件未执行，绝不用自动化模拟冒充；跨端互通（T21/X01）未执行，不宣传无损互通。

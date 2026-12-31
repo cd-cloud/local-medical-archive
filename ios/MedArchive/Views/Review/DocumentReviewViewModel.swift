@@ -369,6 +369,58 @@ final class DocumentReviewViewModel {
         }
     }
 
+    /// 是否存在尚未落库的用户手改/手输/清空候选草稿（只比对用户锁定项，不把后台 OCR 新规则候选误判为手改）。
+    var hasUnsavedUserCandidateDrafts: Bool {
+        guard session.docs.indices.contains(currentIndex), !currentDoc.isDeleted, currentDoc.modelContext != nil else { return false }
+        let storedByID = Dictionary(
+            ArchiveRepository.decodeSnapshot(of: currentDoc).items.map { ($0.id, $0) },
+            uniquingKeysWith: { a, _ in a }
+        )
+        for c in candidates where ObservationValueParser.isUserAssertedProvider(c.provider) || c.provider == "user_cleared" {
+            guard let stored = storedByID[c.id], stored == c else { return true }
+        }
+        return false
+    }
+
+    /// 锁屏/切后台前静默落库未保存候选草稿与合法名称草稿：不关闭当前编辑行、不弹全局错误框；
+    /// 成功落库后即使后台 OCR 完成触发重载也从库里读回同一份手改。失败保留内存草稿供返回后重试。
+    @discardableResult
+    func saveDraftsOnBackground(context: ModelContext) -> Bool {
+        guard !closingAfterDeletingCurrent, session.docs.indices.contains(currentIndex) else { return true }
+        let doc = session.docs[currentIndex]
+        guard !doc.isDeleted, doc.modelContext != nil else { return true }
+        let needCandidates = hasUnsavedUserCandidateDrafts
+        let trimmedTitle = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let needTitle = titleDirty && trimmedTitle.count <= 60
+        guard needCandidates || needTitle else { return true }
+        let snapshotCandidates = candidates
+        let priorCandidatesData = doc.candidatesData
+        let priorTitle = doc.title
+        let repo = ArchiveRepository(context: context)
+        do {
+            try Persistence.transaction(context) {
+                if needCandidates {
+                    try repo.saveCandidateDrafts(snapshotCandidates, on: doc)
+                }
+                if needTitle {
+                    try repo.renameDocument(doc, customTitle: trimmedTitle)
+                }
+            }
+            if needTitle {
+                titleDirty = false
+                draftTitle = DocumentDisplayNaming.title(for: doc)
+            }
+            return true
+        } catch {
+            if !doc.isDeleted, doc.modelContext != nil {
+                doc.candidatesData = priorCandidatesData
+                doc.title = priorTitle
+            }
+            confirmError = "修改尚未保存成功，返回后请重试保存"
+            return false
+        }
+    }
+
     func addCandidate(of kind: CandidateKind, context: ModelContext) {
         guard saveDrafts(context: context) else { return }
         // 单值项（类型/日期/医院）已有可见候选时直接展开原行供修改，不追加第二条造成两行矛盾绿勾
@@ -555,6 +607,7 @@ final class DocumentReviewViewModel {
     }
 
     func maybeAutoRunAI(context: ModelContext, onToast: @escaping (String) -> Void) {
+        guard LaunchCapabilities.externalAIEnabled else { return }
         let s = AISettingsStore.shared
         guard s.isAPIReady, s.autoExtractOnScan, currentDoc.isReady,
               !(currentDoc.ocrText ?? "").isEmpty,
@@ -564,6 +617,7 @@ final class DocumentReviewViewModel {
     }
 
     func runAIExtraction(context: ModelContext, onToast: @escaping (String) -> Void) {
+        guard LaunchCapabilities.externalAIEnabled else { return }
         let text = currentDoc.ocrText ?? ""
         guard !text.isEmpty, !aiExtracting else { return }
         guard saveDrafts(context: context) else { return }

@@ -60,7 +60,19 @@ extension ShareTempFileStore {
         store: DocumentStore = DocumentStore(),
         isCancelled: () -> Bool = { false }
     ) -> (urls: [URL]?, dir: URL?, failures: [String], cancelled: Bool) {
+        prepareBatchCore(items: items, store: store, writeData: nil, isCancelled: isCancelled)
+    }
+
+    static func prepareBatchCore(
+        items: [(stored: String, displayTitle: String, fileName: String)],
+        store: DocumentStore = DocumentStore(),
+        writeData: ((Data, URL) throws -> Void)? = nil,
+        isCancelled: () -> Bool = { false }
+    ) -> (urls: [URL]?, dir: URL?, failures: [String], cancelled: Bool) {
         guard !items.isEmpty else { return (nil, nil, [], false) }
+        let writeFile: (Data, URL) throws -> Void = writeData ?? { data, dest in
+            try data.write(to: dest, options: [.atomic, .completeFileProtection])
+        }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Share-Multi-\(UUID().uuidString)", isDirectory: true)
         var urls: [URL] = []
         var failedLabels: [String] = []
@@ -77,7 +89,7 @@ extension ShareTempFileStore {
                     guard let data = store.data(for: item.stored), !data.isEmpty else { return (nil, false) }
                     let dest = dir.appendingPathComponent(item.fileName)
                     do {
-                        try data.write(to: dest, options: [.atomic, .completeFileProtection])
+                        try writeFile(data, dest)
                         return (dest, true)
                     } catch {
                         return (nil, false)
@@ -122,5 +134,96 @@ extension ShareTempFileStore {
             try? FileManager.default.removeItem(at: dir)
             throw error
         }
+    }
+}
+
+
+/// 搜索结果分享勾选裁剪：仅在最终搜索快照稳定后移除超出当前可见结果的选择；加载中的临时空列表不动选择。
+nonisolated enum ShareSelectionPruning {
+    static func prune(
+        selectedIDs: Set<UUID>,
+        visibleIDs: [UUID],
+        isSnapshotStable: Bool
+    ) -> (selection: Set<UUID>, removedCount: Int) {
+        guard isSnapshotStable else { return (selectedIDs, 0) }
+        let next = selectedIDs.intersection(Set(visibleIDs))
+        return (next, selectedIDs.count - next.count)
+    }
+}
+
+struct SharePreviewSnapshotItem: Equatable, Sendable {
+    let id: UUID
+    let memberID: UUID?
+    let encounterID: UUID?
+    let storedFileName: String
+    let mimeType: String
+    let displayTitle: String
+    let fileName: String
+    let metaLine: String
+}
+
+/// 多份/单份外发前预检：冻结预览顺序与外发文件名；发送前后复查 ID、成员、归属、原件引用与展示名，绝不暗中增减。
+@MainActor
+enum SharePrecheck {
+    static func makeSnapshot(docs: [MedicalDocument]) -> [SharePreviewSnapshotItem] {
+        let titles = docs.map { DocumentDisplayNaming.title(for: $0) }
+        let exts = docs.map {
+            ShareFileNaming.fileExtension(storedFileName: $0.storedFileName, originalFileName: $0.originalFileName, mimeType: $0.mimeType)
+        }
+        let names = ShareFileNaming.uniqueFileNames(titles: titles, extensions: exts)
+        return docs.indices.map { idx in
+            let d = docs[idx]
+            let hosp = (d.hospital?.isEmpty == false ? d.hospital : d.encounter?.hospital) ?? "医院未填"
+            let day = d.documentDate?.medicalDateString ?? "日期待补"
+            return SharePreviewSnapshotItem(
+                id: d.id, memberID: d.member?.id, encounterID: d.encounter?.id,
+                storedFileName: d.storedFileName, mimeType: d.mimeType,
+                displayTitle: titles[idx], fileName: names[idx], metaLine: "\(hosp) · \(day)"
+            )
+        }
+    }
+
+    struct Verification: Equatable {
+        let ok: Bool
+        let problems: [String]
+    }
+
+    static func verify(
+        snapshot: [SharePreviewSnapshotItem],
+        liveDocs: [MedicalDocument]
+    ) -> Verification {
+        guard !snapshot.isEmpty else {
+            return Verification(ok: false, problems: ["所选文件为空，请返回重新选择"])
+        }
+        var problems: [String] = []
+        if liveDocs.count != snapshot.count {
+            problems.append("文件份数与预览不一致（预览 \(snapshot.count) 份，当前 \(liveDocs.count) 份）")
+        }
+        let count = min(snapshot.count, liveDocs.count)
+        for idx in 0..<count {
+            let exp = snapshot[idx]
+            let doc = liveDocs[idx]
+            let label = "《\(exp.displayTitle)》"
+            if doc.isDeleted || doc.modelContext == nil || doc.id != exp.id {
+                problems.append("第 \(idx + 1) 份\(label)已被删除或不存在")
+                continue
+            }
+            if doc.member?.id != exp.memberID {
+                problems.append("第 \(idx + 1) 份\(label)所属家人已变化")
+            }
+            if doc.encounter?.id != exp.encounterID {
+                problems.append("第 \(idx + 1) 份\(label)归属就诊已变化")
+            }
+            if doc.storedFileName != exp.storedFileName {
+                problems.append("第 \(idx + 1) 份\(label)原件已变化")
+            }
+            if DocumentDisplayNaming.title(for: doc) != exp.displayTitle {
+                problems.append("第 \(idx + 1) 份\(label)名称已修改")
+            }
+        }
+        if Set(snapshot.map(\.memberID)).count > 1 {
+            problems.append("所选文件不属于同一位家人，请分开选择发送")
+        }
+        return Verification(ok: problems.isEmpty, problems: problems)
     }
 }

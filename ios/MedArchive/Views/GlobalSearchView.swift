@@ -92,6 +92,13 @@ struct GlobalSearchView: View {
     }
 
     private func selectMember(_ m: FamilyMember) {
+        viewerRequest = nil
+        pendingViewerEditDoc = nil
+        reviewDoc = nil
+        editingObs = nil
+        editingExp = nil
+        editingMed = nil
+        showMemberScopeSheet = false
         activeMemberID = m.id
     }
 }
@@ -309,6 +316,7 @@ private struct GlobalSearchFilterBar: View {
 
 /// 按成员隔离的搜索与浏览结果视图：成员切换时仅重建查询作用域，搜索词与筛选条件由父视图保留
 private struct GlobalSearchMemberResults: View {
+    @Environment(AppState.self) private var state
     let member: FamilyMember?
     let allMembers: [FamilyMember]
     @Binding var query: String
@@ -529,6 +537,7 @@ private struct GlobalSearchMemberResults: View {
             .sorted { ($0.expenseDate ?? .distantPast) > ($1.expenseDate ?? .distantPast) }
         let matchedMembers = searchResult.memberIDs.compactMap { memberByID[$0] }
         let currentKey = "\(trimmedQuery)|\(filter.yearMonth ?? "")|\(filter.hospital ?? "")|\(filter.kindRaw ?? "")|\(filter.recentDays ?? 0)|\(dataSignature)|\(editRefreshToken)"
+        let shareSnapshotStable = !isBrowseMode && !isSearching && completedKey == currentKey
 
         List {
             if isBrowseMode {
@@ -819,6 +828,12 @@ private struct GlobalSearchMemberResults: View {
                 searchShareBottomBar(matchedDocs: matchedDocs)
             }
         }
+        .onChange(of: matchedDocs.map(\.id)) { _, ids in
+            applyShareSelectionPrune(visibleIDs: ids, stable: shareSnapshotStable)
+        }
+        .onChange(of: shareSnapshotStable) { _, stable in
+            applyShareSelectionPrune(visibleIDs: matchedDocs.map(\.id), stable: stable)
+        }
         .sheet(item: $multiShareRequest) { req in
             ShareDocumentsConfirmSheet(
                 request: req,
@@ -894,6 +909,13 @@ private struct GlobalSearchMemberResults: View {
         let hospital = exp.encounter?.hospital?.nilIfEmpty
         let notes = exp.notes?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         return [hospital, notes].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func applyShareSelectionPrune(visibleIDs: [UUID], stable: Bool) {
+        let result = ShareSelectionPruning.prune(selectedIDs: shareSelectedIDs, visibleIDs: visibleIDs, isSnapshotStable: stable)
+        guard result.removedCount > 0 else { return }
+        shareSelectedIDs = result.selection
+        state.toastMessage = "结果范围已变化，已移除 \(result.removedCount) 份不在当前结果中的勾选"
     }
 
     private func searchShareBottomBar(matchedDocs: [MedicalDocument]) -> some View {

@@ -569,6 +569,10 @@ struct DocumentViewerSheet: View {
     /// 分享面板关闭后立即删除临时明文副本；若复制期间查看器已关闭则直接丢弃并清理，不弹过期面板。
     private func prepareShare(for doc: MedicalDocument) {
         guard !isPreparingShare else { return }
+        guard !doc.isDeleted, doc.modelContext != nil else {
+            state.toastMessage = "该单据已删除，无法分享原件"
+            return
+        }
         isPreparingShare = true
         cleanupShareTempFile()
         let docID = doc.id
@@ -580,7 +584,7 @@ struct DocumentViewerSheet: View {
             defer { isPreparingShare = false }
             let copied = await Task.detached(priority: .userInitiated) { () -> (fileURL: URL, directory: URL)? in
                 let data = UnlockedPDFSessionStore.data(for: docID) ?? DocumentStore().data(for: stored)
-                guard let data else { return nil }
+                guard let data, !data.isEmpty else { return nil }
                 guard !Task.isCancelled else { return nil }
                 return try? ShareTempFileStore.write(data: data, fileName: fileName)
             }.value
@@ -592,11 +596,19 @@ struct DocumentViewerSheet: View {
                 }
                 return
             }
-            if let copied {
+            let stillValid = !doc.isDeleted && doc.modelContext != nil && doc.storedFileName == stored
+            if let copied, stillValid {
                 shareTempDir = copied.directory
                 shareURL = copied.fileURL
             } else {
-                state.toastMessage = "原件读取失败，暂时无法分享；请确认本机存储空间后重试"
+                if let copied {
+                    Task.detached(priority: .utility) {
+                        ShareTempFileStore.remove(directory: copied.directory)
+                    }
+                }
+                state.toastMessage = stillValid
+                    ? "原件读取失败，暂时无法分享；请确认本机存储空间后重试"
+                    : "原件状态已变化，本次未分享；请刷新后重试"
             }
         }
     }

@@ -268,11 +268,14 @@ struct DocumentReviewSheet: View {
         }
         .onChange(of: currentDocIsReady) { _, ready in
             guard ready, !vm.session.docs.isEmpty else { return }
-            // 用户正展开编辑某行候选时，晚到的 OCR 完成不得从库里重载冲掉该行尚未落库的内存草稿
-            if vm.editingCandidateID == nil {
+            // 用户正展开编辑某行或存在未落库手改草稿时，晚到的 OCR 完成不得从库里重载冲掉内存草稿
+            if vm.editingCandidateID == nil && !vm.hasUnsavedUserCandidateDrafts {
                 vm.loadCandidates(context: context)
             }
             vm.maybeAutoRunAI(context: context, onToast: showToast)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            vm.saveDraftsOnBackground(context: context)
         }
         .onDisappear {
             if let draftSaveBridge, draftSaveBridge.ownerToken == bridgeToken {
@@ -978,7 +981,7 @@ struct DocumentReviewSheet: View {
 
         Section {
             HStack(spacing: 10) {
-                if AISettingsStore.shared.isAPIReady && !(doc.ocrText ?? "").isEmpty {
+                if LaunchCapabilities.externalAIEnabled && AISettingsStore.shared.isAPIReady && !(doc.ocrText ?? "").isEmpty {
                     Button {
                         vm.runAIExtraction(context: context, onToast: showToast)
                     } label: {

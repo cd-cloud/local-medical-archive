@@ -635,30 +635,45 @@ struct SavedFilesConfirmationSheet: View {
         )
     }
 
+    static func commitTitles(_ entries: [(doc: MedicalDocument, title: String)], context: ModelContext) throws {
+        let repo = ArchiveRepository(context: context)
+        let originals: [(doc: MedicalDocument, title: String)] = entries.map { ($0.doc, $0.doc.title) }
+        do {
+            for (doc, raw) in entries where !doc.isDeleted {
+                try repo.renameDocument(doc, customTitle: raw)
+            }
+        } catch {
+            for item in originals where !item.doc.isDeleted && item.doc.modelContext != nil {
+                item.doc.title = item.title
+            }
+            throw error
+        }
+    }
+
     @discardableResult
     private func commitTitleDrafts() -> Bool {
         guard !dirtyTitleIDs.isEmpty else { return true }
         let dirtyIDs = dirtyTitleIDs
-        var allOK = true
-        let repo = ArchiveRepository(context: context)
-        for doc in savedDocs where dirtyIDs.contains(doc.id) && !doc.isDeleted {
-            let raw = (titleDrafts[doc.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !raw.isEmpty else { continue }
-            do {
-                try Persistence.transaction(context) {
-                    try repo.renameDocument(doc, customTitle: raw)
-                }
-            } catch {
-                allOK = false
-                state.toastMessage = error.localizedDescription
-            }
+        let entries: [(doc: MedicalDocument, title: String)] = savedDocs.compactMap { doc in
+            guard dirtyIDs.contains(doc.id), !doc.isDeleted else { return nil }
+            return (doc, titleDrafts[doc.id] ?? "")
         }
-        if allOK { dirtyTitleIDs.subtract(dirtyIDs) }
-        return allOK
+        do {
+            if !entries.isEmpty {
+                try Persistence.transaction(context) {
+                    try Self.commitTitles(entries, context: context)
+                }
+            }
+            dirtyTitleIDs.subtract(dirtyIDs)
+            return true
+        } catch {
+            state.toastMessage = "名称未保存成功，请重试或修改后再退出：\(error.localizedDescription)"
+            return false
+        }
     }
 
     private func handleDoneWithCommit() {
-        _ = commitTitleDrafts()
+        guard commitTitleDrafts() else { return }
         onDone()
     }
 
@@ -826,7 +841,7 @@ struct SavedFilesConfirmationSheet: View {
                 if eligibleDocs.count == 1 {
                     // 主操作：归档到就诊；次操作：完成（当场改名已随动作落库）；核对指标弱化为底部小字入口
                     Button {
-                        _ = commitTitleDrafts()
+                        guard commitTitleDrafts() else { return }
                         guard !attachIDs.isEmpty else { return }
                         onAttachToEncounter(attachIDs)
                     } label: {
@@ -846,7 +861,7 @@ struct SavedFilesConfirmationSheet: View {
 
                     if let onReview {
                         Button {
-                            _ = commitTitleDrafts()
+                            guard commitTitleDrafts() else { return }
                             guard !reviewIDs.isEmpty else { return }
                             onReview(reviewIDs)
                         } label: {
@@ -863,7 +878,7 @@ struct SavedFilesConfirmationSheet: View {
                 } else {
                     // 多份主路径：先按分组归档（预览不写入）或直接添加到就诊；核对指标放到最下方弱化入口
                     Button {
-                        _ = commitTitleDrafts()
+                        guard commitTitleDrafts() else { return }
                         if let onGroupOrganize {
                             guard !groupIDs.isEmpty else { return }
                             onGroupOrganize(groupIDs)
@@ -899,7 +914,7 @@ struct SavedFilesConfirmationSheet: View {
                     .frame(height: isAX ? 56 : 18, alignment: .leading)
 
                     let attachButton = Button {
-                        _ = commitTitleDrafts()
+                        guard commitTitleDrafts() else { return }
                         guard !attachIDs.isEmpty else { return }
                         onAttachToEncounter(attachIDs)
                     } label: {
@@ -931,7 +946,7 @@ struct SavedFilesConfirmationSheet: View {
                     }
 
                     Button {
-                        _ = commitTitleDrafts()
+                        guard commitTitleDrafts() else { return }
                         guard !reviewIDs.isEmpty else { return }
                         onReview?(reviewIDs)
                     } label: {
@@ -955,7 +970,7 @@ struct SavedFilesConfirmationSheet: View {
                         .accessibilityIdentifier(Self.hasKnownConflict(eligibleDocs) ? "saved_attach_conflict_hint" : "saved_attach_selection_hint")
                 }
                 Button {
-                    _ = commitTitleDrafts()
+                    guard commitTitleDrafts() else { return }
                     guard !ids.isEmpty else { return }
                     onAttachToEncounter(ids)
                 } label: {

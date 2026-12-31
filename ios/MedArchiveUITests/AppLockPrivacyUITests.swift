@@ -78,7 +78,7 @@ final class AppLockPrivacyUITests: XCTestCase {
         }
         let ok = app.buttons["tab_more"].exists && app.buttons["tab_more"].isHittable
         if !ok {
-            print("MAIN_UI_NOT_READY state=\(app.state.rawValue)\n\(app.debugDescription)")
+            print("MAIN_UI_NOT_READY state=\(app.state.rawValue)")
         }
         return ok
     }

@@ -126,7 +126,9 @@ enum SharedInboxService {
             validItems.append((metaURL, item))
         }
         validItems.sort { lhs, rhs in
-            if lhs.item.createdAt != rhs.item.createdAt { return lhs.item.createdAt < rhs.item.createdAt }
+            let lDate = parseCreatedAt(lhs.item.createdAt) ?? .distantPast
+            let rDate = parseCreatedAt(rhs.item.createdAt) ?? .distantPast
+            if lDate != rDate { return lDate < rDate }
             if (lhs.item.seq ?? 0) != (rhs.item.seq ?? 0) { return (lhs.item.seq ?? 0) < (rhs.item.seq ?? 0) }
             return lhs.item.id < rhs.item.id
         }
@@ -261,6 +263,13 @@ enum SharedInboxService {
         }
         lastHasActivity = !imported.isEmpty || lastDuplicateCount > 0 || lastFailureCount > 0 || lastDiscardedCount > 0
         return imported
+    }
+
+    nonisolated static func parseCreatedAt(_ raw: String) -> Date? {
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFrac.date(from: raw) { return d }
+        return ISO8601DateFormatter().date(from: raw)
     }
 
     static func pendingItemCount(in inboxDirectory: URL? = defaultInboxDirectory) -> Int {

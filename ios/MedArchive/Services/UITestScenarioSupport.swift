@@ -251,7 +251,7 @@ enum UITestSummaryDumper {
         let data = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .prettyPrinted])
         let outURL = dir.appendingPathComponent("summary_\(tag).json")
         try data.write(to: outURL, options: .atomic)
-        print("[SUMMARY-DUMP] wrote \(outURL.path) bytes=\(data.count) docs=\(documents.count) missingDisk=\(missingDiskCount)")
+        print("[SUMMARY-DUMP] summary written bytes=\(data.count) docs=\(documents.count) missingDisk=\(missingDiskCount)")
         return outURL
     }
 }

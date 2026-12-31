@@ -50,6 +50,8 @@ private final class PersistenceContextState {
 @MainActor
 enum Persistence {
     private static var states: [ObjectIdentifier: PersistenceContextState] = [:]
+    /// 测试专用提交前故障注入钩子（默认 nil；仅最外层事务 `context.save()` 前调用一次，抛错走统一回滚路径）。
+    static var beforeSaveHookForTesting: ((ModelContext) throws -> Void)?
 
     @discardableResult
     static func transaction<T>(_ context: ModelContext, _ action: () throws -> T) throws -> T {
@@ -83,6 +85,7 @@ enum Persistence {
         do {
             let result = try action()
             if let pending = state.pendingError { throw pending }
+            if let hook = beforeSaveHookForTesting { try hook(context) }
             try context.save()
             let committedActions = state.postCommit
             state.postCommit.removeAll()

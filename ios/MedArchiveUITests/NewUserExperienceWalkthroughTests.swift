@@ -192,10 +192,7 @@ final class NewUserExperienceWalkthroughTests: XCTestCase {
         app.buttons["取消"].tap()
         app.navigationBars.buttons["设置"].tap()
 
-        app.buttons.matching(NSPredicate(format: "label CONTAINS 'AI 辅助识别'")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["AI 辅助识别"].waitForExistence(timeout: 5))
-        shot(app, "27-AI辅助识别设置")
-        app.navigationBars.buttons["设置"].tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'AI 辅助识别'")).firstMatch.exists, "首发候选关闭外部 AI 入口")
 
         app.buttons.matching(NSPredicate(format: "label CONTAINS '隐私'")).firstMatch.tap()
         XCTAssertTrue(app.navigationBars["隐私锁"].waitForExistence(timeout: 5))

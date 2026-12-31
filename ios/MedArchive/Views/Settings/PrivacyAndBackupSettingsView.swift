@@ -55,7 +55,9 @@ struct PrivacyAndAlertsSettingsView: View {
                 }
                 Link("打开系统权限设置", destination: URL(string: UIApplication.openSettingsURLString)!)
             } footer: {
-                Text("未开启密码锁时，切到后台也会遮挡病历，回到前台自动恢复。使用外部 AI 时仅发送你确认后的脱敏文字。")
+                Text(LaunchCapabilities.externalAIEnabled
+                     ? "未开启密码锁时，切到后台也会遮挡病历，回到前台自动恢复。使用外部 AI 时仅发送你确认后的脱敏文字。"
+                     : "未开启密码锁时，切到后台也会遮挡病历，回到前台自动恢复。本版不开放外部 AI，病历内容仅保存在本机。")
             }
         }
         .appListBackground()
@@ -288,7 +290,7 @@ struct BackupSettingsView: View {
                 if FileManager.default.fileExists(atPath: dst.path) { try FileManager.default.removeItem(at: dst) }
                 try FileManager.default.copyItem(at: tempURL, to: dst)
                 debugGroupExportDone = true
-                print("[DEBUG-EXPORT] wrote group backup \(dst.path)")
+                print("[DEBUG-EXPORT] group backup ready")
             } catch {
                 state.toastMessage = "导出失败：\(error.localizedDescription)"
             }

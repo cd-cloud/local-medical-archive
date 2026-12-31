@@ -53,8 +53,10 @@ struct RootTabView: View {
                                 case .conditions: ConditionsView(member: currentMember)
                                 case .expenses: ExpensesView(member: currentMember)
                                 case .checkupComparison: CheckupComparisonView(member: currentMember)
-                                case .aiOrganize: AIBatchOrganizeView(member: currentMember)
-                                case .aiSettings: AISettingsPage()
+                                case .aiOrganize:
+                                    if LaunchCapabilities.externalAIEnabled { AIBatchOrganizeView(member: currentMember) }
+                                case .aiSettings:
+                                    if LaunchCapabilities.externalAIEnabled { AISettingsPage() }
                                 case .settings: SettingsView()
                                 case .familyMembers: FamilyMembersSettingsView()
                                 case .privacyAlerts: PrivacyAndAlertsSettingsView()
@@ -62,9 +64,16 @@ struct RootTabView: View {
                                     if AppConfig.isLocalBackupEnabled {
                                         BackupSettingsView()
                                     }
-                                case .externalAIHandoffGuide: ExternalAIHandoffGuideView()
+                                case .externalAIHandoffGuide:
+                                    if LaunchCapabilities.externalAIEnabled { ExternalAIHandoffGuideView() }
                                 }
                             }
+                    }
+                    .onChange(of: state.morePath) { _, newPath in
+                        guard !LaunchCapabilities.externalAIEnabled else { return }
+                        let blocked: [MoreDestination] = [.aiOrganize, .aiSettings, .externalAIHandoffGuide]
+                        let filtered = newPath.filter { !blocked.contains($0) }
+                        if filtered != newPath { state.morePath = filtered }
                     }
                 }
             }
