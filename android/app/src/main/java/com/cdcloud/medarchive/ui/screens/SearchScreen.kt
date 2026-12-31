@@ -83,6 +83,8 @@ fun GlobalSearchScreen(
     val unrecognizedOnly by vm.searchUnrecognizedOnly.collectAsStateWithLifecycle()
     var shareMode by rememberSaveable { mutableStateOf(false) }
     var shareSelected by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
+    var sharePrunedNotice by remember { mutableStateOf<String?>(null) }
+    var previewSnapshot by remember { mutableStateOf<List<DocumentEntity>>(emptyList()) }
     var showSharePreview by remember { mutableStateOf(false) }
     var previewDocId by remember { mutableStateOf<String?>(null) }
 
@@ -104,6 +106,10 @@ fun GlobalSearchScreen(
         if (prevScopeMemberId != null && prevScopeMemberId != mid) {
             shareMode = false
             shareSelected = arrayListOf()
+            showSharePreview = false
+            previewSnapshot = emptyList()
+            previewDocId = null
+            sharePrunedNotice = null
         }
         if (mid != null) {
             if (vm.lastSearchMemberId != null && vm.lastSearchMemberId != mid) {
@@ -195,6 +201,23 @@ fun GlobalSearchScreen(
     }
     val isEmpty = mDocs.isEmpty() && mEnc.isEmpty() && mObs.isEmpty() && mMeds.isEmpty() && mExps.isEmpty()
     val selectedSet = remember(shareSelected) { shareSelected.toSet() }
+    val mDocIds = remember(mDocs) { mDocs.map { it.id } }
+    val memberByDocId = remember(documents) { documents.associate { it.id to it.memberId } }
+    val orderedShareSelected = remember(mDocIds, shareSelected, member?.id, memberByDocId) {
+        com.cdcloud.medarchive.core.flow.ShareSelectionVerifier.orderedVisibleSelection(
+            mDocIds, shareSelected, member?.id, memberByDocId
+        )
+    }
+
+    // 关键词/筛选/成员变化后剔除超出当前结果的隐藏勾选并提示；放宽筛选不自动选回，加载中临时空列表不清选择
+    LaunchedEffect(mDocIds, member?.id, initialDataLoaded) {
+        if (!shareMode || !initialDataLoaded) return@LaunchedEffect
+        val (kept, removed) = com.cdcloud.medarchive.core.flow.ShareSelectionVerifier.pruneHiddenSelection(mDocIds, shareSelected)
+        if (removed > 0) {
+            shareSelected = ArrayList(kept)
+            sharePrunedNotice = "已移除 $removed 份不在当前搜索结果中的选择"
+        }
+    }
 
     Column(Modifier.fillMaxSize().imePadding()) {
         TopAppBar(
@@ -226,7 +249,7 @@ fun GlobalSearchScreen(
             Box(Modifier.widthIn(min = 96.dp).heightIn(min = 48.dp), contentAlignment = Alignment.CenterEnd) {
                 if (mDocs.isNotEmpty() || shareMode) {
                     TextButton(onClick = {
-                        if (shareMode) { shareMode = false; shareSelected = arrayListOf() } else shareMode = true
+                        if (shareMode) { shareMode = false; shareSelected = arrayListOf(); sharePrunedNotice = null } else { shareSelected = arrayListOf(); sharePrunedNotice = null; shareMode = true }
                     }) { Text(if (shareMode) "取消选择" else "选择分享", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
@@ -457,27 +480,43 @@ fun GlobalSearchScreen(
                 }
             }
             if (shareMode) {
-                val visibleIds = mDocs.map { it.id }
+                val visibleIds = mDocIds
                 val visibleSelectedCount = visibleIds.count { it in selectedSet }
                 val allVisibleIn = visibleIds.isNotEmpty() && visibleSelectedCount == visibleIds.size
-                ShareSelectionBottomBar(
-                    selectedCount = selectedSet.size,
-                    allSelected = allVisibleIn,
-                    onSelectAll = {
-                        focusManager.clearFocus()
-                        shareSelected = if (allVisibleIn) {
-                            ArrayList(shareSelected - visibleIds.toSet())
-                        } else {
-                            ArrayList((shareSelected + visibleIds).distinct())
-                        }
-                    },
-                    onShare = { showSharePreview = true },
-                    onExit = { shareMode = false; shareSelected = arrayListOf() }
-                )
+                Column(Modifier.fillMaxWidth()) {
+                    sharePrunedNotice?.let {
+                        Text(
+                            it, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
+                    ShareSelectionBottomBar(
+                        selectedCount = orderedShareSelected.size,
+                        allSelected = allVisibleIn,
+                        onSelectAll = {
+                            focusManager.clearFocus()
+                            sharePrunedNotice = null
+                            shareSelected = if (allVisibleIn) {
+                                ArrayList(shareSelected - visibleIds.toSet())
+                            } else {
+                                ArrayList(orderedShareSelected + visibleIds.filter { vid -> vid !in orderedShareSelected.toSet() })
+                            }
+                        },
+                        onShare = {
+                            if (orderedShareSelected.isNotEmpty()) {
+                                previewSnapshot = orderedShareSelected.mapNotNull { id -> docById[id] }
+                                sharePrunedNotice = null
+                                showSharePreview = true
+                            }
+                        },
+                        onExit = { shareMode = false; shareSelected = arrayListOf(); sharePrunedNotice = null }
+                    )
+                }
             }
         }
         if (showSharePreview) {
-            val selectedEntities = documents.filter { it.id in selectedSet }.sortedBy { shareSelected.indexOf(it.id).let { i -> if (i < 0) Int.MAX_VALUE else i } }
+            val selectedEntities = previewSnapshot
             if (selectedEntities.isNotEmpty()) {
                 SharePreviewDialog(
                     vm = vm, memberName = member?.displayName ?: "当前成员",

@@ -83,10 +83,42 @@ object DocumentPipeline {
         bytes.size >= 5 && bytes[0] == '%'.code.toByte() && bytes[1] == 'P'.code.toByte() &&
             bytes[2] == 'D'.code.toByte() && bytes[3] == 'F'.code.toByte() && bytes[4] == '-'.code.toByte()
 
+    const val MAX_IMPORT_FILE_BYTES: Long = 128L * 1024 * 1024
+
+    internal fun readBytesBounded(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** 结构校验 PDF：加密但可解析的 PDF 返回 null（留给用户密码解锁）；纯损坏/非 PDF 返回原因 */
+    fun pdfValidationError(context: Context, bytes: ByteArray): String? {
+        if (!isPdfBytes(bytes)) return "不是有效的 PDF 文件"
+        ensurePdfBox(context)
+        return try {
+            PDDocument.load(bytes, "").use { doc ->
+                if (doc.numberOfPages <= 0) "PDF 文件没有页面" else null
+            }
+        } catch (e: InvalidPasswordException) {
+            null
+        } catch (e: Exception) {
+            "PDF 文件已损坏，无法读取"
+        }
+    }
+
     fun readUriDownsampled(context: Context, uri: Uri, mime: String?): PreparedFile? {
-        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val raw = context.contentResolver.openInputStream(uri)?.use { readBytesBounded(it, MAX_IMPORT_FILE_BYTES) } ?: return null
         val name = queryDisplayName(context, uri) ?: "导入报告.pdf"
         if (mime == "application/pdf" || isPdfBytes(raw) || name.endsWith(".pdf", ignoreCase = true)) {
+            if (pdfValidationError(context, raw) != null) return null
             val pdfName = if (name.endsWith(".pdf", ignoreCase = true)) name else name.substringBeforeLast('.') + ".pdf"
             return PreparedFile(raw, pdfName, "application/pdf")
         }
@@ -97,9 +129,11 @@ object DocumentPipeline {
     }
 
     /** 读取已暂存到应用私有目录的分享文件（保留 EXIF 方向与白底；按文件头识别伪装成 octet-stream 的 PDF） */
-    fun readStagedFileDownsampled(file: File, displayName: String, mime: String): PreparedFile? {
-        val raw = runCatching { file.readBytes() }.getOrNull() ?: return null
+    fun readStagedFileDownsampled(context: Context, file: File, displayName: String, mime: String): PreparedFile? {
+        if (file.length() <= 0L || file.length() > MAX_IMPORT_FILE_BYTES) return null
+        val raw = runCatching { file.inputStream().use { readBytesBounded(it, MAX_IMPORT_FILE_BYTES) } }.getOrNull() ?: return null
         if (mime == "application/pdf" || isPdfBytes(raw) || displayName.endsWith(".pdf", ignoreCase = true)) {
+            if (pdfValidationError(context, raw) != null) return null
             val pdfName = if (displayName.endsWith(".pdf", ignoreCase = true)) displayName else displayName.substringBeforeLast('.') + ".pdf"
             return PreparedFile(raw, pdfName, "application/pdf", sourcePaths = listOf(file.absolutePath))
         }

@@ -110,14 +110,14 @@ private enum class SubPage { INBOX, SEARCH, ALL_FILES, ENCOUNTER, INDICATOR_DETA
 private data class NavEntry(val page: SubPage, val id: String? = null)
 
 internal enum class RootDialogKind {
-    REVIEW, REVIEW_SUBSET, ROOT_BATCH, ROOT_PICKER, RESTORE,
+    REVIEW, GROUP_PLAN, REVIEW_SUBSET, ROOT_PICKER, RESTORE,
     INGEST_ISSUE, PROMPT_BATCH, BATCH_LIST, CAPTURE, WECHAT_GUIDE, MANUAL_VISIT, MANUAL_OBS
 }
 
 internal fun selectRootDialog(
     reviewActive: Boolean,
+    groupPlanActive: Boolean,
     reviewSubsetActive: Boolean,
-    rootBatchActive: Boolean,
     rootPickerActive: Boolean,
     restoreActive: Boolean,
     issueReportActive: Boolean,
@@ -129,8 +129,8 @@ internal fun selectRootDialog(
     manualObsActive: Boolean
 ): RootDialogKind? = when {
     reviewActive -> RootDialogKind.REVIEW
+    groupPlanActive -> RootDialogKind.GROUP_PLAN
     reviewSubsetActive -> RootDialogKind.REVIEW_SUBSET
-    rootBatchActive -> RootDialogKind.ROOT_BATCH
     rootPickerActive -> RootDialogKind.ROOT_PICKER
     restoreActive -> RootDialogKind.RESTORE
     issueReportActive -> RootDialogKind.INGEST_ISSUE
@@ -173,6 +173,7 @@ private fun RootHost(
     val lockEnabled by vm.lockManager.lockEnabled.collectAsStateWithLifecycle()
     val isLocked by vm.lockManager.isLocked.collectAsStateWithLifecycle()
     val reviewIds by vm.reviewDocIds.collectAsStateWithLifecycle()
+    val groupPlanSession by vm.groupPlanSession.collectAsStateWithLifecycle()
     val documents by vm.documents.collectAsStateWithLifecycle()
     val encounters by vm.encounters.collectAsStateWithLifecycle()
 
@@ -231,20 +232,9 @@ private fun RootHost(
             }
         )
     }
-    val rootBatchIdsSaver = remember {
-        Saver<List<String>?, ArrayList<String>>(
-            save = { ids -> arrayListOf(ids?.joinToString("\u001F") ?: "") },
-            restore = { saved ->
-                val s = saved.firstOrNull().orEmpty()
-                if (s.isEmpty()) null else s.split("\u001F").filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }
-            }
-        )
-    }
     var rootPicker by rememberSaveable(stateSaver = rootPickerSaver) { mutableStateOf<RootPickerRequest?>(null) }
     var reviewSubsetIds by remember { mutableStateOf<List<String>?>(null) }
     var reviewSubsetMemberId by remember { mutableStateOf<String?>(null) }
-    var rootBatchIds by rememberSaveable(stateSaver = rootBatchIdsSaver) { mutableStateOf<List<String>?>(null) }
-    var rootBatchIngestReport by remember { mutableStateOf<com.cdcloud.medarchive.data.IngestBatchResult?>(null) }
 
     fun navigate(page: SubPage, id: String? = null) {
         backStack = backStack + NavEntry(page, id)
@@ -357,9 +347,20 @@ private fun RootHost(
         vm.attachEvents.collect { ev ->
             when (ev) {
                 is AttachUiEvent.Snackbar -> {
-                    val r = feedbackBus.show(message = ev.message, actionLabel = ev.actionLabel, duration = SnackbarDuration.Long)
-                    if (r == SnackbarResult.ActionPerformed && ev.undoToken != null) {
-                        vm.undoAttach(ev.undoToken)
+                    val r = if (ev.preferRootHost) {
+                        snackbarHostState.showSnackbar(
+                            message = ev.message,
+                            actionLabel = ev.actionLabel,
+                            duration = SnackbarDuration.Long
+                        )
+                    } else {
+                        feedbackBus.show(message = ev.message, actionLabel = ev.actionLabel, duration = SnackbarDuration.Long)
+                    }
+                    if (r == SnackbarResult.ActionPerformed) {
+                        when {
+                            ev.undoToken != null -> vm.undoAttach(ev.undoToken)
+                            ev.groupUndoReceipt != null -> vm.undoGroupAttach(ev.groupUndoReceipt)
+                        }
                     }
                 }
             }
@@ -415,8 +416,8 @@ private fun RootHost(
     var moveBusy by remember(issueReport) { mutableStateOf(false) }
     val activeDialog = selectRootDialog(
         reviewActive = reviewIds.isNotEmpty(),
+        groupPlanActive = groupPlanSession != null,
         reviewSubsetActive = reviewSubsetIds != null,
-        rootBatchActive = rootBatchIds != null,
         rootPickerActive = rootPicker != null,
         restoreActive = restoreSourceUri != null,
         issueReportActive = issueReport != null,
@@ -641,9 +642,43 @@ private fun RootHost(
                             Column(Modifier.weight(1f)) {
                                 Text("已保存到「${successResult.memberName}」的档案", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 2)
                                 Text(
-                                    if (successResult.added.size > 1) "共 ${successResult.added.size} 份 · 指标核对与归档可稍后做" else "原件已存好，核对与归档可稍后做",
+                                    if (successResult.added.size > 1) "共 ${successResult.added.size} 份 · 暂放待整理" else "原件已存好，暂放待整理",
                                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                        }
+                        val singleDoc = batchDocs.singleOrNull()?.takeIf { successResult.added.size == 1 }
+                        if (singleDoc != null) {
+                            key(singleDoc.id) {
+                                var nameDraft by remember { mutableStateOf(singleDoc.title) }
+                                var nameDirty by remember { mutableStateOf(false) }
+                                var renameSaving by remember { mutableStateOf(false) }
+                                var renameError by remember { mutableStateOf<String?>(null) }
+                                LaunchedEffect(singleDoc.title) {
+                                    if (!nameDirty) nameDraft = singleDoc.title
+                                }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = nameDraft,
+                                        onValueChange = { if (it.length <= 60) { nameDraft = it; nameDirty = true; renameError = null } },
+                                        label = { Text("单据名称") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        enabled = !renameSaving && nameDirty && nameDraft.isNotBlank() && nameDraft.trim() != singleDoc.title,
+                                        onClick = {
+                                            if (renameSaving) return@TextButton
+                                            renameSaving = true
+                                            scope.launch {
+                                                val r = vm.repo.renameDocument(singleDoc.id, nameDraft)
+                                                renameSaving = false
+                                                r.onSuccess { nameDirty = false; vm.toast("名称已保存") }.onFailure { renameError = it.message ?: "保存失败" }
+                                            }
+                                        }
+                                    ) { Text(if (renameSaving) "保存中" else "保存名称", maxLines = 1) }
+                                }
+                                renameError?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Brand.abnormal) }
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -661,14 +696,14 @@ private fun RootHost(
                                         vm.dismissIngestResult(successResult)
                                         rootPicker = RootPickerRequest(java.util.UUID.randomUUID().toString(), successResult.memberId, ids, ingestToConsume = null, allowPrefill = true)
                                     } else {
-                                        rootBatchIds = ids
-                                        rootBatchIngestReport = successResult
+                                        vm.dismissIngestResult(successResult)
+                                        vm.startGroupPlanPreview(successResult.memberId, ids)
                                     }
                                 },
                                 enabled = unfiledBatch.isNotEmpty(),
-                                modifier = Modifier.weight(1f).height(46.dp)
+                                modifier = Modifier.weight(1.5f).heightIn(min = 46.dp)
                             ) {
-                                Text(if (unfiledBatch.size > 1) "添加到就诊（${unfiledBatch.size}）" else "添加到就诊", maxLines = 1)
+                                Text(if (unfiledBatch.size > 1) "预览这 ${unfiledBatch.size} 份分组" else "添加到就诊", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -678,6 +713,15 @@ private fun RootHost(
     }
 
     when (activeDialog) {
+        RootDialogKind.GROUP_PLAN -> {
+            groupPlanSession?.let { session ->
+                GroupPlanPreviewDialog(
+                    vm = vm,
+                    session = session,
+                    onOpenEncounter = { encId -> vm.closeGroupPlanPreview(); openEncounterDedup(encId) }
+                )
+            }
+        }
         RootDialogKind.REVIEW -> {
         ReviewDialog(
             vm = vm, docIds = reviewIds, onClose = { vm.dismissReview() },
@@ -701,28 +745,6 @@ private fun RootHost(
                 }
             }
         )
-        }
-        RootDialogKind.ROOT_BATCH -> rootBatchIds?.let { batchIds ->
-        val candDocs = documents.filter { d -> d.id in batchIds && d.encounterId == null }
-            .sortedBy { d -> batchIds.indexOf(d.id).let { idx -> if (idx < 0) Int.MAX_VALUE else idx } }
-        key(batchIds) {
-            BatchAttachConfirmDialog(
-                vm = vm, candidates = candDocs,
-                onDismiss = { rootBatchIds = null },
-                onConfirm = { chosen ->
-                    val mid = chosen.firstOrNull()?.let { cid -> documents.firstOrNull { it.id == cid }?.memberId }
-                    rootBatchIds = null
-                    if (mid != null && chosen.isNotEmpty()) {
-                        rootPicker = RootPickerRequest(
-                            java.util.UUID.randomUUID().toString(), mid, chosen,
-                            ingestToConsume = rootBatchIngestReport?.takeIf { r -> vm.currentIngestResult.value === r },
-                            allowPrefill = true
-                        )
-                    }
-                    rootBatchIngestReport = null
-                }
-            )
-        }
         }
         RootDialogKind.ROOT_PICKER -> rootPicker?.let { req ->
         key(req.requestId) {
@@ -845,6 +867,16 @@ private fun RootHost(
                                 style = MaterialTheme.typography.bodyMedium
                             )
                         }
+                        if (report.added.isNotEmpty()) {
+                            Text("本次新存 ${report.added.size} 份：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            report.added.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { (docId, name) ->
+                                val addedDoc = documents.firstOrNull { it.id == docId }
+                                val displayName = if (addedDoc != null && addedDoc.title.isNotBlank() && addedDoc.title != "新保存的单据") addedDoc.title else name
+                                SingleActionViewRow(onClick = { vm.dismissIngestResult(report); openViewer(docId) }) {
+                                    Text("· $displayName", style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                }
+                            }
+                        }
                         if (report.existing.isNotEmpty()) {
                             Text("以下 ${report.existing.size} 份之前已导入过（未重复保存）：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             report.existing.take(if (showAllItems) Int.MAX_VALUE else 5).forEach { (docId, name) ->
@@ -928,33 +960,36 @@ private fun RootHost(
                                 Text("· $name", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        val totalExtra = (report.existing.size + remainingConflicts.size + report.failed.size)
-                        if (!showAllItems && totalExtra > 5) {
+                        val hasHiddenItems = report.added.size > 5 || report.existing.size > 5 || remainingConflicts.size > 5 || report.failed.size > 5
+                        if (!showAllItems && hasHiddenItems) {
                             TextButton(onClick = { showAllItems = true }, contentPadding = PaddingValues(0.dp)) {
-                                Text("展开全部 $totalExtra 项")
+                                Text("展开全部")
                             }
                         }
                     }
 
                     Spacer(Modifier.height(12.dp))
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (report.added.isNotEmpty() && !targetEncValid) {
+                        val unfiledAddedIds = report.added.map { it.first }.filter { id -> documents.firstOrNull { it.id == id }?.encounterId == null }
+                        if (unfiledAddedIds.isNotEmpty() && !targetEncValid) {
                             Button(
                                 onClick = {
-                                    val orderMap = report.added.withIndex().associate { it.value.first to it.index }
-                                    val ids = documents.filter { d -> d.id in orderMap.keys && d.encounterId == null }.sortedBy { orderMap[it.id] ?: Int.MAX_VALUE }.map { it.id }
-                                    if (ids.isEmpty()) {
-                                        vm.dismissIngestResult(report)
-                                        vm.toast("新保存的文件均已添加到就诊")
-                                    } else if (ids.size == 1) {
+                                    val ids = unfiledAddedIds
+                                    if (ids.size == 1) {
                                         rootPicker = RootPickerRequest(java.util.UUID.randomUUID().toString(), report.memberId, ids, ingestToConsume = report, allowPrefill = true)
                                     } else {
-                                        rootBatchIds = ids
-                                        rootBatchIngestReport = report
+                                        val mid = report.memberId
+                                        vm.dismissIngestResult(report)
+                                        vm.startGroupPlanPreview(mid, ids)
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("添加到就诊（${report.added.size} 份）", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
+                            ) {
+                                Text(
+                                    if (unfiledAddedIds.size > 1) "预览这 ${unfiledAddedIds.size} 份分组" else "添加到就诊（1 份）",
+                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         if (report.attachedCount > 0 && report.targetEncounterId != null) {
                             TextButton(
@@ -1005,7 +1040,12 @@ private fun RootHost(
             title = { Text("保存给哪位家人？") },
             text = {
                 Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("共 ${promptBatch.fileCount} 份资料（只影响这一批，不改动当前首页家人）：", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val batchIdx = pendingBatches.indexOfFirst { it.id == promptBatch.id }
+                    val recvTime = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(promptBatch.createdAtMillis))
+                    Text(
+                        "第 ${(if (batchIdx >= 0) batchIdx + 1 else 1)}/${pendingBatches.size.coerceAtLeast(1)} 批 · $recvTime 收到 · 共 ${promptBatch.fileCount} 份（只影响本批，不改首页家人）",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Spacer(Modifier.height(4.dp))
                     realMembers.forEach { m ->
                         OutlinedButton(

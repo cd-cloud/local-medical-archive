@@ -28,6 +28,8 @@ sealed interface AttachUiEvent {
     data class Snackbar(
         val message: String,
         val actionLabel: String? = null,
-        val undoToken: com.cdcloud.medarchive.data.ArchiveRepository.AttachToken? = null
+        val undoToken: com.cdcloud.medarchive.data.ArchiveRepository.AttachToken? = null,
+        val groupUndoReceipt: com.cdcloud.medarchive.data.ArchiveRepository.GroupAttachReceipt? = null,
+        val preferRootHost: Boolean = false
     ) : AttachUiEvent
 }

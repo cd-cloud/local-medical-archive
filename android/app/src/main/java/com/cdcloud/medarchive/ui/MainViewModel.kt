@@ -125,7 +125,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 扫描私有暂存区中的待分配分享批次：在启动、回到前台、解锁及收到新分享时调用 */
-    fun refreshPendingShares(promptNewest: Boolean = false) {
+    fun refreshPendingShares(promptNewest: Boolean = false, advanceFromBatchId: String? = null) {
         val root = pendingShareDir(getApplication())
         val batches = ArrayList<PendingShareBatch>()
         val flow = com.cdcloud.medarchive.core.flow.ProductFlowHelpers
@@ -149,7 +149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val moved = legacyDir.listFiles()?.filter { it.isFile }.orEmpty()
             if (moved.isNotEmpty()) batches.add(PendingShareBatch("legacy", legacyDir, moved.size, moved.minOf { it.lastModified() }))
         }
-        batches.sortBy { it.createdAtMillis }
+        batches.sortWith(compareBy<PendingShareBatch> { it.createdAtMillis }.thenBy { it.id })
         pendingShareBatches.value = batches
         if (batches.isEmpty()) {
             promptShareBatchId.value = null
@@ -166,9 +166,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         } else if (realMembers.size > 1) {
-            if (promptNewest) promptShareBatchId.value = batches.last().id
-            if (promptShareBatchId.value != null && batches.none { it.id == promptShareBatchId.value }) {
-                promptShareBatchId.value = null
+            val cur = promptShareBatchId.value
+            promptShareBatchId.value = when {
+                advanceFromBatchId != null -> batches.firstOrNull { it.id != advanceFromBatchId }?.id
+                cur != null && batches.any { it.id == cur } -> cur
+                promptNewest -> batches.first().id
+                else -> null
             }
         } else {
             promptShareBatchId.value = null
@@ -180,15 +183,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun assignPendingBatchTo(batchId: String, memberId: String) {
         val target = members.value.firstOrNull { it.id == memberId && !it.isDemo } ?: return
         val batch = pendingShareBatches.value.firstOrNull { it.id == batchId } ?: return
+        // 仅当本批来自当前提示弹窗时自动接续下一批；从批次列表（BATCH_LIST）手动分配不抢开提示弹窗
+        val advanceFrom = if (promptShareBatchId.value == batch.id) batch.id else null
         promptShareBatchId.value = null
         toast("正在保存到「${target.displayName}」的档案…")
-        importPendingBatch(batch, target)
+        importPendingBatch(batch, target, advanceFromBatchId = advanceFrom)
     }
 
-    private fun importPendingBatch(batch: PendingShareBatch, target: MemberEntity) {
+    private fun importPendingBatch(batch: PendingShareBatch, target: MemberEntity, advanceFromBatchId: String? = null) {
+        application.appScope.launch { importPendingBatchNow(batch, target, advanceFromBatchId) }
+    }
+
+    /** 可挂起直接等待的批次入库主体：生产由 importPendingBatch 经 appScope 调用，测试可直接 await 避免主 Looper 竞态 */
+    internal suspend fun importPendingBatchNow(batch: PendingShareBatch, target: MemberEntity, advanceFromBatchId: String? = null) {
         if (!importingBatchIds.add(batch.id)) return
         autoRetryGate.shouldAutoImport(batch.id, hasSoleRealMember = true)
-        application.appScope.launch {
+        run {
             try {
                 val failedNames = ArrayList<String>()
                 val prepared = withContext(Dispatchers.IO) {
@@ -199,7 +209,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val raw = files.mapIndexedNotNull { idx, f ->
                         val mime = if (f.extension.equals("pdf", ignoreCase = true)) "application/pdf" else "image/jpeg"
                         val name = if (mime == "application/pdf") "分享报告-${idx + 1}.pdf" else "分享照片-${idx + 1}.jpg"
-                        val pf = DocumentPipeline.readStagedFileDownsampled(f, name, mime)
+                        val pf = DocumentPipeline.readStagedFileDownsampled(application, f, name, mime)
                         if (pf == null) failedNames.add("第 ${idx + 1} 份文件（暂无法读取，已保留）")
                         pf
                     }
@@ -218,7 +228,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 application.enqueueIngestResult(result)
             } finally {
                 importingBatchIds.remove(batch.id)
-                refreshPendingShares()
+                refreshPendingShares(advanceFromBatchId = advanceFromBatchId)
             }
         }
     }
@@ -604,12 +614,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _attachEvents = MutableSharedFlow<AttachUiEvent>(replay = 0, extraBufferCapacity = 64)
     val attachEvents: SharedFlow<AttachUiEvent> = _attachEvents
 
-    private fun emitAttachSnackbar(message: String, token: ArchiveRepository.AttachToken? = null) {
+    private fun emitAttachSnackbar(
+        message: String,
+        token: ArchiveRepository.AttachToken? = null,
+        groupReceipt: ArchiveRepository.GroupAttachReceipt? = null,
+        preferRootHost: Boolean = false
+    ) {
         _attachEvents.tryEmit(
             AttachUiEvent.Snackbar(
                 message = message,
-                actionLabel = if (token != null) "撤销" else null,
-                undoToken = token
+                actionLabel = if (token != null || groupReceipt != null) "撤销" else null,
+                undoToken = token,
+                groupUndoReceipt = groupReceipt,
+                preferRootHost = preferRootHost
             )
         )
     }
@@ -651,6 +668,338 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             res
         } finally {
             attachMutex.unlock()
+        }
+    }
+
+    // ==================== A06/A07：多组归档预览会话、一次提交与整体撤销 ====================
+
+    data class GroupPlanSession(
+        val sessionId: String = java.util.UUID.randomUUID().toString(),
+        val memberId: String,
+        val candidateIds: List<String>,
+        val checkedIds: List<String>,
+        val plan: com.cdcloud.medarchive.core.flow.BatchArchivePlanner.Plan,
+        val explicitChoices: Map<String, com.cdcloud.medarchive.core.flow.BatchArchivePlanner.TargetSpec> = emptyMap(),
+        val clues: List<com.cdcloud.medarchive.core.flow.BatchArchivePlanner.FileClue> = emptyList(),
+        val encounterOptions: List<com.cdcloud.medarchive.core.flow.BatchArchivePlanner.EncounterOption> = emptyList(),
+        val submitting: Boolean = false,
+        val errorMessage: String? = null,
+        val noticeMessage: String? = null,
+        val viewingDocId: String? = null,
+        val pickingGroupKey: String? = null,
+        val showSameVisitPicker: Boolean = false
+    )
+
+    val groupPlanSession = MutableStateFlow<GroupPlanSession?>(null)
+
+    private val completedGroupCommits = LinkedHashMap<String, ArchiveRepository.GroupAttachResult>()
+
+    @Synchronized
+    private fun cacheGroupCommit(commitId: String, result: ArchiveRepository.GroupAttachResult) {
+        if (completedGroupCommits.containsKey(commitId)) return
+        while (completedGroupCommits.size >= 16) {
+            val firstKey = completedGroupCommits.keys.firstOrNull() ?: break
+            completedGroupCommits.remove(firstKey)
+        }
+        completedGroupCommits[commitId] = result
+    }
+
+    @Synchronized
+    private fun getCachedGroupCommit(commitId: String): ArchiveRepository.GroupAttachResult? =
+        completedGroupCommits[commitId]
+
+    private fun extractClueForDoc(doc: DocumentEntity): com.cdcloud.medarchive.core.flow.BatchArchivePlanner.FileClue {
+        val candidates = runCatching { repo.decodeCandidates(doc) }.getOrDefault(emptyList())
+            .filter { it.provider != "user_cleared" }
+        val mainDate = doc.documentDate?.let { com.cdcloud.medarchive.core.backup.CalendarDates.formatUtcMillis(it) }
+        val candDate = candidates.firstOrNull {
+            it.kind == com.cdcloud.medarchive.core.model.CandidateKind.DATE &&
+                com.cdcloud.medarchive.core.flow.BatchArchivePlanner.normalizeIsoDate(it.dateString) != null
+        }?.dateString
+        val dateIso = mainDate ?: candDate
+        val hospital = com.cdcloud.medarchive.core.flow.BatchArchivePlanner.cleanHospitalDisplay(doc.hospital)
+            ?: candidates.firstOrNull {
+                it.kind == com.cdcloud.medarchive.core.model.CandidateKind.HOSPITAL &&
+                    com.cdcloud.medarchive.core.flow.BatchArchivePlanner.cleanHospitalDisplay(it.hospital) != null
+            }?.let { com.cdcloud.medarchive.core.flow.BatchArchivePlanner.cleanHospitalDisplay(it.hospital) }
+        return com.cdcloud.medarchive.core.flow.BatchArchivePlanner.FileClue(
+            id = doc.id,
+            memberId = doc.memberId,
+            encounterId = doc.encounterId,
+            dateIso = dateIso,
+            hospital = hospital,
+            department = doc.ocrText?.lineSequence()?.map { it.trim() }?.firstNotNullOfOrNull { line ->
+                Regex("""^(?:科室|就诊科室|申请科室)\s*[:：]\s*(.+)$""").find(line)
+                    ?.groupValues?.get(1)?.trim()?.take(20)?.takeIf { it.isNotEmpty() }
+            }
+        )
+    }
+
+    private fun groupEncounterOptions(encounters: List<EncounterEntity>): List<com.cdcloud.medarchive.core.flow.BatchArchivePlanner.EncounterOption> =
+        encounters.map {
+            com.cdcloud.medarchive.core.flow.BatchArchivePlanner.EncounterOption(
+                id = it.id,
+                memberId = it.memberId,
+                dateIso = it.encounterDate?.let { d -> com.cdcloud.medarchive.core.backup.CalendarDates.formatUtcMillis(d) },
+                hospital = it.hospital,
+                department = it.department
+            )
+        }
+
+    private fun computePlanFor(
+        memberId: String,
+        checkedIds: List<String>,
+        explicitChoices: Map<String, com.cdcloud.medarchive.core.flow.BatchArchivePlanner.TargetSpec>,
+        docs: List<DocumentEntity>,
+        encounters: List<EncounterEntity>
+    ): Pair<com.cdcloud.medarchive.core.flow.BatchArchivePlanner.Plan, Int> {
+        val clueMap = docs.associateBy { it.id }
+        // 候选只限当前成员、仍存在、尚未归档有效就诊的文件；剔除数单独返回提示
+        val eligible = checkedIds.filter { id ->
+            val d = clueMap[id]
+            d != null && d.memberId == memberId && d.encounterId == null
+        }
+        val removedCount = checkedIds.size - eligible.size
+        val clues = docs.map { extractClueForDoc(it) }
+        val opts = groupEncounterOptions(encounters)
+        val plan = com.cdcloud.medarchive.core.flow.BatchArchivePlanner.buildDefaultPlan(
+            batchIds = eligible,
+            memberId = memberId,
+            clues = clues,
+            encounters = opts,
+            explicitChoices = explicitChoices
+        )
+        return plan to removedCount
+    }
+
+    /** 打开分组预览：只读不写入；只把当前成员尚未归档的有效 ID 纳入候选（suspend 版本便于协程与测试同步调用） */
+    suspend fun openGroupPlanPreview(memberId: String, docIds: List<String>) {
+        val docs = withContext(Dispatchers.IO) { repo.documents.first() }
+        val encounters = withContext(Dispatchers.IO) { repo.encounters.first() }
+        val candidates = docIds.distinct()
+        val (plan, removed) = computePlanFor(memberId, candidates, emptyMap(), docs, encounters)
+        val notice = if (removed > 0) "有 $removed 份文件已不在可归档范围（已归档或状态变化），本次未纳入" else null
+        groupPlanSession.value = GroupPlanSession(
+            memberId = memberId,
+            candidateIds = candidates.filter { id -> docs.any { it.id == id && it.memberId == memberId } },
+            checkedIds = plan.orderedBatchIds,
+            plan = plan,
+            explicitChoices = emptyMap(),
+            clues = docs.map { extractClueForDoc(it) },
+            encounterOptions = groupEncounterOptions(encounters),
+            noticeMessage = notice
+        )
+    }
+
+    fun startGroupPlanPreview(memberId: String, docIds: List<String>) {
+        viewModelScope.launch { openGroupPlanPreview(memberId, docIds) }
+    }
+
+    fun closeGroupPlanPreview() {
+        val cur = groupPlanSession.value
+        if (cur == null || cur.submitting) return
+        groupPlanSession.value = null
+    }
+
+    /** 基于会话内线索快照同步纯内存重算手调，立即生效、零热流时序竞态 */
+    private fun recomputeAndSetSession(cur: GroupPlanSession) {
+        if (cur.submitting) return
+        val clueById = cur.clues.associateBy { it.id }
+        // 仅保留仍属于该成员且在当前会话线索中有效的勾选 ID
+        val validChecked = cur.checkedIds.filter { clueById[it]?.memberId == cur.memberId }
+        val nextPlan = com.cdcloud.medarchive.core.flow.BatchArchivePlanner.buildDefaultPlan(
+            batchIds = validChecked,
+            memberId = cur.memberId,
+            clues = cur.clues,
+            encounters = cur.encounterOptions,
+            explicitChoices = cur.explicitChoices
+        )
+        val removed = cur.checkedIds.size - validChecked.size
+        val notice = when {
+            removed > 0 -> {
+                val base = cur.noticeMessage.orEmpty()
+                (if (base.isNotBlank() && !base.contains("已从本次归档移除") && base.contains("本次未纳入")) "" else base).let { b ->
+                    (if (b.isNotBlank()) "$b；" else "") + "有 $removed 份已不在可归档范围，已从本次归档移除"
+                }
+            }
+            else -> cur.noticeMessage
+        }
+        groupPlanSession.value = cur.copy(plan = nextPlan, noticeMessage = notice, errorMessage = null)
+    }
+
+    fun toggleGroupPlanDocChecked(docId: String) {
+        val cur = groupPlanSession.value ?: return
+        if (cur.submitting) return
+        val nextChecked = if (docId in cur.checkedIds) cur.checkedIds.filter { it != docId } else cur.checkedIds + docId
+        recomputeAndSetSession(cur.copy(checkedIds = nextChecked))
+    }
+
+    fun setGroupPlanAllChecked(checked: Boolean) {
+        val cur = groupPlanSession.value ?: return
+        if (cur.submitting) return
+        val nextChecked = if (checked) cur.candidateIds else emptyList()
+        recomputeAndSetSession(cur.copy(checkedIds = nextChecked))
+    }
+
+    /** 手调某文件归属（含改到已有就诊、新建组或暂留 Inbox），立即写入 explicitChoices */
+    fun setGroupPlanDocTarget(docId: String, target: com.cdcloud.medarchive.core.flow.BatchArchivePlanner.TargetSpec) {
+        val cur = groupPlanSession.value ?: return
+        if (cur.submitting) return
+        val nextExplicit = cur.explicitChoices.toMutableMap().apply { put(docId, target) }
+        recomputeAndSetSession(cur.copy(explicitChoices = nextExplicit, pickingGroupKey = null))
+    }
+
+    /** 整组改目标 */
+    fun setGroupPlanGroupTarget(groupKey: String, target: com.cdcloud.medarchive.core.flow.BatchArchivePlanner.TargetSpec) {
+        val cur = groupPlanSession.value ?: return
+        if (cur.submitting) return
+        val ids = cur.plan.groups.firstOrNull {
+            com.cdcloud.medarchive.core.flow.BatchArchivePlanner.targetKey(it.target) == groupKey
+        }?.docIds.orEmpty()
+        val nextExplicit = cur.explicitChoices.toMutableMap()
+        for (id in ids) nextExplicit[id] = target
+        recomputeAndSetSession(cur.copy(explicitChoices = nextExplicit, pickingGroupKey = null))
+    }
+
+    /** 识别线索晚到/数据刷新：重读数据库首帧线索，仅重算未手调项 */
+    fun refreshGroupPlanClues() {
+        viewModelScope.launch {
+            val cur = groupPlanSession.value ?: return@launch
+            if (cur.submitting) return@launch
+            val docs = withContext(Dispatchers.IO) { repo.documents.first() }
+            val encounters = withContext(Dispatchers.IO) { repo.encounters.first() }
+            val (nextPlan, removed) = computePlanFor(cur.memberId, cur.checkedIds, cur.explicitChoices, docs, encounters)
+            val notice = if (removed > 0) {
+                (cur.noticeMessage?.takeIf { it.isNotBlank() }?.plus("；") ?: "") + "有 $removed 份已不在可归档范围，已从未勾选或目标中移除"
+            } else cur.noticeMessage
+            groupPlanSession.value = cur.copy(
+                plan = nextPlan, noticeMessage = notice, errorMessage = null,
+                clues = docs.map { extractClueForDoc(it) },
+                encounterOptions = groupEncounterOptions(encounters)
+            )
+        }
+    }
+
+    fun toggleGroupPlanGroupPicker(groupKey: String?) {
+        val cur = groupPlanSession.value ?: return
+        if (cur.submitting) return
+        groupPlanSession.value = cur.copy(pickingGroupKey = if (cur.pickingGroupKey == groupKey) null else groupKey)
+    }
+
+    fun setGroupPlanShowSameVisitPicker(show: Boolean) {
+        val cur = groupPlanSession.value ?: return
+        if (cur.submitting) return
+        groupPlanSession.value = cur.copy(showSameVisitPicker = show, pickingGroupKey = null)
+    }
+
+    fun setGroupPlanViewingDoc(docId: String?) {
+        val cur = groupPlanSession.value ?: return
+        if (cur.submitting) return
+        groupPlanSession.value = cur.copy(viewingDocId = docId, pickingGroupKey = null)
+    }
+
+    fun toggleGroupPlanDocPicker(docId: String) {
+        val key = "doc:$docId"
+        toggleGroupPlanGroupPicker(key)
+    }
+
+    /** 非 suspend 提交入口：协程跑在 viewModelScope，锁屏/弹窗切换不取消已校验事务 */
+    fun submitGroupPlanSession() {
+        viewModelScope.launch { commitGroupPlanSession() }
+    }
+
+    /**
+     * 多组一次提交：共用 attachMutex 串行互斥 + sessionId 作 commitId 幂等缓存。
+     * 双击/并发重复点按只执行一次；失败保留会话与全部手调可修正重试；取消异常原样传递。
+     */
+    suspend fun commitGroupPlanSession(): ArchiveRepository.GroupAttachResult {
+        val cur = groupPlanSession.value
+            ?: return ArchiveRepository.GroupAttachResult(
+                ArchiveRepository.GroupAttachStatus.EMPTY, "", message = "当前没有待提交的分组预览"
+            )
+        if (cur.submitting) {
+            return ArchiveRepository.GroupAttachResult(
+                ArchiveRepository.GroupAttachStatus.IN_FLIGHT, cur.memberId, message = "正在提交归档，请勿重复点击"
+            )
+        }
+        groupPlanSession.value = cur.copy(submitting = true, errorMessage = null)
+        if (!attachMutex.tryLock()) {
+            groupPlanSession.value = groupPlanSession.value?.copy(submitting = false)
+            return ArchiveRepository.GroupAttachResult(
+                ArchiveRepository.GroupAttachStatus.IN_FLIGHT, cur.memberId, message = "正在处理另一项归档，请稍候"
+            )
+        }
+        try {
+            val s = groupPlanSession.value ?: cur
+            val commitId = s.sessionId
+            getCachedGroupCommit(commitId)?.let { cached ->
+                if (cached.status == ArchiveRepository.GroupAttachStatus.COMMITTED) {
+                    groupPlanSession.value = null
+                    return cached
+                }
+            }
+            // 提交前实时重查库内线索与范围，冻结有序文件 ID 与目标
+            val docs = repo.documents.first()
+            val encounters = repo.encounters.first()
+            val freshPlan = computePlanFor(s.memberId, s.checkedIds, s.explicitChoices, docs, encounters).first
+            val requests = freshPlan.groups
+                .filter { it.target != com.cdcloud.medarchive.core.flow.BatchArchivePlanner.TargetSpec.Inbox }
+                .map { ArchiveRepository.GroupArchiveRequest(it.target, it.docIds) }
+            val leftInInbox = freshPlan.inboxCount + (s.candidateIds.size - freshPlan.orderedBatchIds.size)
+            val res = repo.attachGroupsAtomically(
+                memberId = s.memberId,
+                commitId = commitId,
+                batchId = s.candidateIds.joinToString(","),
+                leftInInboxCount = leftInInbox,
+                requests = requests
+            )
+            when (res.status) {
+                ArchiveRepository.GroupAttachStatus.COMMITTED -> {
+                    cacheGroupCommit(commitId, res)
+                    groupPlanSession.value = null
+                    emitAttachSnackbar(
+                        res.message,
+                        token = null,
+                        groupReceipt = res.receipt,
+                        preferRootHost = true
+                    )
+                }
+                ArchiveRepository.GroupAttachStatus.NO_CHANGE -> {
+                    groupPlanSession.value = null
+                    emitAttachSnackbar(res.message, token = null, preferRootHost = true)
+                }
+                ArchiveRepository.GroupAttachStatus.EMPTY -> {
+                    groupPlanSession.value = groupPlanSession.value?.copy(
+                        submitting = false,
+                        errorMessage = "没有要归档到新就诊的文件，请勾选文件并设置目标"
+                    )
+                }
+                ArchiveRepository.GroupAttachStatus.IN_FLIGHT -> {
+                    groupPlanSession.value = groupPlanSession.value?.copy(submitting = false)
+                }
+                ArchiveRepository.GroupAttachStatus.FAILED -> {
+                    groupPlanSession.value = groupPlanSession.value?.copy(submitting = false, errorMessage = res.message)
+                }
+            }
+            return res
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            groupPlanSession.value = groupPlanSession.value?.copy(submitting = false)
+            throw ce
+        } catch (e: Exception) {
+            groupPlanSession.value = groupPlanSession.value?.copy(submitting = false, errorMessage = e.message ?: "提交失败，可重试")
+            return ArchiveRepository.GroupAttachResult(
+                ArchiveRepository.GroupAttachStatus.FAILED, cur.memberId, message = e.message ?: "提交失败，可重试"
+            )
+        } finally {
+            attachMutex.unlock()
+        }
+    }
+
+    fun undoGroupAttach(receipt: ArchiveRepository.GroupAttachReceipt) {
+        viewModelScope.launch {
+            runCancellableCatching { repo.undoGroupAttach(receipt) }
+                .onSuccess { res -> emitAttachSnackbar(res.message, null, preferRootHost = true) }
+                .onFailure { emitAttachSnackbar(it.message ?: "撤销未完成，未改动任何关联，可重试", null, preferRootHost = true) }
         }
     }
 
@@ -821,23 +1170,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             busyMessage.value = "正在生成备份包，请稍候…"
             try {
                 runCancellableCatching {
-                    val bytes = repo.exportBackup(password)
-                    val written = withContext(Dispatchers.IO) {
-                        val stream = getApplication<Application>().contentResolver.openOutputStream(target, "wt")
-                            ?: return@withContext false
-                        runCatching {
-                            stream.use {
-                                it.write(bytes)
-                                it.flush()
+                    val outDir = java.io.File(getApplication<Application>().cacheDir, "backup_exports").apply { mkdirs() }
+                    val stagedFile = withContext(Dispatchers.IO) { repo.exportBackupToFile(password, outDir) }
+                    try {
+                        val expectedLen = stagedFile.length()
+                        val copied = withContext(Dispatchers.IO) {
+                            val stream = getApplication<Application>().contentResolver.openOutputStream(target, "wt")
+                                ?: throw IllegalStateException("无法写入目标位置，请检查存储空间或重新选择保存位置")
+                            var total = 0L
+                            stream.use { os ->
+                                stagedFile.inputStream().use { input ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        if (n > 0) { os.write(buf, 0, n); total += n }
+                                    }
+                                }
+                                os.flush()
                             }
-                        }.isSuccess
+                            total
+                        }
+                        if (copied != expectedLen) error("备份写入不完整（已写 $copied 字节，应为 $expectedLen 字节），未标记成功")
+                    } finally {
+                        stagedFile.delete()
                     }
-                    if (!written) error("无法写入目标位置，请检查存储空间或重新选择保存位置")
                     toast(if (password.isNotEmpty()) "加密备份已导出，请妥善保管" else "明文备份已导出（未设置密码）")
-                }.onFailure { toast("导出失败：${it.message}") }
+                }.onFailure { toast("导出失败：${it.message ?: "请重试"}") }
             } finally {
                 busyMessage.value = null
             }
+        }
+    }
+
+    /** 统一有界导入暂存：未知长度流按累计字节检查上限，超限立即停止并清理临时文件 */
+    private suspend fun stageIncomingBackupFile(source: Uri): java.io.File = withContext(Dispatchers.IO) {
+        val dir = java.io.File(getApplication<Application>().cacheDir, "backup_incoming").apply { mkdirs() }
+        val dest = java.io.File(dir, "in_${java.util.UUID.randomUUID()}.lma-backup")
+        try {
+            val declaredLen = runCatching {
+                getApplication<Application>().contentResolver.openAssetFileDescriptor(source, "r")?.use { it.length }
+            }.getOrNull() ?: -1L
+            if (declaredLen > MAX_BACKUP_CONTAINER_BYTES) {
+                throw com.cdcloud.medarchive.core.backup.BackupArchiveCodec.BackupException(
+                    "备份文件过大（超过 ${MAX_BACKUP_CONTAINER_BYTES / (1024 * 1024)} MB 安全上限），未导入任何档案"
+                )
+            }
+            val input = getApplication<Application>().contentResolver.openInputStream(source)
+                ?: throw IllegalArgumentException("无法读取备份文件")
+            input.use {
+                com.cdcloud.medarchive.core.backup.BackupArchiveCodec.copyToFileBounded(
+                    it, dest, MAX_BACKUP_CONTAINER_BYTES
+                )
+            }
+            dest
+        } catch (e: Throwable) {
+            dest.delete()
+            throw e
+        }
+    }
+
+    private suspend fun performImportBackupToSummary(source: Uri, password: String): ArchiveRepository.ImportSummary {
+        val staged = stageIncomingBackupFile(source)
+        try {
+            return repo.importBackupFromFile(staged, password)
+        } finally {
+            staged.delete()
         }
     }
 
@@ -846,10 +1244,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         busyMessage.value = "正在恢复备份，请勿退出…"
         try {
             runCancellableCatching {
-                val bytes = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(source)?.use { it.readBytes() }
-                } ?: throw IllegalArgumentException("无法读取备份文件")
-                val summary = repo.importBackup(bytes, password)
+                val summary = performImportBackupToSummary(source, password)
                 buildString {
                     append("恢复完成：新合并 ${summary.importedDocs} 份单据（已有的重复文件自动跳过，未覆盖本机数据）")
                     if (summary.warnings.isNotEmpty()) {
@@ -868,10 +1263,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             busyMessage.value = "正在恢复备份，请勿退出…"
             try {
                 runCancellableCatching {
-                    val bytes = withContext(Dispatchers.IO) {
-                        getApplication<Application>().contentResolver.openInputStream(source)?.use { it.readBytes() }
-                    } ?: error("无法读取备份文件")
-                    val summary = repo.importBackup(bytes, password)
+                    val summary = performImportBackupToSummary(source, password)
                     val msg = buildString {
                         append("备份恢复完成，新增 ${summary.importedDocs} 份单据")
                         if (summary.warnings.isNotEmpty()) {
@@ -889,6 +1281,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        /** 容器文件落盘暂存上限（解压后的单条目/累计解压上限在流式解码时另行检查，内存占用与包大小解耦） */
+        const val MAX_BACKUP_CONTAINER_BYTES: Long = 2L * 1024 * 1024 * 1024
+
         fun pendingShareDir(context: android.content.Context): java.io.File =
             java.io.File(context.filesDir, "pending_share")
     }

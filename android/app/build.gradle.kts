@@ -57,6 +57,8 @@ android {
 // 只给本地单测进程使用，Robolectric 关闭 FileProvider 文件描述符时需访问 JDK 的 java.io。
 tasks.withType<Test>().configureEach {
     jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED")
+    // Robolectric SDK 34 NativeRuntime 在部分 C2 JIT 代码下偶发无法进入安全点导致测试 worker 假死，单测统一 -Xint 解释执行保证稳定
+    jvmArgs("-Xint")
 }
 
 ksp {

@@ -9,7 +9,9 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import androidx.room.withTransaction
 import com.cdcloud.medarchive.core.backup.BackupArchiveCodec
+import com.cdcloud.medarchive.core.flow.BatchArchivePlanner
 import com.cdcloud.medarchive.core.flow.DocumentMetaRules
+import com.cdcloud.medarchive.core.backup.CalendarDates
 import com.cdcloud.medarchive.core.flow.DraftSaveResult
 import com.cdcloud.medarchive.core.flow.ReviewConflictPlan
 import com.cdcloud.medarchive.core.flow.RecognitionMergeRules
@@ -983,46 +985,280 @@ class ArchiveRepository(
      * 撤销某次 attach：只解除该 token 新增且当前仍属于该就诊的关联；
      * 已改放其他就诊、原件删除、手录记录与其他来源支撑的标签均保留。
      */
-    suspend fun undoAttach(token: AttachToken): String = withContext(Dispatchers.IO) {
-        db.withTransaction {
-            val detachedIds = LinkedHashSet<String>()
-            for (id in token.addedDocIds.distinct()) {
-                if (db.documentDao().detachFromEncounter(id, token.memberId, token.encounterId) == 1) {
-                    detachedIds.add(id)
-                }
-            }
-            for (id in detachedIds) {
-                db.observationDao().forDocument(id).forEach { o ->
-                    if (o.encounterId == token.encounterId) db.observationDao().upsert(o.copy(encounterId = null))
-                }
-                db.expenseDao().forDocument(id).forEach { x ->
-                    if (x.encounterId == token.encounterId) db.expenseDao().upsert(x.copy(encounterId = null))
-                }
-                db.medicationDao().forDocument(id).forEach { m ->
-                    if (m.encounterId == token.encounterId) db.medicationDao().upsert(m.copy(encounterId = null))
-                }
-            }
-            if (detachedIds.isNotEmpty() && token.newConditionIds.isNotEmpty()) {
-                val remainingInEnc = db.documentDao().all()
-                    .filter { it.encounterId == token.encounterId }
-                    .map { it.id }.toSet()
-                for (cid in token.newConditionIds.distinct()) {
-                    val cond = db.conditionDao().all().firstOrNull { it.id == cid } ?: continue
-                    if (token.encounterId !in cond.encounterIds) continue
-                    if (cond.documentIds.isEmpty()) continue // 来源不明确的手动标签保留
-                    val stillSupported = cond.documentIds.any { it in remainingInEnc }
-                    if (!stillSupported) {
-                        db.conditionDao().upsert(cond.copy(encounterIds = cond.encounterIds - token.encounterId))
-                    }
-                }
-            }
-            val suffix = if (token.createdEncounter) "；新建的就诊分组仍保留，可手动删除" else ""
-            when {
-                detachedIds.isNotEmpty() -> "已撤销，${detachedIds.size} 份文件退回待整理（原件与指标保留）$suffix"
-                token.createdEncounter -> "文件已不在该就诊；新建的就诊分组仍保留$suffix"
-                else -> "这些文件当前不在该就诊，无需撤销"
+    private suspend fun undoAttachTx(token: AttachToken): Int {
+        val detachedIds = LinkedHashSet<String>()
+        for (id in token.addedDocIds.distinct()) {
+            if (db.documentDao().detachFromEncounter(id, token.memberId, token.encounterId) == 1) {
+                detachedIds.add(id)
             }
         }
+        for (id in detachedIds) {
+            db.observationDao().forDocument(id).forEach { o ->
+                if (o.encounterId == token.encounterId) db.observationDao().upsert(o.copy(encounterId = null))
+            }
+            db.expenseDao().forDocument(id).forEach { x ->
+                if (x.encounterId == token.encounterId) db.expenseDao().upsert(x.copy(encounterId = null))
+            }
+            db.medicationDao().forDocument(id).forEach { m ->
+                if (m.encounterId == token.encounterId) db.medicationDao().upsert(m.copy(encounterId = null))
+            }
+        }
+        if (detachedIds.isNotEmpty() && token.newConditionIds.isNotEmpty()) {
+            val remainingInEnc = db.documentDao().all()
+                .filter { it.encounterId == token.encounterId }
+                .map { it.id }.toSet()
+            for (cid in token.newConditionIds.distinct()) {
+                val cond = db.conditionDao().all().firstOrNull { it.id == cid } ?: continue
+                if (token.encounterId !in cond.encounterIds) continue
+                if (cond.documentIds.isEmpty()) continue
+                val stillSupported = cond.documentIds.any { it in remainingInEnc }
+                if (!stillSupported) {
+                    db.conditionDao().upsert(cond.copy(encounterIds = cond.encounterIds - token.encounterId))
+                }
+            }
+        }
+        return detachedIds.size
+    }
+
+    suspend fun undoAttach(token: AttachToken): String = withContext(Dispatchers.IO) {
+        val detachedCount = db.withTransaction { undoAttachTx(token) }
+        val suffix = if (token.createdEncounter) "；新建的就诊分组仍保留，可手动删除" else ""
+        when {
+            detachedCount > 0 -> "已撤销，${detachedCount} 份文件退回待整理（原件与指标保留）$suffix"
+            token.createdEncounter -> "文件已不在该就诊；新建的就诊分组仍保留$suffix"
+            else -> "这些文件当前不在该就诊，无需撤销"
+        }
+    }
+
+    // ==================== A06：多组一次提交与精确整体撤销 ====================
+
+    data class GroupArchiveRequest(
+        val target: BatchArchivePlanner.TargetSpec,
+        val docIds: List<String>
+    )
+
+    data class GroupUndoEntry(
+        val encounterId: String,
+        val addedDocIds: List<String>,
+        val newConditionIds: List<String> = emptyList()
+    )
+
+    data class GroupAttachReceipt(
+        val receiptId: String = UUID.randomUUID().toString(),
+        val commitId: String,
+        val batchId: String,
+        val memberId: String,
+        val groups: List<GroupUndoEntry>,
+        val attachedCount: Int,
+        val alreadyCount: Int,
+        val leftInInboxCount: Int,
+        val createdEncounterIds: List<String>
+    )
+
+    enum class GroupAttachStatus { COMMITTED, NO_CHANGE, EMPTY, FAILED, IN_FLIGHT }
+
+    data class GroupAttachResult(
+        val status: GroupAttachStatus,
+        val memberId: String,
+        val attachedCount: Int = 0,
+        val leftInInboxCount: Int = 0,
+        val createdEncounterCount: Int = 0,
+        val alreadyCount: Int = 0,
+        val receipt: GroupAttachReceipt? = null,
+        val message: String
+    )
+
+    data class GroupUndoResult(
+        val detachedCount: Int,
+        val notDetachedCount: Int,
+        val retainedNewEncounters: Boolean,
+        val message: String
+    )
+
+    private class GroupArchiveAbortException(message: String) : Exception(message)
+    private class RollbackEmptyGroupException : Exception()
+
+    /** 仅测试故障注入使用；生产默认 null，不参与业务分支 */
+    @Volatile internal var groupAttachFaultHookForTest: ((Int) -> Unit)? = null
+    @Volatile internal var groupUndoFaultHookForTest: ((Int) -> Unit)? = null
+
+    /**
+     * 单次 Room 事务提交多组归档：重验成员、目标就诊、文件归属互斥，再按聚合目标建/选就诊并逐组关联。
+     * 任一组失败（含并发改归属、目标失效、注入写失败）整笔回滚，连本批新建的空就诊也不残留。
+     * 返回回执只记录本次实际新增的文件关联（已在目标就诊的不计入，撤销时不触碰）。
+     */
+    suspend fun attachGroupsAtomically(
+        memberId: String,
+        commitId: String,
+        batchId: String,
+        leftInInboxCount: Int,
+        requests: List<GroupArchiveRequest>
+    ): GroupAttachResult = withContext(Dispatchers.IO) {
+        // 先按目标 key 聚合：同 NewGroup.key 或同 Existing 只对应一个目标就诊，保持首次出现顺序
+        val mergedByKey = LinkedHashMap<String, Pair<BatchArchivePlanner.TargetSpec, MutableList<String>>>()
+        for (req in requests) {
+            if (req.target is BatchArchivePlanner.TargetSpec.Inbox) continue
+            val key = BatchArchivePlanner.targetKey(req.target)
+            val entry = mergedByKey.getOrPut(key) { Pair(req.target, ArrayList()) }
+            for (id in req.docIds.distinct()) {
+                if (id !in entry.second) entry.second.add(id)
+            }
+        }
+        val allIds = mergedByKey.values.flatMap { it.second }
+        if (allIds.isEmpty()) {
+            return@withContext GroupAttachResult(
+                GroupAttachStatus.EMPTY, memberId, leftInInboxCount = leftInInboxCount,
+                message = "没有要归档到新就诊的文件"
+            )
+        }
+        if (allIds.size != allIds.toSet().size) {
+            return@withContext GroupAttachResult(
+                GroupAttachStatus.FAILED, memberId, leftInInboxCount = leftInInboxCount,
+                message = "同一文件被重复分配到多个目标，已取消本次归档"
+            )
+        }
+
+        try {
+            val outcome = db.withTransaction {
+                if (db.memberDao().byId(memberId) == null) {
+                    throw GroupArchiveAbortException("目标家庭成员已不存在，未写入任何更改")
+                }
+                val undoEntries = ArrayList<GroupUndoEntry>()
+                val createdEncIds = ArrayList<String>()
+                var alreadyCount = 0
+                val groupsList = mergedByKey.entries.toList()
+
+                for (idx in groupsList.indices) {
+                    val (_, pair) = groupsList[idx]
+                    val (target, ids) = pair
+                    if (ids.isEmpty()) continue
+                    groupAttachFaultHookForTest?.invoke(idx)
+
+                    val targetEncId: String
+                    val isNew: Boolean
+                    when (target) {
+                        is BatchArchivePlanner.TargetSpec.Existing -> {
+                            val enc = db.encounterDao().byId(target.encounterId)
+                                ?: throw GroupArchiveAbortException("目标就诊已不存在，整批未写入")
+                            if (enc.memberId != memberId) {
+                                throw GroupArchiveAbortException("目标就诊不属于该家庭成员，整批未写入")
+                            }
+                            targetEncId = enc.id
+                            isNew = false
+                        }
+                        is BatchArchivePlanner.TargetSpec.NewGroup -> {
+                            val enc = EncounterEntity(
+                                memberId = memberId,
+                                encounterDate = target.dateIso?.let { CalendarDates.parseIsoToUtcMillis(it) },
+                                hospital = target.hospital?.trim()?.ifEmpty { null },
+                                department = target.department?.trim()?.ifEmpty { null },
+                                encounterType = target.encounterType.ifBlank { "outpatient" },
+                                sourceType = "manual"
+                            )
+                            db.encounterDao().upsert(enc)
+                            createdEncIds.add(enc.id)
+                            targetEncId = enc.id
+                            isNew = true
+                        }
+                        BatchArchivePlanner.TargetSpec.Inbox -> continue
+                    }
+
+                    val res = attachDocumentsTx(memberId, targetEncId, ids, createdEncounter = isNew)
+                    alreadyCount += res.alreadyDocIds.size
+                    val tok = res.token
+                    if (res.status == AttachStatus.ADDED && tok != null && tok.addedDocIds.isNotEmpty()) {
+                        undoEntries.add(GroupUndoEntry(tok.encounterId, tok.addedDocIds, tok.newConditionIds))
+                    }
+                }
+
+                val attachedCount = undoEntries.sumOf { it.addedDocIds.size }
+                if (attachedCount == 0) {
+                    // 0 份新增关联时不允许留下空的新建就诊；回滚整笔并按状态返回
+                    throw RollbackEmptyGroupException()
+                }
+                val receipt = GroupAttachReceipt(
+                    commitId = commitId,
+                    batchId = batchId,
+                    memberId = memberId,
+                    groups = undoEntries,
+                    attachedCount = attachedCount,
+                    alreadyCount = alreadyCount,
+                    leftInInboxCount = leftInInboxCount,
+                    createdEncounterIds = createdEncIds.distinct()
+                )
+                Pair(receipt, createdEncIds.distinct().size)
+            }
+            val (receipt, createdCount) = outcome
+            GroupAttachResult(
+                status = GroupAttachStatus.COMMITTED,
+                memberId = memberId,
+                attachedCount = receipt.attachedCount,
+                leftInInboxCount = leftInInboxCount,
+                createdEncounterCount = createdCount,
+                alreadyCount = receipt.alreadyCount,
+                receipt = receipt,
+                message = if (leftInInboxCount > 0) "已添加 ${receipt.attachedCount} 份 · ${leftInInboxCount} 份待整理"
+                          else "已添加 ${receipt.attachedCount} 份"
+            )
+        } catch (e: RollbackEmptyGroupException) {
+            GroupAttachResult(
+                GroupAttachStatus.NO_CHANGE, memberId, attachedCount = 0,
+                leftInInboxCount = leftInInboxCount,
+                message = "没有新添加的关联（所选文件可能已在目标就诊）"
+            )
+        } catch (e: GroupArchiveAbortException) {
+            GroupAttachResult(
+                GroupAttachStatus.FAILED, memberId, leftInInboxCount = leftInInboxCount,
+                message = e.message ?: "归档未完成，已撤回全部更改"
+            )
+        } catch (e: AttachAbortException) {
+            GroupAttachResult(
+                GroupAttachStatus.FAILED, memberId, leftInInboxCount = leftInInboxCount,
+                message = e.message ?: "归档未完成，已撤回全部更改"
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            GroupAttachResult(
+                GroupAttachStatus.FAILED, memberId, leftInInboxCount = leftInInboxCount,
+                message = "归档未完成，已撤回本次全部更改：${e.message ?: "请稍后重试"}"
+            )
+        }
+    }
+
+    /**
+     * 跨组一次事务整体撤销：只解除回执内本次新增且当前仍挂在对应目标就诊的关联。
+     * 已手动转走/删除的文件跳过并计数提示；不删原件、不清指标确认状态、不删新建就诊；异常整笔回滚可重试。
+     */
+    suspend fun undoGroupAttach(receipt: GroupAttachReceipt): GroupUndoResult = withContext(Dispatchers.IO) {
+        val detached = db.withTransaction {
+            var count = 0
+            val entries = receipt.groups.asReversed()
+            for (idx in entries.indices) {
+                groupUndoFaultHookForTest?.invoke(idx)
+                val entry = entries[idx]
+                count += undoAttachTx(
+                    AttachToken(
+                        memberId = receipt.memberId,
+                        encounterId = entry.encounterId,
+                        addedDocIds = entry.addedDocIds,
+                        newConditionIds = entry.newConditionIds,
+                        createdEncounter = entry.encounterId in receipt.createdEncounterIds
+                    )
+                )
+            }
+            count
+        }
+        val notDetached = (receipt.attachedCount - detached).coerceAtLeast(0)
+        val retainedEnc = receipt.createdEncounterIds.isNotEmpty()
+        val suffix = if (retainedEnc) "；新建的就诊分组仍保留，可手动删除" else ""
+        val skippedNote = if (notDetached > 0) "，另 ${notDetached} 份已改放或未在目标就诊未动" else ""
+        val msg = when {
+            detached > 0 -> "已撤回 $detached 份文件到待整理（原件与已确认指标保留）$skippedNote$suffix"
+            notDetached > 0 -> "文件均已改放或不在原目标就诊，未撤回任何文件$suffix"
+            else -> "这批归档已撤销过，无需重复撤销$suffix"
+        }
+        GroupUndoResult(detached, notDetached, retainedEnc, msg)
     }
 
     /** 从本次就诊移出：退回待整理并解除派生记录的本次就诊归属，保留原件与手动维护的疾病标签 */
@@ -1235,68 +1471,90 @@ class ArchiveRepository(
      * 与上一张合并：先校验两份单据归属与全部输入文件可读性，使用 PDFBox 原生合并（保留电子 PDF 文字层），
      * 输出后重新打开核对总页数一致，提交事务成功后才清理旧文件；任一失败两份原单据与关联保持原样。
      */
-    suspend fun mergeDocument(sourceId: String, targetId: String): DocumentEntity? = withContext(Dispatchers.IO) {
-        if (sourceId == targetId) return@withContext null
-        val source = db.documentDao().byId(sourceId) ?: return@withContext null
-        val target = db.documentDao().byId(targetId) ?: return@withContext null
-        if (source.memberId != target.memberId || source.encounterId != target.encounterId) {
-            throw IllegalArgumentException("只能合并属于同一位家人、同一次看病的单据")
-        }
-        val targetFile = originalFile(target)
-        val sourceFile = originalFile(source)
-        val mergedBytes = combineToPdfPreservingNative(listOf(targetFile, sourceFile))
-        val newSha = BackupArchiveCodec.sha256Hex(mergedBytes)
+    suspend fun mergeDocument(sourceId: String, targetId: String): DocumentEntity? = candidateWriteMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (sourceId == targetId) return@withContext null
+            val source = db.documentDao().byId(sourceId) ?: return@withContext null
+            val target = db.documentDao().byId(targetId) ?: return@withContext null
+            if (source.memberId != target.memberId || source.encounterId != target.encounterId) {
+                throw IllegalArgumentException("只能合并属于同一位家人、同一次看病的单据")
+            }
+            val targetFile = originalFile(target)
+            val sourceFile = originalFile(source)
+            val mergedBytes = combineToPdfPreservingNative(listOf(targetFile, sourceFile))
+            val newSha = BackupArchiveCodec.sha256Hex(mergedBytes)
 
-        val tText = target.ocrText?.trim().orEmpty()
-        val sText = source.ocrText?.trim().orEmpty()
-        val mergedText = when {
-            tText.isEmpty() -> sText
-            sText.isEmpty() -> tText
-            else -> "$tText\n\n$sText"
-        }
-        val cm = CandidateMerger.merge(
-            decodeCandidates(target), target.confirmedIndices, target.rejectedIndices,
-            decodeCandidates(source), source.confirmedIndices, source.rejectedIndices
-        )
+            val tText = target.ocrText?.trim().orEmpty()
+            val sText = source.ocrText?.trim().orEmpty()
+            val mergedText = when {
+                tText.isEmpty() -> sText
+                sText.isEmpty() -> tText
+                else -> "$tText\n\n$sText"
+            }
+            val cm = CandidateMerger.merge(
+                decodeCandidates(target), target.confirmedIndices, target.rejectedIndices,
+                decodeCandidates(source), source.confirmedIndices, source.rejectedIndices
+            )
 
-        val newStored = "${UUID.randomUUID()}.pdf"
-        val staged = File(docsDir, ".$newStored.tmp")
-        staged.writeBytes(mergedBytes)
-        var committed = false
-        try {
-            db.withTransaction {
-                for (obs in db.observationDao().forDocument(sourceId)) db.observationDao().upsert(obs.copy(documentId = targetId))
-                for (exp in db.expenseDao().forDocument(sourceId)) db.expenseDao().upsert(exp.copy(documentId = targetId))
-                for (med in db.medicationDao().forDocument(sourceId)) db.medicationDao().upsert(med.copy(documentId = targetId))
-                db.documentDao().delete(source)
-                db.documentDao().update(
-                    target.copy(
-                        storedFileName = newStored, sha256 = newSha, mimeType = "application/pdf",
-                        originalFilename = "合并单据.pdf", ocrText = mergedText,
-                        isReady = target.isReady || source.isReady,
-                        candidatesJson = encodeCandidates(cm.candidates),
-                        confirmedIndices = cm.confirmedIndices, rejectedIndices = cm.rejectedIndices
+            val newStored = "${UUID.randomUUID()}.pdf"
+            val staged = File(docsDir, ".$newStored.tmp")
+            staged.writeBytes(mergedBytes)
+            var committed = false
+            try {
+                db.withTransaction {
+                    val curSource = db.documentDao().byId(sourceId)
+                        ?: throw IllegalStateException("源单据已变动或已被合并，本次合并未写入")
+                    val curTarget = db.documentDao().byId(targetId)
+                        ?: throw IllegalStateException("目标单据已变动，本次合并未写入")
+                    if (curSource.storedFileName != source.storedFileName ||
+                        curTarget.storedFileName != target.storedFileName ||
+                        curSource.encounterId != target.encounterId ||
+                        curTarget.encounterId != target.encounterId ||
+                        curTarget.memberId != target.memberId
+                    ) {
+                        throw IllegalStateException("合并期间单据归属或原件已变动，本次合并未写入，请重试")
+                    }
+                    for (obs in db.observationDao().forDocument(sourceId)) db.observationDao().upsert(obs.copy(documentId = targetId))
+                    for (exp in db.expenseDao().forDocument(sourceId)) db.expenseDao().upsert(exp.copy(documentId = targetId))
+                    for (med in db.medicationDao().forDocument(sourceId)) db.medicationDao().upsert(med.copy(documentId = targetId))
+                    db.documentDao().delete(curSource)
+                    db.documentDao().update(
+                        curTarget.copy(
+                            storedFileName = newStored, sha256 = newSha, mimeType = "application/pdf",
+                            originalFilename = "合并单据.pdf", ocrText = mergedText,
+                            isReady = curTarget.isReady || curSource.isReady,
+                            candidatesJson = encodeCandidates(cm.candidates),
+                            confirmedIndices = cm.confirmedIndices, rejectedIndices = cm.rejectedIndices
+                        )
                     )
-                )
-                val finalFile = File(docsDir, newStored)
-                if (!staged.renameTo(finalFile)) {
-                    staged.copyTo(finalFile, overwrite = true)
+                    val finalFile = File(docsDir, newStored)
+                    if (!staged.renameTo(finalFile)) {
+                        staged.copyTo(finalFile, overwrite = true)
+                        staged.delete()
+                    }
+                    if (!finalFile.exists() || BackupArchiveCodec.sha256Hex(finalFile) != newSha) {
+                        error("合并文件落盘校验失败")
+                    }
+                    committed = true
+                }
+            } finally {
+                if (!committed) {
                     staged.delete()
+                    File(docsDir, newStored).delete()
                 }
-                if (!finalFile.exists() || BackupArchiveCodec.sha256Hex(finalFile.readBytes()) != newSha) {
-                    error("合并文件落盘校验失败")
-                }
-                committed = true
             }
-        } finally {
-            if (!committed) {
-                staged.delete()
-                File(docsDir, newStored).delete()
+            if (sourceFile.name != targetFile.name &&
+                db.documentDao().countByStoredFileName(source.storedFileName) == 0 && sourceFile.exists()
+            ) {
+                sourceFile.delete()
             }
+            if (targetFile.name != newStored &&
+                db.documentDao().countByStoredFileName(target.storedFileName) == 0 && targetFile.exists()
+            ) {
+                targetFile.delete()
+            }
+            db.documentDao().byId(targetId)
         }
-        if (sourceFile.exists()) sourceFile.delete()
-        if (targetFile.exists() && targetFile.name != newStored) targetFile.delete()
-        db.documentDao().byId(targetId)
     }
 
     /**
@@ -1476,27 +1734,30 @@ class ArchiveRepository(
 
     private data class CheckupRow(val ind: IndicatorEntity, val pv: Double, val cv: Double, val lo: Double?, val hi: Double?, val unit: String)
 
-    suspend fun exportBackup(password: String): ByteArray = withContext(Dispatchers.IO) {
+    private data class CollectedExport(val payload: ByteArray, val originalFiles: List<Pair<String, File>>, val createdAt: String)
+
+    private suspend fun collectExportPayload(): CollectedExport {
         ensureSeedIndicators()
-        val originals = LinkedHashMap<String, ByteArray>()
+        val originalFiles = ArrayList<Pair<String, File>>()
         val problems = ArrayList<String>()
         val allDocs = db.documentDao().all()
         val docDtos = allDocs.mapNotNull { d ->
             val path = OriginalPathResolver.canonicalExportPath(d.storedFileName)
             val file = File(docsDir, d.storedFileName)
-            if (!file.exists() || !file.canRead()) {
+            if (!file.isFile || !file.canRead()) {
                 problems.add("${d.title}（原件缺失）")
                 return@mapNotNull null
             }
-            val bytes = runCatching { file.readBytes() }.getOrElse {
+            val shaOk = runCatching { BackupArchiveCodec.sha256Hex(file) }.getOrNull()
+            if (shaOk == null) {
                 problems.add("${d.title}（原件无法读取）")
                 return@mapNotNull null
             }
-            if (d.sha256.isNotEmpty() && BackupArchiveCodec.sha256Hex(bytes) != d.sha256) {
+            if (d.sha256.isNotEmpty() && shaOk != d.sha256.lowercase()) {
                 problems.add("${d.title}（原件内容已变更）")
                 return@mapNotNull null
             }
-            originals[path] = bytes
+            originalFiles.add(path to file)
             DocumentDTO(
                 id = d.id, memberId = d.memberId, encounterId = d.encounterId, title = d.title,
                 documentType = d.documentType, documentDate = d.documentDate?.let { formatDate(it) }, hospital = d.hospital,
@@ -1531,8 +1792,34 @@ class ArchiveRepository(
             }
         )
         val payload = json.encodeToString(PortableBackup.serializer(), backup).toByteArray()
-        BackupArchiveCodec.encode(payload, originals, password, "0.2.60", backup.createdAt)
+        return CollectedExport(payload, originalFiles, backup.createdAt)
     }
+
+    suspend fun exportBackup(password: String): ByteArray = withContext(Dispatchers.IO) {
+        val collected = collectExportPayload()
+        val originals = LinkedHashMap<String, ByteArray>()
+        for ((path, f) in collected.originalFiles) originals[path] = f.readBytes()
+        BackupArchiveCodec.encode(collected.payload, originals, password, "0.2.60", collected.createdAt)
+    }
+
+    /** 流式导出到 cache 临时文件：原件与编解码均流式处理，内存 O(64KB)，带大小与磁盘空间预检 */
+    suspend fun exportBackupToFile(password: String, outDir: File): File = withContext(Dispatchers.IO) {
+        outDir.mkdirs()
+        val collected = collectExportPayload()
+        val dest = File(outDir, "staged_${UUID.randomUUID()}.lma-backup")
+        try {
+            BackupArchiveCodec.encodeToFile(
+                collected.payload, collected.originalFiles, password, "0.2.60", collected.createdAt,
+                dest, outDir
+            )
+            dest
+        } catch (e: Throwable) {
+            dest.delete()
+            throw e
+        }
+    }
+
+    private val MAX_BACKUP_METADATA_JSON_BYTES = 64L * 1024 * 1024
 
     data class ImportSummary(val importedDocs: Int, val warnings: List<String>)
 
@@ -1541,9 +1828,116 @@ class ArchiveRepository(
      * 同一备份包重复导入不会翻倍；数据库写入包裹在单一 Room 事务中，失败不产生半截数据。
      */
     suspend fun importBackup(archive: ByteArray, password: String): ImportSummary = withContext(Dispatchers.IO) {
-        ensureSeedIndicators()
         val opened = BackupArchiveCodec.decode(archive, password)
-        val backup = json.decodeFromString<PortableBackup>(opened.payload.decodeToString())
+        val verifiedOriginals = HashMap<String, ByteArray>()
+        val shaOfBytes = HashMap<String, String>()
+        importBackupCommon(
+            payload = opened.payload,
+            prepareOriginals = { docs ->
+                val originalProblems = ArrayList<String>()
+                for (d in docs) {
+                    runCatching {
+                        OriginalPathResolver.verifyOriginalBytes(d.title, d.archiveFile, d.sha256, opened.files)
+                    }.onSuccess {
+                        verifiedOriginals[d.id] = it
+                        shaOfBytes[d.id] = BackupArchiveCodec.sha256Hex(it)
+                    }.onFailure { originalProblems.add(it.message ?: d.title) }
+                }
+                if (originalProblems.isNotEmpty()) {
+                    val shown = originalProblems.take(5).joinToString("；")
+                    val more = if (originalProblems.size > 5) " 等 ${originalProblems.size} 处问题" else ""
+                    throw BackupArchiveCodec.BackupException("$shown$more。未导入任何档案。")
+                }
+            },
+            writeOriginalToStage = { d, staged ->
+                val bytes = verifiedOriginals[d.id]
+                    ?: throw BackupArchiveCodec.BackupException("备份缺少原始单据：${d.title}")
+                staged.writeBytes(bytes)
+            },
+            expectedShaAfterWrite = { d -> shaOfBytes[d.id] }
+        )
+    }
+
+    /** 流式备份恢复：从磁盘备份文件解码解压到独立临时目录并校验 tag/checksum/哈希与空间后走同一原子事务；完成后清理全部临时明文与目录 */
+    suspend fun importBackupFromFile(archiveFile: File, password: String): ImportSummary = withContext(Dispatchers.IO) {
+        val workDir = File(context.cacheDir, "lma_backup_open_${UUID.randomUUID()}")
+        try {
+            val opened = BackupArchiveCodec.decodeToDirectory(archiveFile, password, workDir)
+            val filesDir = opened.filesDir
+            if (opened.dataJsonFile.length() > MAX_BACKUP_METADATA_JSON_BYTES) {
+                throw BackupArchiveCodec.BackupException("备份元数据文件过大，未导入任何档案")
+            }
+            val verifiedFileByDocId = HashMap<String, File>()
+            val shaByDocId = HashMap<String, String>()
+            importBackupCommon(
+                payload = opened.dataJsonFile.readBytes(),
+                prepareOriginals = { docs ->
+                    val originalProblems = ArrayList<String>()
+                    for (d in docs) {
+                        val found = OriginalPathResolver.candidatePaths(d.archiveFile)
+                            .map { rel -> File(filesDir, rel) }
+                            .filter { f -> f.isFile }
+                            .distinctBy { f -> f.absolutePath }
+                        if (found.isEmpty()) {
+                            originalProblems.add("备份缺少原始单据：${d.title}")
+                            continue
+                        }
+                        if (found.size > 1) {
+                            val firstLen = found.first().length()
+                            val firstSha = runCatching { BackupArchiveCodec.sha256Hex(found.first()) }.getOrNull()
+                            val inconsistent = found.drop(1).any { f -> f.length() != firstLen || BackupArchiveCodec.sha256Hex(f) != firstSha }
+                            if (inconsistent) {
+                                originalProblems.add("备份包中同一原件存在多份不一致的路径条目")
+                                continue
+                            }
+                        }
+                        val src = found.first()
+                        val sha = try { BackupArchiveCodec.sha256Hex(src) } catch (_: Exception) { null }
+                        if (sha == null) {
+                            originalProblems.add("${d.title}（原件无法读取）")
+                            continue
+                        }
+                        if (d.sha256.isNotEmpty() && sha != d.sha256.lowercase()) {
+                            originalProblems.add("原始单据与档案哈希不一致：${d.title}")
+                            continue
+                        }
+                        verifiedFileByDocId[d.id] = src
+                        shaByDocId[d.id] = sha
+                    }
+                    if (originalProblems.isNotEmpty()) {
+                        val shown = originalProblems.take(5).joinToString("；")
+                        val more = if (originalProblems.size > 5) " 等 ${originalProblems.size} 处问题" else ""
+                        throw BackupArchiveCodec.BackupException("$shown$more。未导入任何档案。")
+                    }
+                    // 磁盘空间预检：暂存 + 落盘 + 事务余量估算（按引用逐条累加为保守上界）
+                    val needBytes = docs.mapNotNull { verifiedFileByDocId[it.id] }.sumOf { it.length() }
+                    val usable = context.cacheDir.usableSpace
+                    if (usable < needBytes + 32L * 1024 * 1024) {
+                        throw BackupArchiveCodec.BackupException(
+                            "存储空间不足，无法完整恢复备份（约需 ${(needBytes / (1024 * 1024)) + 32} MB 可用空间），未导入任何档案"
+                        )
+                    }
+                },
+                writeOriginalToStage = { d, staged ->
+                    val src = verifiedFileByDocId[d.id]
+                        ?: throw BackupArchiveCodec.BackupException("备份缺少原始单据：${d.title}")
+                    src.inputStream().use { input -> staged.outputStream().use { output -> input.copyTo(output, 64 * 1024) } }
+                },
+                expectedShaAfterWrite = { d -> shaByDocId[d.id] }
+            )
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
+
+    private suspend fun importBackupCommon(
+        payload: ByteArray,
+        prepareOriginals: suspend (List<DocumentDTO>) -> Unit,
+        writeOriginalToStage: (DocumentDTO, File) -> Unit,
+        expectedShaAfterWrite: (DocumentDTO) -> String?
+    ): ImportSummary = withContext(Dispatchers.IO) {
+        ensureSeedIndicators()
+        val backup = json.decodeFromString<PortableBackup>(payload.decodeToString())
         if (backup.format != "lma-portable-v1") {
             throw BackupArchiveCodec.BackupException("不支持的备份包格式版本：${backup.format}")
         }
@@ -1558,20 +1952,7 @@ class ArchiveRepository(
         idPolicy.requireUniqueNormalizedIds("费用记录", backup.expenses.map { it.id })
         idPolicy.requireUniqueNormalizedIds("用药记录", backup.medications.map { it.id })
 
-        // 1. 在接触数据库与正式目录前，逐件校验原件存在性、多路径一致性与 SHA-256，并汇总所有受影响单据
-        val verifiedOriginals = HashMap<String, ByteArray>()
-        val originalProblems = ArrayList<String>()
-        for (d in backup.documents) {
-            runCatching {
-                OriginalPathResolver.verifyOriginalBytes(d.title, d.archiveFile, d.sha256, opened.files)
-            }.onSuccess { verifiedOriginals[d.id] = it }
-                .onFailure { originalProblems.add(it.message ?: d.title) }
-        }
-        if (originalProblems.isNotEmpty()) {
-            val shown = originalProblems.take(5).joinToString("；")
-            val more = if (originalProblems.size > 5) " 等 ${originalProblems.size} 处问题" else ""
-            throw BackupArchiveCodec.BackupException("$shown$more。未导入任何档案。")
-        }
+        prepareOriginals(backup.documents)
 
         // 2. 先写入临时暂存目录，提交前验证落盘，失败时清理暂存与新增文件
         val stageDir = File(context.cacheDir, "lma_import_${UUID.randomUUID()}")
@@ -1716,11 +2097,9 @@ class ArchiveRepository(
                     if (eid != null && mid != null && encOwnerById[eid] != null && encOwnerById[eid] != mid) {
                         throw BackupArchiveCodec.BackupException("单据「${d.title}」关联的看病记录属于另一位家人，已停止导入")
                     }
-                    val bytes = verifiedOriginals[d.id]
-                        ?: throw BackupArchiveCodec.BackupException("备份缺少原始单据：${d.title}")
                     val stored = "${UUID.randomUUID()}.${if (d.mimeType == "application/pdf") "pdf" else "jpg"}"
                     val staged = File(stageDir, stored)
-                    staged.writeBytes(bytes)
+                    writeOriginalToStage(d, staged)
                     val finalFile = File(docsDir, stored)
                     if (!staged.renameTo(finalFile)) {
                         try {
@@ -1732,7 +2111,8 @@ class ArchiveRepository(
                         }
                     }
                     movedFiles.add(finalFile)
-                    if (!finalFile.exists() || BackupArchiveCodec.sha256Hex(finalFile.readBytes()) != BackupArchiveCodec.sha256Hex(bytes)) {
+                    val expectedSha = expectedShaAfterWrite(d)
+                    if (!finalFile.exists() || expectedSha == null || BackupArchiveCodec.sha256Hex(finalFile) != expectedSha.lowercase()) {
                         throw BackupArchiveCodec.BackupException("原件写入校验失败：${d.title}")
                     }
                     docMap[d.id] = id

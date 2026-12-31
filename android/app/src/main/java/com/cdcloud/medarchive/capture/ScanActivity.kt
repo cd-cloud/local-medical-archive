@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.camera.core.CameraSelector
@@ -46,6 +47,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 
 class ScanActivity : ComponentActivity() {
@@ -105,6 +107,60 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
     var lastThumb by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var lastRemovedPath by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    var importingGallery by remember { mutableStateOf(false) }
+    fun importGalleryUris(uris: List<Uri>) {
+        if (uris.isEmpty() || importingGallery) return
+        importingGallery = true
+        scope.launch {
+            val limit = uris.size.coerceAtMost(10)
+            val copied = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val out = ArrayList<String>()
+                uris.take(10).forEach { uri ->
+                    val dest = File(context.cacheDir, "scan_${System.currentTimeMillis()}_${out.size}.jpg")
+                    val ok = runCatching {
+                        val input = context.contentResolver.openInputStream(uri) ?: return@runCatching false
+                        val written: Boolean = input.use { ins ->
+                            java.io.FileOutputStream(dest).use { fos ->
+                                val buf = ByteArray(64 * 1024)
+                                var total = 0L
+                                var overflow = false
+                                while (!overflow) {
+                                    val n = ins.read(buf)
+                                    if (n < 0) break
+                                    total += n
+                                    if (total > 40L * 1024 * 1024) overflow = true else fos.write(buf, 0, n)
+                                }
+                                !overflow && total > 0L
+                            }
+                        }
+                        if (!written) return@runCatching false
+                        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeFile(dest.absolutePath, opts)
+                        opts.outWidth > 0 && opts.outHeight > 0
+                    }.getOrDefault(false)
+                    if (ok) out.add(dest.absolutePath) else runCatching { dest.delete() }
+                }
+                out
+            }
+            importingGallery = false
+            if (copied.isNotEmpty()) {
+                pages.addAll(copied)
+                lastRemovedPath = null
+            }
+            if (copied.size < limit) {
+                Toast.makeText(context, "有 ${limit - copied.size} 张图片无法读取，未导入", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)) { uris ->
+        importGalleryUris(uris)
+    }
+    fun launchGalleryPicker() {
+        if (importingGallery) return
+        runCatching { galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            .onFailure { Toast.makeText(context, "无法打开相册：${it.message ?: "请稍后重试"}", Toast.LENGTH_LONG).show() }
+    }
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -195,10 +251,15 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
                 ) {
                     Text("相机权限未开启", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                     Text(
-                        "1. 点下方「去设置开启相机」，在系统页打开「相机」权限\n2. 返回本页即可拍照（照片只存本机）",
+                        "开启相机权限后可直接拍照；也可以不授权相机，直接选相册照片导入（照片只存本机）",
                         color = Color.White.copy(alpha = 0.86f), fontSize = 15.sp, lineHeight = 22.sp
                     )
                     Button(
+                        onClick = { launchGalleryPicker() },
+                        enabled = !importingGallery,
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) { Text(if (importingGallery) "正在读取图片…" else "从相册选图导入", maxLines = 1) }
+                    OutlinedButton(
                         onClick = {
                             runCatching {
                                 context.startActivity(
@@ -209,7 +270,8 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
                                 Toast.makeText(context, "无法打开系统设置，请在系统设置里允许相机权限", Toast.LENGTH_LONG).show()
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth()
                     ) { Text("去设置开启相机") }
                     OutlinedButton(
                         onClick = { launcher.launch(Manifest.permission.CAMERA) },
@@ -332,7 +394,21 @@ private fun ScanScreen(onDone: (List<String>) -> Unit, onCancel: () -> Unit) {
                             contentPadding = PaddingValues(0.dp)
                         ) {}
                     }
-                    Spacer(modifier = Modifier.width(100.dp))
+                    Box(modifier = Modifier.width(100.dp).height(94.dp), contentAlignment = Alignment.BottomCenter) {
+                        Box(modifier = Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+                            TextButton(
+                                onClick = { launchGalleryPicker() },
+                                enabled = !capturing && !importingGallery,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                                modifier = Modifier.height(44.dp)
+                            ) {
+                                Text(
+                                    if (importingGallery) "读取中…" else "相册选图",
+                                    color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

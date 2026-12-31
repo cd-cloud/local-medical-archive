@@ -64,6 +64,9 @@ interface DocumentDao {
     @Query("SELECT * FROM documents WHERE memberId = :memberId")
     suspend fun forMember(memberId: String): List<DocumentEntity>
 
+    @Query("SELECT COUNT(*) FROM documents WHERE storedFileName = :storedName")
+    suspend fun countByStoredFileName(storedName: String): Int
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(item: DocumentEntity): Long
 

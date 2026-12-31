@@ -79,10 +79,11 @@ class TenUxAndroidRulesTest {
     @Test
     fun rootDialogPriorityStrictlyDecreasesAcrossAllSingleAndPairFlags() {
         val expectedOrder = listOf(
-            RootDialogKind.REVIEW, RootDialogKind.REVIEW_SUBSET, RootDialogKind.ROOT_BATCH, RootDialogKind.ROOT_PICKER,
+            RootDialogKind.REVIEW, RootDialogKind.GROUP_PLAN, RootDialogKind.REVIEW_SUBSET, RootDialogKind.ROOT_PICKER,
             RootDialogKind.RESTORE, RootDialogKind.INGEST_ISSUE, RootDialogKind.PROMPT_BATCH, RootDialogKind.BATCH_LIST,
             RootDialogKind.WECHAT_GUIDE, RootDialogKind.CAPTURE, RootDialogKind.MANUAL_VISIT, RootDialogKind.MANUAL_OBS
         )
+        assertEquals(12, expectedOrder.size)
         for (i in 0 until 12) {
             val single = BooleanArray(12).also { it[i] = true }
             assertEquals(expectedOrder[i], callSelector(single))

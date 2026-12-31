@@ -55,8 +55,13 @@ class MedArchiveApp : Application() {
         appScope.launch(Dispatchers.IO) { repository.ensureSeedIndicators() }
     }
 
+    /** 测试专用：摄入合法真实 PDF 但不测 OCR 回写的单测置 true，避免后台 ML Kit 原生线程跨测试类驻留（默认 false 生产与普通单测不变） */
+    @Volatile
+    internal var suppressBackgroundOcrForTest: Boolean = false
+
     /** 应用级后台 OCR：同一份单据正在识别时自动去重，避免分享拉起主界面与启动续跑重复识别 */
     fun recognizeDocumentInBackground(docId: String, bytes: ByteArray, mime: String) {
+        if (suppressBackgroundOcrForTest) return
         if (!ocrInFlight.add(docId)) return
         appScope.launch(Dispatchers.IO) {
             try {

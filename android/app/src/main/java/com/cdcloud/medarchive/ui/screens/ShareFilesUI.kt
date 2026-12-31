@@ -26,7 +26,9 @@ import com.cdcloud.medarchive.data.ArchiveRepository
 import com.cdcloud.medarchive.data.DocumentEntity
 import com.cdcloud.medarchive.ui.Brand
 import com.cdcloud.medarchive.ui.MainViewModel
+import com.cdcloud.medarchive.core.flow.ShareSelectionVerifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -60,7 +62,14 @@ private suspend fun cleanOldShareCache(context: android.content.Context) = withC
 
 internal suspend fun stageOriginalsForShare(
     context: android.content.Context, docs: List<DocumentEntity>, exportNames: List<String>, repo: com.cdcloud.medarchive.data.ArchiveRepository
-): Pair<ArrayList<Uri>, String> = withContext(Dispatchers.IO) {
+): Pair<ArrayList<Uri>, String> {
+    val triple = stageOriginalsForShareWithDir(context, docs, exportNames, repo)
+    return triple.first to triple.second
+}
+
+internal suspend fun stageOriginalsForShareWithDir(
+    context: android.content.Context, docs: List<DocumentEntity>, exportNames: List<String>, repo: com.cdcloud.medarchive.data.ArchiveRepository
+): Triple<ArrayList<Uri>, String, File> = withContext(Dispatchers.IO) {
     cleanOldShareCache(context)
     require(docs.isNotEmpty() && docs.size == exportNames.size)
     val dir = File(context.cacheDir, "share_exports/batch_${UUID.randomUUID()}")
@@ -75,7 +84,7 @@ internal suspend fun stageOriginalsForShare(
             uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", dst))
         }
         val distinctMimes = docs.map { it.mimeType }.toSet()
-        uris to (distinctMimes.singleOrNull() ?: "*/*")
+        Triple(uris, distinctMimes.singleOrNull() ?: "*/*", dir)
     } catch (error: Exception) {
         // 只清理本次未交给系统的副本，已成功分享的批次仍由缓存策略清理。
         dir.deleteRecursively()
@@ -175,33 +184,76 @@ private fun rememberShareController(
     val errorText = remember { mutableStateOf<String?>(null) }
     val currentOnDone by rememberUpdatedState(onDone)
 
+    val frozenIds = remember(docs) { docs.map { it.id } }
+    val expectedMemberId = remember(docs) { docs.firstOrNull()?.memberId.orEmpty() }
+
+    /** 发送前实时重查库与磁盘：冻结顺序 ID 逐项核对成员、存在性与原件可读性，任一不符整批阻止 */
+    suspend fun verifyLiveSelection(): Result<List<DocumentEntity>> = withContext(Dispatchers.IO) {
+        val liveList = try {
+            vm.repo.documents.first()
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            return@withContext Result.failure(IllegalStateException("暂时无法核对最新档案，本次未发送：${e.message ?: "请重试"}"))
+        }
+        val liveById = liveList.associateBy { it.id }
+        val candidates = HashMap<String, ShareSelectionVerifier.Candidate>()
+        for ((idx, id) in frozenIds.withIndex()) {
+            val entity = liveById[id] ?: continue
+            val label = exportNames.getOrNull(idx) ?: entity.title.ifBlank { entity.originalFilename }
+            candidates[id] = ShareSelectionVerifier.Candidate(id, entity.memberId, label)
+        }
+        val check = ShareSelectionVerifier.verifyBeforeSend(
+            frozenOrderedIds = frozenIds,
+            expectedMemberId = expectedMemberId,
+            liveById = candidates,
+            isReadable = { id ->
+                val entity = liveById[id] ?: return@verifyBeforeSend false
+                runCatching { val f = vm.repo.originalFile(entity); f.isFile && f.canRead() }.getOrDefault(false)
+            }
+        )
+        check.map { ids -> ids.mapNotNull { liveById[it] } }
+    }
+
     fun shareFallbackToPdf() {
-        if (busy.value || unreadable.isNotEmpty()) return
+        if (busy.value) return
         busy.value = true
         scope.launch {
+            var createdDir: File? = null
             try {
-                val pdfCopy = vm.repo.exportPdfCopy(docs.map { it.id })
+                val verifiedDocs = verifyLiveSelection().getOrElse { err ->
+                    errorText.value = err.message ?: "分享清单已变化，本次未发送任何文件"
+                    busy.value = false
+                    return@launch
+                }
+                val pdfCopy = vm.repo.exportPdfCopy(verifiedDocs.map { it.id })
                 val pair = withContext(Dispatchers.IO) {
                     cleanOldShareCache(context)
-                    val dir = File(context.cacheDir, "share_exports/batch_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
-                    val firstDate = docs.mapNotNull { it.documentDate }.minOrNull()?.let { ArchiveRepository.formatDate(it) } ?: "日期待补"
-                    val mergedName = "${memberName}-${firstDate}等${docs.size}份资料".replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    val dir = File(context.cacheDir, "share_exports/batch_${UUID.randomUUID()}").apply { mkdirs() }
+                    val firstDate = verifiedDocs.mapNotNull { it.documentDate }.minOrNull()?.let { ArchiveRepository.formatDate(it) } ?: "日期待补"
+                    val mergedName = "${memberName}-${firstDate}等${verifiedDocs.size}份资料".replace(Regex("[\\/:*?\"<>|]"), "_")
                     val target = File(dir, "$mergedName.pdf")
                     pdfCopy.copyTo(target, overwrite = true)
                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
-                    arrayListOf(uri) to "application/pdf"
+                    Triple(arrayListOf(uri), "application/pdf", dir)
                 }
+                createdDir = pair.third
                 try {
                     val intent = buildShareIntent(pair.first, pair.second)
                     context.startActivity(Intent.createChooser(intent, "分享合并 PDF 副本"))
+                    busy.value = false
                     currentOnDone()
                 } catch (e: Exception) {
+                    createdDir?.deleteRecursively()
+                    createdDir = null
                     errorText.value = "无法打开系统分享面板：${e.message ?: "请检查是否有接收应用"}"
                     busy.value = false
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
+                createdDir?.deleteRecursively()
                 throw e
             } catch (e: Exception) {
+                createdDir?.deleteRecursively()
                 errorText.value = e.message ?: "生成临时 PDF 副本失败，可改选文件重试"
                 busy.value = false
             }
@@ -209,27 +261,41 @@ private fun rememberShareController(
     }
 
     fun shareOriginals() {
-        if (busy.value || unreadable.isNotEmpty()) return
+        if (busy.value) return
         busy.value = true
         scope.launch {
+            var createdDir: File? = null
             try {
-                val (uris, mime) = stageOriginalsForShare(context, docs, exportNames, vm.repo)
+                val verifiedDocs = verifyLiveSelection().getOrElse { err ->
+                    errorText.value = err.message ?: "分享清单已变化，本次未发送任何文件"
+                    busy.value = false
+                    return@launch
+                }
+                val names = planShareExportNames(verifiedDocs)
+                val triple = stageOriginalsForShareWithDir(context, verifiedDocs, names, vm.repo)
+                val uris = triple.first
+                val mime = triple.second
+                createdDir = triple.third
                 try {
                     val intent = buildShareIntent(uris, mime)
                     context.startActivity(Intent.createChooser(intent, "分享原件（${uris.size}）"))
                     busy.value = false
                     currentOnDone()
                 } catch (e: Exception) {
-                    errorText.value = if (docs.size >= 2) {
-                        "没有可一次接收全部 ${uris.size} 份文件的分享面板。可分批发送，或点下方「合并成一份 PDF 发送」。"
+                    createdDir?.deleteRecursively()
+                    createdDir = null
+                    errorText.value = if (verifiedDocs.size >= 2) {
+                        "没有可一次接收全部 ${uris.size} 份文件的分享面板。本次临时副本已清理，可分批发送或改用合并 PDF 发送。"
                     } else {
-                        "暂时没有可接收该文件的分享应用（${e.message ?: "请检查已安装应用"}）。"
+                        "暂时没有可接收该文件的分享应用（${e.message ?: "请检查已安装应用"}）。本次临时副本已清理。"
                     }
                     busy.value = false
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
+                createdDir?.deleteRecursively()
                 throw e
             } catch (e: Exception) {
+                createdDir?.deleteRecursively()
                 errorText.value = e.message ?: "准备分享文件失败，可稍后重试"
                 busy.value = false
             }

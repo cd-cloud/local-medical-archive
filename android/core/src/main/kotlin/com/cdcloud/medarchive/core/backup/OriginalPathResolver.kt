@@ -15,7 +15,7 @@ object OriginalPathResolver {
         return "originals/$clean"
     }
 
-    fun resolveExistingPath(archiveFile: String, files: Map<String, ByteArray>): Pair<String, ByteArray> {
+    fun candidatePaths(archiveFile: String): List<String> {
         val clean = archiveFile.trimStart('/')
         val candidates = LinkedHashSet<String>()
         candidates.add(clean)
@@ -29,6 +29,11 @@ object OriginalPathResolver {
             candidates.add("originals/$clean")
             candidates.add("documents/$clean")
         }
+        return candidates.toList()
+    }
+
+    fun resolveExistingPath(archiveFile: String, files: Map<String, ByteArray>): Pair<String, ByteArray> {
+        val candidates = candidatePaths(archiveFile)
         var foundPath: String? = null
         var foundBytes: ByteArray? = null
         for (path in candidates) {

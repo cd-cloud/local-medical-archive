@@ -412,6 +412,23 @@ fun SettingsScreen(vm: MainViewModel, activity: FragmentActivity, onBack: () -> 
                     }
                 }
             }
+            item {
+                var showPrivacyNote by rememberSaveable { mutableStateOf(false) }
+                Card(onClick = { showPrivacyNote = !showPrivacyNote }, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("隐私与数据说明", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(if (showPrivacyNote) "收起" else "展开", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        if (showPrivacyNote) {
+                            Text("· 病历原件、指标、就诊和费用只保存在本机，不自动上传或同步。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("· 相机权限只用于拍单据；选照片和选文件走系统选择器，不需要相册完整权限。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("· 中文识别模型已内置，断网也能识别。App 不会把病历内容发到网络。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("· 卸载 App 会删除本机档案，请先用下方「导出备份」保存到别处。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
             item { Text("备份与恢复", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             item {
                 OutlinedButton(onClick = { importLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
